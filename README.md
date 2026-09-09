@@ -1,1 +1,73 @@
-# id-network
+# idnet — a lightweight self-hosted mesh VPN (Tailscale-alike)
+
+A minimal, dependency-light overlay network that joins several devices into one private
+IPv4 mesh (`100.64.0.0/16`), with end-to-end encryption and NAT traversal via a small
+self-hosted coordination + relay server. Written in C# / .NET 10 for Linux nodes.
+
+```
+   laptop ─┐                                   ┌─ home-server
+           │   encrypted UDP (direct or relay) │
+   phone ──┼──────────────► VPS ◄──────────────┼─ office-pc
+           │        control: TCP/JSON          │
+        node agent                        coordination server
+     (TUN + Noise session)            (registry, whoami, punch hints, relay)
+```
+
+## How it works
+
+- **Identity.** Each node has a long-term X25519 static keypair. Its `NodeId` is the first 16 bytes of SHA-256(pubkey).
+- **Control plane** (node ↔ server): length-prefixed JSON over TCP — registration, peer directory updates, hole-punch hints. Joining requires a shared network PSK: the node MACs its identity with it (`Membership`), so only key-holders can enter and each join is bound to one identity.
+- **Data plane** (node ↔ node): UDP datagrams with a fixed envelope `[magic|type|srcId16|dstId16|body]`. One socket multiplexes all peers, and the server can relay any frame verbatim by `dstId` — no special relay message type.
+- **Session setup**: an XK-like authenticated key exchange (`Handshake`) over X25519 + ChaCha20-Poly1305. The initiator already knows the responder's static (from the directory); mutual authentication falls out of a transcript-bound tag requiring both statics, with forward secrecy from ephemerals. Transport frames carry an explicit counter bound into the AEAD plus a 64-frame sliding-window replay guard (`CipherState`).
+- **Endpoint discovery & traversal**: each node asks the server "who am I?" (STUN-like) to learn its public UDP endpoint; the server records it and broadcasts reachable addresses so peers connect directly. When no direct path exists, frames fall back through the server relay automatically.
+
+## Layout
+
+| project | role |
+|---|---|
+| `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine |
+| `src/IdNet.Server` | CLI: run the coordination + relay server on a VPS |
+| `src/IdNet.Node`   | CLI: join the mesh from a Linux host (creates the TUN device) |
+
+## Build & test
+
+```bash
+dotnet build -c Release
+dotnet test  -c Release        # handshake/cipher unit tests + in-process two-node end-to-end over UDP/TCP
+```
+
+The integration test boots a server and two agents entirely in-process (loopback TUNs, real localhost UDP/TCP) and asserts an encrypted packet is delivered both directly and via forced relay.
+
+## Run — server (VPS with a public IP)
+
+```bash
+# generate a strong shared network secret once:
+openssl rand -hex 32 > /etc/idnet-psk.hex
+
+dotnet run --project src/IdNet.Server -c Release -- \
+    --tcp 7443 --udp 7443 --psk-file /etc/idnet-psk.hex
+# opens TCP :7443 (control) and UDP :7443 (data/relay). Open both in the firewall.
+```
+
+## Run — node (Linux, needs root or CAP_NET_ADMIN for TUN)
+
+```bash
+export IDNET_PSK_FILE=/etc/idnet-psk.hex      # same secret as the server
+dotnet run --project src/IdNet.Node   -c Release -- init                 # create this host's keypair
+sudo dotnet run --project src/IdNet.Node -c Release -- up --server vps.example.com
+
+# then just use normal IPs, e.g. ping another member's 100.64.x.y address.
+```
+
+`up` registers with the server, gets an overlay IP, and runs `ip addr add … dev idnetN`, `ip link set … up`, `ip route replace 100.64.0.0/16`. Ctrl+C leaves the mesh.
+
+## Security notes & current limitations (MVP)
+
+- Membership is gated by a shared **PSK**, not per-device certificates — anyone with the PSK can join, and there are no ACLs between members yet. Path forward: Ed25519 device certs signed by the network CA + access rules in the directory.
+- A node's public endpoint comes from its observed UDP source address; an on-path attacker could try to poison it. Mitigations (not implemented): verify endpoints with a signed echo, or pin via control channel.
+- **IPv4 only**; hole-punching is best-effort (simultaneous open) and symmetric-NAT cases rely on relay — no full ICE yet.
+- The handshake was designed from first principles for this project; it has unit tests for mutual auth / tamper rejection but has not had an external security audit.
+
+## Roadmap ideas
+
+Per-device certs & ACLs · IPv6 · real hole-punching (port prediction) · DERP-style multi-relay with failover · config file + systemd service · cross-platform TUN (macOS/Windows).

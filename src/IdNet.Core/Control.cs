@@ -1,0 +1,113 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace IdNet.Core;
+
+/// <summary>Control-plane messages between a node and the coordination server over TCP. Framing on the
+/// wire is [4-byte big-endian length][UTF-8 JSON]. Kept intentionally small — heavy lifting (data, relay)
+/// happens on UDP.</summary>
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "t")]
+[JsonDerivedType(typeof(Register), "register")]
+[JsonDerivedType(typeof(Registered), "registered")]
+[JsonDerivedType(typeof(PeerJoined), "peer-joined")]
+[JsonDerivedType(typeof(PeerLeft), "peer-left")]
+[JsonDerivedType(typeof(PunchRequest), "punch-req")]
+[JsonDerivedType(typeof(PunchHint), "punch-hint")]
+public abstract record ControlMessage;
+
+/// <summary>Server -> node: a new member joined the mesh (incremental directory update).</summary>
+public sealed record PeerJoined : ControlMessage { public required PeerEntry Peer { get; init; } }
+
+/// <summary>Server -> node: a member left and its overlay IP is now free.</summary>
+public sealed record PeerLeft : ControlMessage { public required string NodeIdHex { get; init; } }
+
+/// <summary>Node -> server: join the mesh. Proves membership with an HMAC over the registration body.</summary>
+public sealed record Register : ControlMessage
+{
+    public required string NodeIdHex { get; init; }     // 16-byte fingerprint, hex
+    public required string PubKeyHex { get; init; }      // X25519 static public key
+    public required string Hostname { get; init; }
+    public required string AuthMac { get; init; }        // HMAC-SHA256(psk, canonical) hex — see Membership
+}
+
+/// <summary>Server -> node: your assigned overlay IP plus the current peer directory.</summary>
+public sealed record Registered : ControlMessage
+{
+    public required string AssignedIp { get; init; }
+    public required List<PeerEntry> Peers { get; init; }
+}
+
+/// <summary>A single mesh member as seen in the directory (server broadcasts these on join/leave/update).</summary>
+public sealed record PeerEntry
+{
+    public required string NodeIdHex { get; init; }
+    public required string PubKeyHex { get; init; }
+    public required string OverlayIp { get; init; }
+    public List<string> Endpoints { get; init; } = new(); // "ip:port" candidates (public + punched)
+}
+
+/// <summary>Node -> server: please tell peer X I want to reach it (kick off hole punching).</summary>
+public sealed record PunchRequest : ControlMessage
+{
+    public required string ToNodeIdHex { get; init; }
+}
+
+/// <summary>Server -> node: peer Y wants a direct path with you — try these endpoints.</summary>
+public sealed record PunchHint : ControlMessage
+{
+    public required string FromNodeIdHex { get; init; }
+    public List<string> Endpoints { get; init; } = new();
+}
+
+/// <summary>Membership gate: the network PSK is a shared secret that authorises joining. A node proves it by
+/// MAC-ing its registration (node id + pubkey) with the PSK, so only key-holders can enter and each join is
+/// bound to a specific identity.</summary>
+public static class Membership
+{
+    /// <summary>Raw HMAC-SHA256 over the canonical registration identity. Callers hex-encode for the wire.</summary>
+    public static byte[] ComputeMac(byte[] psk, string nodeIdHex, string pubKeyHex) =>
+        Crypto.HmacSha256(psk, System.Text.Encoding.UTF8.GetBytes($"{nodeIdHex}|{pubKeyHex}"));
+
+    /// <summary>Constant-time verification of a registration MAC (provided as raw bytes).</summary>
+    public static bool VerifyMac(byte[] psk, string nodeIdHex, string pubKeyHex, byte[] provided) =>
+        System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(ComputeMac(psk, nodeIdHex, pubKeyHex), provided);
+}
+
+/// <summary>Length-prefixed JSON framing shared by the TCP control channel (server and node).</summary>
+public static class ControlFraming
+{
+    public static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
+    public static async Task WriteAsync(Stream s, ControlMessage msg, CancellationToken ct)
+    {
+        var json = JsonSerializer.SerializeToUtf8Bytes(msg, Json);
+        var header = new byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(header, json.Length);
+        await s.WriteAsync(header, ct).ConfigureAwait(false);
+        await s.WriteAsync(json, ct).ConfigureAwait(false);
+    }
+
+    public static async Task<ControlMessage?> ReadAsync(Stream s, CancellationToken ct)
+    {
+        var header = new byte[4];
+        if (!await ReadFull(s, header, 0, 4, ct).ConfigureAwait(false)) return null; // clean EOF
+        int len = BinaryPrimitives.ReadInt32BigEndian(header);
+        if (len is <= 0 or > 1 << 20) throw new InvalidDataException($"bad control frame length {len}");
+
+        var buf = new byte[len];
+        if (!await ReadFull(s, buf, 0, len, ct).ConfigureAwait(false)) return null;
+        return JsonSerializer.Deserialize<ControlMessage>(buf, Json);
+    }
+
+    private static async Task<bool> ReadFull(Stream s, byte[] dst, int off, int count, CancellationToken ct)
+    {
+        while (count > 0)
+        {
+            int n = await s.ReadAsync(dst.AsMemory(off, count), ct).ConfigureAwait(false);
+            if (n == 0) return false; // EOF before a full frame -> peer disconnected mid-message
+            off += n; count -= n;
+        }
+        return true;
+    }
+}

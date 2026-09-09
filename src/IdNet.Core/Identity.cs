@@ -1,0 +1,47 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace IdNet.Core;
+
+/// <summary>A node's long-term identity: an X25519 static keypair. The NodeId is a 16-byte fingerprint
+/// of the public key, used to address peers on the wire without shipping full keys in every frame.</summary>
+public sealed record KeyPair(byte[] Private, byte[] Public)
+{
+    [JsonIgnore] public byte[] Id => Identity.Fingerprint(Public);
+
+    public static KeyPair Generate()
+    {
+        var priv = Crypto.GeneratePrivateKey();
+        return new KeyPair(priv, Crypto.PublicKeyFromPrivate(priv));
+    }
+
+    private sealed record Persisted(string PrivateHex, string PublicHex);
+
+    public void Save(string path)
+    {
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, JsonSerializer.Serialize(new Persisted(Private.ToHex(), Public.ToHex())));
+    }
+
+    public static KeyPair Load(string path)
+    {
+        var p = JsonSerializer.Deserialize<Persisted>(File.ReadAllText(path))!;
+        return new KeyPair(Convert.FromHexString(p.PrivateHex), Convert.FromHexString(p.PublicHex));
+    }
+
+    /// <summary>Load the keypair from disk, creating and persisting a fresh one if absent.</summary>
+    public static KeyPair LoadOrCreate(string path) => File.Exists(path) ? Load(path) : CreateAndSave(path);
+
+    private static KeyPair CreateAndSave(string path) { var kp = Generate(); kp.Save(path); return kp; }
+}
+
+public static class Identity
+{
+    /// <summary>16-byte NodeId derived from the public key (SHA-256 truncated).</summary>
+    public static byte[] Fingerprint(ReadOnlySpan<byte> publicKey) => Crypto.Sha256(publicKey)[..16];
+
+    public static string Display(byte[] id) => Convert.ToHexString(id).ToLowerInvariant(); // human display only
+
+    /// <summary>Inverse of <see cref="Display"/>: parse a hex NodeId back to its 16 raw bytes.</summary>
+    public static byte[] FromDisplay(string hex) => Convert.FromHexString(hex);
+}
