@@ -1,0 +1,70 @@
+# Coordination server (`CoordinationServer`)
+
+Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, and relay encrypted frames as a fallback. Source: `src/IdNet.Core/CoordinationServer.cs`, CLI in `src/IdNet.Server/Program.cs`.
+
+## Lifecycle & ports
+
+```csharp
+var server = new CoordinationServer(psk, tcpPort /*0=ephemeral*/, udpPort);
+server.Start();                 // binds TCP listener + starts accept loop and UDP relay loop
+// ... server.TcpPort / server.UdpPort expose the actual bound ports ...
+await server.DisposeAsync();    // cancels loops, stops listeners
+```
+
+- **TCP** (control): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`.
+- **UDP** (data/relay + whoami): one `UdpLoopAsync`.
+Both default to port `7443` in the CLI; open both protocols in the firewall.
+
+## Registry
+
+In-memory, guarded by `_gate`:
+
+```csharp
+Dictionary<string /*nodeIdHex*/, Member> _members;
+class Member { string NodeIdHex, PubKeyHex, OverlayIp; TcpClient? ControlConn; IPEndPoint? ObservedUdp; }
+uint _nextIp;   // monotonic counter into 100.64.0.0/16
+```
+
+`ObservedUdp` is each member's public UDP endpoint as seen by the server (from `WhoAmI`, or from the source of any frame it relays). It is what peers use to reach that member directly, and where relayed frames are forwarded.
+
+## Overlay IP allocation
+
+Sequential from a counter:
+```csharp
+uint n = ++_nextIp;                       // first assignment → 100.64.0.1
+return $"100.64.{(n >> 8) & 0xFF}.{n & 0xFF}";
+```
+A re-registering member (same `nodeIdHex`) keeps its previously assigned IP (`AddMemberLocked` only runs for new ids). Freed IPs are **not** recycled in this MVP — the counter is monotonic.
+
+## Registration flow
+
+1. Node sends `Register{NodeIdHex, PubKeyHex, Hostname, AuthMac}` over TCP.
+2. Server verifies `Membership.VerifyMac(psk, …)`; a bad MAC ⇒ reject (no member created).
+3. Create-or-reuse the `Member`, bind its live `ControlConn`.
+4. Reply `Registered{AssignedIp, Peers[]}` — a snapshot of everyone *except* the newcomer.
+5. Broadcast `PeerJoined` to all other members so their directories stay fresh.
+
+On TCP disconnect (`HandleControlAsync` finally), the member is removed and `PeerLeft` is broadcast.
+
+## UDP loop: whoami + relay
+
+```csharp
+switch (env.Type) {
+  case WhoAmI:   reply WhoAmIResp(EncodeEndpoint(remote)); RecordObserved(srcId, remote); break;
+  default:       // any peer-directed frame → record sender, then forward verbatim to dstId's endpoint
+                 if (dstId.Length == 16) { RecordObserved(env.SrcId, remote); RelayTo(dstId, datagram); }
+}
+```
+
+`RelayTo` looks up `FindByNodeId(dstId)` and `_udp.Send(originalDatagram, target.ObservedUdp)`. If the destination's endpoint isn't known yet, the frame is dropped (it will be re-sent once endpoints propagate). Because relay also reveals the sender's address, `RecordObserved` runs on every relayed frame too.
+
+### Endpoint propagation
+When a member's observed UDP endpoint becomes newly known or changes, `RecordObserved` **re-broadcasts** its directory entry as `PeerJoined`. That is how peers learn reachable addresses and can switch from relay to direct — no extra message type needed.
+
+## Hole-punch signaling (`OnPunchRequest`)
+A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (carrying the requester's observed endpoints) to the target's control connection, so both sides can attempt simultaneous direct UDP toward each other. This is best-effort signaling only — there is no full ICE/port-prediction state machine yet ([security-and-limitations.md](./security-and-limitations.md)).
+
+## Concurrency & robustness notes
+- Registry mutations take `_gate`; broadcasts (`SafeSendAsync`) swallow per-peer send failures (a vanished peer is cleaned up by its own read loop).
+- The server holds no session keys — relayed bytes are opaque ciphertext.
+- **Single instance, in-memory state**: no persistence or HA; a restart forces all nodes to re-register and re-handshake.

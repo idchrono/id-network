@@ -1,0 +1,82 @@
+# Architecture
+
+## Big picture
+
+idnet has two kinds of programs:
+
+- **Coordination server** (`src/IdNet.Core/CoordinationServer.cs`, run by `src/IdNet.Server`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) helps nodes discover their own public endpoint and each other's endpoints, and (d) relays encrypted frames when a direct path can't be used.
+- **Node agent** (`src/IdNet.Core/MeshNode.cs`, run by `src/IdNet.Node`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and decides per peer whether to send directly or via the relay.
+
+```
+        ┌────────────┐   control (TCP/JSON)    ┌───────────────────┐
+        │  Node A    │◄───────────────────────►│                   │
+        │ TUN+session│                         │  Coordination     │
+        └─────┬──────┘                         │  Server           │
+              │ data (UDP, encrypted)          │ registry/whoami   │
+   direct UDP │ or via relay                    │ punch-hints/relay │
+              ▼                                 └────────▲──────────┘
+        ┌────────────┐                                   │ control
+        │  Node B    │◄───────────────────────────────────┘
+        │ TUN+session│         data (UDP, encrypted)
+        └────────────┘
+```
+
+## The two planes
+
+### Control plane — TCP + length-prefixed JSON
+Node ↔ server only. Reliable, easy to reason about through NATs/firewalls. Carries registration, the peer directory, and hole-punch hints. Framing and message shapes are in [wire-protocol.md](./wire-protocol.md). The node connects once at startup (`MeshNode.StartAsync`) and keeps the socket open; `ControlReadLoopAsync` applies incremental updates (`PeerJoined`, `PunchHint`).
+
+### Data plane — UDP with a fixed envelope
+Node ↔ node (and server relay for fallback). Every datagram is `[magic|type|srcId16|dstId16|body]`. Because the destination id is always present, **one** UDP socket multiplexes every peer *and* can be relayed by the server verbatim — there is no separate "relay" message type. Details in [wire-protocol.md](./wire-protocol.md).
+
+## Components (Core)
+
+| Class | File | Responsibility |
+|---|---|---|
+| `Crypto` | Crypto.cs | Thin wrappers over vetted primitives: X25519 DH, ChaCha20-Poly1305 AEAD, HKDF-SHA256, SHA-256. No protocol logic here. |
+| `Handshake` / `PendingInitiator` | Noise.cs | The XK-like authenticated key exchange (see [crypto-and-handshake.md](./crypto-and-handshake.md)). Produces per-direction transport keys + a transcript hash. |
+| `CipherState` | CipherState.cs | One direction of an established session: counter-in-frame AEAD with a 64-frame sliding-window replay guard. |
+| `KeyPair`, `Identity` | Identity.cs | Long-term X25519 identity; NodeId = first 16 bytes of SHA-256(pubkey); JSON persistence. |
+| `Wire` | Wire.cs | UDP envelope encode/parse + compact endpoint encoding. |
+| Control DTOs, `Membership`, `ControlFraming` | Control.cs | TCP message records (polymorphic JSON), PSK HMAC auth, length-prefixed framing. |
+| `ITun`, `LinuxTun`, `LoopbackTun` | Tun.cs | Layer-3 virtual interface: real Linux `/dev/net/tun` via ioctl; in-memory pair for tests. |
+| `CoordinationServer` | CoordinationServer.cs | The server (see [server.md](./server.md)). |
+| `MeshNode` | MeshNode.cs | The agent engine (see [node-agent.md](./node-agent.md)). |
+
+## Threading model
+
+Nothing is pinned to a specific thread; concurrency comes from independent loops that communicate through concurrent collections (`ConcurrentDictionary`) and per-peer locks. On the **server**: one `AcceptLoopAsync` spawns a fire-and-forget `HandleControlAsync` per TCP connection, plus a single `UdpLoopAsync`. Registry mutations take `_gate`; broadcasts are best-effort (a vanished peer is cleaned up by its own read loop).
+
+On a **node**, after registration completes (`StartAsync` returns), these run concurrently:
+- the TUN reader — on Linux a dedicated blocking thread inside `LinuxTun.RunAsync` (so it never starves the ThreadPool);
+- `UdpReceiveLoopAsync` — decrypts inbound frames and writes them into the TUN;
+- `ControlReadLoopAsync` — applies directory/punch updates;
+- `WhoAmILoopAsync` — re-probes our public endpoint every 10 s so peers keep a reachable address.
+
+Shared per-peer state (session ciphers, pending handshake, output queue) is guarded by locking on the peer object during transitions.
+
+## End-to-end: first packet from A to B
+
+```mermaid
+sequenceDiagram
+    participant App as Local app → TUN(A)
+    participant A as MeshNode A
+    participant S as CoordinationServer
+    participant B as MeshNode B
+
+    Note over A,B: Both nodes registered earlier; server knows each other's<br/>observed UDP endpoint and broadcast it in the directory.
+    App->>A: IPv4 packet, dst = 100.64.x.y (B)
+    A->>A: OnTunPacket → map overlay IP to peer B
+    Note over A,B: No session yet → buffer packet, start handshake
+    A->>B: HsInit (Noise m1) — direct if endpoint known, else via S relay
+    B->>A: HsReply (Noise m2)
+    Note over A,B: Both derive matching transport keys; buffered packets flushed as Data frames
+    A->>B: Data frame (ChaCha20-Poly1305)
+    B->>App: decrypt → write to TUN(B)
+```
+
+If a direct UDP path is unavailable, `MeshNode.SendFrameAsync` sends the same envelope to the server instead; the server forwards it verbatim to `dstId`'s observed endpoint. The receiving code is identical either way — relay transparency lives entirely in routing, not in new message types. See [node-agent.md](./node-agent.md#path-selection--relay-fallback).
+
+## Overlay addressing
+
+Every member gets an IPv4 from `100.64.0.0/16` (the CGNAT range Tailscale also uses), assigned sequentially by the server starting at `.1`. The whole `/16` is routed through each node's TUN (`ip route replace 100.64.0.0/16 dev idnetN`). Because a TUN device carries raw IP packets (no Ethernet/ARP), one aggregate route suffices — the agent demultiplexes by destination address to pick the peer session.

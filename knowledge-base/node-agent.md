@@ -1,0 +1,68 @@
+# Node agent (`MeshNode`)
+
+Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; CLI: `src/IdNet.Node/Program.cs`.
+
+## Lifecycle (`StartAsync`)
+
+1. Connect TCP control socket to the server; send `Register` with a PSK MAC over our identity.
+2. Read the first reply — must be `Registered{AssignedIp, Peers[]}` → store `OverlayIp`, populate peer directory (and an overlay-IP→nodeId map for fast TUN lookup).
+3. Launch background loops and **return** (so callers can proceed):
+   - `_tun.RunAsync(OnTunPacket…)` — the data-plane driver,
+   - `UdpReceiveLoopAsync` — inbound frames → decrypt → write to TUN,
+   - `ControlReadLoopAsync` — apply `PeerJoined` / `PunchHint`,
+   - `WhoAmILoopAsync` — send a `WhoAmI` probe immediately, then every 10 s.
+
+The UDP socket is bound to an ephemeral local port in the constructor (so receives work and `WhoAmI` reports a real address).
+
+## TUN device (`Tun.cs`)
+
+- **`LinuxTun`** — opens `/dev/net/tun`, issues `ioctl(TUNSETIFF)` with flags `IFF_TUN | IFF_NO_PI` (raw IP packets, no extra header), then does blocking `read()`/`write()`. The reader runs on a dedicated long-running thread so it never starves the ThreadPool; `Dispose()` closes the fd, which unblocks the pending read. Requires **root or CAP_NET_ADMIN**.
+- **`LoopbackTun`** — an in-memory pair (via `System.Threading.Channels`) used by tests and single-host experiments with no privileges: writing to one end makes the packet readable on the other.
+
+## Outbound path: TUN → encrypted UDP (`OnTunPacketAsync`)
+
+```mermaid
+flowchart TD
+    P[packet from TUN] --> D{IPv4? dst in 100.64/16<br/>maps to a peer?}
+    D -- no --> DROP[ignore, not our mesh]
+    D -- yes --> S{session ready?}
+    S -- no --> Q[buffer packet; start handshake HsInit]
+    S -- yes --> E[CipherState.Seal → Data frame]
+    E --> R[path selection below]
+```
+
+`ExtractDestination` reads the IPv4 destination at header offset 16 (IPv4-only in this MVP). If no session exists yet, the packet is queued and a handshake begins; once it completes, `FlushQueueAsync` drains buffered packets as Data frames.
+
+## Inbound path: UDP → TUN (`UdpReceiveLoopAsync`)
+Parses the envelope and dispatches `HsInit` / `HsReply` / `Data`. Each packet is processed inside a `try/catch (CryptographicFailure)` so one forged or malformed frame can never kill the receive loop. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN.
+
+## Session establishment
+- **Initiator** (`StartHandshakeAsync`): `Handshake.Initiate(ourPriv, peerPub)`, store `Pending`, send `HsInit`. On `HsReply`: `Pending.Complete(m2)` → set Send/Recv ciphers → flush queue.
+- **Responder** (`OnHandshakeInit`): `Handshake.Respond(m1, ourPriv)` (throws on forged input → dropped) → set ciphers → reply `HsReply`. If the frame arrived directly (source ≠ server UDP endpoint), that source is recorded as a confirmed direct path (`DirectEp`).
+
+## Path selection & relay fallback (`SendFrameAsync`)
+For each outbound frame, in priority order:
+
+1. **`ForceRelay`** set → always send to the server (used by tests; also a manual "relay-only" mode).
+2. peer has `DirectEp` (a confirmed direct endpoint) → send there directly.
+3. peer has directory endpoints but none confirmed yet → try the first candidate directly.
+4. otherwise → send to the **server**, which relays it verbatim by `dstId`.
+
+The receiving code is identical regardless of path — relay transparency lives entirely in routing, not new message types (see [wire-protocol.md](./wire-protocol.md)).
+
+## CLI (`idnet-node`)
+
+```bash
+idnet-node init                                   # create/load ~/.config/idnet/key.json; print node id + pubkey
+IDNET_PSK_HEX=… idnet-node up --server vps.example.com [--tcp-port 7443] [--udp-port 7443] [--key path]
+```
+
+`up`: resolve the server to IPv4, create `LinuxTun("idnet%d")`, build a `MeshNode`, start it in the background, wait for the assigned overlay IP (≤10 s), then wire up the kernel:
+
+```bash
+ip addr add <overlay>/16 dev idnetN
+ip link set   idnetN     up mtu 1400
+ip route replace 100.64.0.0/16 dev idnetN      # one aggregate route; TUN is layer-3, no ARP needed
+```
+
+Ctrl+C leaves the mesh (disposes node + closes the fd). PSK comes from `IDNET_PSK_HEX` or `IDNET_PSK_FILE`; it must match the server. Running without privileges fails fast with a clear "need root/CAP_NET_ADMIN" message when TUN creation is refused.

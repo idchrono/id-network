@@ -1,0 +1,77 @@
+# Wire protocol
+
+Two transports: a **UDP data plane** (encrypted traffic + handshake) and a **TCP control plane** (registration/directory/punch). Source of truth: `src/IdNet.Core/Wire.cs` and `Control.cs`.
+
+---
+
+## UDP data plane (`Wire`)
+
+Every datagram starts with a fixed 37-byte envelope so one socket can multiplex all peers *and* be relayed by the server without any special message type.
+
+```
+offset  size  field
+0       4     magic = "IDN1" (big-endian u32 0x4944_4E31)   — cheap filter for foreign traffic
+4       1     type (UdpType)
+5       16    srcId      — sender NodeId (first 16 bytes of SHA-256(pubkey))
+21      16    dstId      — recipient NodeId; server relays by this value
+37      ..    body        — type-specific payload
+```
+
+`Wire.TryParse` rejects anything shorter than the header or with a bad magic (returns `false`, caller ignores). The body is copied out so receive buffers can be reused.
+
+### Message types (`UdpType`)
+
+| Value | Name | Direction | Body | Handled by node? |
+|---|---|---|---|---|
+| 1 | `HsInit` | initiator → responder | Noise message **m1** (80 bytes) | yes — runs the handshake as responder |
+| 2 | `HsReply` | responder → initiator | Noise message **m2** (48 bytes) | yes — completes the pending initiator |
+| 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN |
+| 4 | `Ping` | liveness probe | (reserved) | **not yet dispatched** in the agent's receive loop |
+| 5 | `Pong` | reply to Ping | (reserved) | **not yet dispatched** |
+| 6 | `WhoAmI` | node → server | empty | handled by the *server* only |
+| 7 | `WhoAmIResp` | server → node | observed endpoint (`EncodeEndpoint`) | received; currently informational on the node |
+
+> `Ping`/`Pong` are defined for NAT keepalive / direct-path confirmation but are **not yet wired** into `MeshNode.UdpReceiveLoopAsync`. Endpoint liveness today relies on periodic `WhoAmI` and on recording the source of any frame that arrives directly. Flagged in [security-and-limitations.md](./security-and-limitations.md).
+
+### Relay semantics
+The server treats *any* peer-directed type (everything except `WhoAmI`) uniformly: it looks up `dstId`'s observed UDP endpoint and forwards the **entire original datagram verbatim**. The receiver parses an identical envelope whether it arrived directly or through the relay — routing is transparent. See [server.md](./server.md).
+
+### Endpoint encoding
+Used in `WhoAmIResp` bodies and control-plane punch hints:
+
+```
+[ family : u8 (0 = IPv4, 1 = IPv6) ][ address (4 or 16 bytes) ][ port : u16 big-endian ]
+```
+
+A list of endpoints is `[ count : u8 ][ endpoint … ]` (`EncodeEndpoints`, max 255).
+
+---
+
+## TCP control plane (`Control.cs`)
+
+Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 JSON document, serialized as polymorphic with discriminator property `"t"`. `ControlFraming.ReadAsync` returns `null` on clean EOF (peer disconnected). Max frame 1 MiB (`InvalidDataException` otherwise).
+
+### Messages
+
+| `"t"` | Record | Direction | Fields |
+|---|---|---|---|
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `AuthMac` (hex HMAC — see below) |
+| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`) |
+| `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
+| `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
+| `punch-req` | `PunchRequest` | node → server | `ToNodeIdHex` — "I want to reach this peer" |
+| `punch-hint` | `PunchHint` | server → target node | `FromNodeIdHex`, `Endpoints[]` (requester's observed addresses) |
+
+### `PeerEntry` (directory record)
+```jsonc
+{ "nodeIdHex": "...", "pubKeyHex": "...", "overlayIp": "100.64.x.y", "endpoints": ["ip:port", ...] }
+```
+
+### Membership authentication (`Membership`)
+Joining is gated by a shared network **PSK**. A node proves it by MAC-ing its identity, and the server verifies in constant time:
+
+```
+AuthMac = HMAC-SHA256( psk , "{nodeIdHex}|{pubKeyHex}" )   // hex-encoded on the wire
+```
+
+This binds each join to a specific keypair (you can't register someone else's id without their PSK) and keeps registration stateless. It is *not* per-device authentication — see [security-and-limitations.md](./security-and-limitations.md).
