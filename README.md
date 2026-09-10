@@ -26,8 +26,7 @@ self-hosted coordination + relay server. Written in C# / .NET 10 for Linux nodes
 | project | role |
 |---|---|
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine |
-| `src/IdNet.Server` | CLI: run the coordination + relay server on a VPS |
-| `src/IdNet.Node`   | CLI: join the mesh from a Linux host (creates the TUN device) |
+| `src/IdNet.Cli`    | single CLI binary for BOTH roles — subcommand selects it: `serve` (coordination+relay server) / `init` / `up` (join the mesh, create TUN). Linux only. |
 
 ## Build & test
 
@@ -44,8 +43,8 @@ The integration test boots a server and two agents entirely in-process (loopback
 # generate a strong shared network secret once:
 openssl rand -hex 32 > /etc/idnet-psk.hex
 
-dotnet run --project src/IdNet.Server -c Release -- \
-    --tcp 7443 --udp 7443 --psk-file /etc/idnet-psk.hex
+dotnet run --project src/IdNet.Cli -c Release -- \
+    serve --tcp 7443 --udp 7443 --psk-file /etc/idnet-psk.hex
 # opens TCP :7443 (control) and UDP :7443 (data/relay). Open both in the firewall.
 ```
 
@@ -53,8 +52,8 @@ dotnet run --project src/IdNet.Server -c Release -- \
 
 ```bash
 export IDNET_PSK_FILE=/etc/idnet-psk.hex      # same secret as the server
-dotnet run --project src/IdNet.Node   -c Release -- init                 # create this host's keypair
-sudo dotnet run --project src/IdNet.Node -c Release -- up --server vps.example.com
+dotnet run --project src/IdNet.Cli -c Release -- init                 # create this host's keypair
+sudo dotnet run --project src/IdNet.Cli -c Release -- up --server vps.example.com
 
 # then just use normal IPs, e.g. ping another member's 100.64.x.y address.
 ```
@@ -66,9 +65,9 @@ sudo dotnet run --project src/IdNet.Node -c Release -- up --server vps.example.c
 `scripts/build.sh`, `run-server.sh` and `join-mesh.sh` wrap the CLIs with build + PSK handling:
 
 ```bash
-# Build standalone, dependency-free binaries (self-contained single-file .NET runtime bundled).
-./scripts/build.sh                       # -> artifacts/server/idnet-server , artifacts/node/idnet-node
-# version is stamped as YYYY.MM.DD.HHMMSS from the current date; pin it with --version V or $BUILD_VERSION.
+# Build ONE standalone, dependency-free binary (self-contained single-file .NET runtime bundled). Linux only.
+./scripts/build.sh                       # -> artifacts/idnet   (version stamped inside; YYYY.MM.DD.HHMMSS)
+# pin the version with --version V or $BUILD_VERSION.
 
 # on the VPS — builds, auto-generates ./idnet-psk.hex if absent, runs in foreground:
 ./scripts/run-server.sh --tcp 7443 --udp 7443
@@ -77,7 +76,7 @@ sudo dotnet run --project src/IdNet.Node -c Release -- up --server vps.example.c
 ./scripts/join-mesh.sh --server vps.example.com            # uses sudo for the TUN device
 ```
 
-The published binaries need **no .NET install** on the target; run them directly, e.g. `artifacts/server/idnet-server …`. The client never auto-generates a secret — it must match the mesh. All scripts accept `-h`.
+The published binary needs **no .NET install** on the target; run it directly with a subcommand, e.g. `artifacts/idnet serve …` or `… up --server HOST`. The client never auto-generates a secret — it must match the mesh. All scripts accept `-h`.
 
 For step-by-step deployment with these standalone artifacts (distribute → PSK → server + firewall → join → verify), see [knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
 

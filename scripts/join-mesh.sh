@@ -51,12 +51,12 @@ if [[ "$(id -u)" == "0" ]]; then SUDO=""; elif command -v sudo >/dev/null; then 
   echo "error: need root or sudo to create the TUN device." >&2; exit 1; fi
 
 cd "$REPO_ROOT"
-echo "== building idnet-node =="
-"$DOTNET" build src/IdNet.Node -c Release --nologo -v quiet
+echo "== building idnet (cli) =="
+"$DOTNET" build src/IdNet.Cli -c Release --nologo -v quiet
 
 # Create/load the keypair as the CURRENT user so it lives in $HOME and stays user-owned.
 echo "== ensuring this node's identity (keypair) =="
-"$DOTNET" run --project src/IdNet.Node -c Release --no-build -- init || true
+"$DOTNET" run --project src/IdNet.Cli -c Release --no-build -- init || true
 
 cat <<EOF
 
@@ -70,5 +70,5 @@ EOF
 # Bring up with elevated privileges; pass PSK + absolute dotnet path through sudo's env,
 # and point --key at the user-owned keypair so root doesn't create one under /root.
 $SUDO env IDNET_PSK_HEX="$PSK_HEX" "$DOTNET" run \
-    --project src/IdNet.Node -c Release --no-build -- \
+    --project src/IdNet.Cli -c Release --no-build -- \
     up --server "$SERVER" --tcp-port "$TCP_PORT" --udp-port "$UDP_PORT" --key "$KEY_PATH"

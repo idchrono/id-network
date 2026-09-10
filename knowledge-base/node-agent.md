@@ -1,6 +1,6 @@
 # Node agent (`MeshNode`)
 
-Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; CLI: `src/IdNet.Node/Program.cs`.
+Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; driven by the unified CLI's `init`/`up` commands in `src/IdNet.Cli/Program.cs`.
 
 ## Lifecycle (`StartAsync`)
 
@@ -50,11 +50,13 @@ For each outbound frame, in priority order:
 
 The receiving code is identical regardless of path — relay transparency lives entirely in routing, not new message types (see [wire-protocol.md](./wire-protocol.md)).
 
-## CLI (`idnet-node`)
+## CLI (`idnet up` / `idnet init`)
+
+The client role of the same single binary that runs `serve`:
 
 ```bash
-idnet-node init                                   # create/load ~/.config/idnet/key.json; print node id + pubkey
-IDNET_PSK_HEX=… idnet-node up --server vps.example.com [--tcp-port 7443] [--udp-port 7443] [--key path]
+idnet init                                   # create/load ~/.config/idnet/key.json; print node id + pubkey
+IDNET_PSK_HEX=… idnet up --server vps.example.com [--tcp-port 7443] [--udp-port 7443] [--key path]
 ```
 
 `up`: resolve the server to IPv4, create `LinuxTun("idnet%d")`, build a `MeshNode`, start it in the background, wait for the assigned overlay IP (≤10 s), then wire up the kernel:

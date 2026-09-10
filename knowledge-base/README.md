@@ -20,8 +20,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a min
 
 ```
 src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Control.cs Tun.cs CoordinationServer.cs MeshNode.cs
-src/IdNet.Server/   Program.cs        # CLI: run the coordination + relay server
-src/IdNet.Node/     Program.cs        # CLI: join a mesh from Linux (creates the TUN)
+src/IdNet.Cli/      Program.cs        # single CLI for BOTH roles: `serve` (server) | `init` / `up` (client). Linux only.
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs
 ```
 
@@ -30,9 +29,9 @@ tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs
 ```bash
 dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-end tests
 # server on a VPS:
-idnet-server --tcp 7443 --udp 7443 --psk-file /etc/idnet-psk.hex
+idnet serve --tcp 7443 --udp 7443 --psk-file /etc/idnet-psk.hex
 # node (Linux, needs CAP_NET_ADMIN):
-IDNET_PSK_FILE=/etc/idnet-psk.hex idnet-node up --server vps.example.com
+IDNET_PSK_FILE=/etc/idnet-psk.hex idnet up --server vps.example.com
 ```
 
 See [node-agent.md](./node-agent.md) and [server.md](./server.md) for full details.

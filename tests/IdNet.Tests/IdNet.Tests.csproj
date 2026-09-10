@@ -20,7 +20,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\IdNet.Core\IdNet.Core.csproj" />
-    <ProjectReference Include="..\..\src\IdNet.Server\IdNet.Server.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,6 +1,6 @@
 # Coordination server (`CoordinationServer`)
 
-Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, and relay encrypted frames as a fallback. Source: `src/IdNet.Core/CoordinationServer.cs`, CLI in `src/IdNet.Server/Program.cs`.
+Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, and relay encrypted frames as a fallback. Source: `src/IdNet.Core/CoordinationServer.cs`, driven by the unified CLI's `serve` command in `src/IdNet.Cli/Program.cs`.
 
 ## Lifecycle & ports
 

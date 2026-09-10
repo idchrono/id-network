@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Single executable used for BOTH server and client; subcommands select the role. -->
+    <AssemblyName>idnet</AssemblyName>
+    <RootNamespace>IdNet.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\IdNet.Core\IdNet.Core.csproj" />
+  </ItemGroup>
+</Project>

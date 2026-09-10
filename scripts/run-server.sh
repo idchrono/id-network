@@ -48,8 +48,8 @@ fi
 [[ "$PSK_HEX" =~ ^[0-9a-fA-F]+$ && $(( ${#PSK_HEX} % 2 )) -eq 0 ]] \
   || { echo "error: PSK must be an even-length hex string (got '${PSK_HEX:0:4}…')" >&2; exit 1; }
 
-echo "== building idnet-server =="
-"$DOTNET" build src/IdNet.Server -c Release --nologo -v quiet
+echo "== building idnet (cli) =="
+"$DOTNET" build src/IdNet.Cli -c Release --nologo -v quiet
 
 cat <<EOF
 
@@ -63,5 +63,5 @@ join a client with:
 Ctrl+C to stop.
 EOF
 
-exec "$DOTNET" run --project src/IdNet.Server -c Release --no-build \
-     -- --tcp "$TCP_PORT" --udp "$UDP_PORT" --psk-hex "$PSK_HEX"
+exec "$DOTNET" run --project src/IdNet.Cli -c Release --no-build \
+     -- serve --tcp "$TCP_PORT" --udp "$UDP_PORT" --psk-hex "$PSK_HEX"

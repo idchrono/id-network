@@ -71,7 +71,9 @@ public sealed class LinuxTun : ITun
     /// <param name="desiredName">Interface name (kernel assigns an index if it ends in %d).</param>
     public LinuxTun(string desiredName = "idnet%d")
     {
-        int fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
+        // O_RDWR only. We deliberately omit O_CLOEXEC (its value is arch-specific and easy to get wrong;
+        // leaking the fd across exec is irrelevant here) so an incorrect flag bit can't corrupt open().
+        int fd = open("/dev/net/tun", O_RDWR);
         if (fd < 0) throw new TunException(Marshal.GetLastWin32Error(), "open /dev/net/tun failed (need root/CAP_NET_ADMIN?)");
 
         var ifr = new byte[40]; // struct ifreq: char ifr_name[16] @0, short ifr_flags @16
@@ -82,12 +84,31 @@ public sealed class LinuxTun : ITun
         ifr[16] = (byte)(flags & 0xFF);
         ifr[17] = (byte)(flags >> 8);
 
-        if (ioctl(fd, TUNSETIFF, ifr) < 0) { close(fd); throw new TunException(Marshal.GetLastWin32Error(), "TUNSETIFF ioctl failed"); }
+        int rc = ioctl(fd, TUNSETIFF, ifr);
+        if (rc < 0)
+        {
+            // Capture errno BEFORE close() — a successful close overwrites it with 0.
+            int err = Marshal.GetLastWin32Error();
+            close(fd);
+            throw new TunException(err, $"TUNSETIFF ioctl failed on fd={fd} ({Describe(err)})");
+        }
 
         int nul = Array.IndexOf(ifr, (byte)0, 0, 16);
         Name = System.Text.Encoding.ASCII.GetString(ifr, 0, nul < 0 ? 16 : nul);
         _fd = fd;
     }
+
+    /// <summary>Translate common TUNSETIFF errno values into an actionable hint.</summary>
+    private static string Describe(int err) => err switch
+    {
+        1 => "EPERM — not permitted: need root or CAP_NET_ADMIN (a container must run with --cap-add=NET_ADMIN)",
+        2 => "ENOENT — /dev/net/tun missing",
+        9 => "EBADF — bad device handle",
+        13 => "EACCES — permission denied on the tun device node",
+        19 => "ENODEV — 'tun' kernel module not loaded (try: sudo modprobe tun)",
+        22 => "EINVAL — invalid interface name/flags for TUNSETIFF",
+        _ => $"errno={err}",
+    };
 
     public Task RunAsync(Func<byte[], int, CancellationToken, ValueTask> onPacket, CancellationToken ct) =>
         // Blocking read() needs a dedicated OS thread so it never starves the ThreadPool.

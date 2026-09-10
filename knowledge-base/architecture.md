@@ -2,10 +2,10 @@
 
 ## Big picture
 
-idnet has two kinds of programs:
+idnet ships as **one Linux binary** (`src/IdNet.Cli`) that plays either of two roles, selected by subcommand:
 
-- **Coordination server** (`src/IdNet.Core/CoordinationServer.cs`, run by `src/IdNet.Server`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) helps nodes discover their own public endpoint and each other's endpoints, and (d) relays encrypted frames when a direct path can't be used.
-- **Node agent** (`src/IdNet.Core/MeshNode.cs`, run by `src/IdNet.Node`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and decides per peer whether to send directly or via the relay.
+- **Coordination server** (engine `src/IdNet.Core/CoordinationServer.cs`, run via `idnet serve`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) helps nodes discover their own public endpoint and each other's endpoints, and (d) relays encrypted frames when a direct path can't be used.
+- **Node agent** (engine `src/IdNet.Core/MeshNode.cs`, run via `idnet up`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and decides per peer whether to send directly or via the relay.
 
 ```
         ┌────────────┐   control (TCP/JSON)    ┌───────────────────┐
