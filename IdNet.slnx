@@ -1,4 +1,11 @@
 <Solution>
+  <Folder Name="/SolutionItems/">
+    <File Path="README.md" />
+  </Folder>
+  <Folder Name="/SolutionItems/Scripts/">
+    <File Path="scripts\join-mesh.sh" />
+    <File Path="scripts\run-server.sh" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/IdNet.Core/IdNet.Core.csproj" />
     <Project Path="src/IdNet.Node/IdNet.Node.csproj" />
