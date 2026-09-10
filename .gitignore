@@ -8,3 +8,6 @@ TestResults/
 # generated network secrets — never commit the PSK
 idnet-psk*.hex
 *.psk
+
+# build output (standalone binaries)
+artifacts/

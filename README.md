@@ -63,9 +63,13 @@ sudo dotnet run --project src/IdNet.Node -c Release -- up --server vps.example.c
 
 ## Helper scripts (recommended)
 
-`scripts/run-server.sh` and `scripts/join-mesh.sh` wrap the CLIs with build + PSK handling:
+`scripts/build.sh`, `run-server.sh` and `join-mesh.sh` wrap the CLIs with build + PSK handling:
 
 ```bash
+# Build standalone, dependency-free binaries (self-contained single-file .NET runtime bundled).
+./scripts/build.sh                       # -> artifacts/server/idnet-server , artifacts/node/idnet-node
+# version is stamped as YYYY.MM.DD.HHMMSS from the current date; pin it with --version V or $BUILD_VERSION.
+
 # on the VPS — builds, auto-generates ./idnet-psk.hex if absent, runs in foreground:
 ./scripts/run-server.sh --tcp 7443 --udp 7443
 
@@ -73,7 +77,7 @@ sudo dotnet run --project src/IdNet.Node -c Release -- up --server vps.example.c
 ./scripts/join-mesh.sh --server vps.example.com            # uses sudo for the TUN device
 ```
 
-The client never auto-generates a secret — it must match the mesh. Both scripts accept `-h`.
+The published binaries need **no .NET install** on the target; run them directly, e.g. `artifacts/server/idnet-server …`. The client never auto-generates a secret — it must match the mesh. All scripts accept `-h`.
 
 ## Security notes & current limitations (MVP)
 

@@ -3,6 +3,7 @@
     <File Path="README.md" />
   </Folder>
   <Folder Name="/SolutionItems/Scripts/">
+    <File Path="scripts\build.sh" />
     <File Path="scripts\join-mesh.sh" />
     <File Path="scripts\run-server.sh" />
   </Folder>
