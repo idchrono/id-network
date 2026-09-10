@@ -68,3 +68,13 @@ ip route replace 100.64.0.0/16 dev idnetN      # one aggregate route; TUN is lay
 ```
 
 Ctrl+C leaves the mesh (disposes node + closes the fd). PSK comes from `IDNET_PSK_HEX` or `IDNET_PSK_FILE`; it must match the server. Running without privileges fails fast with a clear "need root/CAP_NET_ADMIN" message when TUN creation is refused.
+
+## Presence notifications (`PeerPresenceChanged`) & roster
+
+The agent raises `event Action<MeshPresence>` for peers as seen through the directory:
+- **Joined=true** on first sight of a peer id (a `PeerJoined` whose id isn't already in `_peers`). Later `PeerJoined`s for a known id are endpoint refreshes and stay silent. Peers learned from the initial `Registered.Peers` snapshot predate this node, so they don't announce either.
+- **Joined=false** on `PeerLeft`, which now also removes the peer from `_peers`/`_ipToNode`.
+
+Each `MeshPresence` carries the peer's device hostname as `Name`. The CLI's `up` command subscribes and prints `[mesh] + <name> joined (<ip>)` / `[mesh] - <name> left`, falling back to a short node id when unnamed. Right after joining it also calls `GetPeers()` (a snapshot of `(NodeIdHex, Name, OverlayIp)`) to print the **full list of already-connected devices** by name — sourced from the server's `Registered.Peers`. Closing a node (`DisposeAsync`) closes its control socket so the server observes the departure and broadcasts `PeerLeft` to everyone else.
+
+

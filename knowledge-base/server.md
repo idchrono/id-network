@@ -68,3 +68,12 @@ A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (car
 - Registry mutations take `_gate`; broadcasts (`SafeSendAsync`) swallow per-peer send failures (a vanished peer is cleaned up by its own read loop).
 - The server holds no session keys — relayed bytes are opaque ciphertext.
 - **Single instance, in-memory state**: no persistence or HA; a restart forces all nodes to re-register and re-handshake.
+
+## Presence notifications (`PresenceChanged`)
+
+The server raises `event Action<MeshPresence>` on genuine membership transitions: `Joined=true` when a member is **first admitted** (not on reconnects), `false` when its control connection drops (`RemoveMember`). A `MeshPresence(NodeIdHex, Name, OverlayIp, Joined)` carries the member's **device hostname** as `Name`. The CLI's `serve` command subscribes and prints `[mesh] + <name> joined (<ip>)` / `[mesh] - <name> left`, falling back to a short node id when no hostname is known. This is separate from directory/endpoint broadcasts: `RecordObserved` rebroadcasts `PeerJoined` purely to propagate addresses, which does **not** fire this event — so each join is announced exactly once.
+
+## Device naming & the initial roster
+
+A member's display name is its device **hostname**, sent in `Register.Hostname`, stored on the server's `Member`, and carried in every directory entry (`PeerEntry.Hostname`). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster.
+

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Net;
 using IdNet.Core;
 using Xunit;
@@ -68,4 +69,58 @@ public class IntegrationTests
 
     [Fact] public Task Delivers_Packet_Direct() => RunDeliveryScenarioAsync(forceRelay: false);
     [Fact] public Task Delivers_Packet_Via_Relay() => RunDeliveryScenarioAsync(forceRelay: true);
+
+    /// <summary>A join/leave is announced once on the server and to every already-connected peer — and endpoint-only
+    /// refreshes (server rebroadcasts PeerJoined as addresses are learned) must NOT be mistaken for extra joins.</summary>
+    [Fact]
+    public async Task Presence_Notifications_Fire_On_Join_And_Leave()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+
+        var serverEvents = new List<(string id, bool joined)>();
+        server.PresenceChanged += p => { lock (serverEvents) serverEvents.Add((p.NodeIdHex, p.Joined)); };
+        server.Start();
+
+        var opts = new MeshNode.Options(
+            ServerControlTcp: new IPEndPoint(IPAddress.Loopback, server.TcpPort),
+            ServerUdp: new IPEndPoint(IPAddress.Loopback, server.UdpPort));
+
+        // Observer connects first so it is present when the joiner arrives.
+        var (tunObs, _) = LoopbackTun.CreatePair();
+        await using var observer = new MeshNode(KeyPair.Generate(), Psk, tunObs, opts);
+        var obsEvents = new List<(string id, bool joined)>();
+        observer.PeerPresenceChanged += p => { lock (obsEvents) obsEvents.Add((p.NodeIdHex, p.Joined)); };
+        await observer.StartAsync(cts.Token);
+
+        // Joiner arrives while the observer is connected. Not `using` — we dispose it mid-test to trigger a leave.
+        var (tunJoin, _) = LoopbackTun.CreatePair();
+        var joiner = new MeshNode(KeyPair.Generate(), Psk, tunJoin, opts);
+        try
+        {
+            await joiner.StartAsync(cts.Token);
+
+            // Server saw both joins; the observer saw the joiner's join.
+            await WaitUntilAsync(() => { lock (serverEvents) return serverEvents.Any(e => e.id == observer.NodeIdHex && e.joined) && serverEvents.Any(e => e.id == joiner.NodeIdHex && e.joined); });
+            await WaitUntilAsync(() => { lock (obsEvents) return obsEvents.Any(e => e.id == joiner.NodeIdHex && e.joined); });
+
+            // The observer's directory lists the joiner by device name (hostname), i.e. GetPeers() is populated for display.
+            await WaitUntilAsync(() => observer.GetPeers().Any(p => p.NodeIdHex == joiner.NodeIdHex && !string.IsNullOrEmpty(p.Name)));
+
+            // Let endpoint refreshes settle, then assert each id was announced as a join exactly once.
+            await Task.Delay(300, cts.Token);
+            Assert.Equal(1, Count(serverEvents, e => e.id == joiner.NodeIdHex && e.joined));
+            Assert.Equal(1, Count(obsEvents, e => e.id == joiner.NodeIdHex && e.joined));
+
+            // Joiner leaves -> server and observer both get exactly one leave notice.
+            await joiner.DisposeAsync();
+            await WaitUntilAsync(() => { lock (serverEvents) return serverEvents.Any(e => e.id == joiner.NodeIdHex && !e.joined); });
+            await WaitUntilAsync(() => { lock (obsEvents) return obsEvents.Any(e => e.id == joiner.NodeIdHex && !e.joined); });
+
+            Assert.Equal(1, Count(serverEvents, e => e.id == joiner.NodeIdHex && !e.joined));
+        }
+        finally { await joiner.DisposeAsync(); } // idempotent; guarantees the socket is closed if an assert threw early
+    }
+
+    private static int Count<T>(List<T> list, Func<T, bool> pred) { lock (list) return list.Count(pred); }
 }

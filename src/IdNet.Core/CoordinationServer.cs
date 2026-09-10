@@ -21,12 +21,17 @@ public sealed class CoordinationServer : IAsyncDisposable
     public int TcpPort { get; private set; }
     public int UdpPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
 
+    /// <summary>Raised when a member's presence changes: first admitted = joined(true); control connection dropped = left(false).
+    /// Carries the device hostname (when known) so the CLI can label members by name. Core stays free of console I/O.</summary>
+    public event Action<MeshPresence>? PresenceChanged;
+
     /// <summary>A connected mesh member.</summary>
-    private sealed class Member(string nodeIdHex, string pubKeyHex, string overlayIp)
+    private sealed class Member(string nodeIdHex, string pubKeyHex, string overlayIp, string hostname)
     {
         public string NodeIdHex = nodeIdHex;
         public string PubKeyHex = pubKeyHex;
         public string OverlayIp = overlayIp;
+        public string Hostname = hostname;      // device name from registration (display label)
         public TcpClient? ControlConn;
         public IPEndPoint? ObservedUdp;   // learned from WhoAmI or any relayed packet's source
     }
@@ -102,13 +107,16 @@ public sealed class CoordinationServer : IAsyncDisposable
             return null;
 
         List<PeerEntry> snapshot;
-        string assignedIp;
+        string assignedIp, displayName; bool isNewMember;
         lock (_gate)
         {
+            isNewMember = !_members.ContainsKey(reg.NodeIdHex);
             var member = _members.TryGetValue(reg.NodeIdHex, out var existing) && existing != null
                 ? existing : AddMemberLocked(reg);
+            if (!string.IsNullOrEmpty(reg.Hostname)) member.Hostname = reg.Hostname; // refresh device name on (re)register
             member.ControlConn = client; // (re)bind the live control connection
             assignedIp = member.OverlayIp;
+            displayName = member.Hostname;
 
             snapshot = _members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList();
         }
@@ -117,13 +125,14 @@ public sealed class CoordinationServer : IAsyncDisposable
 
         // Tell everyone else about the newcomer.
         Broadcast(new PeerJoined { Peer = ToEntry(_members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
+        if (isNewMember) PresenceChanged?.Invoke(new MeshPresence(reg.NodeIdHex, displayName, assignedIp, true)); // genuine join only, not reconnects
         return reg.NodeIdHex;
     }
 
     private Member AddMemberLocked(Register reg)
     {
         var ip = AllocateIp();
-        var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip);
+        var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname);
         _members[reg.NodeIdHex] = m;
         return m;
     }
@@ -200,7 +209,7 @@ public sealed class CoordinationServer : IAsyncDisposable
 
     private PeerEntry ToEntry(Member m) => new()
     {
-        NodeIdHex = m.NodeIdHex, PubKeyHex = m.PubKeyHex, OverlayIp = m.OverlayIp,
+        NodeIdHex = m.NodeIdHex, PubKeyHex = m.PubKeyHex, OverlayIp = m.OverlayIp, Hostname = m.Hostname ?? "",
         Endpoints = m.ObservedUdp is null ? [] : [FromEp(m.ObservedUdp)],
     };
 
@@ -222,8 +231,12 @@ public sealed class CoordinationServer : IAsyncDisposable
 
     private void RemoveMember(string nodeIdHex)
     {
-        lock (_gate) _members.Remove(nodeIdHex);
+        string? overlayIp = null, hostname = ""; bool removedAny = false;
+        lock (_gate) if ((removedAny = _members.Remove(nodeIdHex, out var m))) { overlayIp = m!.OverlayIp; hostname = m.Hostname ?? ""; }
+        if (!removedAny) return; // already gone (e.g. a re-registering peer's stale connection closing)
+
         Broadcast(new PeerLeft { NodeIdHex = nodeIdHex }, except: null);
+        PresenceChanged?.Invoke(new MeshPresence(nodeIdHex, hostname, overlayIp, false));
     }
 
     public async ValueTask DisposeAsync()

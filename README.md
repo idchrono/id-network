@@ -60,6 +60,17 @@ sudo dotnet run --project src/IdNet.Cli -c Release -- up --server vps.example.co
 
 `up` registers with the server, gets an overlay IP, and runs `ip addr add … dev idnetN`, `ip link set … up`, `ip route replace 100.64.0.0/16`. Ctrl+C leaves the mesh.
 
+Each member is labelled by its **device hostname**. On join the client prints every already-connected device, and joins/leaves are announced live on the server and all clients:
+
+```
+mesh up: idnet0 = 100.64.0.3/16. Ctrl+C to leave.
+connected devices (2):
+  alice-laptop             100.64.0.1
+  bob-pc                   100.64.0.2
+
+[mesh] + carol-phone joined  (100.64.0.4)     # later — on every member's console too
+```
+
 ## Helper scripts (recommended)
 
 `scripts/build.sh`, `run-server.sh` and `join-mesh.sh` wrap the CLIs with build + PSK handling:

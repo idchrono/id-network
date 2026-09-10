@@ -44,8 +44,16 @@ public sealed record PeerEntry
     public required string NodeIdHex { get; init; }
     public required string PubKeyHex { get; init; }
     public required string OverlayIp { get; init; }
-    public List<string> Endpoints { get; init; } = new(); // "ip:port" candidates (public + punched)
+    public string Hostname { get; init; } = "";            // device name reported at registration (display label)
+    public List<string> Endpoints { get; init; } = new();  // "ip:port" candidates (public + punched)
 }
+
+/// <summary>In-process view-model for a presence transition, delivered by the server's and agent's events. NOT a wire message.</summary>
+/// <param name="Name">Device hostname if known, else empty — callers fall back to a short node id for display.</param>
+public sealed record MeshPresence(string NodeIdHex, string Name, string? OverlayIp, bool Joined);
+
+/// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.</summary>
+public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp);
 
 /// <summary>Node -> server: please tell peer X I want to reach it (kick off hole punching).</summary>
 public sealed record PunchRequest : ControlMessage

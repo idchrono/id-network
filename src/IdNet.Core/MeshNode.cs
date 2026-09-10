@@ -15,9 +15,14 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly ITun _tun;
     private readonly Options _opt;
     private readonly UdpClient _udp = new(AddressFamily.InterNetwork); // bound to an ephemeral port in the ctor
+    private TcpClient? _control;   // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
 
     public string NodeIdHex { get; }
     public IPAddress? OverlayIp { get; private set; }   // assigned by the server on registration
+
+    /// <summary>Raised when a peer's presence changes as seen through the directory: first sight = joined(true);
+    /// PeerLeft from the server = left(false). Endpoint-only refreshes do NOT fire this. Carries the device hostname for display.</summary>
+    public event Action<MeshPresence>? PeerPresenceChanged;
 
     private readonly ConcurrentDictionary<string, Peer> _peers = new();          // nodeIdHex -> peer
     private readonly ConcurrentDictionary<IPAddress, string> _ipToNode = new();  // overlay IP -> nodeIdHex
@@ -35,6 +40,7 @@ public sealed class MeshNode : IAsyncDisposable
         public required string NodeIdHex { get; init; }
         public byte[] PubKey = pubKey;
         public IPAddress? OverlayIp;
+        public string Hostname = "";                      // device name from the directory (display label)
         public List<IPEndPoint> Endpoints = new();
 
         // Session (populated once the handshake completes on either side).
@@ -52,6 +58,7 @@ public sealed class MeshNode : IAsyncDisposable
     {
         var control = new TcpClient();
         await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
+        _control = control; // own it so Dispose closes the socket and the server observes our departure (PeerLeft)
         var stream = control.GetStream();
 
         // Register with a membership MAC bound to our identity.
@@ -73,12 +80,13 @@ public sealed class MeshNode : IAsyncDisposable
     private void ApplyRegistration(Registered reg)
     {
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
-        foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Endpoints);
+        foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints);
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, IReadOnlyList<string> endpoints)
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
+        if (!string.IsNullOrEmpty(hostname)) peer.Hostname = hostname; // device name is authoritative once known
         if (overlayIpStr is not null && IPAddress.TryParse(overlayIpStr, out var ip))
         {
             peer.OverlayIp = ip;
@@ -90,6 +98,9 @@ public sealed class MeshNode : IAsyncDisposable
             if (!peer.Endpoints.Contains(ep)) peer.Endpoints.Add(ep);
         }
     }
+
+    /// <summary>Snapshot of currently-known peers for display: device name + overlay IP. Excludes this node.</summary>
+    public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString())).ToList();
 
     // ---- TUN -> encrypted UDP --------------------------------------------------------
 
@@ -232,7 +243,18 @@ public sealed class MeshNode : IAsyncDisposable
                 switch (await ControlFraming.ReadAsync(stream, ct).ConfigureAwait(false))
                 {
                     case null: return; // server closed the control channel
-                    case PeerJoined j: UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Endpoints); break;
+
+                    case PeerJoined j:
+                        bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
+                        UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints);
+                        if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true)); // first sight = join; later ones are endpoint refreshes
+                        break;
+
+                    case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
+                        if (gone.OverlayIp is not null) _ipToNode.TryRemove(gone.OverlayIp, out _);
+                        PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
+                        break;
+
                     case PunchHint h when _peers.TryGetValue(h.FromNodeIdHex, out var peer):
                         foreach (var e in h.Endpoints) { var ep = ParseEp(e); if (!peer.Endpoints.Contains(ep)) peer.Endpoints.Add(ep); }
                         await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
@@ -241,6 +263,8 @@ public sealed class MeshNode : IAsyncDisposable
             }
         }
         catch (IOException) { /* control channel dropped */ }
+        catch (ObjectDisposedException) { /* socket closed during shutdown */ }
+        catch (OperationCanceledException) { /* ct cancelled while reading -> clean exit */ }
     }
 
     /// <summary>Periodically ask the server for our observed public endpoint so peers can reach us directly.</summary>
@@ -269,5 +293,10 @@ public sealed class MeshNode : IAsyncDisposable
 
     private static IPEndPoint ParseEp(string s) { var p = s.Split(':'); return new IPEndPoint(IPAddress.Parse(p[0]), int.Parse(p[1])); }
 
-    public async ValueTask DisposeAsync() => _udp.Dispose(); // tun + control owned by caller
+    public async ValueTask DisposeAsync()
+    {
+        _udp.Dispose();
+        _control?.Dispose(); // closing the control socket makes the server observe our departure and broadcast PeerLeft
+        await Task.CompletedTask;
+    }
 }

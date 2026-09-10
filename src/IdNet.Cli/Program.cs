@@ -43,6 +43,8 @@ int Serve(string[] a)
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
     var server = new CoordinationServer(psk, tcp, udp);
+    server.PresenceChanged += p => Console.WriteLine(
+        p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");
     server.Start();
     Console.WriteLine($"idnet serve listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
     Console.WriteLine("Ctrl+C to stop.");
@@ -87,6 +89,8 @@ async Task<int> UpAsync(string[] a)
     {
         var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort));
         await using var node = new MeshNode(kp, psk, tun, opt);
+        node.PeerPresenceChanged += p => Console.WriteLine(
+            p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");
         Console.WriteLine($"connecting to {server} (control :{tcpPort}, data udp :{udpPort}) as {Identity.Display(kp.Id)}…");
         _ = Task.Run(() => node.StartAsync(cts.Token), cts.Token);
 
@@ -95,12 +99,24 @@ async Task<int> UpAsync(string[] a)
 
         ConfigureInterface(tun.Name, ip);
         Console.WriteLine($"mesh up: {tun.Name} = {ip}/16. Ctrl+C to leave.");
+
+        // Show every device already connected (by name) so the joiner sees who is on the mesh right now.
+        var peers = node.GetPeers();
+        Console.WriteLine(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}):");
+        foreach (var p in peers) Console.WriteLine($"  {Name(p.Name, p.NodeIdHex),-24} {p.OverlayIp}");
+
         try { await Task.Delay(Timeout.Infinite, cts.Token); } catch (OperationCanceledException) { }
     }
     return 0;
 }
 
 // ---- shared helpers ----------------------------------------------------------------
+static string Short(string nodeIdHex) => nodeIdHex.Length >= 8 ? nodeIdHex[..8] : nodeIdHex;
+
+// Display label: prefer the device hostname, fall back to a short node id when unknown.
+static string Name(string? hostname, string nodeIdHex) => !string.IsNullOrEmpty(hostname) ? hostname : Short(nodeIdHex);
+static string Lbl(MeshPresence p) => Name(p.Name, p.NodeIdHex);
+
 static async Task<IPAddress?> WaitForOverlayIpAsync(MeshNode node, TimeSpan timeout)
 {
     var deadline = DateTime.UtcNow + timeout;
