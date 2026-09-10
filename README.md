@@ -79,6 +79,8 @@ sudo dotnet run --project src/IdNet.Node -c Release -- up --server vps.example.c
 
 The published binaries need **no .NET install** on the target; run them directly, e.g. `artifacts/server/idnet-server …`. The client never auto-generates a secret — it must match the mesh. All scripts accept `-h`.
 
+For step-by-step deployment with these standalone artifacts (distribute → PSK → server + firewall → join → verify), see [knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
+
 ## Security notes & current limitations (MVP)
 
 - Membership is gated by a shared **PSK**, not per-device certificates — anyone with the PSK can join, and there are no ACLs between members yet. Path forward: Ed25519 device certs signed by the network CA + access rules in the directory.

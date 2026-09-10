@@ -13,6 +13,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a min
 | [wire-protocol.md](./wire-protocol.md) | UDP data-plane envelope + types; TCP control-plane framing + JSON messages |
 | [server.md](./server.md) | Coordination server: registry, IP allocation, whoami/relay/punch-hints, lifecycle |
 | [node-agent.md](./node-agent.md) | Node agent: TUN device, session establishment, path selection & relay fallback, CLI + env vars |
+| [deploy-run.md](./deploy-run.md) | Operational guide: run the server and join nodes using standalone `build.sh` artifacts |
 | [security-and-limitations.md](./security-and-limitations.md) | Trust model, what is and isn't protected, known limitations, roadmap |
 
 ## Source layout (ground truth)
