@@ -61,6 +61,20 @@ sudo dotnet run --project src/IdNet.Node -c Release -- up --server vps.example.c
 
 `up` registers with the server, gets an overlay IP, and runs `ip addr add … dev idnetN`, `ip link set … up`, `ip route replace 100.64.0.0/16`. Ctrl+C leaves the mesh.
 
+## Helper scripts (recommended)
+
+`scripts/run-server.sh` and `scripts/join-mesh.sh` wrap the CLIs with build + PSK handling:
+
+```bash
+# on the VPS — builds, auto-generates ./idnet-psk.hex if absent, runs in foreground:
+./scripts/run-server.sh --tcp 7443 --udp 7443
+
+# copy idnet-psk.hex from the server to this host (or export IDNET_PSK_HEX), then join:
+./scripts/join-mesh.sh --server vps.example.com            # uses sudo for the TUN device
+```
+
+The client never auto-generates a secret — it must match the mesh. Both scripts accept `-h`.
+
 ## Security notes & current limitations (MVP)
 
 - Membership is gated by a shared **PSK**, not per-device certificates — anyone with the PSK can join, and there are no ACLs between members yet. Path forward: Ed25519 device certs signed by the network CA + access rules in the directory.

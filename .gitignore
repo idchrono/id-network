@@ -4,3 +4,7 @@ obj/
 .vs/
 .idea/
 TestResults/
+
+# generated network secrets — never commit the PSK
+idnet-psk*.hex
+*.psk
