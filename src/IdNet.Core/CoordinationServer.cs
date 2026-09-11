@@ -26,12 +26,13 @@ public sealed class CoordinationServer : IAsyncDisposable
     public event Action<MeshPresence>? PresenceChanged;
 
     /// <summary>A connected mesh member.</summary>
-    private sealed class Member(string nodeIdHex, string pubKeyHex, string overlayIp, string hostname)
+    private sealed class Member(string nodeIdHex, string pubKeyHex, string overlayIp, string hostname, bool gateway)
     {
         public string NodeIdHex = nodeIdHex;
         public string PubKeyHex = pubKeyHex;
         public string OverlayIp = overlayIp;
         public string Hostname = hostname;      // device name from registration (display label)
+        public bool IsGateway = gateway;         // advertises internet exit for full-tunnel clients
         public TcpClient? ControlConn;
         public IPEndPoint? ObservedUdp;   // learned from WhoAmI or any relayed packet's source
     }
@@ -114,6 +115,7 @@ public sealed class CoordinationServer : IAsyncDisposable
             var member = _members.TryGetValue(reg.NodeIdHex, out var existing) && existing != null
                 ? existing : AddMemberLocked(reg);
             if (!string.IsNullOrEmpty(reg.Hostname)) member.Hostname = reg.Hostname; // refresh device name on (re)register
+            member.IsGateway = reg.Gateway;                                          // gateway advertisement may change
             member.ControlConn = client; // (re)bind the live control connection
             assignedIp = member.OverlayIp;
             displayName = member.Hostname;
@@ -132,7 +134,7 @@ public sealed class CoordinationServer : IAsyncDisposable
     private Member AddMemberLocked(Register reg)
     {
         var ip = AllocateIp();
-        var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname);
+        var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname, reg.Gateway);
         _members[reg.NodeIdHex] = m;
         return m;
     }
@@ -209,7 +211,7 @@ public sealed class CoordinationServer : IAsyncDisposable
 
     private PeerEntry ToEntry(Member m) => new()
     {
-        NodeIdHex = m.NodeIdHex, PubKeyHex = m.PubKeyHex, OverlayIp = m.OverlayIp, Hostname = m.Hostname ?? "",
+        NodeIdHex = m.NodeIdHex, PubKeyHex = m.PubKeyHex, OverlayIp = m.OverlayIp, Hostname = m.Hostname ?? "", Gateway = m.IsGateway,
         Endpoints = m.ObservedUdp is null ? [] : [FromEp(m.ObservedUdp)],
     };
 

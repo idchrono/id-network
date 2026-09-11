@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace IdNet.Core;
 
@@ -8,7 +10,12 @@ namespace IdNet.Core;
 /// coordination server and falling back to server relay when a direct path cannot be established.</summary>
 public sealed class MeshNode : IAsyncDisposable
 {
-    public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false);
+    /// <summary>Socket firewall mark stamped on this node's own sockets in full-tunnel mode, so the kernel can route
+    /// idnet's control/data-plane traffic out the real gateway (via an ip rule) instead of back into the TUN.</summary>
+    public const int SocketMark = 0x4944; // "ID"
+
+    public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
+        bool AdvertiseGateway = false, bool FullTunnel = false);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -26,12 +33,14 @@ public sealed class MeshNode : IAsyncDisposable
 
     private readonly ConcurrentDictionary<string, Peer> _peers = new();          // nodeIdHex -> peer
     private readonly ConcurrentDictionary<IPAddress, string> _ipToNode = new();  // overlay IP -> nodeIdHex
+    private volatile string? _gatewayNodeId;   // first advertised exit node (full-tunnel default route target)
 
     public MeshNode(KeyPair kp, byte[] psk, ITun tun, Options opt)
     {
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
         NodeIdHex = Identity.Display(kp.Id);
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
+        if (_opt.FullTunnel) TryMark(_udp.Client);           // keep our own data-plane traffic out of the TUN (needs CAP_NET_ADMIN; ignored otherwise)
     }
 
     /// <summary>Per-peer link state: identity, reachable endpoints, and the established session (if any).</summary>
@@ -41,6 +50,7 @@ public sealed class MeshNode : IAsyncDisposable
         public byte[] PubKey = pubKey;
         public IPAddress? OverlayIp;
         public string Hostname = "";                      // device name from the directory (display label)
+        public bool IsGateway;                            // peer advertises internet exit (full-tunnel target)
         public List<IPEndPoint> Endpoints = new();
 
         // Session (populated once the handshake completes on either side).
@@ -56,14 +66,15 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Connect to the server, register, and start all loops. Returns once registration completes.</summary>
     public async Task StartAsync(CancellationToken ct)
     {
-        var control = new TcpClient();
+        var control = new TcpClient(AddressFamily.InterNetwork); // create the socket up front so we can mark it before connect
+        if (_opt.FullTunnel) TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
         await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
         _control = control; // own it so Dispose closes the socket and the server observes our departure (PeerLeft)
         var stream = control.GetStream();
 
         // Register with a membership MAC bound to our identity.
         var mac = Membership.ComputeMac(_psk, NodeIdHex, _kp.Public.ToHex()).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = Dns.GetHostName(), AuthMac = mac }, ct).ConfigureAwait(false);
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = Dns.GetHostName(), Gateway = _opt.AdvertiseGateway, AuthMac = mac }, ct).ConfigureAwait(false);
 
         // First message back must be our assignment + directory snapshot.
         if (await ControlFraming.ReadAsync(stream, ct) is Registered reg) ApplyRegistration(reg);
@@ -80,13 +91,14 @@ public sealed class MeshNode : IAsyncDisposable
     private void ApplyRegistration(Registered reg)
     {
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
-        foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints);
+        foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway);
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints)
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
         if (!string.IsNullOrEmpty(hostname)) peer.Hostname = hostname; // device name is authoritative once known
+        if (gateway) { peer.IsGateway = true; _gatewayNodeId ??= nodeIdHex; } // remember an exit node for full-tunnel default routing
         if (overlayIpStr is not null && IPAddress.TryParse(overlayIpStr, out var ip))
         {
             peer.OverlayIp = ip;
@@ -99,18 +111,29 @@ public sealed class MeshNode : IAsyncDisposable
         }
     }
 
-    /// <summary>Snapshot of currently-known peers for display: device name + overlay IP. Excludes this node.</summary>
-    public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString())).ToList();
+    /// <summary>Snapshot of currently-known peers for display: device name + overlay IP (+ gateway flag).</summary>
+    public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway)).ToList();
+
+    /// <summary>True once at least one peer has advertised itself as an internet exit node (full-tunnel target).</summary>
+    public bool HasGateway => _gatewayNodeId is not null;
 
     // ---- TUN -> encrypted UDP --------------------------------------------------------
 
     private async ValueTask OnTunPacketAsync(byte[] pkt, int len, CancellationToken ct)
     {
-        var ip = ExtractDestination(pkt.AsSpan(0, len));
-        if (ip is null || !_ipToNode.TryGetValue(ip, out var nodeIdHex)) return; // not addressed into the mesh
+        var span = pkt.AsSpan(0, len);
+        var ip = ExtractDestination(span);
+        if (ip is null) return;
 
-        var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
-        await SendIpPacketAsync(peer, pkt.AsSpan(0, len).ToArray(), ct).ConfigureAwait(false);
+        // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode with an advertised exit node, send it there.
+        Peer? peer;
+        if (_ipToNode.TryGetValue(ip, out var nodeIdHex))
+            peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
+        else if (_opt.FullTunnel && _gatewayNodeId is not null && _peers.TryGetValue(_gatewayNodeId, out var gw))
+            peer = gw; // internet-bound default route via the exit node (it forwards + NATs out its WAN)
+        else return;
+
+        await SendIpPacketAsync(peer, span.ToArray(), ct).ConfigureAwait(false);
     }
 
     private async Task SendIpPacketAsync(Peer peer, byte[] ipPacket, CancellationToken ct)
@@ -246,7 +269,7 @@ public sealed class MeshNode : IAsyncDisposable
 
                     case PeerJoined j:
                         bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                        UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints);
+                        UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway);
                         if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true)); // first sight = join; later ones are endpoint refreshes
                         break;
 
@@ -289,6 +312,28 @@ public sealed class MeshNode : IAsyncDisposable
     {
         if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return null; // IPv4 only in this MVP
         return new IPAddress(pkt.Slice(16, 4));
+    }
+
+    // Stamps SO_MARK on a socket so an ip rule can route idnet's own traffic around the TUN (full-tunnel loop avoidance). Needs CAP_NET_ADMIN.
+    private const int SolSocket = 1, SoMark = 36; // SOL_SOCKET / SO_MARK (Linux)
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int setsockopt(int sockfd, int level, int optname, ref int optval, uint optlen);
+
+    private static void TryMark(Socket s)
+    {
+        try
+        {
+            // .NET exposes no public fd; read the internal socket handle (stable for this pinned TFM) to call setsockopt.
+            const BindingFlags NP = BindingFlags.NonPublic | BindingFlags.Instance;
+            object? raw = typeof(Socket).GetProperty("InternalSafeHandle", NP)?.GetValue(s) ?? typeof(Socket).GetField("_handle", NP)?.GetValue(s);
+            if (raw is System.Runtime.InteropServices.SafeHandle sh && !sh.IsInvalid)
+            {
+                int fd = checked((int)(nint)sh.DangerousGetHandle()), mark = SocketMark, len = sizeof(int);
+                setsockopt(fd, SolSocket, SoMark, ref mark, (uint)len); // best-effort: ignored without CAP_NET_ADMIN
+            }
+        }
+        catch { /* full-tunnel loop-avoidance won't apply on this host */ }
     }
 
     private static IPEndPoint ParseEp(string s) { var p = s.Split(':'); return new IPEndPoint(IPAddress.Parse(p[0]), int.Parse(p[1])); }

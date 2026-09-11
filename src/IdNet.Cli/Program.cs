@@ -15,8 +15,12 @@ const string Usage = """
       idnet serve  [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
       idnet init   [--key PATH]
       idnet up     --server HOST [--tcp-port PORT] [--udp-port PORT] [--key PATH]
+                       [--as-gateway] [--full-tunnel]
+      idnet cleanup-routing          remove full-tunnel ip rules/table left behind (crash recovery)
 
-    PSK: --psk-hex/--psk-file or env IDNET_PSK_HEX / IDNET_PSK_FILE (must match the mesh).
+    Exit node: run `up --as-gateway` on a host that forwards+NATs to the internet; other members can then
+    route ALL their traffic through it with `up --full-tunnel`. Full tunnel needs root/CAP_NET_ADMIN and an
+    advertised gateway in the mesh. PSK: --psk-hex/--psk-file or env IDNET_PSK_HEX / IDNET_PSK_FILE (must match).
     """;
 
 if (args.Length == 0) { Console.Error.WriteLine(Usage); return 2; }
@@ -26,6 +30,7 @@ switch (args[0])
     case "serve": return Serve(args[1..]);
     case "init":  return Init(KeyPathArg(args));
     case "up":    return await UpAsync(args[1..]);
+    case "cleanup-routing": return CleanupRouting();
     case "-h":
     case "--help": Console.WriteLine(Usage); return 0;
     default: Console.Error.WriteLine($"unknown command '{args[0]}'\n"); Console.Error.WriteLine(Usage); return 2;
@@ -71,6 +76,7 @@ async Task<int> UpAsync(string[] a)
     if (server is null) { Console.Error.WriteLine("error: --server <host> is required\n" + Usage); return 2; }
     int tcpPort = GetInt(a, "--tcp-port", 7443), udpPort = GetInt(a, "--udp-port", 7443);
     var keyPath = KeyPathArg(a) ?? DefaultKeyPath();
+    bool asGateway = HasFlag(a, "--as-gateway"), fullTunnel = HasFlag(a, "--full-tunnel");
 
     byte[] psk;
     try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")); }
@@ -87,7 +93,7 @@ async Task<int> UpAsync(string[] a)
 
     using (tun)
     {
-        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort));
+        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel);
         await using var node = new MeshNode(kp, psk, tun, opt);
         node.PeerPresenceChanged += p => Console.WriteLine(
             p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");
@@ -105,7 +111,19 @@ async Task<int> UpAsync(string[] a)
         Console.WriteLine(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}):");
         foreach (var p in peers) Console.WriteLine($"  {Name(p.Name, p.NodeIdHex),-24} {p.OverlayIp}");
 
+        if (asGateway)
+            Console.WriteLine("exit node: enable IP forwarding + MASQUERADE on this host so peer traffic can reach the internet.");
+
+        // Full tunnel: route ALL non-idnet traffic out through an advertised exit gateway via policy routing.
+        if (fullTunnel)
+        {
+            try { SetupFullTunnel(tun.Name); }
+            catch (Exception ex) { Console.Error.WriteLine($"could not enable full tunnel: {ex.Message}"); TeardownFullTunnel(); return 4; }
+            Console.WriteLine(node.HasGateway ? "full-tunnel ON: default route via exit gateway." : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins.");
+        }
+
         try { await Task.Delay(Timeout.Infinite, cts.Token); } catch (OperationCanceledException) { }
+        finally { if (fullTunnel) TeardownFullTunnel(); } // graceful stop; hard kills are cleaned by `idnet cleanup-routing` / systemd ExecStopPost
     }
     return 0;
 }
@@ -163,3 +181,34 @@ static int GetInt(string[] a, string flag, int def) => int.TryParse(GetVal(a, fl
 static string? KeyPathArg(string[] a) => GetVal(a, "--key");
 
 static string DefaultKeyPath() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "key.json");
+
+// ---- full-tunnel policy routing ----------------------------------------------------
+static bool HasFlag(string[] a, string f) { foreach (var x in a) if (x == f) return true; return false; }
+
+static void RunQuiet(string arguments) // best-effort ip command that never throws (teardown / cleanup)
+{
+    try { var psi = new ProcessStartInfo("ip", arguments) { RedirectStandardError = true, UseShellExecute = false }; using var p = Process.Start(psi)!; p.StandardError.ReadToEnd(); p.WaitForExit(); } catch { /* ignore */ }
+}
+
+static void SetupFullTunnel(string iface)
+{
+    TeardownFullTunnel(); // clear any rules left by a previous run so 'add' is idempotent
+    Run("ip", $"route replace 100.64.0.0/16 dev {iface} table {Rt.Table}");
+    Run("ip", $"route replace default dev {iface} table {Rt.Table}");
+    Run("ip", $"rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main"); // idnet's own traffic -> real WAN (loop avoidance)
+    Run("ip", $"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");                                    // all other traffic  -> tunnel default via exit node
+}
+
+static void TeardownFullTunnel()
+{
+    RunQuiet($"rule del priority {Rt.PrioMarked}");
+    RunQuiet($"rule del priority {Rt.PrioTunnel}");
+    RunQuiet($"route flush table {Rt.Table}");
+}
+
+// Standalone recovery: removes full-tunnel rules/table left behind by a crash (also used as systemd ExecStopPost).
+static int CleanupRouting() { TeardownFullTunnel(); Console.WriteLine("full-tunnel routing rules removed."); return 0; }
+
+/// <summary>Policy-routing constants shared by setup/teardown. idnet's own SO_MARK'd sockets use the main table; all other traffic uses Rt.Table (default via TUN).</summary>
+sealed class Rt { public const int Table = 200, PrioMarked = 99, PrioTunnel = 100; }
+

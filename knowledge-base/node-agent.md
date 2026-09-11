@@ -77,4 +77,15 @@ The agent raises `event Action<MeshPresence>` for peers as seen through the dire
 
 Each `MeshPresence` carries the peer's device hostname as `Name`. The CLI's `up` command subscribes and prints `[mesh] + <name> joined (<ip>)` / `[mesh] - <name> left`, falling back to a short node id when unnamed. Right after joining it also calls `GetPeers()` (a snapshot of `(NodeIdHex, Name, OverlayIp)`) to print the **full list of already-connected devices** by name — sourced from the server's `Registered.Peers`. Closing a node (`DisposeAsync`) closes its control socket so the server observes the departure and broadcasts `PeerLeft` to everyone else.
 
+## Exit node & full tunnel
+
+A member started with `--as-gateway` sets `Register.Gateway=true`; the server stores it on the `Member`, carries it in every directory entry (`PeerEntry.Gateway`), and `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`).
+
+When a member runs with `--full-tunnel`, its `Options.FullTunnel=true` changes two things:
+- **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
+- **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP) and data-plane (UDP) sockets, so the kernel can steer them around the TUN. The CLI sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet cleanup-routing`) removes those rules without touching the main routing table.
+
+Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext; DNS is not force-tunneled. Experimental — validated in-process, not against every NAT/firewall combination.
+
+
 

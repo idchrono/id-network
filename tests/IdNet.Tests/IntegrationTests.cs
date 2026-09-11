@@ -122,5 +122,28 @@ public class IntegrationTests
         finally { await joiner.DisposeAsync(); } // idempotent; guarantees the socket is closed if an assert threw early
     }
 
+    /// <summary>A node that registers with --as-gateway is advertised through the server so other members can see it as an exit (full-tunnel target).</summary>
+    [Fact]
+    public async Task Gateway_Advertisement_Propagates_Through_Server()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        server.Start();
+
+        MeshNode.Options Opts(bool gw) => new(ServerControlTcp: new IPEndPoint(IPAddress.Loopback, server.TcpPort), ServerUdp: new IPEndPoint(IPAddress.Loopback, server.UdpPort), AdvertiseGateway: gw);
+
+        var (tunGw, _) = LoopbackTun.CreatePair();
+        await using var gateway = new MeshNode(KeyPair.Generate(), Psk, tunGw, Opts(true));
+        await gateway.StartAsync(cts.Token);
+
+        // A normal client learns the peer advertises exit and remembers it as a full-tunnel target.
+        var (tunC, _) = LoopbackTun.CreatePair();
+        await using var client = new MeshNode(KeyPair.Generate(), Psk, tunC, Opts(false));
+        await client.StartAsync(cts.Token);
+
+        await WaitUntilAsync(() => client.GetPeers().Any(p => p.NodeIdHex == gateway.NodeIdHex && p.Gateway), 8_000);
+        Assert.True(client.HasGateway); // first advertised exit node remembered for full-tunnel default routing
+    }
+
     private static int Count<T>(List<T> list, Func<T, bool> pred) { lock (list) return list.Count(pred); }
 }

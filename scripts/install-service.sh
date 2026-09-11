@@ -25,6 +25,8 @@ SERVER_HOST=""
 CLIENT_TCP_PORT=7443
 CLIENT_UDP_PORT=7443
 KEY_PATH="/var/lib/idnet/key.json"   # node keypair, created via `idnet init` if absent
+EXIT_NODE=false                      # client acts as an internet exit gateway (forwards + NATs peer traffic)
+FULL_TUNNEL_CLIENT=false             # client routes ALL its own traffic through the mesh's advertised exit
 
 DRY_RUN=false
 REMOVE=false
@@ -48,6 +50,8 @@ Client options:
   --tcp-port PORT   that server's control port (default 7443)
   --udp-port PORT   that server's data/UDP port (default 7443)
   --key PATH        node keypair path (default /var/lib/idnet/key.json; created if missing)
+  --exit-node       run this client as an internet exit gateway: enables IP forwarding + MASQUERADE so other members can reach the web through it
+  --full-tunnel     route ALL of this host's traffic through the mesh's advertised exit node (needs one present)
 
 PSK: both roles read the shared network secret from a file via IDNET_PSK_FILE. The installer uses
 /etc/idnet/psk.hex by default — for 'server' it generates one if absent, for 'client' you must copy
@@ -56,6 +60,9 @@ the server's secret there (or pass --psk-file). It is never auto-generated on th
 Examples:
   sudo scripts/install-service.sh server
   sudo scripts/install-service.sh client --server vps.example.com
+  # exit gateway on the VPS, and a full-tunnel member elsewhere:
+  sudo scripts/install-service.sh client --server vps.example.com --exit-node      # on the egress host
+  sudo scripts/install-service.sh client --server vps.example.com --full-tunnel    # on a tunneling member
 USAGE
 }
 
@@ -83,6 +90,8 @@ while [[ $# -gt 0 ]]; do
     --tcp-port)   CLIENT_TCP_PORT="$2"; shift 2 ;;
     --udp-port)   CLIENT_UDP_PORT="$2"; shift 2 ;;
     --key)        KEY_PATH="$2"; shift 2 ;;
+    --exit-node)   EXIT_NODE=true; shift ;;
+    --full-tunnel) FULL_TUNNEL_CLIENT=true; shift ;;
     -h|--help)    usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage; exit 2 ;;
   esac
@@ -169,6 +178,12 @@ if [[ "$ROLE" == client ]]; then
   run mkdir -p "$(dirname "$KEY_PATH")"
   if $DRY_RUN; then echo "+ '$INSTALLED_BIN' init --key '$KEY_PATH'   (only if missing)"
   elif [[ ! -f "$KEY_PATH" ]]; then "$INSTALLED_BIN" init --key "$KEY_PATH"; fi
+
+  # Exit gateway: persist IP forwarding so it survives reboot even before the service starts.
+  if $EXIT_NODE; then
+    echo "-- enabling IPv4 forwarding for exit-gateway duty (/etc/sysctl.d/90-idnet.conf)"
+    if ! $DRY_RUN; then printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-idnet.conf && sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; else echo "+ write /etc/sysctl.d/90-idnet.conf -> net.ipv4.ip_forward=1"; fi
+  fi
 fi
 
 # Ownership: service account reads its secret/key.
@@ -179,6 +194,19 @@ if [[ "$(id -u)" == "0" && "$DRY_RUN" != true ]]; then
 fi
 
 # ---- unit file ---------------------------------------------------------------------
+# Client role extras.
+CLIENT_EXTRA_FLAGS=""
+$EXIT_NODE && CLIENT_EXTRA_FLAGS+=" --as-gateway"
+$FULL_TUNNEL_CLIENT && CLIENT_EXTRA_FLAGS+=" --full-tunnel"
+
+GW_PRE=""   # exit gateway: enable forwarding + idempotent NAT/forward rules before the agent starts
+if $EXIT_NODE; then
+  GW_PRE="ExecStartPre=/bin/sh -c 'sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; iptables -t nat -N IDNET 2>/dev/null; iptables -t nat -F IDNET; iptables -t nat -A IDNET -s 100.64.0.0/16 -j MASQUERADE; iptables -t nat -C POSTROUTING -g IDNET 2>/dev/null || iptables -t nat -A POSTROUTING -g IDNET; iptables -N IDFWD 2>/dev/null; iptables -F IDFWD; iptables -A IDFWD -s 100.64.0.0/16 -j ACCEPT; iptables -A IDFWD -d 100.64.0.0/16 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT; iptables -C FORWARD -g IDFWD 2>/dev/null || iptables -A FORWARD -g IDFWD'"
+fi
+
+FT_POST=""   # full tunnel: remove policy-routing rules on stop/crash (belt-and-suspenders with the CLI's own teardown)
+$FULL_TUNNEL_CLIENT && FT_POST="ExecStopPost=${INSTALLED_BIN} cleanup-routing"
+
 if [[ "$ROLE" == server ]]; then
   read -r -d '' UNIT_CONTENT <<EOF || true
 [Unit]
@@ -212,7 +240,7 @@ After=network-online.target network.target
 
 [Service]
 Type=simple
-ExecStart=${INSTALLED_BIN} up --server ${SERVER_HOST} --tcp-port ${CLIENT_TCP_PORT} --udp-port ${CLIENT_UDP_PORT} --key ${KEY_PATH}
+ExecStart=${INSTALLED_BIN} up --server ${SERVER_HOST} --tcp-port ${CLIENT_TCP_PORT} --udp-port ${CLIENT_UDP_PORT} --key ${KEY_PATH}${CLIENT_EXTRA_FLAGS}
 Environment=IDNET_PSK_FILE=${PSK_FILE}
 Restart=always
 RestartSec=3
@@ -221,8 +249,10 @@ Group=$(id -gn "$RUN_AS" 2>/dev/null || echo root)
 # The agent creates a TUN device and edits routes (needs CAP_NET_ADMIN). Running as root is the simple,
 # correct default. To run unprivileged instead, set User= to a non-root account and uncomment:
 #   AmbientCapabilities=CAP_NET_ADMIN
+${GW_PRE}
 KillSignal=SIGINT
 TimeoutStopSec=10
+${FT_POST}
 
 [Install]
 WantedBy=multi-user.target

@@ -99,6 +99,23 @@ The published binary needs **no .NET install** on the target; run it directly wi
 
 For step-by-step deployment with these standalone artifacts (distribute → PSK → server + firewall → join → verify), see [knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
 
+## Exit node & full tunnel
+
+Any member can offer to be an **internet exit gateway**; other members then route *all* their traffic through it (full tunnel), egressing at the gateway.
+
+```bash
+# 1) On a host with internet + forwarding/NAT: advertise yourself as the exit node
+sudo idnet up --server vps.example.com --as-gateway
+
+# 2) On another member: send everything through that advertised exit (needs root/CAP_NET_ADMIN)
+sudo idnet up --server vps.example.com --full-tunnel
+```
+
+How it works & caveats:
+- The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. The **gateway host** must forward + MASQUERADE (`net.ipv4.ip_forward=1`, NAT out its WAN) — `install-service.sh client --exit-node` sets this up for you.
+- Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet cleanup-routing`.
+- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS may leak unless you also push/redirect resolvers through the tunnel (not handled here). Experimental: validated at the app layer, not against every NAT/firewall setup.
+
 ## Security notes & current limitations (MVP)
 
 - Membership is gated by a shared **PSK**, not per-device certificates — anyone with the PSK can join, and there are no ACLs between members yet. Path forward: Ed25519 device certs signed by the network CA + access rules in the directory.

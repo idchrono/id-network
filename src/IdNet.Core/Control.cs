@@ -28,6 +28,7 @@ public sealed record Register : ControlMessage
     public required string NodeIdHex { get; init; }     // 16-byte fingerprint, hex
     public required string PubKeyHex { get; init; }      // X25519 static public key
     public required string Hostname { get; init; }
+    public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
     public required string AuthMac { get; init; }        // HMAC-SHA256(psk, canonical) hex — see Membership
 }
 
@@ -45,6 +46,7 @@ public sealed record PeerEntry
     public required string PubKeyHex { get; init; }
     public required string OverlayIp { get; init; }
     public string Hostname { get; init; } = "";            // device name reported at registration (display label)
+    public bool Gateway { get; init; }                     // advertises itself as an internet exit node for full-tunnel clients
     public List<string> Endpoints { get; init; } = new();  // "ip:port" candidates (public + punched)
 }
 
@@ -53,7 +55,7 @@ public sealed record PeerEntry
 public sealed record MeshPresence(string NodeIdHex, string Name, string? OverlayIp, bool Joined);
 
 /// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.</summary>
-public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp);
+public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false);
 
 /// <summary>Node -> server: please tell peer X I want to reach it (kick off hole punching).</summary>
 public sealed record PunchRequest : ControlMessage

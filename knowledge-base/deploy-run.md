@@ -92,3 +92,15 @@ Notes:
 - **Client** defaults to running as root because it creates a TUN device and edits routes (`CAP_NET_ADMIN`); the unit documents how to switch to an unprivileged user with `AmbientCapabilities=CAP_NET_ADMIN`. It also drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. The client's PSK must already be present (copied from the server) — it is never auto-generated here.
 - Both units set `KillSignal=SIGINT` so `systemctl stop` triggers the CLI's graceful Ctrl+C shutdown path.
 
+### Exit gateway & full tunnel via services
+
+```bash
+# egress host (e.g. the VPS): advertise as exit + enable forwarding/NAT automatically
+sudo ./scripts/install-service.sh client --server vps.example.com --exit-node
+# a member that sends ALL its traffic through that exit; unit adds ExecStopPost=idnet cleanup-routing
+sudo ./scripts/install-service.sh client --server vps.example.com --full-tunnel
+```
+
+`--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) and installs idempotent MASQUERADE/FORWARD rules for `100.64.0.0/16` in the unit's `ExecStartPre`. The exit node sees tunneled plaintext — only run it on hosts you trust. See [node-agent.md](./node-agent.md#exit-node--full-tunnel) for how routing and loop-avoidance work.
+
+
