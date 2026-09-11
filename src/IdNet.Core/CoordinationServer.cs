@@ -9,6 +9,7 @@ namespace IdNet.Core;
 public sealed class CoordinationServer : IAsyncDisposable
 {
     private readonly byte[] _psk;
+    private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
     private CancellationTokenSource _cts = new();
@@ -35,14 +36,25 @@ public sealed class CoordinationServer : IAsyncDisposable
         public bool IsGateway = gateway;         // advertises internet exit for full-tunnel clients
         public TcpClient? ControlConn;
         public IPEndPoint? ObservedUdp;   // learned from WhoAmI or any relayed packet's source
+
+        /// <summary>Refreshed on every control frame received (incl. pings). The presence reaper evicts members
+        /// silent for longer than the timeout — authoritative liveness even when a NAT blackholes the socket.</summary>
+        public DateTime LastSeenUtc = DateTime.UtcNow;
+
+        /// <summary>Serializes writes to this member's control stream: broadcasts, registration replies and pongs
+        /// all target it from different threads; interleaved frames would corrupt the length-prefixed JSON.</summary>
+        public readonly SemaphoreSlim SendGate = new(1, 1);
     }
 
     /// <param name="psk">Network membership secret (shared with nodes).</param>
     /// <param name="tcpPort">Control-plane TCP port (0 = ephemeral, read back via TcpPort after Start).</param>
     /// <param name="udpPort">Data-plane UDP port for whoami/relay.</param>
-    public CoordinationServer(byte[] psk, int tcpPort, int udpPort)
+    /// <param name="presenceTimeout">Evict members whose control channel has been silent this long (default 45 s;
+    /// nodes ping every 15 s). Short values exist for tests only.</param>
+    public CoordinationServer(byte[] psk, int tcpPort, int udpPort, TimeSpan? presenceTimeout = null)
     {
         _psk = psk;
+        _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         _tcp = new TcpListener(IPAddress.Any, tcpPort);
         _udp = new UdpClient(udpPort); // binds immediately (ephemeral when 0)
     }
@@ -54,6 +66,7 @@ public sealed class CoordinationServer : IAsyncDisposable
         TcpPort = ((IPEndPoint)_tcp.LocalEndpoint).Port;
         _ = AcceptLoopAsync(_cts.Token);
         _ = UdpLoopAsync(_cts.Token);
+        _ = PresenceReaperAsync(_cts.Token); // evict members whose heartbeat went silent (half-open NAT links never close)
     }
 
     // ---- Control plane (TCP) ---------------------------------------------------------
@@ -74,6 +87,7 @@ public sealed class CoordinationServer : IAsyncDisposable
     private async Task HandleControlAsync(TcpClient client, CancellationToken ct)
     {
         string? nodeIdHex = null;
+        Member? self = null; // bound after a successful Register; carries the send gate + liveness clock for this connection
         try
         {
             using var stream = client.GetStream();
@@ -82,13 +96,19 @@ public sealed class CoordinationServer : IAsyncDisposable
                 var msg = await ControlFraming.ReadAsync(stream, ct).ConfigureAwait(false);
                 if (msg is null) break; // peer closed
 
+                self?.LastSeenUtc = DateTime.UtcNow; // any frame — including pings — proves the member is alive
+
                 switch (msg)
                 {
                     case Register reg:
-                        nodeIdHex = await OnRegister(reg, client, stream, ct).ConfigureAwait(false);
+                        self = await OnRegister(reg, client, stream, ct).ConfigureAwait(false);
+                        nodeIdHex = self?.NodeIdHex;
                         break;
                     case PunchRequest pr when nodeIdHex is not null:
                         OnPunchRequest(nodeIdHex, pr);
+                        break;
+                    case ControlPing when self is not null: // heartbeat reply keeps the node's own liveness clock fresh too
+                        await SendOnGateAsync(self, stream, new ControlPong(), ct).ConfigureAwait(false);
                         break;
                 }
             }
@@ -96,23 +116,27 @@ public sealed class CoordinationServer : IAsyncDisposable
         catch (IOException) { /* connection reset */ }
         finally
         {
-            if (nodeIdHex is not null) RemoveMember(nodeIdHex);
+            // Only evict if this connection is still the member's live one: a reconnecting node rebinds ControlConn to its
+            // new socket first, and a presence-reaped member was already removed — neither should be double-counted as gone.
+            bool mine = false;
+            lock (_gate) mine = nodeIdHex is not null && _members.TryGetValue(nodeIdHex!, out var cur) && ReferenceEquals(cur, self) && self!.ControlConn == client;
+            if (mine) RemoveMember(nodeIdHex!);
             client.Dispose();
         }
     }
 
-    private async Task<string?> OnRegister(Register reg, TcpClient client, NetworkStream stream, CancellationToken ct)
+    private async Task<Member?> OnRegister(Register reg, TcpClient client, NetworkStream stream, CancellationToken ct)
     {
         // Verify membership MAC bound to this identity before admitting.
         if (!Membership.VerifyMac(_psk, reg.NodeIdHex, reg.PubKeyHex, Convert.FromHexString(reg.AuthMac)))
             return null;
 
         List<PeerEntry> snapshot;
-        string assignedIp, displayName; bool isNewMember;
+        string assignedIp, displayName; bool isNewMember; Member member;
         lock (_gate)
         {
             isNewMember = !_members.ContainsKey(reg.NodeIdHex);
-            var member = _members.TryGetValue(reg.NodeIdHex, out var existing) && existing != null
+            member = _members.TryGetValue(reg.NodeIdHex, out var existing) && existing != null
                 ? existing : AddMemberLocked(reg);
             if (!string.IsNullOrEmpty(reg.Hostname)) member.Hostname = reg.Hostname; // refresh device name on (re)register
             member.IsGateway = reg.Gateway;                                          // gateway advertisement may change
@@ -123,12 +147,12 @@ public sealed class CoordinationServer : IAsyncDisposable
             snapshot = _members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList();
         }
 
-        await ControlFraming.WriteAsync(stream, new Registered { AssignedIp = assignedIp, Peers = snapshot }, ct).ConfigureAwait(false);
+        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot }, ct).ConfigureAwait(false);
 
         // Tell everyone else about the newcomer.
         Broadcast(new PeerJoined { Peer = ToEntry(_members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
         if (isNewMember) PresenceChanged?.Invoke(new MeshPresence(reg.NodeIdHex, displayName, assignedIp, true)); // genuine join only, not reconnects
-        return reg.NodeIdHex;
+        return member;
     }
 
     private Member AddMemberLocked(Register reg)
@@ -148,7 +172,7 @@ public sealed class CoordinationServer : IAsyncDisposable
 
         var eps = new List<string>();
         if (from.ObservedUdp is not null) eps.Add(FromEp(from.ObservedUdp));
-        _ = SafeSendAsync(to.ControlConn, new PunchHint { FromNodeIdHex = fromNodeId, Endpoints = eps });
+        _ = SafeSendAsync(to, new PunchHint { FromNodeIdHex = fromNodeId, Endpoints = eps });
     }
 
     // ---- Data plane (UDP): whoami + relay -------------------------------------------
@@ -222,13 +246,40 @@ public sealed class CoordinationServer : IAsyncDisposable
     {
         List<Member> targets;
         lock (_gate) targets = _members.Values.Where(m => m.NodeIdHex != except && m.ControlConn is not null).ToList();
-        foreach (var t in targets) _ = SafeSendAsync(t.ControlConn!, msg);
+        foreach (var t in targets) _ = SafeSendAsync(t, msg);
     }
 
-    private static async Task SafeSendAsync(TcpClient conn, ControlMessage msg)
+    private static async Task SafeSendAsync(Member target, ControlMessage msg)
     {
-        try { if (conn.Connected) await ControlFraming.WriteAsync(conn.GetStream(), msg, CancellationToken.None).ConfigureAwait(false); }
+        var conn = target.ControlConn; // may be replaced by a re-registration mid-flight; the gate keeps frames atomic per member either way
+        if (conn is null || !conn.Connected) return;
+        try { await SendOnGateAsync(target, conn.GetStream(), msg, CancellationToken.None).ConfigureAwait(false); }
         catch { /* peer vanished; cleanup happens on its read loop */ }
+    }
+
+    /// <summary>Writes one control frame to a member's stream under the member's send gate — broadcasts, registration
+    /// replies and pongs run on different threads and would otherwise interleave length-prefixed JSON.</summary>
+    private static async Task SendOnGateAsync(Member m, NetworkStream stream, ControlMessage msg, CancellationToken ct)
+    {
+        await m.SendGate.WaitAsync(ct).ConfigureAwait(false);
+        try { await ControlFraming.WriteAsync(stream, msg, ct).ConfigureAwait(false); }
+        finally { m.SendGate.Release(); }
+    }
+
+    /// <summary>Drops members whose control heartbeat went silent (a blackholed NAT never delivers a FIN, so the
+    /// read loop would hang forever otherwise). Eviction reuses the normal departure path: directory update + event.</summary>
+    private async Task PresenceReaperAsync(CancellationToken ct)
+    {
+        var period = TimeSpan.FromMilliseconds(Math.Max(200, _presenceTimeout.TotalMilliseconds / 3)); // tests shrink the timeout; production stays at a calm ~15 s sweep
+        while (!ct.IsCancellationRequested)
+        {
+            try { await Task.Delay(period, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+
+            List<string> stale;
+            lock (_gate)
+                stale = _members.Values.Where(m => DateTime.UtcNow - m.LastSeenUtc > _presenceTimeout).Select(m => m.NodeIdHex).ToList();
+            foreach (var id in stale) RemoveMember(id); // also closes nothing here — the member's own read loop exits when its dead socket finally errors out
+        }
     }
 
     private void RemoveMember(string nodeIdHex)
@@ -245,6 +296,12 @@ public sealed class CoordinationServer : IAsyncDisposable
     {
         await _cts.CancelAsync();
         _tcp.Stop();
+
+        // Close live control connections so nodes observe EOF immediately and reconnect elsewhere instead of waiting out a dead link.
+        List<Member> members;
+        lock (_gate) { members = [.. _members.Values]; _members.Clear(); }
+        foreach (var m in members) try { m.ControlConn?.Dispose(); } catch { /* already gone */ }
+
         _udp.Dispose();
     }
 }

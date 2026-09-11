@@ -23,6 +23,13 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly Options _opt;
     private readonly UdpClient _udp = new(AddressFamily.InterNetwork); // bound to an ephemeral port in the ctor
     private TcpClient? _control;   // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
+    private NetworkStream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
+    private long _lastControlActivityUtcTicks = DateTime.UtcNow.Ticks; // refreshed by every received frame incl. Pong
+
+    /// <summary>Heartbeat cadence: ping this often to refresh NAT state; if nothing arrives (not even a Pong) for
+    /// DeadLinkTimeout the control channel is treated as half-open and reconnected.</summary>
+    private static readonly TimeSpan PingInterval = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan DeadLinkTimeout = TimeSpan.FromSeconds(60); // ~3 missed pings + margin
 
     public string NodeIdHex { get; }
     public IPAddress? OverlayIp { get; private set; }   // assigned by the server on registration
@@ -66,23 +73,14 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Connect to the server, register, and start all loops. Returns once registration completes.</summary>
     public async Task StartAsync(CancellationToken ct)
     {
-        var control = new TcpClient(AddressFamily.InterNetwork); // create the socket up front so we can mark it before connect
-        if (_opt.FullTunnel) TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
-        await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
-        _control = control; // own it so Dispose closes the socket and the server observes our departure (PeerLeft)
-        var stream = control.GetStream();
+        var (control, stream) = await ConnectAndRegisterAsync(ct).ConfigureAwait(false); // first failure must surface to the caller
+        _control = control;
 
-        // Register with a membership MAC bound to our identity.
-        var mac = Membership.ComputeMac(_psk, NodeIdHex, _kp.Public.ToHex()).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = Dns.GetHostName(), Gateway = _opt.AdvertiseGateway, AuthMac = mac }, ct).ConfigureAwait(false);
-
-        // First message back must be our assignment + directory snapshot.
-        if (await ControlFraming.ReadAsync(stream, ct) is Registered reg) ApplyRegistration(reg);
-        else throw new InvalidOperationException("expected Registered response from server");
-
-        _ = Task.Run(() => ControlReadLoopAsync(stream, ct), CancellationToken.None); // subsequent updates
+        Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
+        _controlStream = stream;
+        _ = Task.Run(() => ControlSupervisorAsync(ct), CancellationToken.None);           // reads updates, pings, reconnects across drops
         _ = Task.Run(() => UdpReceiveLoopAsync(ct), CancellationToken.None);
-        _ = Task.Run(() => WhoAmILoopAsync(ct), CancellationToken.None);               // keep our observed addr fresh on server
+        _ = Task.Run(() => WhoAmILoopAsync(ct), CancellationToken.None);                  // keep our observed addr fresh on server
 
         // Drive the data plane in the background so StartAsync returns once we're registered.
         _ = Task.Run(() => _tun.RunAsync(OnTunPacketAsync, ct), CancellationToken.None);
@@ -255,18 +253,68 @@ public sealed class MeshNode : IAsyncDisposable
         }
     }
 
-    // ---- control plane updates -------------------------------------------------------
+    // ---- control plane (heartbeat, directory updates, auto-reconnect) -----------------
 
-    private async Task ControlReadLoopAsync(NetworkStream stream, CancellationToken ct)
+    /// <summary>Opens the control channel and registers; returns once the server's assignment + snapshot arrived.
+    /// Throws on failure — callers decide whether that is fatal (first connect) or retryable (reconnect).</summary>
+    private async Task<(TcpClient Client, NetworkStream Stream)> ConnectAndRegisterAsync(CancellationToken ct)
     {
-        try
+        var control = new TcpClient(AddressFamily.InterNetwork); // create the socket up front so we can mark it before connect
+        if (_opt.FullTunnel) TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
+        await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
+        control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
+
+        var stream = control.GetStream();
+        var mac = Membership.ComputeMac(_psk, NodeIdHex, _kp.Public.ToHex()).ToHex();
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = Dns.GetHostName(), Gateway = _opt.AdvertiseGateway, AuthMac = mac }, ct).ConfigureAwait(false);
+
+        if (await ControlFraming.ReadAsync(stream, ct) is Registered reg) ApplyRegistration(reg);
+        else throw new InvalidOperationException("expected Registered response from server");
+        return (control, stream);
+    }
+
+    /// <summary>Starts the next control read. The fault-observation continuation matters because a dead link is detected
+    /// by timeout while this read is still in flight; when we abandon it, its eventual exception must not go unobserved.</summary>
+    private Task<ControlMessage?> StartPendingRead(NetworkStream stream, CancellationToken ct)
+    {
+        var t = ControlFraming.ReadAsync(stream, ct);
+        _ = t.ContinueWith(static f => _ = f.Exception, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted | System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously);
+        return t;
+    }
+
+    /// <summary>Owns the control channel for our lifetime: reads directory updates until the link dies, then reconnects
+    /// with capped exponential backoff. Between frames it pings to refresh NAT state and watches for silence — a
+    /// half-open TCP (blackholed by NAT) never errors on its own; only missed Pong replies reveal that it is gone.</summary>
+    private async Task ControlSupervisorAsync(CancellationToken ct)
+    {
+        var backoff = TimeSpan.FromSeconds(1);
+        while (!ct.IsCancellationRequested)
         {
+            Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
+
+            // Exactly one read is ever in flight per stream: starting a second would corrupt the length-prefixed framing.
+            var pendingRead = StartPendingRead(_controlStream!, ct);
             while (!ct.IsCancellationRequested)
             {
-                switch (await ControlFraming.ReadAsync(stream, ct).ConfigureAwait(false))
+                if (await Task.WhenAny(pendingRead, Task.Delay(PingInterval)).ConfigureAwait(false) != pendingRead)
                 {
-                    case null: return; // server closed the control channel
+                    // Idle interval elapsed: heartbeat out, and check whether replies have stopped coming back.
+                    bool pingFailed = false;
+                    try { await ControlFraming.WriteAsync(_controlStream!, new ControlPing(), CancellationToken.None).ConfigureAwait(false); }
+                    catch (Exception e) when (e is IOException or ObjectDisposedException) { pingFailed = true; }
 
+                    if (pingFailed || DateTime.UtcNow.Ticks - Volatile.Read(ref _lastControlActivityUtcTicks) >= DeadLinkTimeout.Ticks) break; // dead link -> reconnect below
+                    continue; // pendingRead stays in flight across the ping
+                }
+
+                ControlMessage? msg;
+                try { msg = await pendingRead.ConfigureAwait(false); }
+                catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException) { break; } // link dropped -> reconnect below
+                if (msg is null) break; // clean EOF: server closed the control channel
+
+                Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
+                switch (msg)
+                {
                     case PeerJoined j:
                         bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
                         UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway);
@@ -282,12 +330,31 @@ public sealed class MeshNode : IAsyncDisposable
                         foreach (var e in h.Endpoints) { var ep = ParseEp(e); if (!peer.Endpoints.Contains(ep)) peer.Endpoints.Add(ep); }
                         await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
                         break;
+
+                    case ControlPong: break; // liveness clock already refreshed above
                 }
+
+                pendingRead = StartPendingRead(_controlStream!, ct); // next frame only after consuming this one
             }
+
+            if (ct.IsCancellationRequested) return;
+
+            try { await Task.Delay(backoff, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+            backoff = TimeSpan.FromSeconds(Math.Min(30, backoff.TotalSeconds * 2)); // server may be briefly down or restarting
+
+            var dead = Interlocked.Exchange(ref _control, null); // close the broken socket so the server observes our departure...
+            try { dead?.Dispose(); } catch { /* already gone */ }
+            try
+            {
+                var (client, stream) = await ConnectAndRegisterAsync(ct).ConfigureAwait(false); // ...only after the new session is live
+                _control = client;
+                Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
+                _controlStream = stream;
+                backoff = TimeSpan.FromSeconds(1);
+            }
+            catch (OperationCanceledException) { return; } // shutting down mid-reconnect
+            catch (Exception) when (!ct.IsCancellationRequested) { /* unreachable server / bad PSK: retry with backoff */ }
         }
-        catch (IOException) { /* control channel dropped */ }
-        catch (ObjectDisposedException) { /* socket closed during shutdown */ }
-        catch (OperationCanceledException) { /* ct cancelled while reading -> clean exit */ }
     }
 
     /// <summary>Periodically ask the server for our observed public endpoint so peers can reach us directly.</summary>

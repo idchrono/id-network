@@ -87,5 +87,14 @@ When a member runs with `--full-tunnel`, its `Options.FullTunnel=true` changes t
 
 Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext; DNS is not force-tunneled. Experimental — validated in-process, not against every NAT/firewall combination.
 
+## Heartbeat & reconnect (control channel)
+
+Idle TCP control links die silently behind intermediate NATs (~30-60 s), which used to evict quiet members (`PeerLeft` churn). The protocol now carries `ControlPing`/`ControlPong`:
+
+- **Node** — a supervisor task owns the control stream: it reads directory frames, and whenever no frame arrives within 15 s it sends a `ControlPing`. Every received frame (incl. Pongs) refreshes a liveness clock; if nothing arrives for 60 s (~3 missed pings + margin) the link is treated as half-open — blackholed TCP never errors on its own, only silence reveals it — and the node reconnects with capped exponential backoff (1→2→4…max 30 s), re-registering against the server. Exactly one read stays in flight per stream; abandoning a pending read attaches a fault-observer so dead-link detection can't leak unobserved exceptions. OS-level `SO_KEEPALIVE` is enabled as a backstop.
+- **Server** — replies to every ping with a Pong, stamps `Member.LastSeenUtc` on any frame, and runs a presence reaper that evicts members silent longer than the timeout (default 45 s; configurable for tests). Eviction goes through the normal departure path (`PeerLeft` broadcast + `PresenceChanged`). A member's own connection close only removes it if its socket is still the bound one — reconnecting nodes and already-reaped entries are never double-counted.
+- **Server shutdown** closes live control connections so nodes observe EOF immediately instead of waiting out a dead link.
+
+
 
 

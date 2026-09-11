@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Net;
+using System.Net.Sockets;
 using IdNet.Core;
 using Xunit;
 
@@ -143,6 +144,66 @@ public class IntegrationTests
 
         await WaitUntilAsync(() => client.GetPeers().Any(p => p.NodeIdHex == gateway.NodeIdHex && p.Gateway), 8_000);
         Assert.True(client.HasGateway); // first advertised exit node remembered for full-tunnel default routing
+    }
+
+    [Fact]
+    public async Task Control_Ping_Gets_Pong_And_Silent_Member_Is_Evicted()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0, presenceTimeout: TimeSpan.FromMilliseconds(400));
+
+        var presences = new List<MeshPresence>();
+        server.PresenceChanged += p => { lock (presences) presences.Add(p); };
+        server.Start();
+
+        // Raw control client (no MeshNode): register with a valid MAC, then behave like the heartbeat expects.
+        using var conn = new TcpClient();
+        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), cts.Token);
+        var stream = conn.GetStream();
+
+        var kp = KeyPair.Generate();
+        var nodeIdHex = Identity.Display(kp.Id);
+        var mac = Membership.ComputeMac(Psk, nodeIdHex, kp.Public.ToHex()).ToHex();
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = nodeIdHex, PubKeyHex = kp.Public.ToHex(), Hostname = "raw", AuthMac = mac }, cts.Token);
+
+        Assert.IsType<Registered>(await ControlFraming.ReadAsync(stream, cts.Token));
+        await WaitUntilAsync(() => Count(presences, p => p.Joined && p.NodeIdHex == nodeIdHex) == 1);
+
+        // Liveness probe must be answered so the node can tell a live link from a blackholed one.
+        await ControlFraming.WriteAsync(stream, new ControlPing(), cts.Token);
+        Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(stream, cts.Token));
+
+        // Then go silent: with no pings the reaper must evict us (authoritative presence despite half-open sockets).
+        await WaitUntilAsync(() => Count(presences, p => !p.Joined && p.NodeIdHex == nodeIdHex) == 1, 5_000);
+    }
+
+    [Fact]
+    public async Task Node_Auto_Reconnects_After_Server_Restart()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20)); // fixed ports so the restarted server binds identically
+        const int TcpPort = 17443, UdpPort = 17444;
+
+        var server1 = new CoordinationServer(Psk, tcpPort: TcpPort, udpPort: UdpPort);
+        server1.Start();
+        MeshNode.Options Opts() => new(new IPEndPoint(IPAddress.Loopback, TcpPort), new IPEndPoint(IPAddress.Loopback, UdpPort));
+
+        var (tunA, _) = LoopbackTun.CreatePair();
+        await using var nodeA = new MeshNode(KeyPair.Generate(), Psk, tunA, Opts()); // must stay alive across the server restart
+        await nodeA.StartAsync(cts.Token);
+
+        await server1.DisposeAsync(); // EOF-closes nodeA's control socket -> supervisor reconnect path kicks in
+
+        var presences2 = new List<MeshPresence>();
+        await using (var server2 = new CoordinationServer(Psk, tcpPort: TcpPort, udpPort: UdpPort))
+        {
+            server2.PresenceChanged += p => { lock (presences2) presences2.Add(p); };
+            server2.Start();
+
+            // The supervisor must notice the dead link and re-register against the fresh server with no manual intervention.
+            await WaitUntilAsync(() => Count(presences2, p => p.Joined && p.NodeIdHex == nodeA.NodeIdHex) == 1, 8_000);
+        }
+
+        Assert.NotNull(nodeA.OverlayIp); // still a member of the mesh after reconnecting
     }
 
     private static int Count<T>(List<T> list, Func<T, bool> pred) { lock (list) return list.Count(pred); }

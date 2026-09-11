@@ -53,7 +53,7 @@ int Serve(string[] a)
     server.Start();
     Console.WriteLine($"idnet serve listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
     Console.WriteLine("Ctrl+C to stop.");
-    try { Task.Delay(Timeout.Infinite, cts.Token).Wait(cts.Token); } catch (AggregateException) { }
+    try { Task.Delay(Timeout.Infinite, cts.Token).Wait(cts.Token); } catch (Exception e) when (e is AggregateException or OperationCanceledException) { }
     server.DisposeAsync().AsTask().GetAwaiter().GetResult();
     return 0;
 }

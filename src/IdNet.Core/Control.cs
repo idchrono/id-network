@@ -14,7 +14,18 @@ namespace IdNet.Core;
 [JsonDerivedType(typeof(PeerLeft), "peer-left")]
 [JsonDerivedType(typeof(PunchRequest), "punch-req")]
 [JsonDerivedType(typeof(PunchHint), "punch-hint")]
+[JsonDerivedType(typeof(ControlPing), "ping")]
+[JsonDerivedType(typeof(ControlPong), "pong")]
 public abstract record ControlMessage;
+
+/// <summary>Node -> server: control-channel liveness probe. Intermediate NATs drop idle TCP flows in ~30-60 s,
+/// which silently evicted quiet members (server saw the close and broadcast PeerLeft). One-way traffic already
+/// refreshes conntrack state both ways via ACK replies; the Pong reply additionally lets the node detect a
+/// half-open link (blackholed NAT) that never errors on its own.</summary>
+public sealed record ControlPing : ControlMessage;
+
+/// <summary>Server -> node: reply to a <see cref="ControlPing"/>. Receipt refreshes the node's liveness clock.</summary>
+public sealed record ControlPong : ControlMessage;
 
 /// <summary>Server -> node: a new member joined the mesh (incremental directory update).</summary>
 public sealed record PeerJoined : ControlMessage { public required PeerEntry Peer { get; init; } }
