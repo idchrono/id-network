@@ -73,7 +73,7 @@ connected devices (2):
 
 ## Helper scripts (recommended)
 
-`scripts/build.sh`, `run-server.sh` and `join-mesh.sh` wrap the CLIs with build + PSK handling:
+`scripts/build.sh`, `run-server.sh`, `join-mesh.sh` and `install-service.sh` wrap the CLIs with build + PSK handling:
 
 ```bash
 # Build ONE standalone, dependency-free binary (self-contained single-file .NET runtime bundled). Linux only.
@@ -85,6 +85,14 @@ connected devices (2):
 
 # copy idnet-psk.hex from the server to this host (or export IDNET_PSK_HEX), then join:
 ./scripts/join-mesh.sh --server vps.example.com            # uses sudo for the TUN device
+```
+
+To run it as a **systemd service** on Debian/Ubuntu instead of in the foreground, `install-service.sh` installs the binary and writes/enables a unit (add `-n/--dry-run` to preview; re-running updates in place):
+
+```bash
+sudo ./scripts/install-service.sh server                       # idnet-server.service (VPS)
+sudo ./scripts/install-service.sh client --server vps.example.com   # idnet-node.service (mesh member)
+# sudo ./scripts/install-service.sh <role> --remove            # stop/disable/remove the unit
 ```
 
 The published binary needs **no .NET install** on the target; run it directly with a subcommand, e.g. `artifacts/idnet serve …` or `… up --server HOST`. The client never auto-generates a secret — it must match the mesh. All scripts accept `-h`.

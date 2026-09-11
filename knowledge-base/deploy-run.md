@@ -76,3 +76,19 @@ ip addr show idnetN    # this host's mesh IP
 - **No direct path** (symmetric NAT): traffic transparently falls back to server relay — connectivity still works, just slower. See [security-and-limitations.md](./security-and-limitations.md).
 - **Server restart**: state is in-memory; all nodes re-register and re-handshake automatically on their next activity.
 - Prefer the wrappers? `scripts/run-server.sh` / `join-mesh.sh` do build + PSK-file handling for you (they generate/read `./idnet-psk.hex`).
+
+## Run as a systemd service (Debian/Ubuntu)
+
+To run either role at boot instead of in the foreground, use [`scripts/install-service.sh`](../scripts/install-service.sh). It installs the binary to `/usr/local/bin/idnet`, writes and enables a unit under `/etc/systemd/system/`, and starts it. Re-running updates the service; `-n/--dry-run` previews everything without touching the system or requiring root.
+
+```bash
+sudo ./scripts/install-service.sh server                          # -> idnet-server.service (VPS)
+sudo ./scripts/install-service.sh client --server vps.example.com # -> idnet-node.service  (member)
+# sudo ./scripts/install-service.sh <role> --remove               # stop/disable/remove the unit (--purge-data also deletes secrets)
+```
+
+Notes:
+- **Server** runs as a dedicated unprivileged `idnet` account; its secret lives at `/etc/idnet/psk.hex` (generated on first install — copy it to every client). Open TCP/UDP 7443 in the firewall.
+- **Client** defaults to running as root because it creates a TUN device and edits routes (`CAP_NET_ADMIN`); the unit documents how to switch to an unprivileged user with `AmbientCapabilities=CAP_NET_ADMIN`. It also drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. The client's PSK must already be present (copied from the server) — it is never auto-generated here.
+- Both units set `KillSignal=SIGINT` so `systemctl stop` triggers the CLI's graceful Ctrl+C shutdown path.
+
