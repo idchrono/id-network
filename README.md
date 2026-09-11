@@ -101,18 +101,19 @@ For step-by-step deployment with these standalone artifacts (distribute → PSK 
 
 ## Exit node & full tunnel
 
-Any member can offer to be an **internet exit gateway**; other members then route *all* their traffic through it (full tunnel), egressing at the gateway.
+The simplest setup makes **the server itself** the internet exit — one process does coordination + egress:
 
 ```bash
-# 1) On a host with internet + forwarding/NAT: advertise yourself as the exit node
-sudo idnet up --server vps.example.com --as-gateway
+# VPS: coordination server that also advertises as the gateway (root needed; enables forwarding+NAT)
+sudo idnet serve --tcp 7443 --udp 7443 --psk-file /etc/idnet/psk.hex --exit-node
 
-# 2) On another member: send everything through that advertised exit (needs root/CAP_NET_ADMIN)
+# any member: send everything through it (needs root/CAP_NET_ADMIN)
 sudo idnet up --server vps.example.com --full-tunnel
 ```
 
+Alternatively a separate member can offer egress with `up --as-gateway` on any host that forwards+NATs.
 How it works & caveats:
-- The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. The **gateway host** must forward + MASQUERADE (`net.ipv4.ip_forward=1`, NAT out its WAN) — `install-service.sh client --exit-node` sets this up for you.
+- The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `serve --exit-node`, an embedded gateway node (own identity + TUN) registers with its own server and reaches remote members through relay — forwarding + MASQUERADE are enabled automatically at startup (`install-service.sh server --exit-node` also persists them). A separate `up --as-gateway` host must forward + NAT itself.
 - Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet cleanup-routing`.
 - The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS may leak unless you also push/redirect resolvers through the tunnel (not handled here). Experimental: validated at the app layer, not against every NAT/firewall setup.
 

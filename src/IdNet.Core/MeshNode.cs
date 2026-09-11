@@ -158,18 +158,22 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>Send a data-plane frame to a peer: directly if we have a confirmed endpoint (and not forced relay),
-    /// otherwise via the server which forwards it verbatim.</summary>
+    /// otherwise via the server which forwards it verbatim. Loopback endpoints are never direct targets — they belong
+    /// to members living on the server host itself (e.g. an embedded exit gateway) and would blackhole remote senders;
+    /// relaying through the server reaches them fine.</summary>
     private async Task SendFrameAsync(UdpType type, string dstNodeIdHex, byte[] body, Peer? peer, CancellationToken ct)
     {
         var datagram = Wire.Encode(type, _kp.Id, Identity.FromDisplay(dstNodeIdHex), body);
 
         if (!_opt.ForceRelay && peer?.DirectEp is not null)
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
-        else if (!_opt.ForceRelay && peer?.Endpoints.Count > 0)
-            await _udp.SendAsync(datagram, peer.Endpoints[0], ct).ConfigureAwait(false); // try first known candidate directly
+        else if (!_opt.ForceRelay && FirstRoutableEndpoint(peer) is { } ep)
+            await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false); // try first known candidate directly
         else
             await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);      // relay through the server
     }
+
+    private static IPEndPoint? FirstRoutableEndpoint(Peer? peer) => peer?.Endpoints.FirstOrDefault(e => !IPAddress.IsLoopback(e.Address));
 
     // ---- UDP receive -> TUN ------------------------------------------------------------
 

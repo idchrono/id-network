@@ -50,7 +50,7 @@ Client options:
   --tcp-port PORT   that server's control port (default 7443)
   --udp-port PORT   that server's data/UDP port (default 7443)
   --key PATH        node keypair path (default /var/lib/idnet/key.json; created if missing)
-  --exit-node       run this client as an internet exit gateway: enables IP forwarding + MASQUERADE so other members can reach the web through it
+  --exit-node       act as an internet exit gateway: enables IP forwarding + MASQUERADE so other members can reach the web through it (server role embeds the gateway in `serve`; runs as root)
   --full-tunnel     route ALL of this host's traffic through the mesh's advertised exit node (needs one present)
 
 PSK: both roles read the shared network secret from a file via IDNET_PSK_FILE. The installer uses
@@ -63,6 +63,7 @@ Examples:
   # exit gateway on the VPS, and a full-tunnel member elsewhere:
   sudo scripts/install-service.sh client --server vps.example.com --exit-node      # on the egress host
   sudo scripts/install-service.sh client --server vps.example.com --full-tunnel    # on a tunneling member
+  sudo scripts/install-service.sh server --exit-node                               # VPS: coordination + internet exit in one process
 USAGE
 }
 
@@ -173,17 +174,17 @@ if [[ ! -e "$PSK_FILE" ]]; then
   fi
 fi
 
-# Client keypair + tun module persistence.
+# Client keypair persistence.
 if [[ "$ROLE" == client ]]; then
   run mkdir -p "$(dirname "$KEY_PATH")"
   if $DRY_RUN; then echo "+ '$INSTALLED_BIN' init --key '$KEY_PATH'   (only if missing)"
   elif [[ ! -f "$KEY_PATH" ]]; then "$INSTALLED_BIN" init --key "$KEY_PATH"; fi
+fi
 
-  # Exit gateway: persist IP forwarding so it survives reboot even before the service starts.
-  if $EXIT_NODE; then
-    echo "-- enabling IPv4 forwarding for exit-gateway duty (/etc/sysctl.d/90-idnet.conf)"
-    if ! $DRY_RUN; then printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-idnet.conf && sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; else echo "+ write /etc/sysctl.d/90-idnet.conf -> net.ipv4.ip_forward=1"; fi
-  fi
+# Exit gateway duty (any role): persist IP forwarding so it survives reboot even before the service starts.
+if $EXIT_NODE; then
+  echo "-- enabling IPv4 forwarding for exit-gateway duty (/etc/sysctl.d/90-idnet.conf)"
+  if ! $DRY_RUN; then printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-idnet.conf && sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; else echo "+ write /etc/sysctl.d/90-idnet.conf -> net.ipv4.ip_forward=1"; fi
 fi
 
 # Ownership: service account reads its secret/key.
@@ -198,6 +199,10 @@ fi
 CLIENT_EXTRA_FLAGS=""
 $EXIT_NODE && CLIENT_EXTRA_FLAGS+=" --as-gateway"
 $FULL_TUNNEL_CLIENT && CLIENT_EXTRA_FLAGS+=" --full-tunnel"
+
+# Server-as-exit-node: `serve --exit-node` embeds the gateway (TUN + NAT) in the server process, which needs root.
+SERVER_EXTRA_FLAGS=""
+if [[ "$ROLE" == server ]] && $EXIT_NODE; then SERVER_EXTRA_FLAGS=" --exit-node"; RUN_AS=root; fi
 
 GW_PRE=""   # exit gateway: enable forwarding + idempotent NAT/forward rules before the agent starts
 if $EXIT_NODE; then
@@ -216,7 +221,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${INSTALLED_BIN} serve --tcp ${TCP_PORT} --udp ${UDP_PORT} --psk-file ${PSK_FILE}
+ExecStart=${INSTALLED_BIN} serve --tcp ${TCP_PORT} --udp ${UDP_PORT} --psk-file ${PSK_FILE}${SERVER_EXTRA_FLAGS}
 Restart=always
 RestartSec=2
 User=${RUN_AS}

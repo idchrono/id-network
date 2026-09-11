@@ -206,5 +206,35 @@ public class IntegrationTests
         Assert.NotNull(nodeA.OverlayIp); // still a member of the mesh after reconnecting
     }
 
+    [Fact]
+    public async Task Full_Tunnel_Packets_Reach_Gateway_Via_Relay()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        server.Start();
+
+        MeshNode.Options Opts(bool gw, bool tunnel) => new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), AdvertiseGateway: gw, FullTunnel: tunnel);
+
+        // The gateway registers first so its advertisement is in the client's directory snapshot (like `serve --exit-node`).
+        var (tunGw, obsGw) = LoopbackTun.CreatePair();
+        await using var gateway = new MeshNode(KeyPair.Generate(), Psk, tunGw, Opts(gw: true, tunnel: false));
+
+        var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = obsGw.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+        await gateway.StartAsync(cts.Token);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = new MeshNode(KeyPair.Generate(), Psk, tunC, Opts(gw: false, tunnel: true));
+        await client.StartAsync(cts.Token);
+        Assert.True(client.HasGateway);
+
+        // A non-mesh destination must be encrypted toward the advertised gateway and surface on its TUN for NAT egress —
+        // even though every endpoint here is loopback (direct sends are skipped in favor of relay).
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "egress-via-exit"));
+
+        var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
+        Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
+
     private static int Count<T>(List<T> list, Func<T, bool> pred) { lock (list) return list.Count(pred); }
 }

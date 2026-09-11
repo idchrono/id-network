@@ -13,14 +13,16 @@ const string Usage = """
     idnet — lightweight self-hosted mesh VPN (Linux)
 
       idnet serve  [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
+                       [--exit-node [--gateway-key PATH]]   also act as the internet exit gateway (root needed)
       idnet init   [--key PATH]
       idnet up     --server HOST [--tcp-port PORT] [--udp-port PORT] [--key PATH]
                        [--as-gateway] [--full-tunnel]
       idnet cleanup-routing          remove full-tunnel ip rules/table left behind (crash recovery)
 
-    Exit node: run `up --as-gateway` on a host that forwards+NATs to the internet; other members can then
-    route ALL their traffic through it with `up --full-tunnel`. Full tunnel needs root/CAP_NET_ADMIN and an
-    advertised gateway in the mesh. PSK: --psk-hex/--psk-file or env IDNET_PSK_HEX / IDNET_PSK_FILE (must match).
+    Exit node: the simplest setup is `serve --exit-node` — the server itself advertises the gateway and enables
+    forwarding + MASQUERADE, so any member gets internet with `up --full-tunnel`. Alternatively run a separate
+    `up --as-gateway` on another host that forwards+NATs. Full tunnel needs root/CAP_NET_ADMIN and an advertised
+    gateway in the mesh. PSK: --psk-hex/--psk-file or env IDNET_PSK_HEX / IDNET_PSK_FILE (must match).
     """;
 
 if (args.Length == 0) { Console.Error.WriteLine(Usage); return 2; }
@@ -40,6 +42,8 @@ switch (args[0])
 int Serve(string[] a)
 {
     int tcp = GetInt(a, "--tcp", 7443), udp = GetInt(a, "--udp", 7443);
+    bool exitNode = HasFlag(a, "--exit-node");
+    var gwKeyPath = GetVal(a, "--gateway-key") ?? "/var/lib/idnet/server-gateway-key.json";
     byte[] psk;
     try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")); }
     catch (Exception ex) { Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; }
@@ -47,14 +51,47 @@ int Serve(string[] a)
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
+    // Exit-node mode: the server also joins its own mesh as an advertised gateway (own identity + TUN), so members can
+    // route ALL traffic through this host with `up --full-tunnel` — no separate gateway process needed. Needs root/CAP_NET_ADMIN.
+    LinuxTun? gwTun = null; MeshNode? gwNode = null;
+    if (exitNode)
+        try { gwTun = new LinuxTun("idnetgw%d"); }
+        catch (Exception ex) { Console.Error.WriteLine($"--exit-node needs a TUN device: {ex.Message}\n(run as root or grant CAP_NET_ADMIN, or drop --exit-node)"); return 1; }
+
     var server = new CoordinationServer(psk, tcp, udp);
     server.PresenceChanged += p => Console.WriteLine(
         p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");
-    server.Start();
-    Console.WriteLine($"idnet serve listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
-    Console.WriteLine("Ctrl+C to stop.");
-    try { Task.Delay(Timeout.Infinite, cts.Token).Wait(cts.Token); } catch (Exception e) when (e is AggregateException or OperationCanceledException) { }
-    server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    try
+    {
+        server.Start();
+        Console.WriteLine($"idnet serve listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
+
+        if (exitNode)
+        {
+            var gwKp = KeyPair.LoadOrCreate(gwKeyPath);
+            // Loopback endpoints: the embedded gateway talks to its own server; remote members reach it through relay.
+            var opt = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, tcp), new IPEndPoint(IPAddress.Loopback, udp), AdvertiseGateway: true);
+            gwNode = new MeshNode(gwKp, psk, gwTun!, opt);
+            _ = Task.Run(() => gwNode.StartAsync(cts.Token), cts.Token);
+
+            var ip = WaitForOverlayIpAsync(gwNode, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            if (ip is null) { Console.Error.WriteLine("--exit-node: gateway failed to register with the server"); return 3; }
+            ConfigureInterface(gwTun!.Name, ip); // mesh route back into the TUN so return traffic gets encrypted again
+
+            try { SetupExitNodeNat(); } catch (Exception ex) { Console.Error.WriteLine($"warning: NAT/forwarding setup incomplete: {ex.Message}"); }
+            Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}/16), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for 100.64.0.0/16 enabled.");
+        }
+
+        Console.WriteLine("Ctrl+C to stop.");
+        try { Task.Delay(Timeout.Infinite, cts.Token).Wait(cts.Token); } catch (Exception e) when (e is AggregateException or OperationCanceledException) { }
+    }
+    finally
+    {
+        gwNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // closes the gateway's control socket -> server observes departure
+        gwTun?.Dispose();
+        server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
     return 0;
 }
 
@@ -208,6 +245,27 @@ static void TeardownFullTunnel()
 
 // Standalone recovery: removes full-tunnel rules/table left behind by a crash (also used as systemd ExecStopPost).
 static int CleanupRouting() { TeardownFullTunnel(); Console.WriteLine("full-tunnel routing rules removed."); return 0; }
+
+/// <summary>Turns this host into an internet egress for mesh traffic: forwarding on + idempotent MASQUERADE/FORWARD.
+/// Uses the same custom chains as install-service.sh (--exit-node), so both paths converge instead of stacking rules.</summary>
+static void SetupExitNodeNat()
+{
+    RunQuiet2("sysctl", "-w net.ipv4.ip_forward=1"); // persisted across reboots by install-service.sh; this covers manual runs
+    RunQuiet2("iptables", "-t nat -N IDNET");
+    RunQuiet2("iptables", "-t nat -F IDNET");
+    RunQuiet2("iptables", "-t nat -A IDNET -s 100.64.0.0/16 -j MASQUERADE");
+    if (RunQuiet2("iptables", "-t nat -C POSTROUTING -g IDNET") != 0) RunQuiet2("iptables", "-t nat -A POSTROUTING -g IDNET"); // jump once, idempotently
+    RunQuiet2("iptables", "-N IDFWD");
+    RunQuiet2("iptables", "-F IDFWD");
+    RunQuiet2("iptables", "-A IDFWD -s 100.64.0.0/16 -j ACCEPT");
+    RunQuiet2("iptables", "-A IDFWD -d 100.64.0.0/16 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT");
+    if (RunQuiet2("iptables", "-C FORWARD -g IDFWD") != 0) RunQuiet2("iptables", "-A FORWARD -g IDFWD");
+}
+
+static int RunQuiet2(string file, string arguments)
+{
+    try { var psi = new ProcessStartInfo(file, arguments) { RedirectStandardError = true, UseShellExecute = false }; using var p = Process.Start(psi)!; p.StandardError.ReadToEnd(); p.WaitForExit(); return p.ExitCode; } catch { return -1; }
+}
 
 /// <summary>Policy-routing constants shared by setup/teardown. idnet's own SO_MARK'd sockets use the main table; all other traffic uses Rt.Table (default via TUN).</summary>
 sealed class Rt { public const int Table = 200, PrioMarked = 99, PrioTunnel = 100; }
