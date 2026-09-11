@@ -71,7 +71,7 @@ ip addr show idnetN    # this host's mesh IP
 
 ## Notes & troubleshooting
 
-- **Ports**: the VPS must accept inbound TCP *and* UDP on `--tcp`/`--udp`. Clients only make outbound connections.
+- **Ports**: the VPS must accept inbound TCP *and* UDP on `--tcp`/`--udp`. Clients only make outbound connections. Behind a router/NAT, forward **both protocols** — forwarding only TCP is a classic trap: presence/join work (control plane is TCP) but no traffic ever flows (`ip -s link show <tun>` RX stays 0 on the gateway; overlay pings fail). Verify with `sudo tcpdump -ni any udp port 7443` while a client sends something.
 - **Secret mismatch** → a node registers but is rejected (bad MAC) and never gets an overlay IP; double-check both sides use the same PSK bytes.
 - **No direct path** (symmetric NAT): traffic transparently falls back to server relay — connectivity still works, just slower. See [security-and-limitations.md](./security-and-limitations.md).
 - **Server restart**: state is in-memory; all nodes re-register and re-handshake automatically on their next activity.
