@@ -123,7 +123,8 @@ if [[ "$build_apk" == true ]]; then
   "$DOTNET" publish "$ANDROID_PROJ" -c "$CONFIG" --nologo \
     -p:AndroidSdkDirectory="$sdk" \
     -p:InformationalVersion="$VERSION" >/dev/null
-  apk="$(find "src/IdNet.Droid/bin/$CONFIG" -name '*-Signed.apk' -path '*/publish/*' | head -1)"
+  # Newest match wins: the publish/ copy can be stale when incremental build skips re-publishing.
+  apk="$(find "src/IdNet.Droid/bin/$CONFIG" -name '*-Signed.apk' -printf '%T@ %p\n' | sort -rn | head -1 | cut -d' ' -f2-)"
   [[ -n "$apk" ]] || { echo "error: APK not found after publish" >&2; exit 1; }
   cp "$apk" "$OUT/idnet-android.apk"
   echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-android.apk"
