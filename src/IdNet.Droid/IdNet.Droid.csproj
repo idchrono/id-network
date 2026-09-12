@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Android client for the idnet mesh. NOT part of IdNet.slnx: building it needs the android workload,
+       JDK and Android SDK (see README.md here). Build standalone with: dotnet build src/IdNet.Droid -c Release -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationId>network.idnet.app</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <!-- min/target: Android 15 (API 35) per product requirement; keep the OS floor where VpnService is stable. -->
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <TargetPlatformVersion>35</TargetPlatformVersion>
+    <!-- Mono AOT off for now: faster iteration, smaller toolchain demands. Revisit for release size/startup. -->
+    <RunAOTCompilation>false</RunAOTCompilation>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\IdNet.Core\IdNet.Core.csproj" />
+  </ItemGroup>
+
+</Project>

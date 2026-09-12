@@ -14,8 +14,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// idnet's control/data-plane traffic out the real gateway (via an ip rule) instead of back into the TUN.</summary>
     public const int SocketMark = 0x4944; // "ID"
 
+    /// <param name="ProtectSocket">Platform hook to exempt our own sockets from the TUN (called on both the UDP data-plane
+    /// and TCP control sockets before use). Android passes VpnService.Protect — without it a full-tunnel VPN loops its own
+    /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so there this can stay null.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
-        bool AdvertiseGateway = false, bool FullTunnel = false);
+        bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -47,7 +50,8 @@ public sealed class MeshNode : IAsyncDisposable
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
         NodeIdHex = Identity.Display(kp.Id);
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
-        if (_opt.FullTunnel) TryMark(_udp.Client);           // keep our own data-plane traffic out of the TUN (needs CAP_NET_ADMIN; ignored otherwise)
+        if (_opt.FullTunnel && OperatingSystem.IsLinux()) TryMark(_udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN; ignored otherwise)
+        _opt.ProtectSocket?.Invoke(_udp.Client);            // Android: VpnService.protect keeps our traffic out of the TUN
     }
 
     /// <summary>Per-peer link state: identity, reachable endpoints, and the established session (if any).</summary>
@@ -264,7 +268,8 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task<(TcpClient Client, NetworkStream Stream)> ConnectAndRegisterAsync(CancellationToken ct)
     {
         var control = new TcpClient(AddressFamily.InterNetwork); // create the socket up front so we can mark it before connect
-        if (_opt.FullTunnel) TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
+        if (_opt.FullTunnel && OperatingSystem.IsLinux()) TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
+        _opt.ProtectSocket?.Invoke(control.Client);            // Android: protect BEFORE connecting — a connected socket already inside the tunnel can't be moved out
         await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
         control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
 
@@ -289,6 +294,10 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Owns the control channel for our lifetime: reads directory updates until the link dies, then reconnects
     /// with capped exponential backoff. Between frames it pings to refresh NAT state and watches for silence — a
     /// half-open TCP (blackholed by NAT) never errors on its own; only missed Pong replies reveal that it is gone.</summary>
+    /// <summary>Drops the current control connection so the supervisor reconnects immediately — used when the platform
+    /// reports a network change (Wi-Fi -> LTE) instead of waiting out the dead-link deadline on the old path.</summary>
+    public void ForceReconnect() { try { _control?.Dispose(); } catch { /* already gone; supervisor will notice */ } }
+
     private async Task ControlSupervisorAsync(CancellationToken ct)
     {
         var backoff = TimeSpan.FromSeconds(1);

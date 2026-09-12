@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- idnet mesh VPN client for Android 15 (API 35). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+  <uses-permission android:name="android.permission.INTERNET" />
+  <!-- Foreground service while the tunnel is up; Android 14+ requires an explicit type, VPN uses specialUse. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <!-- Ongoing-connection notification needs runtime consent on Android 13+. -->
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+  <application android:label="idnet" android:allowBackup="false">
+    <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+
+    <!-- The VPN service. BIND_VPN_SERVICE + SERVICE_INTERFACE also exposes it to the system's
+         "Always-on VPN" picker in Settings -> Network & internet -> VPN. -->
+    <service
+        android:name=".IdNetVpnService"
+        android:permission="android.permission.BIND_VPN_SERVICE"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.net.VpnService" />
+      </intent-filter>
+      <!-- Android 14+ specialUse justification (required by Play policy for VPN). -->
+      <property
+          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="vpn" />
+    </service>
+  </application>
+
+</manifest>

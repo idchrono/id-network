@@ -156,3 +156,60 @@ public sealed class LinuxTun : ITun
 }
 
 public sealed class TunException(int errno, string message) : Exception($"{message}: errno={errno}");
+
+/// <summary>An ITun stand-in usable before the real device exists: packets written to it are buffered (bounded), and
+/// reads block until a real inner ITun is attached — then everything flows through. Solves Android's chicken-and-egg:
+/// VpnService.Builder needs the overlay IP, but MeshNode only receives that after registering with its TUN in place.</summary>
+public sealed class DeferredTun : ITun
+{
+    private readonly object _gate = new();
+    private readonly Queue<byte[]> _buffered = new(); // packets written before attach (bounded below)
+    private const int MaxBufferedPackets = 1024;      // drop-oldest cap so a never-established tunnel can't grow memory
+
+    private ITun? _inner;
+    private TaskCompletionSource<ITun> _attached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _disposed;
+
+    public string Name { get; }
+    public DeferredTun(string name) => Name = name;
+
+    /// <summary>The real device is live: flush buffered packets into it and start forwarding. Takes ownership — Dispose() closes it.</summary>
+    public void Attach(ITun inner)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _inner is not null) throw new InvalidOperationException("DeferredTun already attached or disposed");
+            _inner = inner;
+            while (_buffered.Count > 0) inner.Write(_buffered.Dequeue()); // preserve order of anything that arrived early
+            _attached.SetResult(inner);
+        }
+    }
+
+    public async Task RunAsync(Func<byte[], int, CancellationToken, ValueTask> onPacket, CancellationToken ct)
+    {
+        var inner = await _attached.Task.WaitAsync(ct).ConfigureAwait(false); // blocks until Attach (or cancellation/shutdown)
+        await inner.RunAsync(onPacket, ct).ConfigureAwait(false);
+    }
+
+    public void Write(ReadOnlySpan<byte> ipPacket)
+    {
+        lock (_gate)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(DeferredTun));
+            if (_inner is null)
+            {
+                if (_buffered.Count >= MaxBufferedPackets) _buffered.Dequeue(); // tunnel not up yet: drop oldest rather than grow unbounded
+                _buffered.Enqueue(ipPacket.ToArray());
+            }
+            else _inner.Write(ipPacket);
+        }
+    }
+
+    public void Dispose()
+    {
+        ITun? inner;
+        lock (_gate) { if (_disposed) return; _disposed = true; inner = _inner; _buffered.Clear(); }
+        try { inner?.Dispose(); } catch { /* best effort */ } // closing the real device unblocks its reader (and ours via delegation)
+    }
+}
+

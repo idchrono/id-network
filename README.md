@@ -27,6 +27,7 @@ self-hosted coordination + relay server. Written in C# / .NET 10 for Linux nodes
 |---|---|
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine |
 | `src/IdNet.Cli`    | single CLI binary for BOTH roles — subcommand selects it: `serve` (coordination+relay server) / `init` / `up` (join the mesh, create TUN). Linux only. |
+| `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
 
 ## Build & test
 

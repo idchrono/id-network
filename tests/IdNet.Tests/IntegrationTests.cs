@@ -236,5 +236,74 @@ public class IntegrationTests
         Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 
+    [Fact]
+    public async Task Deferred_Tun_Buffers_Until_Attach_Then_Forwards()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var (inner, obs) = LoopbackTun.CreatePair(); // 'obs' is the other end of the real device: writes to inner surface there
+
+        var deferred = new DeferredTun("deferred-test");
+        var arrived = new List<string>();
+        _ = obs.RunAsync((pkt, len, _) => { lock (arrived) arrived.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
+
+        deferred.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "early-1")); // written before attach: buffered, not lost
+        deferred.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "early-2"));
+        await Task.Delay(100);
+        Assert.Empty(arrived); // nothing flows while the device does not exist
+
+        deferred.Attach(inner);              // flushes buffered packets in order, then forwards live
+        deferred.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "late-3"));
+        await WaitUntilAsync(() => { lock (arrived) return arrived.Count == 3; }, 5_000);
+        Assert.Equal(new[] { "early-1", "early-2", "late-3" }, arrived.ToArray());
+
+        // Reads delegate through the attached device: a packet from the network side reaches the deferred reader.
+        var inbound = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = deferred.RunAsync((pkt, len, _) => { inbound.TrySetResult(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
+        obs.Write(FakeIpv4(IPAddress.Parse("1.1.1.1"), "from-network"));
+        Assert.Equal("from-network", await inbound.Task.WaitAsync(TimeSpan.FromSeconds(5), cts.Token));
+    }
+
+    [Fact]
+    public async Task ProtectSocket_Hook_Is_Called_For_Data_And_Control_Sockets()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        server.Start();
+
+        int protectedCount = 0; // Android would call VpnService.protect here (UDP data plane + TCP control)
+        var opts = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort),
+            ProtectSocket: _ => { Interlocked.Increment(ref protectedCount); return true; });
+
+        var (tunA, _) = LoopbackTun.CreatePair();
+        await using var node = new MeshNode(KeyPair.Generate(), Psk, tunA, opts);
+
+        Assert.True(protectedCount >= 1); // the UDP socket is guarded at construction — before any traffic can flow
+        await node.StartAsync(cts.Token);
+        Assert.Equal(2, protectedCount);  // ...and the control TCP socket right after it connects out
+    }
+
+    [Fact]
+    public async Task Force_Reconnect_Triggers_Immediate_Reregistration()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+
+        var joins = new List<MeshPresence>();
+        server.PresenceChanged += p => { lock (joins) if (p.Joined) joins.Add(p); }; // genuine joins only (re-registers of a live member don't re-fire it... but our socket close evicts first)
+        server.Start();
+
+        var opts = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort));
+        var (tunA, _) = LoopbackTun.CreatePair();
+        await using var node = new MeshNode(KeyPair.Generate(), Psk, tunA, opts);
+        await node.StartAsync(cts.Token);
+
+        Assert.Equal(1, Count(joins, p => p.NodeIdHex == node.NodeIdHex)); // initial join
+
+        node.ForceReconnect(); // simulates a Wi-Fi -> LTE handover: the supervisor must not wait for its 60 s deadline
+        await WaitUntilAsync(() => Count(joins, p => p.NodeIdHex == node.NodeIdHex) >= 2, 8_000);
+
+        Assert.NotNull(node.OverlayIp); // and it came back as a member of the mesh again
+    }
+
     private static int Count<T>(List<T> list, Func<T, bool> pred) { lock (list) return list.Count(pred); }
 }
