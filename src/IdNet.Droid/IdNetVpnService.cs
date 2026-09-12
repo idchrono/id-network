@@ -1,9 +1,9 @@
 using Android.App;
 using Android.Content;
 using Android.Net;
-using Android.Net.Vpn;
 using Android.OS;
 using IdNet.Core;
+using OperationCanceledException = System.OperationCanceledException;
 
 namespace IdNet.Droid;
 
@@ -11,8 +11,8 @@ namespace IdNet.Droid;
 /// assigns, configure VpnService.Builder with it, then attach the real tunnel. Core's supervisor keeps the control
 /// channel alive (heartbeat + auto-reconnect); we only add Android plumbing: socket protection, routes/DNS, the
 /// foreground notification, and an immediate reconnect nudge when the phone switches networks.</summary>
-[Service(Name = "network.idnet.app.IdNetVpnService", Exported = true, Permission = Manifest.PermissionBindVpnService)]
-[IntentFilter([VpnService.ServiceInterfaceName])]
+[Service(Name = "network.idnet.app.IdNetVpnService", Exported = true, Permission = global::Android.Manifest.Permission.BindVpnService)]
+[IntentFilter(["android.net.VpnService"])] // matches the manifest filter; also surfaces us in Settings -> Always-on VPN
 public sealed class IdNetVpnService : VpnService
 {
     public const string ActionStop = "network.idnet.app.STOP";
@@ -31,11 +31,11 @@ public sealed class IdNetVpnService : VpnService
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
         if (intent?.Action == ActionStop) { StopSelf(); return StartCommandResult.NotSticky; }
-        if (_cts is not null) return StartCommandResult.StartNotSticky; // already connected
+        if (_cts is not null) return StartCommandResult.NotSticky; // already connected
 
         var cfg = PendingConfig ?? throw new InvalidOperationException("no connection config supplied");
         _ = Task.Run(() => ConnectAsync(cfg));
-        return StartCommandResult.StartNotSticky; // Core reconnects by itself; no system restart dance needed
+        return StartCommandResult.NotSticky; // Core reconnects by itself; no system restart dance needed
     }
 
     private async Task ConnectAsync(ConnectionConfig cfg)
@@ -44,7 +44,7 @@ public sealed class IdNetVpnService : VpnService
         {
             PostNotification("idnet: connecting…");
 
-            var keyPath = Path.Combine(FilesDir!, "key.json"); // app-private storage; same JSON format as the CLI's --key file
+            var keyPath = Path.Combine(FilesDir!.Path!, "key.json"); // app-private storage; same JSON format as the CLI's --key file
             var kp = KeyPair.LoadOrCreate(keyPath);
 
             _cts = new CancellationTokenSource();
@@ -57,23 +57,23 @@ public sealed class IdNetVpnService : VpnService
             await _node.StartAsync(_cts.Token).ConfigureAwait(false); // registers while the DeferredTun buffers everything
 
             var ip = _node.OverlayIp ?? throw new InvalidOperationException("server did not assign an overlay IP");
-            var builder = new Builder()!
-                .SetSession("idnet")
-                .AddAddress($"{ip}/16")
-                .AddRoute("100.64.0.0", 16);                  // mesh overlay always goes through the tunnel
+            var builder = new Builder(this)!;
+            builder.SetSession("idnet")
+                .AddAddress($"{ip}", 16)          // our assigned address on the /16 mesh
+                .AddRoute("100.64.0.0", 16);      // overlay always goes through the tunnel
             if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0); // capture everything else too
-            foreach (var dns in cfg.DnsServers) builder.AddDns(dns.ToString()!); // without DNS, resolution leaks or dies once we take the default route
+            foreach (var dns in cfg.DnsServers) builder.AddDnsServer(dns.ToString()!); // without DNS, resolution leaks or dies once we take the default route
 
-            var pfd = builder.Establish();                    // null => platform refused: another VPN owns the slot / consent missing
+            var pfd = builder.Establish();        // null => platform refused: another VPN owns the slot / consent missing
             if (pfd is null) throw new InvalidOperationException("VpnService.Builder established nothing — another VPN holds the slot?");
-            _deferred.Attach(new AndroidTun(pfd));            // buffered packets flush now; traffic starts flowing
+            _deferred.Attach(new AndroidTun(pfd)); // buffered packets flush now; traffic starts flowing
 
-            WatchNetworkChanges();                            // Wi-Fi <-> LTE handover: reconnect now, don't wait for the 60 s dead-link deadline
+            WatchNetworkChanges();                // Wi-Fi <-> LTE handover: reconnect now, don't wait for the 60 s dead-link deadline
             PostNotification($"idnet: connected — {ip}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await TeardownAsync().ConfigureAwait(false);      // never leave half-state behind
+            await TeardownAsync().ConfigureAwait(false); // never leave half-state behind
             PostNotification($"idnet: failed — {ex.Message}");
         }
     }
@@ -90,17 +90,17 @@ public sealed class IdNetVpnService : VpnService
         if (_cts is null) return;
         await _cts.CancelAsync().ConfigureAwait(false); // supervisor closes the control socket -> server observes PeerLeft
 
-        try { _node?.Dispose(); } catch { /* already gone */ }
+        try { await _node!.DisposeAsync(); } catch { /* already gone */ }
         _deferred?.Dispose(); // owns AndroidTun once attached: closes streams + fd, unblocking its reader
 
         if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { /* best effort */ }
-        _cts = _node = null;
+        _cts = null; _node = null;
     }
 
-    protected override void Dispose()
+    public override void OnDestroy()
     {
-        TeardownAsync().GetAwaiter().GetResult(); // best-effort synchronous teardown when the system kills us
-        base.Dispose();
+        TeardownAsync().GetAwaiter().GetResult(); // Android lifecycle hook: tear down before the process goes away
+        base.OnDestroy();
     }
 
     private void PostNotification(string text)
@@ -121,8 +121,8 @@ public sealed class IdNetVpnService : VpnService
             .SetContentIntent(pending)
             .Build();
 
-        // Android 14+ requires an explicit FGS type; VPN uses specialUse (manifest declares subtype "vpn").
-        StartForeground(1, notif, Android.Content.PM.ForegroundService.SpecialUse);
+        // Android 14+ requires an explicit FGS type; VPN uses specialUse (0x40000000, manifest declares subtype "vpn").
+        StartForeground(1, notif, (Android.Content.PM.ForegroundService)(1 << 30));
     }
 }
 

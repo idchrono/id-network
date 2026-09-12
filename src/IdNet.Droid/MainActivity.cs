@@ -1,6 +1,6 @@
 using Android.App;
 using Android.Content;
-using Android.Net.Vpn;
+using Android.Net;
 using Android.OS;
 using Android.Widget;
 using System.Net;
@@ -26,7 +26,8 @@ public sealed class MainActivity : Activity
         base.OnCreate(savedInstanceState);
 
         var sp = GetSharedPreferences("idnet", FileCreationMode.Private)!;
-        var root = new LinearLayout(this) { Orientation = Orientation.Vertical, Padding = 48 };
+        var root = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        root.SetPadding(48, 48, 48, 48);
 
         _host = AddLabeled(root, "Server host (IPv4)", sp.GetString(HostKey, "") ?? "");
         _tcpPort = AddNumeric(root, "TCP port", sp.GetInt(TcpKey, 7443).ToString());
@@ -48,10 +49,10 @@ public sealed class MainActivity : Activity
         _status = new TextView(this);
         root.AddView(_status);
 
-        ContentView = root;
+        SetContentView(root);
 
         // The ongoing-connection notification needs runtime consent on Android 13+.
-        if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && CheckSelfPermission("android.permission.POST_NOTIFICATIONS") != Android.Content.PM.PackagePermission.Granted)
+        if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && (int)CheckSelfPermission("android.permission.POST_NOTIFICATIONS") != 0 /* PackageManager.PERMISSION_GRANTED */)
             RequestPermissions(["android.permission.POST_NOTIFICATIONS"], 0);
 
         // Tapping a system "always-on VPN" toggle starts us with no UI intent — just show status; the service is what matters.
@@ -65,8 +66,8 @@ public sealed class MainActivity : Activity
 
         // Persist before connecting so the system can restart the service unattended (always-on VPN).
         GetSharedPreferences("idnet", FileCreationMode.Private)!.Edit()!
-            .PutString(HostKey, _host.Text).PutInt(TcpKey, tcp).PutInt(UdpKey, udp)
-            .PutString(PskHexKey, _pskHex.Text).PutBoolean(FullTunnelKey, _fullTunnel.Checked).Apply();
+            .PutString(HostKey, _host.Text ?? "").PutInt(TcpKey, tcp).PutInt(UdpKey, udp)
+            .PutString(PskHexKey, _pskHex.Text ?? "").PutBoolean(FullTunnelKey, _fullTunnel.Checked).Apply();
 
         // MVP: literal IPv4 only (the CLI resolves names; a resolver can be added here later).
         if (!IPAddress.TryParse((_host.Text ?? "").Trim(), out var ip)) { _status.Text = "server must be an IPv4 address"; return; }
@@ -75,7 +76,7 @@ public sealed class MainActivity : Activity
             new IPEndPoint(ip, tcp), new IPEndPoint(ip, udp), psk, _fullTunnel.Checked, DnsServers: [IPAddress.Parse("1.1.1.1")]);
 
         // The system requires explicit consent for the first VPN launch of a session; afterwards Prepare() returns non-null.
-        if (VpnService.Prepare(this) is null) { StartActivityForResult(new Intent(VpnService.Prepare()), VpnConsentRequest); return; }
+        if (VpnService.Prepare(this) is null) { StartActivityForResult(new Intent(this, typeof(VpnService)), VpnConsentRequest); return; }
         StartVpn();
     }
 
@@ -99,7 +100,7 @@ public sealed class MainActivity : Activity
     private static EditText AddNumeric(LinearLayout parent, string label, string value)
     {
         var e = AddLabeled(parent, label, value);
-        e.InputType = InputTypes.ClassNumber | InputTypes.NumberFlagInteger; // numeric keyboard for ports
+        e.InputType = Android.Text.InputTypes.ClassNumber; // numeric keyboard for ports
         return e;
     }
 }

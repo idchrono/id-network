@@ -3,22 +3,20 @@
 .NET for Android app reusing `IdNet.Core` verbatim (protocol, handshake, heartbeat/reconnect all live there).
 **Not part of `IdNet.slnx`** — building it needs the Android toolchain; everything else stays SDK-free.
 
-## Prerequisites (one-time)
+## Prerequisites (one-time) — verified working combo here
 
-1. JDK 17+ on PATH (`java -version`).
-2. Android SDK: Platform-Tools + **Platform 35** + Build-Tools (Android Studio's SDK Manager, or `sdkmanager`), with `ANDROID_HOME` set and licenses accepted.
-3. .NET workload: `dotnet workload install android`.
+1. JDK 17 (`java -version`).
+2. Android SDK via cmdline-tools into `$HOME/Android` with **platforms;android-36** + build-tools 36 + platform-tools, licenses accepted. (.NET android workload 36.x only accepts target platforms >= 36 — building against API 35 is not offered.)
+3. .NET: `dotnet workload install android`.
 
-## Build & run
+## Build & run (verified)
 
 ```bash
-# debug APK -> bin/Release/net10.0-android/publish/*.apk
-dotnet build src/IdNet.Droid -c Release          # compile check (no device needed)
-dotnet publish src/IdNet.Droid -c Release        # signed-debug APK
-adb install -r <the .apk>                        # or: dotnet build ... -t:Run for a connected device/emulator
+export ANDROID_HOME=$HOME/Android            # or pass -p:AndroidSdkDirectory=... per command
+dotnet build   src/IdNet.Droid -c Release    # compile check
+dotnet publish src/IdNet.Droid -c Release    # -> bin/Release/net10.0-android/publish/network.idnet.app-Signed.apk (~17 MB, debug-signed)
+adb install -r <the .apk>                    # or: dotnet build ... -t:Run for a connected device/emulator
 ```
-
-If the workload complains about SDK/JDK paths, pass `-p:AndroidSdkDirectory=... -p:JavaSdkDirectory=...`.
 
 ## Using it
 

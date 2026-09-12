@@ -9,9 +9,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationId>network.idnet.app</ApplicationId>
     <ApplicationVersion>1</ApplicationVersion>
-    <!-- min/target: Android 15 (API 35) per product requirement; keep the OS floor where VpnService is stable. -->
+    <!-- Build against the newest workload-supported platform (36); runs on Android 8+ including 15. -->
     <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
-    <TargetPlatformVersion>35</TargetPlatformVersion>
     <!-- Mono AOT off for now: faster iteration, smaller toolchain demands. Revisit for release size/startup. -->
     <RunAOTCompilation>false</RunAOTCompilation>
   </PropertyGroup>
