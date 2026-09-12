@@ -26,6 +26,8 @@ public static class AppLog
         Changed?.Invoke();
     }
 
+    public static int LineCount { get { lock (Gate) return Lines.Count; } }
+
     public static string Snapshot()
     {
         lock (Gate) return new StringBuilder().AppendJoin('\n', Lines).ToString();

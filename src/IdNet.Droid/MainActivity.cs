@@ -1,6 +1,7 @@
 using Android.App;
 using Android.Content;
 using Android.Graphics;
+using System.Reflection;
 using Android.Net;
 using Android.OS;
 using Android.Text;
@@ -32,6 +33,9 @@ public sealed class MainActivity : Activity
     {
         base.OnCreate(savedInstanceState);
 
+        // Same version string the server binary carries (both stamped by scripts/build.sh in one run).
+        var appVersion = typeof(MainActivity).Assembly.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
+
         (_profiles, var active) = ProfileStore.Load(this);
 
         var form = new LinearLayout(this) { Orientation = Orientation.Vertical };
@@ -39,6 +43,9 @@ public sealed class MainActivity : Activity
         var scroll = new ScrollView(this); scroll.AddView(form); SetContentView(scroll); // without this the keyboard pushes fields off-screen
 
         _nameList.AddRange(_profiles.Select(p => p.Name));
+        var verLine = new TextView(this) { TextSize = 12f }; verLine.Text = $"idnet v{appVersion}"; // version parity with the server is a support requirement
+        form.AddView(verLine);
+
         _names = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, _nameList);
         _names.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
         _spinner = new Spinner(this) { Adapter = _names };
@@ -65,6 +72,7 @@ public sealed class MainActivity : Activity
         var saveRow = Row(form);
         AddButton(saveRow, "Save", (_, _) => SaveSelected());
         AddButton(saveRow, "Show log", (_, _) => ToggleLog());
+        AddButton(saveRow, "Copy logs", (_, _) => CopyLogs());
 
         _status = new TextView(this) { TextSize = 14f }; // readable size; default was too small on some screens
         form.AddView(_status, Lp(LinearLayout.LayoutParams.MatchParent));
@@ -96,6 +104,14 @@ public sealed class MainActivity : Activity
         LoadForm(p);
         _status.Text = $"profile: {p.Name}";
         _switching = false;
+    }
+
+    private void CopyLogs()
+    {
+        var clip = (global::Android.Content.ClipboardManager?)GetSystemService(ClipboardService); // ClipboardService constant from Context; Text.* variants are the legacy ones
+        if (clip is null) { _status.Text = "clipboard unavailable"; return; }
+        clip.PrimaryClip = global::Android.Content.ClipData.NewPlainText("idnet logs", AppLog.Snapshot());
+        Toast.MakeText(this, $"copied {AppLog.LineCount} lines", ToastLength.Short)?.Show(); // also handy when the panel itself is off-screen
     }
 
     private void ToggleLog()
