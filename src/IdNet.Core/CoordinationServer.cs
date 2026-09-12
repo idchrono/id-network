@@ -26,6 +26,10 @@ public sealed class CoordinationServer : IAsyncDisposable
     /// Carries the device hostname (when known) so the CLI can label members by name. Core stays free of console I/O.</summary>
     public event Action<MeshPresence>? PresenceChanged;
 
+    /// <summary>Raised when a control connection is refused (bad membership MAC or malformed frame). Carries the remote
+    /// address so an operator can spot misconfigured clients — wrong PSK, old build, port-forward to the wrong host.</summary>
+    public event Action<RegistrationRefused>? RegistrationRefused;
+
     /// <summary>A connected mesh member.</summary>
     private sealed class Member(string nodeIdHex, string pubKeyHex, string overlayIp, string hostname, bool gateway)
     {
@@ -34,6 +38,7 @@ public sealed class CoordinationServer : IAsyncDisposable
         public string OverlayIp = overlayIp;
         public string Hostname = hostname;      // device name from registration (display label)
         public bool IsGateway = gateway;         // advertises internet exit for full-tunnel clients
+        public string? ClientVersion;            // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
         public IPEndPoint? ObservedUdp;   // learned from WhoAmI or any relayed packet's source
 
@@ -130,9 +135,13 @@ public sealed class CoordinationServer : IAsyncDisposable
     {
         // Verify membership MAC bound to this identity before admitting. A silent null left rejected clients hanging
         // on the response read forever (observed in the wild: "registering…" with no error) — answer, then close.
-        if (!Membership.VerifyMac(_psk, reg.NodeIdHex, reg.PubKeyHex, Convert.FromHexString(reg.AuthMac)))
+        string? rejectReason = null;
+        try { if (!Membership.VerifyMac(_psk, reg.NodeIdHex, reg.PubKeyHex, Convert.FromHexString(reg.AuthMac))) rejectReason = "membership MAC mismatch (wrong PSK?)"; }
+        catch (FormatException) { rejectReason = "malformed AuthMac in register frame"; } // not valid hex — likely a foreign or corrupted client
+        if (rejectReason is not null)
         {
-            try { await ControlFraming.WriteAsync(stream, new RegisterRejected { Reason = "membership MAC mismatch (wrong PSK?)" }, ct).ConfigureAwait(false); } catch (IOException) { /* client already gone */ }
+            try { await ControlFraming.WriteAsync(stream, new RegisterRejected { Reason = rejectReason }, ct).ConfigureAwait(false); } catch (IOException) { /* client already gone */ }
+            RegistrationRefused?.Invoke(new RegistrationRefused(RefusedAddr(client), reg.NodeIdHex ?? "", reg.Hostname ?? "", rejectReason));
             return null;
         }
 
@@ -145,6 +154,7 @@ public sealed class CoordinationServer : IAsyncDisposable
                 ? existing : AddMemberLocked(reg);
             if (!string.IsNullOrEmpty(reg.Hostname)) member.Hostname = reg.Hostname; // refresh device name on (re)register
             member.IsGateway = reg.Gateway;                                          // gateway advertisement may change
+            if (!string.IsNullOrEmpty(reg.ClientVersion)) member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
             member.ControlConn = client; // (re)bind the live control connection
             assignedIp = member.OverlayIp;
             displayName = member.Hostname;
@@ -152,11 +162,11 @@ public sealed class CoordinationServer : IAsyncDisposable
             snapshot = _members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList();
         }
 
-        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot }, ct).ConfigureAwait(false);
+        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current }, ct).ConfigureAwait(false);
 
         // Tell everyone else about the newcomer.
         Broadcast(new PeerJoined { Peer = ToEntry(_members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
-        if (isNewMember) PresenceChanged?.Invoke(new MeshPresence(reg.NodeIdHex, displayName, assignedIp, true)); // genuine join only, not reconnects
+        if (isNewMember) PresenceChanged?.Invoke(new MeshPresence(reg.NodeIdHex, displayName, assignedIp, true, member.ClientVersion ?? "")); // genuine join only, not reconnects
         return member;
     }
 
@@ -241,8 +251,11 @@ public sealed class CoordinationServer : IAsyncDisposable
     private PeerEntry ToEntry(Member m) => new()
     {
         NodeIdHex = m.NodeIdHex, PubKeyHex = m.PubKeyHex, OverlayIp = m.OverlayIp, Hostname = m.Hostname ?? "", Gateway = m.IsGateway,
+        ClientVersion = string.IsNullOrEmpty(m.ClientVersion) ? null : m.ClientVersion, // omitted on the wire when unknown (old client)
         Endpoints = m.ObservedUdp is null ? [] : [FromEp(m.ObservedUdp)],
     };
+
+    private static string RefusedAddr(TcpClient c) => c.Client.RemoteEndPoint is IPEndPoint ep ? $"{ep.Address}:{ep.Port}" : "unknown";
 
     private static string FromEp(IPEndPoint ep) => $"{ep.Address}:{ep.Port}";
     public static IPEndPoint ParseEp(string s) { var p = s.Split(':'); return new IPEndPoint(IPAddress.Parse(p[0]), int.Parse(p[1])); }

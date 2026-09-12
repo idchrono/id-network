@@ -1,7 +1,7 @@
 using Android.App;
 using Android.Content;
 using Android.Graphics;
-using System.Reflection;
+using IdNet.Core;
 using Android.Net;
 using Android.OS;
 using Android.Text;
@@ -14,7 +14,7 @@ namespace IdNet.Droid;
 /// <summary>A deliberately plain code-built UI (no XAML, no resource files): a spinner of named profiles plus
 /// New/Delete/Save, the connection form for the selected profile, and Connect/Disconnect. Everything persists in
 /// SharedPreferences so an always-on VPN restart can reconnect without input.</summary>
-[Activity(Label = "idnet", MainLauncher = true, WindowSoftInputMode = SoftInput.AdjustResize)]
+[Activity(Label = "idnet", MainLauncher = true, WindowSoftInputMode = SoftInput.AdjustResize, Theme = "@android:style/Theme.Material.Light.NoActionBar")] // NoActionBar: the default theme's title bar floats over our form
 public sealed class MainActivity : Activity
 {
     private const int VpnConsentRequest = 1;
@@ -33,9 +33,6 @@ public sealed class MainActivity : Activity
     {
         base.OnCreate(savedInstanceState);
 
-        // Same version string the server binary carries (both stamped by scripts/build.sh in one run).
-        var appVersion = typeof(MainActivity).Assembly.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
-
         (_profiles, var active) = ProfileStore.Load(this);
 
         var form = new LinearLayout(this) { Orientation = Orientation.Vertical };
@@ -43,8 +40,6 @@ public sealed class MainActivity : Activity
         var scroll = new ScrollView(this); scroll.AddView(form); SetContentView(scroll); // without this the keyboard pushes fields off-screen
 
         _nameList.AddRange(_profiles.Select(p => p.Name));
-        var verLine = new TextView(this) { TextSize = 12f }; verLine.Text = $"idnet v{appVersion}"; // version parity with the server is a support requirement
-        form.AddView(verLine);
 
         _names = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, _nameList);
         _names.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
@@ -76,6 +71,10 @@ public sealed class MainActivity : Activity
 
         _status = new TextView(this) { TextSize = 14f }; // readable size; default was too small on some screens
         form.AddView(_status, Lp(LinearLayout.LayoutParams.MatchParent));
+
+        // Version line sits below the controls (it overlapped them at the top); same stamp as the server binary.
+        var verLine = new TextView(this) { TextSize = 12f }; verLine.Text = $"idnet v{AppVersion.Current}";
+        form.AddView(verLine, Lp(LinearLayout.LayoutParams.MatchParent));
 
         _logPanel = new TextView(this) { TextSize = 10f, Typeface = Typeface.Monospace, Visibility = ViewStates.Gone };
         form.AddView(_logPanel, Lp(LinearLayout.LayoutParams.MatchParent));

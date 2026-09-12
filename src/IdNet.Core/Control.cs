@@ -45,6 +45,7 @@ public sealed record Register : ControlMessage
     public required string PubKeyHex { get; init; }      // X25519 static public key
     public required string Hostname { get; init; }
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
+    public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics; old clients omit it
     public required string AuthMac { get; init; }        // HMAC-SHA256(psk, canonical) hex — see Membership
 }
 
@@ -53,6 +54,7 @@ public sealed record Registered : ControlMessage
 {
     public required string AssignedIp { get; init; }
     public required List<PeerEntry> Peers { get; init; }
+    public string? ServerVersion { get; init; }          // server build stamp so clients can log/report it
 }
 
 /// <summary>A single mesh member as seen in the directory (server broadcasts these on join/leave/update).</summary>
@@ -63,15 +65,19 @@ public sealed record PeerEntry
     public required string OverlayIp { get; init; }
     public string Hostname { get; init; } = "";            // device name reported at registration (display label)
     public bool Gateway { get; init; }                     // advertises itself as an internet exit node for full-tunnel clients
+    public string? ClientVersion { get; init; }            // app build stamp reported at registration (display/diagnostics)
     public List<string> Endpoints { get; init; } = new();  // "ip:port" candidates (public + punched)
 }
 
 /// <summary>In-process view-model for a presence transition, delivered by the server's and agent's events. NOT a wire message.</summary>
 /// <param name="Name">Device hostname if known, else empty — callers fall back to a short node id for display.</param>
-public sealed record MeshPresence(string NodeIdHex, string Name, string? OverlayIp, bool Joined);
+public sealed record MeshPresence(string NodeIdHex, string Name, string? OverlayIp, bool Joined, string Version = "");
 
 /// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.</summary>
-public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false);
+public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "");
+
+/// <summary>In-process view of a refused control connection (bad MAC or malformed frame), delivered by the server's event. NOT a wire message.</summary>
+public sealed record RegistrationRefused(string RemoteAddress, string NodeIdHex, string Hostname, string Reason);
 
 /// <summary>Node -> server: please tell peer X I want to reach it (kick off hole punching).</summary>
 public sealed record PunchRequest : ControlMessage

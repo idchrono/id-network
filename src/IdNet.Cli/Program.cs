@@ -35,6 +35,8 @@ switch (args[0])
     case "cleanup-routing": return CleanupRouting();
     case "-h":
     case "--help": Console.WriteLine(Usage); return 0;
+    case "-v":
+    case "--version": Console.WriteLine($"idnet v{AppVersion.Current}"); return 0;
     default: Console.Error.WriteLine($"unknown command '{args[0]}'\n"); Console.Error.WriteLine(Usage); return 2;
 }
 
@@ -60,12 +62,14 @@ int Serve(string[] a)
 
     var server = new CoordinationServer(psk, tcp, udp);
     server.PresenceChanged += p => Console.WriteLine(
-        p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");
+        p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp}){(string.IsNullOrEmpty(p.Version) ? "" : $" v{p.Version}")}" : $"[mesh] - {Lbl(p)} left");
+    server.RegistrationRefused += r => Console.WriteLine(
+        $"[mesh] ! refused from {r.RemoteAddress} node={Short(r.NodeIdHex)} host='{Name(r.Hostname, r.NodeIdHex)}': {r.Reason}");
 
     try
     {
         server.Start();
-        Console.WriteLine($"idnet serve listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
+        Console.WriteLine($"idnet v{AppVersion.Current} serve listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
 
         if (exitNode)
         {
@@ -134,19 +138,19 @@ async Task<int> UpAsync(string[] a)
         await using var node = new MeshNode(kp, psk, tun, opt);
         node.PeerPresenceChanged += p => Console.WriteLine(
             p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");
-        Console.WriteLine($"connecting to {server} (control :{tcpPort}, data udp :{udpPort}) as {Identity.Display(kp.Id)}…");
+        Console.WriteLine($"idnet v{AppVersion.Current} connecting to {server} (control :{tcpPort}, data udp :{udpPort}) as {Identity.Display(kp.Id)}…");
         _ = Task.Run(() => node.StartAsync(cts.Token), cts.Token);
 
         var ip = await WaitForOverlayIpAsync(node, TimeSpan.FromSeconds(10));
         if (ip is null) { Console.Error.WriteLine("timed out waiting for an overlay IP from the server"); return 3; }
 
         ConfigureInterface(tun.Name, ip);
-        Console.WriteLine($"mesh up: {tun.Name} = {ip}/16. Ctrl+C to leave.");
+        Console.WriteLine($"mesh up: {tun.Name} = {ip}/16  (server v{node.ServerVersion ?? "?"}). Ctrl+C to leave.");
 
         // Show every device already connected (by name) so the joiner sees who is on the mesh right now.
         var peers = node.GetPeers();
         Console.WriteLine(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}):");
-        foreach (var p in peers) Console.WriteLine($"  {Name(p.Name, p.NodeIdHex),-24} {p.OverlayIp}");
+        foreach (var p in peers) Console.WriteLine($"  {Name(p.Name, p.NodeIdHex),-24} {p.OverlayIp}{(string.IsNullOrEmpty(p.Version) ? "" : $" v{p.Version}")}");
 
         if (asGateway)
             Console.WriteLine("exit node: enable IP forwarding + MASQUERADE on this host so peer traffic can reach the internet.");

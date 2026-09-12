@@ -45,7 +45,7 @@ public sealed class IdNetVpnService : VpnService
     {
         try
         {
-            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel}");
+            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} app v{AppVersion.Current}");
             PostNotification("idnet: connecting…");
 
             var keyPath = Path.Combine(FilesDir!.Path!, "key.json"); // app-private storage; same JSON format as the CLI's --key file
@@ -62,7 +62,7 @@ public sealed class IdNetVpnService : VpnService
             await _node.StartAsync(_cts.Token).ConfigureAwait(false); // registers while the DeferredTun buffers everything
 
             var ip = _node.OverlayIp ?? throw new InvalidOperationException("server did not assign an overlay IP");
-            AppLog.Add($"registered — overlay IP {ip}; establishing platform tunnel…");
+            AppLog.Add($"registered — overlay IP {ip}, server v{_node.ServerVersion ?? "?"}; establishing platform tunnel…");
             var builder = new Builder(this)!;
             builder.SetSession("idnet")
                 .AddAddress($"{ip}", 16)          // our assigned address on the /16 mesh

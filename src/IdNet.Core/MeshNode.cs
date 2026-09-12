@@ -37,6 +37,10 @@ public sealed class MeshNode : IAsyncDisposable
     public string NodeIdHex { get; }
     public IPAddress? OverlayIp { get; private set; }   // assigned by the server on registration
 
+    /// <summary>The coordination server's build stamp, learned from its Registered reply (null until registered).
+    /// Lets clients log/report version parity with the server — a support requirement across phone/CLI builds.</summary>
+    public string? ServerVersion { get; private set; }
+
     /// <summary>Raised when a peer's presence changes as seen through the directory: first sight = joined(true);
     /// PeerLeft from the server = left(false). Endpoint-only refreshes do NOT fire this. Carries the device hostname for display.</summary>
     public event Action<MeshPresence>? PeerPresenceChanged;
@@ -62,6 +66,7 @@ public sealed class MeshNode : IAsyncDisposable
         public IPAddress? OverlayIp;
         public string Hostname = "";                      // device name from the directory (display label)
         public bool IsGateway;                            // peer advertises internet exit (full-tunnel target)
+        public string? ClientVersion;                     // peer's app build stamp from the directory (diagnostics only)
         public List<IPEndPoint> Endpoints = new();
 
         // Session (populated once the handshake completes on either side).
@@ -93,14 +98,16 @@ public sealed class MeshNode : IAsyncDisposable
     private void ApplyRegistration(Registered reg)
     {
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
-        foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway);
+        ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
+        foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion);
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false)
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
         if (!string.IsNullOrEmpty(hostname)) peer.Hostname = hostname; // device name is authoritative once known
         if (gateway) { peer.IsGateway = true; _gatewayNodeId ??= nodeIdHex; } // remember an exit node for full-tunnel default routing
+        if (!string.IsNullOrEmpty(clientVersion)) peer.ClientVersion = clientVersion;
         if (overlayIpStr is not null && IPAddress.TryParse(overlayIpStr, out var ip))
         {
             peer.OverlayIp = ip;
@@ -114,7 +121,7 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>Snapshot of currently-known peers for display: device name + overlay IP (+ gateway flag).</summary>
-    public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway)).ToList();
+    public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway, p.ClientVersion ?? "")).ToList();
 
     /// <summary>True once at least one peer has advertised itself as an internet exit node (full-tunnel target).</summary>
     public bool HasGateway => _gatewayNodeId is not null;
@@ -275,7 +282,7 @@ public sealed class MeshNode : IAsyncDisposable
 
         var stream = control.GetStream();
         var mac = Membership.ComputeMac(_psk, NodeIdHex, _kp.Public.ToHex()).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = Dns.GetHostName(), Gateway = _opt.AdvertiseGateway, AuthMac = mac }, ct).ConfigureAwait(false);
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = Dns.GetHostName(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, AuthMac = mac }, ct).ConfigureAwait(false);
 
         // A silent server (old build that never answers a rejected register, or a middlebox eating the reply) must not hang us.
         using var responseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -344,8 +351,8 @@ public sealed class MeshNode : IAsyncDisposable
                 {
                     case PeerJoined j:
                         bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                        UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway);
-                        if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true)); // first sight = join; later ones are endpoint refreshes
+                        UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion);
+                        if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
                         break;
 
                     case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):

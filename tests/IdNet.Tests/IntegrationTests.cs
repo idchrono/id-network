@@ -182,6 +182,8 @@ public class IntegrationTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        RegistrationRefused? refused = null;
+        server.RegistrationRefused += r => refused = r;
         server.Start();
 
         // Raw client with a MAC computed from the WRONG key: must get RegisterRejected and see the socket close.
@@ -198,10 +200,39 @@ public class IntegrationTests
         Assert.Contains("PSK", rej.Reason);
         Assert.Null(await ControlFraming.ReadAsync(stream, cts.Token)); // server closed the connection after rejecting
 
+        await WaitUntilAsync(() => refused is not null); // operator-side visibility of the failed attempt
+        Assert.StartsWith("127.0.0.1:", refused!.RemoteAddress);
+        Assert.Equal(Identity.Display(kp.Id), refused.NodeIdHex);
+        Assert.Equal("intruder", refused.Hostname);
+
         // And a MeshNode pointed at it must fail fast with that reason instead of hanging in StartAsync.
         await using var node = new MeshNode(kp, [0xAA], LoopbackTun.CreatePair().A, new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort)));
         var ex = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.StartAsync(cts.Token));
         Assert.Contains("rejected", ex.Message);
+    }
+
+    [Fact]
+    public async Task Versions_Are_Exchanged_On_Register()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        MeshPresence? joined = null;
+        server.PresenceChanged += p => { if (p.Joined) joined = p; };
+        server.Start();
+
+        // Raw client declaring a version: the reply must carry the server's stamp and presence must keep the client's.
+        using var conn = new TcpClient();
+        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), cts.Token);
+        var stream = conn.GetStream();
+
+        var kp = KeyPair.Generate();
+        var mac = Membership.ComputeMac(Psk, Identity.Display(kp.Id), kp.Public.ToHex());
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "versioned", ClientVersion = "2099.1.2.3", AuthMac = mac.ToHex() }, cts.Token);
+
+        var reg = Assert.IsType<Registered>(await ControlFraming.ReadAsync(stream, cts.Token));
+        Assert.Equal(AppVersion.Current, reg.ServerVersion); // client learns the server build (old servers: null)
+        await WaitUntilAsync(() => joined is not null);
+        Assert.Equal("2099.1.2.3", joined!.Version);          // and the operator sees the client build
     }
 
     [Fact]
