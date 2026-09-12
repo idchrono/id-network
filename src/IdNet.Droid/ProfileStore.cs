@@ -1,0 +1,60 @@
+using System.Text.Json;
+using Android.Content;
+
+namespace IdNet.Droid;
+
+/// <summary>A saved server configuration the user can name, edit and switch between.</summary>
+public sealed record Profile
+{
+    public string Name { get; init; } = "default";
+    public string Host { get; init; } = "";
+    public int TcpPort { get; init; } = 7443;
+    public int UdpPort { get; init; } = 7443;
+    public string PskHex { get; init; } = "";
+    public bool FullTunnel { get; init; }
+}
+
+/// <summary>Named profiles persisted as one JSON array in the "idnet" SharedPreferences file. A config saved by a
+/// pre-profiles build (flat keys) is imported once under its host name.</summary>
+public static class ProfileStore
+{
+    public const string PrefsFile = "idnet";
+
+    private const string ProfilesKey = "profiles_json", ActiveKey = "active_profile";
+
+    public static (List<Profile> Profiles, int Active) Load(Context ctx)
+    {
+        var sp = ctx.GetSharedPreferences(PrefsFile, FileCreationMode.Private)!;
+        List<Profile>? list = null;
+        if (sp.GetString(ProfilesKey, null) is string json)
+            try { list = JsonSerializer.Deserialize<List<Profile>>(json); } catch (JsonException) { /* corrupt -> reseed below */ }
+
+        if (list is null || list.Count == 0)
+        {
+            list = [];
+            var host = sp.GetString("host", "") ?? ""; // single-config era keys
+            var psk = sp.GetString("psk_hex", "") ?? "";
+            if (host.Length > 0 || psk.Length > 0)
+                list.Add(new Profile { Name = host.Length > 0 ? host : "default", Host = host, TcpPort = sp.GetInt("tcp", 7443), UdpPort = sp.GetInt("udp", 7443), PskHex = psk, FullTunnel = sp.GetBoolean("full_tunnel", false) });
+            else list.Add(new Profile());
+        }
+
+        return (list, Math.Clamp(sp.GetInt(ActiveKey, 0), 0, list.Count - 1));
+    }
+
+    public static void Save(Context ctx, List<Profile> profiles, int active)
+    {
+        var editor = ctx.GetSharedPreferences(PrefsFile, FileCreationMode.Private)?.Edit();
+        if (editor is null) return;
+        editor.PutString(ProfilesKey, JsonSerializer.Serialize(profiles));
+        editor.PutInt(ActiveKey, Math.Clamp(active, 0, profiles.Count - 1));
+        editor.Apply();
+    }
+
+    public static string UniqueName(List<Profile> profiles, string baseName)
+    {
+        var name = baseName;
+        for (var n = 2; profiles.Any(p => p.Name == name); n++) name = $"{baseName}-{n}";
+        return name;
+    }
+}
