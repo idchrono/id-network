@@ -9,7 +9,7 @@ Everything here is implemented in `src/IdNet.Core` (`Wire.cs`, `Noise.cs`, `Cryp
 
 ## Control plane (TCP)
 
-Framing: `[4-byte big-endian length][UTF-8 JSON]`, one polymorphic object per frame, discriminator property `"t"` written **first**. Unknown types must be ignored, not fatal. Types: `register` / `registered` / `peer-joined` / `peer-left` / `punch-req` / `punch-hint` / `ping` (node→server keepalive) — server replies to ping with a Pong on the same stream; any received frame refreshes liveness.
+Framing: `[4-byte big-endian length][UTF-8 JSON]`, one polymorphic object per frame, discriminator property `"t"` written **first**. Unknown types must be ignored, not fatal. Types: `register` / `registered` / `rejected` (`{"t":"rejected","reason":"..."}` — server refuses the register (bad membership MAC), then closes; clients must surface it, never hang) / `peer-joined` / `peer-left` / `punch-req` / `punch-hint` / `ping` (node→server keepalive) — server replies to ping with a Pong on the same stream; any received frame refreshes liveness. A client waiting for `registered` must apply its own response timeout (~10 s) against silent servers.
 
 Liveness contract: node sends `"t":"ping"` every 15 s of silence and treats the link dead after 60 s without any inbound frame; server evicts members silent >45 s (authoritative presence). Server closes all control connections on shutdown so clients observe EOF immediately.
 

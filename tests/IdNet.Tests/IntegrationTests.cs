@@ -178,6 +178,33 @@ public class IntegrationTests
     }
 
     [Fact]
+    public async Task Wrong_Psk_Gets_Rejected_Instead_Of_Hanging()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        server.Start();
+
+        // Raw client with a MAC computed from the WRONG key: must get RegisterRejected and see the socket close.
+        using var conn = new TcpClient();
+        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), cts.Token);
+        var stream = conn.GetStream();
+
+        var kp = KeyPair.Generate();
+        var wrongPsk = Membership.ComputeMac([0xAA], Identity.Display(kp.Id), kp.Public.ToHex()); // valid shape, wrong key
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "intruder", AuthMac = wrongPsk.ToHex() }, cts.Token);
+
+        var reply = await ControlFraming.ReadAsync(stream, cts.Token);
+        var rej = Assert.IsType<RegisterRejected>(reply);
+        Assert.Contains("PSK", rej.Reason);
+        Assert.Null(await ControlFraming.ReadAsync(stream, cts.Token)); // server closed the connection after rejecting
+
+        // And a MeshNode pointed at it must fail fast with that reason instead of hanging in StartAsync.
+        await using var node = new MeshNode(kp, [0xAA], LoopbackTun.CreatePair().A, new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort)));
+        var ex = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.StartAsync(cts.Token));
+        Assert.Contains("rejected", ex.Message);
+    }
+
+    [Fact]
     public async Task Node_Auto_Reconnects_After_Server_Restart()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20)); // fixed ports so the restarted server binds identically

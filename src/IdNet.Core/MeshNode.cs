@@ -277,8 +277,22 @@ public sealed class MeshNode : IAsyncDisposable
         var mac = Membership.ComputeMac(_psk, NodeIdHex, _kp.Public.ToHex()).ToHex();
         await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = Dns.GetHostName(), Gateway = _opt.AdvertiseGateway, AuthMac = mac }, ct).ConfigureAwait(false);
 
-        if (await ControlFraming.ReadAsync(stream, ct) is Registered reg) ApplyRegistration(reg);
-        else throw new InvalidOperationException("expected Registered response from server");
+        // A silent server (old build that never answers a rejected register, or a middlebox eating the reply) must not hang us.
+        using var responseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        responseTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            switch (await ControlFraming.ReadAsync(stream, responseTimeout.Token).ConfigureAwait(false))
+            {
+                case Registered reg: ApplyRegistration(reg); break;
+                case RegisterRejected rej: throw new InvalidOperationException($"registration rejected by server: {rej.Reason}");
+                default: throw new InvalidOperationException("expected Registered response from server");
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("coordination server accepted the TCP connection but never answered our register (old server version?)");
+        }
         return (control, stream);
     }
 

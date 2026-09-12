@@ -1,0 +1,260 @@
+using Android.App;
+using Android.Content;
+using Android.Graphics;
+using Android.Net;
+using Android.OS;
+using Android.Text;
+using Android.Views;
+using Android.Widget;
+using System.Net;
+
+namespace IdNet.Droid;
+
+/// <summary>A deliberately plain code-built UI (no XAML, no resource files): a spinner of named profiles plus
+/// New/Delete/Save, the connection form for the selected profile, and Connect/Disconnect. Everything persists in
+/// SharedPreferences so an always-on VPN restart can reconnect without input.</summary>
+[Activity(Label = "idnet", MainLauncher = true, WindowSoftInputMode = SoftInput.AdjustResize)]
+public sealed class MainActivity : Activity
+{
+    private const int VpnConsentRequest = 1;
+
+    private List<Profile> _profiles = [];
+    private readonly List<string> _nameList = [];
+    private ArrayAdapter<string> _names = null!;
+    private Spinner _spinner = null!;
+    private bool _switching; // suppresses the selection handler while we programmatically reload the form
+
+    private EditText _host = null!, _tcpPort = null!, _udpPort = null!, _pskHex = null!;
+    private CheckBox _fullTunnel = null!;
+    private TextView _status = null!, _logPanel = null!;
+
+    protected override void OnCreate(Bundle? savedInstanceState)
+    {
+        base.OnCreate(savedInstanceState);
+
+        // Same version string the server binary carries (both stamped by scripts/build.sh in one run).
+        var appVersion = typeof(MainActivity).Assembly.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev";
+
+        (_profiles, var active) = ProfileStore.Load(this);
+
+        var form = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        form.SetPadding(48, 32, 48, 32);
+        var scroll = new ScrollView(this); scroll.AddView(form); SetContentView(scroll); // without this the keyboard pushes fields off-screen
+
+        _nameList.AddRange(_profiles.Select(p => p.Name));
+        var verLine = new TextView(this) { TextSize = 12f }; verLine.Text = $"idnet v{appVersion}"; // version parity with the server is a support requirement
+        form.AddView(verLine);
+
+        _names = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, _nameList);
+        _names.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+        _spinner = new Spinner(this) { Adapter = _names };
+        form.AddView(_spinner, Lp(LinearLayout.LayoutParams.MatchParent));
+        _spinner.ItemSelected += (_, e) => { if (!_switching && e.Position >= 0) SelectProfile(e.Position); };
+
+        var profileButtons = Row(form);
+        AddButton(profileButtons, "New", (_, _) => NewProfile());
+        AddButton(profileButtons, "Delete", (_, _) => DeleteProfile());
+
+        _host = AddLabeled(form, "Server host (IPv4)", "");
+        _tcpPort = AddNumeric(form, "TCP port", "7443");
+        _udpPort = AddNumeric(form, "UDP port", "7443");
+        _pskHex = AddLabeled(form, "PSK (hex)", "");
+
+        _fullTunnel = new CheckBox(this) { Text = "Full tunnel (all traffic through the exit node)" };
+        form.AddView(_fullTunnel);
+
+        var connectRow = Row(form);
+        var connect = AddButton(connectRow, "Connect", (_, _) => Connect());
+        ((LinearLayout.LayoutParams)connect.LayoutParameters!).Weight = 1; // primary action gets the wider half
+        AddButton(connectRow, "Disconnect", (_, _) => StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionStop)));
+
+        var saveRow = Row(form);
+        AddButton(saveRow, "Save", (_, _) => SaveSelected());
+        AddButton(saveRow, "Show log", (_, _) => ToggleLog());
+        AddButton(saveRow, "Copy logs", (_, _) => CopyLogs());
+
+        _status = new TextView(this) { TextSize = 14f }; // readable size; default was too small on some screens
+        form.AddView(_status, Lp(LinearLayout.LayoutParams.MatchParent));
+
+        _logPanel = new TextView(this) { TextSize = 10f, Typeface = Typeface.Monospace, Visibility = ViewStates.Gone };
+        form.AddView(_logPanel, Lp(LinearLayout.LayoutParams.MatchParent));
+
+        AppLog.Changed += RefreshLogIfVisible;
+        AppLog.Add("app opened");
+        SelectProfile(active, loadForm: true);
+
+        // The ongoing-connection notification needs runtime consent on Android 13+.
+        if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && (int)CheckSelfPermission("android.permission.POST_NOTIFICATIONS") != 0 /* PackageManager.PERMISSION_GRANTED */)
+            RequestPermissions(["android.permission.POST_NOTIFICATIONS"], 0);
+
+        // Tapping a system "always-on VPN" toggle starts us with no UI intent — just show status; the service is what matters.
+    }
+
+    private void SelectProfile(int index, bool loadForm = false)
+    {
+        if (index >= _profiles.Count) return;
+        ProfileStore.Save(this, _profiles, index); // remember where we were for next launch / always-on restart
+        var p = _profiles[index];
+        if (!loadForm && !_switching && (_host.Text ?? "").Trim() != "" && FormDiffers(p))
+            SaveSelected(); // don't silently drop edits when switching profiles
+
+        _switching = true;
+        _spinner.SetSelection(index);
+        LoadForm(p);
+        _status.Text = $"profile: {p.Name}";
+        _switching = false;
+    }
+
+    private void ToggleLog()
+    {
+        _logPanel.Visibility = _logPanel.Visibility == ViewStates.Gone ? ViewStates.Visible : ViewStates.Gone;
+        RefreshLogIfVisible();
+    }
+
+    private void RefreshLogIfVisible() => RunOnUiThread(() =>
+    {
+        if (_logPanel.Visibility != ViewStates.Gone) _logPanel.Text = AppLog.Snapshot(); // newest line last: scroll the page down to see it
+    });
+
+    protected override void OnDestroy()
+    {
+        AppLog.Changed -= RefreshLogIfVisible;
+        base.OnDestroy();
+    }
+
+    private void NewProfile()
+    {
+        var input = new EditText(this) { Hint = "e.g. home-vps", InputType = InputTypes.ClassText };
+        var dlg = new AlertDialog.Builder(this); // statement-per-call: the fluent setters are nullable-annotated
+        dlg.SetTitle("New profile"); dlg.SetView(input);
+        dlg.SetPositiveButton("Add", (_, _) =>
+            {
+                if (input.Text?.Trim() is not ({ Length: > 0 } name)) return; // positive callback runs on the UI thread after dismiss
+                SaveSelected(); // persist current edits before reshuffling list indices under them
+                var unique = ProfileStore.UniqueName(_profiles, name);
+                _profiles.Add(new Profile { Name = unique });
+                _nameList.Add(unique);
+                _names.NotifyDataSetChanged();
+                SelectProfile(_profiles.Count - 1, loadForm: true);
+            });
+        dlg.SetNegativeButton("Cancel", (_, _) => { });
+        dlg.Show();
+    }
+
+    private void DeleteProfile()
+    {
+        if (_profiles.Count <= 1) { _status.Text = "cannot delete the last profile"; return; }
+        var idx = (int)_spinner.SelectedItemId;
+        _profiles.RemoveAt(idx);
+        _nameList.RemoveAt(idx);
+        _names.NotifyDataSetChanged();
+        ProfileStore.Save(this, _profiles, Math.Min(idx, _profiles.Count - 1));
+        SelectProfile(Math.Min(idx, _profiles.Count - 1), loadForm: true);
+    }
+
+    private void SaveSelected()
+    {
+        var idx = (int)_spinner.SelectedItemId;
+        if (!CollectForm(out var host, out var tcp, out var udp, out var pskHex)) return; // status already explains the problem
+        _profiles[idx] = _profiles[idx] with { Host = host, TcpPort = tcp, UdpPort = udp, PskHex = pskHex, FullTunnel = _fullTunnel.Checked };
+        ProfileStore.Save(this, _profiles, idx);
+        _status.Text = $"saved '{_profiles[idx].Name}'";
+    }
+
+    private void Connect()
+    {
+        AppLog.Add("connect pressed");
+        if (!CollectForm(out var hostStr, out var tcp, out var udp, out var pskHex)) return; // status + toast explain the problem
+        SaveSelected();
+
+        IdNetVpnService.PendingConfig = new ConnectionConfig(
+            new IPEndPoint(IPAddress.Parse(hostStr), tcp), new IPEndPoint(IPAddress.Parse(hostStr), udp),
+            Convert.FromHexString(pskHex), _fullTunnel.Checked, DnsServers: [IPAddress.Parse("1.1.1.1")]);
+
+        // Prepare() returns the consent-launcher intent when approval is still needed, null once granted.
+        var prep = VpnService.Prepare(this);
+        AppLog.Add(prep is null ? "vpn already approved — starting service" : "requesting vpn consent from system");
+        if (prep is not null) { StartActivityForResult(prep, VpnConsentRequest); return; }
+        StartVpn();
+    }
+
+    protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
+    {
+        base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode == VpnConsentRequest && resultCode == Result.Ok) StartVpn(); // consent granted -> proceed
+        else _status.Text = "VPN permission denied";
+    }
+
+    private void StartVpn()
+    {
+        try { StartForegroundService(new Intent(this, typeof(IdNetVpnService))); AppLog.Add("vpn service started"); }
+        catch (Exception ex) { _status.Text = $"start failed: {ex.Message}"; Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show(); AppLog.Add($"ERROR starting service: {ex}"); } // e.g. FGS disallowed by policy — surface it instead of dying silently
+    }
+
+    /// <summary>Reads the form and validates it; on failure sets a status message and returns false.</summary>
+    private bool CollectForm(out string host, out int tcp, out int udp, out string pskHex)
+    {
+        host = (_host.Text ?? "").Trim(); tcp = 0; udp = 0; pskHex = "";
+        if (!int.TryParse(_tcpPort.Text, out tcp) || !int.TryParse(_udpPort.Text, out udp)) { Fail("bad port"); return false; }
+        // normalize hex case for storage/comparison
+        try { pskHex = Convert.ToHexString(Convert.FromHexString((_pskHex.Text ?? "").Trim())); } catch (FormatException) { Fail("PSK must be hex"); return false; }
+        if (!IPAddress.TryParse(host, out _)) { Fail("server must be an IPv4 address"); return false; } // MVP: literal IPv4 only
+        return true;
+    }
+
+    private void Fail(string message)
+    {
+        _status.Text = message; AppLog.Add($"validation: {message}");
+        Toast.MakeText(this, message, ToastLength.Short)?.Show(); // the status line can be scrolled off-screen behind the keyboard
+    }
+
+    private bool FormDiffers(Profile p) =>
+        (_host.Text ?? "").Trim() != p.Host || (_pskHex.Text ?? "").Trim() != p.PskHex ||
+        _tcpPort.Text != p.TcpPort.ToString() || _udpPort.Text != p.UdpPort.ToString() || _fullTunnel.Checked != p.FullTunnel;
+
+    private void LoadForm(Profile p)
+    {
+        _host.Text = p.Host;
+        _tcpPort.Text = p.TcpPort.ToString();
+        _udpPort.Text = p.UdpPort.ToString();
+        _pskHex.Text = p.PskHex;
+        _fullTunnel.Checked = p.FullTunnel;
+    }
+
+    private LinearLayout Row(LinearLayout parent)
+    {
+        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        var lp = Lp(LinearLayout.LayoutParams.MatchParent);
+        lp.TopMargin = 16;
+        parent.AddView(row, lp);
+        return row;
+    }
+
+    private Button AddButton(LinearLayout row, string text, EventHandler handler)
+    {
+        var b = new Button(this) { Text = text };
+        b.Click += handler;
+        row.AddView(b, Lp(LinearLayout.LayoutParams.WrapContent));
+        return b;
+    }
+
+    private static LinearLayout.LayoutParams Lp(int width) => new(width, LinearLayout.LayoutParams.WrapContent);
+
+    private static EditText AddLabeled(LinearLayout parent, string label, string value)
+    {
+        var t = new TextView(parent.Context!) { Text = label };
+        var lp = Lp(LinearLayout.LayoutParams.WrapContent);
+        lp.TopMargin = 24;
+        parent.AddView(t, lp);
+        var edit = new EditText(parent.Context!) { Text = value };
+        parent.AddView(edit);
+        return edit;
+    }
+
+    private static EditText AddNumeric(LinearLayout parent, string label, string value)
+    {
+        var e = AddLabeled(parent, label, value);
+        e.InputType = InputTypes.ClassNumber; // numeric keyboard for ports
+        return e;
+    }
+}

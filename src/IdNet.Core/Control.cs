@@ -16,6 +16,7 @@ namespace IdNet.Core;
 [JsonDerivedType(typeof(PunchHint), "punch-hint")]
 [JsonDerivedType(typeof(ControlPing), "ping")]
 [JsonDerivedType(typeof(ControlPong), "pong")]
+[JsonDerivedType(typeof(RegisterRejected), "rejected")]
 public abstract record ControlMessage;
 
 /// <summary>Node -> server: control-channel liveness probe. Intermediate NATs drop idle TCP flows in ~30-60 s,
@@ -26,6 +27,10 @@ public sealed record ControlPing : ControlMessage;
 
 /// <summary>Server -> node: reply to a <see cref="ControlPing"/>. Receipt refreshes the node's liveness clock.</summary>
 public sealed record ControlPong : ControlMessage;
+
+/// <summary>Server -> node: registration refused (wrong PSK / bad membership MAC). The server closes the control
+/// connection right after this frame — without it a rejected client waits forever for a Registered reply.</summary>
+public sealed record RegisterRejected : ControlMessage { public required string Reason { get; init; } }
 
 /// <summary>Server -> node: a new member joined the mesh (incremental directory update).</summary>
 public sealed record PeerJoined : ControlMessage { public required PeerEntry Peer { get; init; } }

@@ -103,6 +103,7 @@ public sealed class CoordinationServer : IAsyncDisposable
                     case Register reg:
                         self = await OnRegister(reg, client, stream, ct).ConfigureAwait(false);
                         nodeIdHex = self?.NodeIdHex;
+                        if (self is null) return; // rejected — RegisterRejected already sent; finally closes the socket
                         break;
                     case PunchRequest pr when nodeIdHex is not null:
                         OnPunchRequest(nodeIdHex, pr);
@@ -127,9 +128,13 @@ public sealed class CoordinationServer : IAsyncDisposable
 
     private async Task<Member?> OnRegister(Register reg, TcpClient client, NetworkStream stream, CancellationToken ct)
     {
-        // Verify membership MAC bound to this identity before admitting.
+        // Verify membership MAC bound to this identity before admitting. A silent null left rejected clients hanging
+        // on the response read forever (observed in the wild: "registering…" with no error) — answer, then close.
         if (!Membership.VerifyMac(_psk, reg.NodeIdHex, reg.PubKeyHex, Convert.FromHexString(reg.AuthMac)))
+        {
+            try { await ControlFraming.WriteAsync(stream, new RegisterRejected { Reason = "membership MAC mismatch (wrong PSK?)" }, ct).ConfigureAwait(false); } catch (IOException) { /* client already gone */ }
             return null;
+        }
 
         List<PeerEntry> snapshot;
         string assignedIp, displayName; bool isNewMember; Member member;
