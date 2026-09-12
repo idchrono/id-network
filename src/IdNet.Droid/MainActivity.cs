@@ -1,5 +1,6 @@
 using Android.App;
 using Android.Content;
+using Android.Graphics;
 using Android.Net;
 using Android.OS;
 using Android.Text;
@@ -25,7 +26,7 @@ public sealed class MainActivity : Activity
 
     private EditText _host = null!, _tcpPort = null!, _udpPort = null!, _pskHex = null!;
     private CheckBox _fullTunnel = null!;
-    private TextView _status = null!;
+    private TextView _status = null!, _logPanel = null!;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -61,13 +62,18 @@ public sealed class MainActivity : Activity
         ((LinearLayout.LayoutParams)connect.LayoutParameters!).Weight = 1; // primary action gets the wider half
         AddButton(connectRow, "Disconnect", (_, _) => StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionStop)));
 
-        var save = new Button(this) { Text = "Save" };
-        save.Click += (_, _) => SaveSelected();
-        form.AddView(save);
+        var saveRow = Row(form);
+        AddButton(saveRow, "Save", (_, _) => SaveSelected());
+        AddButton(saveRow, "Show log", (_, _) => ToggleLog());
 
         _status = new TextView(this) { TextSize = 14f }; // readable size; default was too small on some screens
         form.AddView(_status, Lp(LinearLayout.LayoutParams.MatchParent));
 
+        _logPanel = new TextView(this) { TextSize = 10f, Typeface = Typeface.Monospace, Visibility = ViewStates.Gone };
+        form.AddView(_logPanel, Lp(LinearLayout.LayoutParams.MatchParent));
+
+        AppLog.Changed += RefreshLogIfVisible;
+        AppLog.Add("app opened");
         SelectProfile(active, loadForm: true);
 
         // The ongoing-connection notification needs runtime consent on Android 13+.
@@ -90,6 +96,23 @@ public sealed class MainActivity : Activity
         LoadForm(p);
         _status.Text = $"profile: {p.Name}";
         _switching = false;
+    }
+
+    private void ToggleLog()
+    {
+        _logPanel.Visibility = _logPanel.Visibility == ViewStates.Gone ? ViewStates.Visible : ViewStates.Gone;
+        RefreshLogIfVisible();
+    }
+
+    private void RefreshLogIfVisible() => RunOnUiThread(() =>
+    {
+        if (_logPanel.Visibility != ViewStates.Gone) _logPanel.Text = AppLog.Snapshot(); // newest line last: scroll the page down to see it
+    });
+
+    protected override void OnDestroy()
+    {
+        AppLog.Changed -= RefreshLogIfVisible;
+        base.OnDestroy();
     }
 
     private void NewProfile()
@@ -133,7 +156,8 @@ public sealed class MainActivity : Activity
 
     private void Connect()
     {
-        if (!CollectForm(out var hostStr, out var tcp, out var udp, out var pskHex)) return; // status already explains the problem
+        AppLog.Add("connect pressed");
+        if (!CollectForm(out var hostStr, out var tcp, out var udp, out var pskHex)) return; // status + toast explain the problem
         SaveSelected();
 
         IdNetVpnService.PendingConfig = new ConnectionConfig(
@@ -142,6 +166,7 @@ public sealed class MainActivity : Activity
 
         // Prepare() returns the consent-launcher intent when approval is still needed, null once granted.
         var prep = VpnService.Prepare(this);
+        AppLog.Add(prep is null ? "vpn already approved — starting service" : "requesting vpn consent from system");
         if (prep is not null) { StartActivityForResult(prep, VpnConsentRequest); return; }
         StartVpn();
     }
@@ -153,17 +178,27 @@ public sealed class MainActivity : Activity
         else _status.Text = "VPN permission denied";
     }
 
-    private void StartVpn() => StartForegroundService(new Intent(this, typeof(IdNetVpnService)));
+    private void StartVpn()
+    {
+        try { StartForegroundService(new Intent(this, typeof(IdNetVpnService))); AppLog.Add("vpn service started"); }
+        catch (Exception ex) { _status.Text = $"start failed: {ex.Message}"; Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show(); AppLog.Add($"ERROR starting service: {ex}"); } // e.g. FGS disallowed by policy — surface it instead of dying silently
+    }
 
     /// <summary>Reads the form and validates it; on failure sets a status message and returns false.</summary>
     private bool CollectForm(out string host, out int tcp, out int udp, out string pskHex)
     {
         host = (_host.Text ?? "").Trim(); tcp = 0; udp = 0; pskHex = "";
-        if (!int.TryParse(_tcpPort.Text, out tcp) || !int.TryParse(_udpPort.Text, out udp)) { _status.Text = "bad port"; return false; }
+        if (!int.TryParse(_tcpPort.Text, out tcp) || !int.TryParse(_udpPort.Text, out udp)) { Fail("bad port"); return false; }
         // normalize hex case for storage/comparison
-        try { pskHex = Convert.ToHexString(Convert.FromHexString((_pskHex.Text ?? "").Trim())); } catch (FormatException) { _status.Text = "PSK must be hex"; return false; }
-        if (!IPAddress.TryParse(host, out _)) { _status.Text = "server must be an IPv4 address"; return false; } // MVP: literal IPv4 only
+        try { pskHex = Convert.ToHexString(Convert.FromHexString((_pskHex.Text ?? "").Trim())); } catch (FormatException) { Fail("PSK must be hex"); return false; }
+        if (!IPAddress.TryParse(host, out _)) { Fail("server must be an IPv4 address"); return false; } // MVP: literal IPv4 only
         return true;
+    }
+
+    private void Fail(string message)
+    {
+        _status.Text = message; AppLog.Add($"validation: {message}");
+        Toast.MakeText(this, message, ToastLength.Short)?.Show(); // the status line can be scrolled off-screen behind the keyboard
     }
 
     private bool FormDiffers(Profile p) =>

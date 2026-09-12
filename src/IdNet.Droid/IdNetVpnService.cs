@@ -11,7 +11,8 @@ namespace IdNet.Droid;
 /// assigns, configure VpnService.Builder with it, then attach the real tunnel. Core's supervisor keeps the control
 /// channel alive (heartbeat + auto-reconnect); we only add Android plumbing: socket protection, routes/DNS, the
 /// foreground notification, and an immediate reconnect nudge when the phone switches networks.</summary>
-[Service(Name = "network.idnet.app.IdNetVpnService", Exported = true, Permission = global::Android.Manifest.Permission.BindVpnService)]
+[Service(Name = "network.idnet.app.IdNetVpnService", Exported = true, Permission = global::Android.Manifest.Permission.BindVpnService,
+          ForegroundServiceType = (Android.Content.PM.ForegroundService)(1 << 30))] // specialUse: binding enum lacks it; same constant as in PostNotification
 [IntentFilter(["android.net.VpnService"])] // matches the manifest filter; also surfaces us in Settings -> Always-on VPN
 public sealed class IdNetVpnService : VpnService
 {
@@ -30,10 +31,12 @@ public sealed class IdNetVpnService : VpnService
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
+        AppLog.Add($"service start: action={intent?.Action ?? "<connect>"} flags={flags}");
         if (intent?.Action == ActionStop) { StopSelf(); return StartCommandResult.NotSticky; }
-        if (_cts is not null) return StartCommandResult.NotSticky; // already connected
+        if (_cts is not null) { AppLog.Add("already connected — ignoring duplicate start"); return StartCommandResult.NotSticky; }
 
-        var cfg = PendingConfig ?? throw new InvalidOperationException("no connection config supplied");
+        var cfg = PendingConfig; // null only when the system restarted us after a process kill (no in-memory handoff)
+        if (cfg is null) { AppLog.Add("ERROR: no connection config supplied (process was killed?) — stopping"); StopSelf(); return StartCommandResult.NotSticky; }
         _ = Task.Run(() => ConnectAsync(cfg));
         return StartCommandResult.NotSticky; // Core reconnects by itself; no system restart dance needed
     }
@@ -42,6 +45,7 @@ public sealed class IdNetVpnService : VpnService
     {
         try
         {
+            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel}");
             PostNotification("idnet: connecting…");
 
             var keyPath = Path.Combine(FilesDir!.Path!, "key.json"); // app-private storage; same JSON format as the CLI's --key file
@@ -54,9 +58,11 @@ public sealed class IdNetVpnService : VpnService
             var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } });
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
 
+            AppLog.Add("registering with coordination server…");
             await _node.StartAsync(_cts.Token).ConfigureAwait(false); // registers while the DeferredTun buffers everything
 
             var ip = _node.OverlayIp ?? throw new InvalidOperationException("server did not assign an overlay IP");
+            AppLog.Add($"registered — overlay IP {ip}; establishing platform tunnel…");
             var builder = new Builder(this)!;
             builder.SetSession("idnet")
                 .AddAddress($"{ip}", 16)          // our assigned address on the /16 mesh
@@ -69,10 +75,13 @@ public sealed class IdNetVpnService : VpnService
             _deferred.Attach(new AndroidTun(pfd)); // buffered packets flush now; traffic starts flowing
 
             WatchNetworkChanges();                // Wi-Fi <-> LTE handover: reconnect now, don't wait for the 60 s dead-link deadline
+            AppLog.Add("tunnel established — traffic flows");
             PostNotification($"idnet: connected — {ip}");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) { AppLog.Add("connection cancelled (disconnect/teardown)"); }
+        catch (Exception ex)
         {
+            AppLog.Add($"FAILED: {ex}"); // full type + stack into the in-app log, not just the notification shade
             await TeardownAsync().ConfigureAwait(false); // never leave half-state behind
             PostNotification($"idnet: failed — {ex.Message}");
         }
@@ -105,6 +114,7 @@ public sealed class IdNetVpnService : VpnService
 
     private void PostNotification(string text)
     {
+        AppLog.Add(text);
         var nm = NotificationManager.FromContext(this)!;
         const string ChannelId = "idnet-vpn";
         if (nm.GetNotificationChannel(ChannelId) is null)
@@ -116,7 +126,7 @@ public sealed class IdNetVpnService : VpnService
         var notif = new Notification.Builder(this, ChannelId)
             .SetContentTitle("idnet")
             .SetContentText(text)
-            .SetSmallIcon(ApplicationInfo!.Icon) // app icon as the small icon: avoids shipping binary drawable resources
+            .SetSmallIcon(Android.Resource.Drawable.IcSecure) // framework resource: ApplicationInfo.Icon is 0 without a custom launcher icon, and StartForeground rejects that ("Bad notification")
             .SetOngoing(true)
             .SetContentIntent(pending)
             .Build();
