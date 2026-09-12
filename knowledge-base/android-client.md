@@ -16,7 +16,11 @@
 - Started foreground with type **specialUse** (subtype "vpn" property) — mandatory FGS typing on Android 14+; ongoing notification, tap returns to MainActivity.
 - Manifest: service exported under `BIND_VPN_SERVICE` + intent filter `android.net.VpnService`, which also surfaces it in the system's *Always-on VPN* picker; settings persist in SharedPreferences so unattended restarts work.
 - Consent flow: first launch goes through `VpnService.Prepare()` → system dialog (`OnActivityResult`) before `StartForegroundService`.
-- **DNS**: full tunnel must call `Builder.AddDns(...)` or name resolution leaks/dies once the default route is captured (MVP hardcodes 1.1.1.1).
+- **DNS**: full tunnel must call `Builder.AddDnsServer(...)` or name resolution leaks/dies once the default route is captured (MVP hardcodes 1.1.1.1).
+
+## Configuration storage (`ProfileStore`)
+
+Multiple named profiles live as one JSON array in SharedPreferences; a spinner switches between them, New/Delete/Save manage the list, and the active index persists so an always-on restart reopens on the same profile. A config saved by a pre-profiles build (flat `host`/`tcp`/... keys) is imported once under its host name. The UI wraps everything in a ScrollView with `AdjustResize`; without it the soft keyboard pushes fields off-screen.
 - Network handover: a `ConnectivityManager` default-network callback invokes `MeshNode.ForceReconnect()` — closes the control socket so Core's supervisor reconnects on the new network immediately instead of waiting out its 60 s dead-link deadline. Teardown cancels the node's CTS (server observes PeerLeft) and disposes through DeferredTun ownership.
 
 ## Build & usage
