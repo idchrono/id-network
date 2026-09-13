@@ -21,6 +21,17 @@ public sealed class IdNetVpnService : VpnService
     /// <summary>Set by MainActivity before starting us; consumed once per session. (Prefs/a config file can replace it later.)</summary>
     public static volatile ConnectionConfig? PendingConfig;
 
+    // Live connection state for the UI: one toggle button reads this instead of guessing from its own clicks.
+    public static volatile bool TunnelUp;
+    public static volatile string? ConnectedIp; // shown next to the status while up
+    public static event Action? StateChanged;  // fires off the UI thread — subscribers must marshal
+
+    private static void SetState(bool up, string? ip = null)
+    {
+        if (TunnelUp == up && (ip is null || ConnectedIp == ip)) return;
+        TunnelUp = up; ConnectedIp = up ? ip : null; StateChanged?.Invoke();
+    }
+
     private CancellationTokenSource? _cts;
     private MeshNode? _node;
     private DeferredTun? _deferred;
@@ -90,6 +101,7 @@ public sealed class IdNetVpnService : VpnService
 
             WatchNetworkChanges();                // Wi-Fi <-> LTE handover: reconnect now, don't wait for the 60 s dead-link deadline
             AppLog.Add("tunnel established — traffic flows");
+            SetState(true, ip.ToString());
             PostNotification($"idnet: connected — {ip}");
         }
         catch (OperationCanceledException) { AppLog.Add("connection cancelled (disconnect/teardown)"); }
@@ -115,6 +127,7 @@ public sealed class IdNetVpnService : VpnService
         await _tdGate.WaitAsync().ConfigureAwait(false);
         try
         {
+            SetState(false); // UI flips back to "Connect" as soon as teardown begins, even if it was never fully up
             if (_cts is null) return;
             await _cts.CancelAsync().ConfigureAwait(false); // supervisor closes the control socket -> server observes PeerLeft
 

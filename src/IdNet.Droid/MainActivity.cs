@@ -3,76 +3,70 @@ using Android.Content;
 using IdNet.Core;
 using Android.Net;
 using Android.OS;
+using Android.Graphics;
 using Android.Views;
 using Android.Widget;
 using System.Net;
-using System.Text.Json;
 
 namespace IdNet.Droid;
 
-/// <summary>Main screen: a combobox of named profiles with New/Import/Edit, Connect/Disconnect and the log window.
-/// The connection form lives in ProfileEditActivity — here only profile names are shown, so picking a profile and
-/// pressing Connect can never be sabotaged by stray keystrokes. Everything persists via ProfileStore.</summary>
+/// <summary>Main screen, kept deliberately friendly: pick a profile in the combobox, press one big button that toggles
+/// Connect/Disconnect by itself (driven by real tunnel state from the service), open ⚙ Settings for all profile
+/// management, and Show log for diagnostics. Profiles live in ProfileStore; this screen reloads them on resume.</summary>
 [Activity(Label = "idnet", MainLauncher = true, Theme = "@android:style/Theme.Material.Light.NoActionBar")] // NoActionBar: the default theme's title bar floats over our controls
 public sealed class MainActivity : Activity
 {
     private const int VpnConsentRequest = 1;
-    private const int FilePickRequest = 2;
-    private const int EditProfileRequest = 3;
 
     private List<Profile> _profiles = [];
-    private readonly List<string> _nameList = [];
-    private ArrayAdapter<string> _names = null!;
     private Spinner _spinner = null!;
+    private ArrayAdapter<string> _names = null!;
     private bool _switching; // suppresses the selection handler while we programmatically reload the list
-    private int _active;     // index of the profile shown as selected (also what Connect uses)
+    private int _active;     // index of the profile Connect will use
 
-    private TextView _status = null!;
+    private Button _toggleBtn = null!, _settingsBtn = null!;
+    private TextView _summary = null!, _status = null!;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
 
-        (_profiles, var active) = ProfileStore.Load(this);
-
         var form = new LinearLayout(this) { Orientation = Orientation.Vertical };
         form.SetPadding(48, 96, 48, 32); // top padding clears the status bar — controls under it swallow taps
         var scroll = new ScrollView(this); scroll.AddView(form); SetContentView(scroll);
 
-        _nameList.AddRange(_profiles.Select(p => p.Name));
+        var title = new TextView(this) { TextSize = 26f }; title.Text = "idnet";
+        form.AddView(title, Lp(LinearLayout.LayoutParams.MatchParent));
 
-        // The profile combobox — the only place a profile is chosen.
-        _names = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, _nameList);
-        _names.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
-        _spinner = new Spinner(this) { Adapter = _names };
+        _spinner = new Spinner(this);
         form.AddView(_spinner, Lp(LinearLayout.LayoutParams.MatchParent));
-
-        // Spinner posts stale ItemSelected events (e.g. from NotifyDataSetChanged during import) that lag behind the real
-        // selection — only honour an event whose position still matches where the spinner actually sits, else it rolls back.
+        // Spinner posts stale ItemSelected events (e.g. from adapter swaps) that lag behind the real selection — only
+        // honour an event whose position still matches where the spinner actually sits, else it rolls back.
         _spinner.ItemSelected += (_, e) => { if (!_switching && e.Position >= 0 && _spinner.SelectedItemPosition == e.Position) SelectProfile(e.Position); };
 
-        var profileButtons = Row(form); // Edit sits next to New/Import: all three manage the list itself
-        AddButton(profileButtons, "New", (_, _) => NewProfile());
-        AddButton(profileButtons, "Import", (_, _) => ImportConfig());
-        AddButton(profileButtons, "Edit", (_, _) => OpenEditor(_active));
+        _summary = new TextView(this) { TextSize = 13f }; // one-liner describing the selected profile: host, ports, flags
+        var sumLp = Lp(LinearLayout.LayoutParams.MatchParent); sumLp.TopMargin = 8;
+        form.AddView(_summary, sumLp);
 
-        var connectRow = Row(form);
-        var connect = AddButton(connectRow, "Connect", (_, _) => Connect()); // connects with the profile selected in the combobox
-        ((LinearLayout.LayoutParams)connect.LayoutParameters!).Weight = 1; // primary action gets the wider half
-        AddButton(connectRow, "Disconnect", (_, _) => StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionStop)));
+        _toggleBtn = new Button(this) { TextSize = 20f }; // one button for both directions — its label mirrors tunnel state
+        var btnLp = Lp(LinearLayout.LayoutParams.MatchParent); btnLp.TopMargin = 48;
+        form.AddView(_toggleBtn, btnLp);
+        _toggleBtn.Click += (_, _) => { if (IdNetVpnService.TunnelUp) Disconnect(); else Connect(); };
 
-        _status = new TextView(this) { TextSize = 14f };
-        form.AddView(_status, Lp(LinearLayout.LayoutParams.MatchParent));
+        var row = Row(form); // secondary actions stay out of the way but visible
+        _settingsBtn = AddButton(row, "⚙ Settings", (_, _) => StartActivity(typeof(ProfileSettingsActivity)));
+        AddButton(row, "Show log", (_, _) => StartActivity(typeof(LogActivity)));
 
-        var logRow = Row(form); // logs live in their own window now — the main screen stays clean
-        AddButton(logRow, "Show log", (_, _) => StartActivity(typeof(LogActivity)));
+        _status = new TextView(this) { TextSize = 16f };
+        var stLp = Lp(LinearLayout.LayoutParams.MatchParent); stLp.TopMargin = 24;
+        form.AddView(_status, stLp);
 
         // Version line sits below the controls (it overlapped them at the top); same stamp as the server binary.
         var verLine = new TextView(this) { TextSize = 12f }; verLine.Text = $"idnet v{AppVersion.Current}";
         form.AddView(verLine, Lp(LinearLayout.LayoutParams.MatchParent));
 
+        IdNetVpnService.StateChanged += OnTunnelState; // flip the button the moment the tunnel really goes up/down
         AppLog.Add("app opened");
-        SelectProfile(active);
 
         // The ongoing-connection notification needs runtime consent on Android 13+.
         if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && (int)CheckSelfPermission("android.permission.POST_NOTIFICATIONS") != 0 /* PackageManager.PERMISSION_GRANTED */)
@@ -81,128 +75,69 @@ public sealed class MainActivity : Activity
         // Tapping a system "always-on VPN" toggle starts us with no UI intent — just show status; the service is what matters.
     }
 
+    protected override void OnResume()
+    {
+        base.OnResume();
+        ReloadProfiles(); // settings window (or an editor there) may have added/renamed/deleted profiles while we were away
+        UpdateUi();
+    }
+
+    protected override void OnDestroy()
+    {
+        IdNetVpnService.StateChanged -= OnTunnelState;
+        base.OnDestroy();
+    }
+
+    private void ReloadProfiles()
+    {
+        (_profiles, var active) = ProfileStore.Load(this);
+        _active = Math.Min(active, _profiles.Count - 1); // list may have shrunk while settings was open
+        _names = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, _profiles.Select(p => p.Name).ToList());
+        _names.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+        _switching = true;
+        _spinner.Adapter = _names; // a fresh adapter every resume — no stale rows after deletions (notifyDataSetChanged on Spinner leaves the old selection text)
+        _spinner.SetSelection(_active);
+        _switching = false;
+    }
+
     private void SelectProfile(int index)
     {
         if (index >= _profiles.Count) return;
         _active = index;
         ProfileStore.Save(this, _profiles, index); // remember where we were for next launch / always-on restart
-        _switching = true;
-        _spinner.SetSelection(index);
-        _switching = false;
-        _status.Text = $"profile: {_profiles[index].Name}";
+        UpdateUi();
     }
 
-    private void OpenEditor(int index)
+    private void OnTunnelState() => RunOnUiThread(UpdateUi); // service fires from worker threads
+
+    private bool? _lastShown; // last rendered tunnel state — lets us print "disconnected" exactly once on the falling edge
+
+    /// <summary>Single source of truth for the visible state: button label + status line, derived from TunnelUp.</summary>
+    private void UpdateUi()
     {
-        var i = new Intent(this, typeof(ProfileEditActivity));
-        i.PutExtra(ProfileEditActivity.ExtraProfileJson, JsonSerializer.Serialize(_profiles[index])); // editor works on a copy; nothing changes until Save
-        _editTarget = index;
-        StartActivityForResult(i, EditProfileRequest);
+        var up = IdNetVpnService.TunnelUp;
+        _toggleBtn.Text = up ? "Disconnect" : "Connect";
+        _toggleBtn.SetBackgroundColor(up ? Color.ParseColor("#D9534F") : Color.ParseColor("#5CB85C")); // red = active call to stop, green = go
+        var p = _active < _profiles.Count ? _profiles[_active] : null;
+        if (p is not null)
+            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.Stealth ? " · 🛡 anti-DPI" : "")}{(p.FullTunnel ? " · full tunnel" : "")}" +
+                            $" · apps {(p.Apps.Count == 0 ? "ALL" : p.Apps.Count.ToString())}";
+
+        if (up) _status.Text = $"connected — {IdNetVpnService.ConnectedIp}"; // green comes with the button; keep text plain
+        else if (_lastShown is true || WasConnecting) { _status.Text = "disconnected"; WasConnecting = false; } // falling edge only: never clobbers validation errors shown while idle
+        _lastShown = up;
     }
 
-    private int _editTarget; // which list slot the open editor belongs to (indices can't shift while it's modal)
-
-    protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
-    {
-        base.OnActivityResult(requestCode, resultCode, data);
-
-        if (requestCode == VpnConsentRequest) // consent can be denied — report it even though there is no result payload
-        { if (resultCode == Result.Ok) StartVpn(); else _status.Text = "VPN permission denied"; return; }
-
-        if (resultCode != Result.Ok || data is null) return; // cancelled dialogs change nothing
-
-        switch (requestCode)
-        {
-            case EditProfileRequest:
-                if (data.GetBooleanExtra("delete", false)) DeleteAt(_editTarget);
-                else if (data.GetStringExtra(ProfileEditActivity.ExtraProfileJson) is string json && JsonSerializer.Deserialize<Profile>(json) is Profile updated)
-                    ApplyEdited(_editTarget, updated);
-                break;
-            case FilePickRequest:
-                ImportFromUri(data.Data!); // SAF content:// grant lives only for this read
-                break;
-        }
-    }
-
-    private void ApplyEdited(int index, Profile updated)
-    {
-        var oldName = _profiles[index].Name;
-        if (updated.Name != oldName && _profiles.Any(p => p.Name == updated.Name)) updated = updated with { Name = ProfileStore.UniqueName(_profiles, updated.Name) }; // keep the combobox unambiguous
-        _profiles[index] = updated;
-        _nameList[index] = updated.Name;
-        _names.NotifyDataSetChanged();
-        SelectProfile(index);
-    }
-
-    private void DeleteAt(int index)
-    {
-        if (_profiles.Count <= 1) { _status.Text = "cannot delete the last profile"; return; } // editor's Delete respects this too
-        _profiles.RemoveAt(index);
-        _nameList.RemoveAt(index);
-        _names.NotifyDataSetChanged();
-        SelectProfile(Math.Min(index, _profiles.Count - 1));
-    }
-
-    private void NewProfile()
-    {
-        var input = new EditText(this) { Hint = "e.g. home-vps", InputType = Android.Text.InputTypes.ClassText };
-        var dlg = new AlertDialog.Builder(this); // statement-per-call: the fluent setters are nullable-annotated
-        dlg.SetTitle("New profile"); dlg.SetView(input);
-        dlg.SetPositiveButton("Add", (_, _) =>
-            {
-                if (input.Text?.Trim() is not ({ Length: > 0 } name)) return; // positive callback runs on the UI thread after dismiss
-                var unique = ProfileStore.UniqueName(_profiles, name);
-                _profiles.Add(new Profile { Name = unique });
-                _nameList.Add(unique);
-                _names.NotifyDataSetChanged();
-                SelectProfile(_profiles.Count - 1);
-                OpenEditor(_profiles.Count - 1); // a brand-new profile is empty — go straight into editing it in its own window
-            });
-        dlg.SetNegativeButton("Cancel", (_, _) => { });
-        dlg.Show();
-    }
-
-    /// <summary>Opens the system document picker (visual file browser) to choose a server-generated config JSON
-    /// (idnet gen-config — embeds the PSK). Kills manual hex-key retyping that caused most "MAC mismatch" failures.</summary>
-    private void ImportConfig()
-    {
-        var pick = new Intent(Intent.ActionOpenDocument)!; // SAF: no storage permission needed, user picks explicitly
-        pick.AddCategory(Intent.CategoryOpenable);
-        pick.SetType("*/*"); // the concrete filter goes in ExtraMimeTypes — many providers report .json as application/octet-stream
-        pick.PutExtra(Intent.ExtraMimeTypes, ["application/json", "text/plain", "text/json"]);
-        try { StartActivityForResult(pick, FilePickRequest); }
-        catch (Exception ex) { _status.Text = $"no file picker available: {ex.Message}"; AppLog.Add($"file picker error: {ex}"); } // rare: device without a SAF provider
-    }
-
-    private void ImportFromUri(global::Android.Net.Uri uri) // System.Uri vs Android.Net.Uri — both namespaces are imported
-    {
-        try
-        {
-            using var stream = ContentResolver!.OpenInputStream(uri)!;
-            var cfg = ClientConfig.Parse(new System.IO.StreamReader(stream).ReadToEnd());
-            var name = ProfileStore.UniqueName(_profiles, string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Server : cfg.Name!);
-            _profiles.Add(new Profile { Name = name, Host = cfg.Server, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort, PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth });
-            _nameList.Add(name);
-            _names.NotifyDataSetChanged();
-            SelectProfile(_profiles.Count - 1); // lands selected — press Connect (or Edit to tweak apps) 
-            AppLog.Add($"imported config for {cfg.Server} (stealth={cfg.Stealth})");
-        }
-        catch (Exception ex) // unreadable or malformed file — report, never crash the picker flow
-        {
-            _status.Text = $"import failed: {ex.Message}"; AppLog.Add($"config import error: {ex}");
-            Toast.MakeText(this, "bad config file", ToastLength.Long)?.Show();
-        }
-    }
+    private bool WasConnecting; // suppresses our own "connecting…" line once the tunnel actually drops, without clobbering errors
 
     private void Connect()
     {
+        if (_active >= _profiles.Count) return;
         AppLog.Add("connect pressed");
         var p = _profiles[_active]; // the combobox selection is the single source of truth — no form to validate against
-        if (!IPAddress.TryParse(p.Host, out var ip)) { Fail($"profile '{p.Name}' has no valid IPv4 server host — press Edit"); return; }
+        if (!IPAddress.TryParse(p.Host, out var ip)) { Fail($"profile '{p.Name}' has no valid IPv4 server host — fix it in ⚙ Settings → Edit"); return; }
         byte[] psk;
-        try { psk = Convert.FromHexString(p.PskHex); } catch (FormatException) { Fail($"profile '{p.Name}' PSK is not hex — press Edit"); return; }
-
-        SaveSelected(); // persist the active-index before dialing
+        try { psk = Convert.FromHexString(p.PskHex); } catch (FormatException) { Fail($"profile '{p.Name}' PSK is not hex — fix it in ⚙ Settings → Edit"); return; }
 
         IdNetVpnService.PendingConfig = new ConnectionConfig(
             new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, p.FullTunnel, DnsServers: [IPAddress.Parse("1.1.1.1")], AllowedApps: [.. p.Apps], Stealth: p.Stealth);
@@ -214,7 +149,19 @@ public sealed class MainActivity : Activity
         StartVpn();
     }
 
-    private void SaveSelected() => ProfileStore.Save(this, _profiles, _active); // kept as a named call site: the list mutates only via editor/import results
+    private void Disconnect()
+    {
+        _status.Text = "disconnecting…"; // immediate feedback; the service flips TunnelUp when teardown completes
+        AppLog.Add("disconnect pressed");
+        StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionStop));
+    }
+
+    protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
+    {
+        base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode != VpnConsentRequest) return; // profile management happens in the settings window now
+        if (resultCode == Result.Ok) StartVpn(); else _status.Text = "VPN permission denied"; // consent granted -> proceed
+    }
 
     private void Fail(string message)
     {
@@ -224,6 +171,7 @@ public sealed class MainActivity : Activity
 
     private void StartVpn()
     {
+        WasConnecting = true; _status.Text = "connecting…"; UpdateUi();
         try { StartForegroundService(new Intent(this, typeof(IdNetVpnService))); AppLog.Add("vpn service started"); }
         catch (Exception ex) { _status.Text = $"start failed: {ex.Message}"; Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show(); AppLog.Add($"ERROR starting service: {ex}"); } // e.g. FGS disallowed by policy — surface it instead of dying silently
     }
@@ -241,7 +189,7 @@ public sealed class MainActivity : Activity
     {
         var b = new Button(this) { Text = text };
         b.Click += handler;
-        row.AddView(b, Lp(LinearLayout.LayoutParams.WrapContent));
+        row.AddView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WrapContent, 1f)); // equal-width friendly buttons
         return b;
     }
 
