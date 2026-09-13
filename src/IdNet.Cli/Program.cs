@@ -15,8 +15,10 @@ const string Usage = """
       idnet serve  [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
                        [--exit-node [--gateway-key PATH]]   also act as the internet exit gateway (root needed)
       idnet init   [--key PATH]
-      idnet up     --server HOST [--tcp-port PORT] [--udp-port PORT] [--key PATH]
-                       [--as-gateway] [--full-tunnel] [--stealth]
+      idnet gen-config --server HOST (--psk-hex HEX | --psk-file PATH) [--tcp-port PORT] [--udp-port PORT]
+                       [--stealth] [--name NAME] [-o FILE]     print a client config (contains the PSK — hand it over privately)
+      idnet up     [--config FILE] [--server HOST] [--tcp-port PORT] [--udp-port PORT] [--key PATH]
+                       [--as-gateway] [--full-tunnel] [--stealth]   explicit flags override --config values
       idnet cleanup-routing          remove full-tunnel ip rules/table left behind (crash recovery)
 
     Exit node: the simplest setup is `serve --exit-node` — the server itself advertises the gateway and enables
@@ -31,6 +33,7 @@ switch (args[0])
 {
     case "serve": return Serve(args[1..]);
     case "init":  return Init(KeyPathArg(args));
+    case "gen-config": return GenConfig(args[1..]);
     case "up":    return await UpAsync(args[1..]);
     case "cleanup-routing": return CleanupRouting();
     case "-h":
@@ -113,17 +116,46 @@ int Init(string? keyPathOverride)
     return 0;
 }
 
+// ---- gen-config --------------------------------------------------------------------
+int GenConfig(string[] a)
+{
+    var server = GetVal(a, "--server");
+    if (server is null) { Console.Error.WriteLine("error: --server <host> is required\n" + Usage); return 2; }
+
+    byte[] psk; // the generating host already holds the key (--psk-file on a serve box); embedding it here is the whole point
+    try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")); }
+    catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 2; }
+
+    var cfg = new ClientConfig
+    {
+        Server = server, TcpPort = GetInt(a, "--tcp-port", 7443), UdpPort = GetInt(a, "--udp-port", 7443),
+        PskHex = Convert.ToHexString(psk).ToLowerInvariant(), Stealth = HasFlag(a, "--stealth"), Name = GetVal(a, "--name"),
+    };
+
+    var json = cfg.ToJson(); // compact: paste into the Android import dialog or scp straight to a client host
+    var outPath = GetVal(a, "-o");
+    if (outPath is null) Console.WriteLine(json); else { File.WriteAllText(outPath, json + "\n"); Console.Error.WriteLine($"wrote {outPath} (contains the PSK — protect it like a password)"); }
+    return 0;
+}
+
 // ---- up ----------------------------------------------------------------------------
 async Task<int> UpAsync(string[] a)
 {
-    string? server = GetVal(a, "--server");
-    if (server is null) { Console.Error.WriteLine("error: --server <host> is required\n" + Usage); return 2; }
-    int tcpPort = GetInt(a, "--tcp-port", 7443), udpPort = GetInt(a, "--udp-port", 7443);
+    // --config seeds defaults from a server-generated file; explicit flags still win.
+    ClientConfig? cfg = null;
+    if (GetVal(a, "--config") is string cfgPath)
+        try { cfg = ClientConfig.LoadFile(cfgPath); }
+        catch (Exception ex) { Console.Error.WriteLine($"error: bad --config '{cfgPath}': {ex.Message}"); return 2; }
+
+    var server = GetVal(a, "--server") ?? cfg?.Server;
+    if (server is null) { Console.Error.WriteLine("error: --server <host> or --config FILE is required\n" + Usage); return 2; }
+    int tcpPort = GetInt(a, "--tcp-port", cfg?.TcpPort ?? 7443), udpPort = GetInt(a, "--udp-port", cfg?.UdpPort ?? 7443);
     var keyPath = KeyPathArg(a) ?? DefaultKeyPath();
-    bool asGateway = HasFlag(a, "--as-gateway"), fullTunnel = HasFlag(a, "--full-tunnel"), stealth = HasFlag(a, "--stealth");
+    bool asGateway = HasFlag(a, "--as-gateway"); // gateway advertisement is a per-run choice, never taken from the config file
+    bool fullTunnel = HasFlag(a, "--full-tunnel"), stealth = HasFlag(a, "--stealth") || cfg?.Stealth == true;
 
     byte[] psk;
-    try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")); }
+    try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file"), fallbackHex: cfg?.PskHex); }
     catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 2; }
 
     var kp = KeyPair.LoadOrCreate(keyPath);
@@ -211,13 +243,14 @@ static IPEndPoint ResolveEp(string host, int port) =>
         ? new IPEndPoint(ip, port)
         : throw new Exception($"cannot resolve '{host}' to an IPv4 address");
 
-static byte[] LoadPsk(string? hexArg, string? fileArg)
+static byte[] LoadPsk(string? hexArg, string? fileArg, string? fallbackHex = null) // fallback: PSK embedded in a --config file (lowest precedence after env vars)
 {
     var hex = hexArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_HEX");
     if (!string.IsNullOrEmpty(hex)) return Convert.FromHexString(hex.Trim());
-    var path = fileArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_FILE")
-        ?? throw new ArgumentException("a network PSK is required (--psk-hex/--psk-file or env IDNET_PSK_HEX/IDNET_PSK_FILE)");
-    return File.ReadAllBytes(path); // raw bytes are the PSK
+    var path = fileArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_FILE");
+    if (path is not null) return File.ReadAllBytes(path); // raw bytes are the PSK
+    if (!string.IsNullOrEmpty(fallbackHex)) return Convert.FromHexString(fallbackHex.Trim());
+    throw new ArgumentException("a network PSK is required (--psk-hex/--psk-file, env IDNET_PSK_HEX/IDNET_PSK_FILE, or a --config file)");
 }
 
 static string? GetVal(string[] a, string flag) { for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) return a[i + 1]; return null; }

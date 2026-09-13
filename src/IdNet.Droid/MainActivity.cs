@@ -52,6 +52,7 @@ public sealed class MainActivity : Activity
         var profileButtons = Row(form);
         AddButton(profileButtons, "New", (_, _) => NewProfile());
         AddButton(profileButtons, "Delete", (_, _) => DeleteProfile());
+        AddButton(profileButtons, "Import", (_, _) => ImportConfig()); // paste a server-generated config (contains the PSK)
 
         _host = AddLabeled(form, "Server host (IPv4)", "");
         _tcpPort = AddNumeric(form, "TCP port", "7443");
@@ -159,15 +160,34 @@ public sealed class MainActivity : Activity
         dlg.Show();
     }
 
-    private void DeleteProfile()
+    /// <summary>Paste a server-generated client config (idnet gen-config — compact JSON that embeds the PSK) and turn it
+    /// into a new profile. Kills the manual hex-key retyping that caused most "MAC mismatch" failures.</summary>
+    private void ImportConfig()
     {
-        if (_profiles.Count <= 1) { _status.Text = "cannot delete the last profile"; return; }
-        var idx = (int)_spinner.SelectedItemId;
-        _profiles.RemoveAt(idx);
-        _nameList.RemoveAt(idx);
-        _names.NotifyDataSetChanged();
-        ProfileStore.Save(this, _profiles, Math.Min(idx, _profiles.Count - 1));
-        SelectProfile(Math.Min(idx, _profiles.Count - 1), loadForm: true);
+        var input = new EditText(this) { Hint = "paste config JSON from idnet gen-config", InputType = InputTypes.ClassText | InputTypes.TextFlagMultiLine };
+        var dlg = new AlertDialog.Builder(this); // statement-per-call: the fluent setters are nullable-annotated
+        dlg.SetTitle("Import client config"); dlg.SetView(input);
+        dlg.SetPositiveButton("Import", (_, _) =>
+            {
+                try
+                {
+                    var cfg = ClientConfig.Parse(input.Text ?? "");
+                    SaveSelected(); // persist current edits before reshuffling list indices under them
+                    var name = ProfileStore.UniqueName(_profiles, string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Server : cfg.Name!);
+                    _profiles.Add(new Profile { Name = name, Host = cfg.Server, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort, PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth });
+                    _nameList.Add(name);
+                    _names.NotifyDataSetChanged();
+                    SelectProfile(_profiles.Count - 1, loadForm: true);
+                    AppLog.Add($"imported config for {cfg.Server} (stealth={cfg.Stealth})");
+                }
+                catch (Exception ex) // bad JSON / garbage hex — tell the user instead of silently dropping it
+                {
+                    _status.Text = $"import failed: {ex.Message}"; AppLog.Add($"config import error: {ex}");
+                    Toast.MakeText(this, "bad config", ToastLength.Long)?.Show();
+                }
+            });
+        dlg.SetNegativeButton("Cancel", (_, _) => { });
+        dlg.Show();
     }
 
     private void SaveSelected()
@@ -260,6 +280,17 @@ public sealed class MainActivity : Activity
         dlg.SetPositiveButton("OK", (_, _) => { _selectedApps = [.. picked]; UpdateAppsLabel(); SaveSelected(); }); // empty set == ALL, same meaning as the checkbox at index 0
         dlg.SetNegativeButton("Cancel", (_, _) => { });
         dlg.Show();
+    }
+
+    private void DeleteProfile()
+    {
+        if (_profiles.Count <= 1) { _status.Text = "cannot delete the last profile"; return; }
+        var idx = (int)_spinner.SelectedItemId;
+        _profiles.RemoveAt(idx);
+        _nameList.RemoveAt(idx);
+        _names.NotifyDataSetChanged();
+        ProfileStore.Save(this, _profiles, Math.Min(idx, _profiles.Count - 1));
+        SelectProfile(Math.Min(idx, _profiles.Count - 1), loadForm: true);
     }
 
     private bool FormDiffers(Profile p) =>
