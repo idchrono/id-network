@@ -32,6 +32,16 @@ public sealed class ProfileSettingsActivity : Activity
 
         var title = new TextView(this) { TextSize = 20f } ; title.Text = "Profiles";
         col.AddView(title);
+
+        // Actions sit on top — right under the heading, always reachable without scrolling past a long list.
+        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        var lpRow = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent);
+        lpRow.TopMargin = 16; col.AddView(row, lpRow);
+        AddButton(row, "New", (_, _) => NewProfile());
+        AddButton(row, "Import", (_, _) => ImportConfig());
+        AddButton(row, "Edit", (_, _) => OpenEditor(_list.CheckedItemPosition >= 0 ? _list.CheckedItemPosition : _active));
+        AddButton(row, "Delete", (_, _) => ConfirmDelete(_list.CheckedItemPosition >= 0 ? _list.CheckedItemPosition : _active));
+
         _hint = new TextView(this) { TextSize = 13f };
         col.AddView(_hint);
 
@@ -41,14 +51,6 @@ public sealed class ProfileSettingsActivity : Activity
         _list.ChoiceMode = ChoiceMode.Single;
         _list.ItemClick += (_, e) => { SetActive(e.Position); };
         col.AddView(_list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, 0) { Weight = 1 });
-
-        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        var lpRow = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent);
-        lpRow.TopMargin = 16; col.AddView(row, lpRow);
-        AddButton(row, "New", (_, _) => NewProfile());
-        AddButton(row, "Import", (_, _) => ImportConfig());
-        AddButton(row, "Edit", (_, _) => OpenEditor(_list.CheckedItemPosition >= 0 ? _list.CheckedItemPosition : _active));
-        AddButton(row, "Delete", (_, _) => ConfirmDelete(_list.CheckedItemPosition >= 0 ? _list.CheckedItemPosition : _active));
 
         SetContentView(col);
         Refresh();
