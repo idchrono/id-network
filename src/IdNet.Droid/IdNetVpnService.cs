@@ -53,7 +53,7 @@ public sealed class IdNetVpnService : VpnService
     {
         try
         {
-            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} app v{AppVersion.Current}");
+            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} stealth={cfg.Stealth} apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} app v{AppVersion.Current}");
             PostNotification("idnet: connecting…");
 
             var keyPath = Path.Combine(FilesDir!.Path!, "key.json"); // app-private storage; same JSON format as the CLI's --key file
@@ -63,7 +63,7 @@ public sealed class IdNetVpnService : VpnService
             _deferred = new DeferredTun("idnet");
 
             // protect() must run before connect(): a socket already routed through our own tunnel can't be moved out of it.
-            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } });
+            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } });
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
 
             AppLog.Add("registering with coordination server…");
@@ -77,6 +77,12 @@ public sealed class IdNetVpnService : VpnService
                 .AddRoute("100.64.0.0", 16);      // overlay always goes through the tunnel
             if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0); // capture everything else too
             foreach (var dns in cfg.DnsServers) builder.AddDnsServer(dns.ToString()!); // without DNS, resolution leaks or dies once we take the default route
+
+            // Split tunnel: when specific apps are picked, ONLY their traffic enters the tunnel — every other app keeps
+            // using the phone's normal network. Empty list = no restriction (ALL). Allowed/disallowed lists cannot mix.
+            if (cfg.AllowedApps is { Count: > 0 })
+                foreach (var pkg in cfg.AllowedApps)
+                    try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Add($"skipping app {pkg}: {ex.Message}"); } // uninstalled since saved / unknown uid
 
             var pfd = builder.Establish();        // null => platform refused: another VPN owns the slot / consent missing
             if (pfd is null) throw new InvalidOperationException("VpnService.Builder established nothing — another VPN holds the slot?");
@@ -152,7 +158,7 @@ public sealed class IdNetVpnService : VpnService
 }
 
 /// <summary>One connection attempt's settings. The UI builds this and hands it over via PendingConfig + start intent.</summary>
-public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<System.Net.IPAddress> DnsServers);
+public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<System.Net.IPAddress> DnsServers, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false);
 
 /// <summary>Bridges ConnectivityManager callbacks to a lambda; kept as a field so we can unregister cleanly.</summary>
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback

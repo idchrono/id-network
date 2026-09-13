@@ -26,7 +26,9 @@ public sealed class MainActivity : Activity
     private bool _switching; // suppresses the selection handler while we programmatically reload the form
 
     private EditText _host = null!, _tcpPort = null!, _udpPort = null!, _pskHex = null!;
-    private CheckBox _fullTunnel = null!;
+    private CheckBox _fullTunnel = null!, _stealth = null!;
+    private TextView _appsLabel = null!;
+    private List<string> _selectedApps = []; // working copy of the split-tunnel allowlist for the profile being edited
     private TextView _status = null!, _logPanel = null!;
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -58,6 +60,14 @@ public sealed class MainActivity : Activity
 
         _fullTunnel = new CheckBox(this) { Text = "Full tunnel (all traffic through the exit node)" };
         form.AddView(_fullTunnel);
+
+        _stealth = new CheckBox(this) { Text = "Obfuscate traffic (anti-DPI)" }; // ChaCha20-Poly1305 + padding; server auto-detects per connection
+        form.AddView(_stealth);
+
+        var appsRow = Row(form);
+        AddButton(appsRow, "Apps…", (_, _) => PickApps());
+        _appsLabel = new TextView(this) { TextSize = 12f };
+        appsRow.AddView(_appsLabel, Lp(LinearLayout.LayoutParams.MatchParent)); // summary of the split-tunnel selection
 
         var connectRow = Row(form);
         var connect = AddButton(connectRow, "Connect", (_, _) => Connect());
@@ -164,7 +174,7 @@ public sealed class MainActivity : Activity
     {
         var idx = (int)_spinner.SelectedItemId;
         if (!CollectForm(out var host, out var tcp, out var udp, out var pskHex)) return; // status already explains the problem
-        _profiles[idx] = _profiles[idx] with { Host = host, TcpPort = tcp, UdpPort = udp, PskHex = pskHex, FullTunnel = _fullTunnel.Checked };
+        _profiles[idx] = _profiles[idx] with { Host = host, TcpPort = tcp, UdpPort = udp, PskHex = pskHex, FullTunnel = _fullTunnel.Checked, Stealth = _stealth.Checked, Apps = [.. _selectedApps] };
         ProfileStore.Save(this, _profiles, idx);
         _status.Text = $"saved '{_profiles[idx].Name}'";
     }
@@ -177,7 +187,7 @@ public sealed class MainActivity : Activity
 
         IdNetVpnService.PendingConfig = new ConnectionConfig(
             new IPEndPoint(IPAddress.Parse(hostStr), tcp), new IPEndPoint(IPAddress.Parse(hostStr), udp),
-            Convert.FromHexString(pskHex), _fullTunnel.Checked, DnsServers: [IPAddress.Parse("1.1.1.1")]);
+            Convert.FromHexString(pskHex), _fullTunnel.Checked, DnsServers: [IPAddress.Parse("1.1.1.1")], AllowedApps: [.. _selectedApps], Stealth: _stealth.Checked);
 
         // Prepare() returns the consent-launcher intent when approval is still needed, null once granted.
         var prep = VpnService.Prepare(this);
@@ -216,9 +226,46 @@ public sealed class MainActivity : Activity
         Toast.MakeText(this, message, ToastLength.Short)?.Show(); // the status line can be scrolled off-screen behind the keyboard
     }
 
+    private void UpdateAppsLabel() =>
+        _appsLabel.Text = _selectedApps.Count == 0 ? "via VPN apps: ALL" : $"via VPN apps: {_selectedApps.Count} selected";
+
+    /// <summary>Multi-select dialog of installed launchable apps; index 0 is the implicit ALL (empty allowlist).
+    /// Only launcher-visible packages are listed — no QUERY_ALL_PACKAGES permission needed, and those are exactly the
+    /// user-meaningful choices.</summary>
+    private void PickApps()
+    {
+        var pm = PackageManager!;
+        var byLabel = new SortedList<string, string>(StringComparer.OrdinalIgnoreCase); // app label -> package (dedupe launch aliases)
+        foreach (var ri in pm.QueryIntentActivities(new Intent(Intent.ActionMain).AddCategory(Intent.CategoryLauncher), 0L) ?? [])
+            if (ri.ActivityInfo?.PackageName is { Length: > 0 } pkg && !byLabel.ContainsKey(pkg))
+                byLabel[ri.LoadLabel(pm) + $" ({pkg})"] = pkg;
+
+        var labels = new List<string> { "ALL apps" }; // index 0 = no allowlist restriction
+        labels.AddRange(byLabel.Keys);
+        var checkedItems = new bool[labels.Count];
+        if (_selectedApps.Count == 0) checkedItems[0] = true; else for (var i = 1; i < labels.Count; i++) checkedItems[i] = _selectedApps.Contains(byLabel[labels[i]]);
+
+        var picked = new HashSet<string>(_selectedApps); // live working set while the dialog is open
+        var st = (bool[])checkedItems.Clone();            // mirror of checkbox states — the widget does not write back into checkedItems
+
+        var dlg = new AlertDialog.Builder(this); // statement-per-call: the fluent setters are nullable-annotated
+        dlg.SetTitle("Apps routed through the VPN");
+        dlg.SetMultiChoiceItems(labels.ToArray(), checkedItems, (_, e) =>
+        {
+            st[e.Which] = !st[e.Which]; // each event is exactly one toggle of that row
+            if (e.Which == 0) { picked.Clear(); for (var i = 1; i < st.Length; i++) st[i] = false; return; } // checking ALL drops every specific pick
+            var pkg = byLabel[labels[e.Which]];
+            if (st[e.Which]) picked.Add(pkg); else picked.Remove(pkg);
+        });
+        dlg.SetPositiveButton("OK", (_, _) => { _selectedApps = [.. picked]; UpdateAppsLabel(); SaveSelected(); }); // empty set == ALL, same meaning as the checkbox at index 0
+        dlg.SetNegativeButton("Cancel", (_, _) => { });
+        dlg.Show();
+    }
+
     private bool FormDiffers(Profile p) =>
         (_host.Text ?? "").Trim() != p.Host || (_pskHex.Text ?? "").Trim() != p.PskHex ||
-        _tcpPort.Text != p.TcpPort.ToString() || _udpPort.Text != p.UdpPort.ToString() || _fullTunnel.Checked != p.FullTunnel;
+        _tcpPort.Text != p.TcpPort.ToString() || _udpPort.Text != p.UdpPort.ToString() || _fullTunnel.Checked != p.FullTunnel ||
+        _stealth.Checked != p.Stealth || !_selectedApps.SequenceEqual(p.Apps);
 
     private void LoadForm(Profile p)
     {
@@ -227,6 +274,9 @@ public sealed class MainActivity : Activity
         _udpPort.Text = p.UdpPort.ToString();
         _pskHex.Text = p.PskHex;
         _fullTunnel.Checked = p.FullTunnel;
+        _stealth.Checked = p.Stealth;
+        _selectedApps = [.. p.Apps];
+        UpdateAppsLabel();
     }
 
     private LinearLayout Row(LinearLayout parent)

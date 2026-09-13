@@ -12,6 +12,14 @@ public sealed record Profile
     public int UdpPort { get; init; } = 7443;
     public string PskHex { get; init; } = "";
     public bool FullTunnel { get; init; }
+
+    /// <summary>Package names whose traffic goes through the VPN (split tunnel allowlist). Empty = ALL apps use it.
+    /// Anything not listed keeps using the phone's normal network.</summary>
+    public List<string> Apps { get; init; } = [];
+
+    /// <summary>Obfuscate both planes against Deep Packet Inspection (ChaCha20-Poly1305 + random padding). The server
+    /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
+    public bool Stealth { get; init; }
 }
 
 /// <summary>Named profiles persisted as one JSON array in the "idnet" SharedPreferences file. A config saved by a
