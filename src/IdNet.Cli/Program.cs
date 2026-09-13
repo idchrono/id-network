@@ -16,7 +16,7 @@ const string Usage = """
                        [--exit-node [--gateway-key PATH]]   also act as the internet exit gateway (root needed)
       idnet init   [--key PATH]
       idnet up     --server HOST [--tcp-port PORT] [--udp-port PORT] [--key PATH]
-                       [--as-gateway] [--full-tunnel]
+                       [--as-gateway] [--full-tunnel] [--stealth]
       idnet cleanup-routing          remove full-tunnel ip rules/table left behind (crash recovery)
 
     Exit node: the simplest setup is `serve --exit-node` — the server itself advertises the gateway and enables
@@ -120,7 +120,7 @@ async Task<int> UpAsync(string[] a)
     if (server is null) { Console.Error.WriteLine("error: --server <host> is required\n" + Usage); return 2; }
     int tcpPort = GetInt(a, "--tcp-port", 7443), udpPort = GetInt(a, "--udp-port", 7443);
     var keyPath = KeyPathArg(a) ?? DefaultKeyPath();
-    bool asGateway = HasFlag(a, "--as-gateway"), fullTunnel = HasFlag(a, "--full-tunnel");
+    bool asGateway = HasFlag(a, "--as-gateway"), fullTunnel = HasFlag(a, "--full-tunnel"), stealth = HasFlag(a, "--stealth");
 
     byte[] psk;
     try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")); }
@@ -137,7 +137,7 @@ async Task<int> UpAsync(string[] a)
 
     using (tun)
     {
-        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel);
+        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth);
         await using var node = new MeshNode(kp, psk, tun, opt);
         node.PeerPresenceChanged += p => Console.WriteLine(
             p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");

@@ -18,7 +18,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// and TCP control sockets before use). Android passes VpnService.Protect — without it a full-tunnel VPN loops its own
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so there this can stay null.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
-        bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null);
+        bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -26,7 +26,7 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly Options _opt;
     private readonly UdpClient _udp = new(AddressFamily.InterNetwork); // bound to an ephemeral port in the ctor
     private TcpClient? _control;   // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
-    private NetworkStream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
+    private Stream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
     private long _lastControlActivityUtcTicks = DateTime.UtcNow.Ticks; // refreshed by every received frame incl. Pong
 
     /// <summary>Heartbeat cadence: ping this often to refresh NAT state; if nothing arrives (not even a Pong) for
@@ -49,10 +49,15 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly ConcurrentDictionary<IPAddress, string> _ipToNode = new();  // overlay IP -> nodeIdHex
     private volatile string? _gatewayNodeId;   // first advertised exit node (full-tunnel default route target)
 
+    /// <summary>Anti-DPI obfuscation box for the UDP plane: seals every outgoing datagram when Options.Stealth is on.
+    /// Receivers always dual-parse (plain magic or stealth box), so mixed-mode meshes and verbatim relay both keep working.</summary>
+    private readonly StealthBox? _udpBox;
+
     public MeshNode(KeyPair kp, byte[] psk, ITun tun, Options opt)
     {
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
         NodeIdHex = Identity.Display(kp.Id);
+        if (opt.Stealth) _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1"));
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
         if (_opt.FullTunnel && OperatingSystem.IsLinux()) TryMark(_udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN; ignored otherwise)
         _opt.ProtectSocket?.Invoke(_udp.Client);            // Android: VpnService.protect keeps our traffic out of the TUN
@@ -175,6 +180,7 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task SendFrameAsync(UdpType type, string dstNodeIdHex, byte[] body, Peer? peer, CancellationToken ct)
     {
         var datagram = Wire.Encode(type, _kp.Id, Identity.FromDisplay(dstNodeIdHex), body);
+        if (_udpBox is not null) datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
 
         if (!_opt.ForceRelay && peer?.DirectEp is not null)
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
@@ -197,7 +203,7 @@ public sealed class MeshNode : IAsyncDisposable
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
 
-            if (!Wire.TryParse(r.Buffer, out var env)) continue; // not our protocol / foreign traffic
+            if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol / foreign traffic
 
             try // a single malformed or forged packet must never kill the receive loop
             {
@@ -272,7 +278,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>Opens the control channel and registers; returns once the server's assignment + snapshot arrived.
     /// Throws on failure — callers decide whether that is fatal (first connect) or retryable (reconnect).</summary>
-    private async Task<(TcpClient Client, NetworkStream Stream)> ConnectAndRegisterAsync(CancellationToken ct)
+    private async Task<(TcpClient Client, Stream Stream)> ConnectAndRegisterAsync(CancellationToken ct)
     {
         var control = new TcpClient(AddressFamily.InterNetwork); // create the socket up front so we can mark it before connect
         if (_opt.FullTunnel && OperatingSystem.IsLinux()) TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
@@ -280,7 +286,7 @@ public sealed class MeshNode : IAsyncDisposable
         await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
         control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
 
-        var stream = control.GetStream();
+        var stream = (Stream)new ControlCryptoStream(control.GetStream(), _psk, _opt.Stealth); // seals every control frame when stealth is on; plain passthrough otherwise
         var mac = Membership.ComputeMac(_psk, NodeIdHex, _kp.Public.ToHex()).ToHex();
         await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = Dns.GetHostName(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, AuthMac = mac }, ct).ConfigureAwait(false);
 
@@ -305,7 +311,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>Starts the next control read. The fault-observation continuation matters because a dead link is detected
     /// by timeout while this read is still in flight; when we abandon it, its eventual exception must not go unobserved.</summary>
-    private Task<ControlMessage?> StartPendingRead(NetworkStream stream, CancellationToken ct)
+    private Task<ControlMessage?> StartPendingRead(Stream stream, CancellationToken ct)
     {
         var t = ControlFraming.ReadAsync(stream, ct);
         _ = t.ContinueWith(static f => _ = f.Exception, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted | System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously);
@@ -395,6 +401,7 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task WhoAmILoopAsync(CancellationToken ct)
     {
         var probe = Wire.Encode(UdpType.WhoAmI, _kp.Id, Array.Empty<byte>(), ReadOnlySpan<byte>.Empty);
+        if (_udpBox is not null) probe = _udpBox.Seal(probe, 32);
         while (!ct.IsCancellationRequested)
         {
             try { await _udp.SendAsync(probe, _opt.ServerUdp, ct).ConfigureAwait(false); } catch { /* transient */ }
@@ -443,6 +450,7 @@ public sealed class MeshNode : IAsyncDisposable
     {
         _udp.Dispose();
         _control?.Dispose(); // closing the control socket makes the server observe our departure and broadcast PeerLeft
+        _udpBox?.Dispose();
         await Task.CompletedTask;
     }
 }

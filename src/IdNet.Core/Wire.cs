@@ -37,6 +37,12 @@ public static class Wire
 
     public readonly record struct Parsed(UdpType Type, byte[] SrcId, byte[] DstId, ReadOnlyMemory<byte> Body);
 
+    /// <summary>Dual-mode parse: plain envelope first (constant magic), then a stealth box if one is configured. Receivers
+    /// always accept both — every member holds the PSK and can open boxes — so mixed stealth/plain meshes interoperate and
+    /// the relay forwards datagrams verbatim without re-encoding.</summary>
+    public static bool TryParseAny(ReadOnlySpan<byte> data, StealthBox? box, out Parsed parsed)
+        => TryParse(data, out parsed) || (box is not null && box.TryOpen(data, out var inner) && TryParse(inner, out parsed));
+
     /// <summary>Parse and validate a datagram. Returns false on bad magic/length (junk / other protocol).</summary>
     public static bool TryParse(ReadOnlySpan<byte> data, out Parsed parsed)
     {

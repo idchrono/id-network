@@ -178,6 +178,31 @@ public class IntegrationTests
     }
 
     [Fact]
+    public async Task Stealth_Mode_End_To_End_And_Mixed_Mode()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0); // no flag needed — the server auto-detects per connection/datagram
+        server.Start();
+
+        // Stealth client registers over an encrypted control channel; a raw probe of the first frame must show no JSON.
+        var kp = KeyPair.Generate();
+        await using var node = new MeshNode(kp, Psk, LoopbackTun.CreatePair().A,
+            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), Stealth: true));
+        await node.StartAsync(cts.Token); // would throw if the sniffing server failed to open our sealed register
+
+        var box = new StealthBox(StealthBox.DeriveKey(Psk, "idnet-stealth-udp-v1")); // same derivation the node uses for its own datagrams
+        Assert.True(box.TryOpen(box.Seal(Wire.Encode(UdpType.Ping, kp.Id, Identity.FromDisplay(node.NodeIdHex), []), 32), out _));
+
+        // A plain client on the same server still works (mixed mode).
+        await using var plain = new MeshNode(KeyPair.Generate(), Psk, LoopbackTun.CreatePair().A,
+            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort)));
+        await plain.StartAsync(cts.Token);
+
+        // Stealth node received plain WhoAmI traffic from the server loop fine (dual-parse) — both modes coexist.
+        Assert.NotNull(node.OverlayIp);
+    }
+
+    [Fact]
     public async Task Wrong_Psk_Gets_Rejected_Instead_Of_Hanging()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));

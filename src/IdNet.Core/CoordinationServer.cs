@@ -12,6 +12,7 @@ public sealed class CoordinationServer : IAsyncDisposable
     private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
+    private readonly StealthBox _udpBox; // parse-only: accepts stealth datagrams from obfuscated clients (responses stay plain — receivers dual-parse)
     private CancellationTokenSource _cts = new();
 
     // Registry: nodeId(hex) -> member. Guarded by _gate for mutations that must be atomic w.r.t. broadcasts.
@@ -62,6 +63,7 @@ public sealed class CoordinationServer : IAsyncDisposable
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         _tcp = new TcpListener(IPAddress.Any, tcpPort);
         _udp = new UdpClient(udpPort); // binds immediately (ephemeral when 0)
+        _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1"));
     }
 
     public void Start()
@@ -95,7 +97,7 @@ public sealed class CoordinationServer : IAsyncDisposable
         Member? self = null; // bound after a successful Register; carries the send gate + liveness clock for this connection
         try
         {
-            using var stream = client.GetStream();
+            using var stream = (Stream)ControlCryptoStream.ForServer(client.GetStream(), _psk); // sniffs the first frame: plain JSON or stealth box; replies follow the client's mode
             while (!ct.IsCancellationRequested)
             {
                 var msg = await ControlFraming.ReadAsync(stream, ct).ConfigureAwait(false);
@@ -131,7 +133,7 @@ public sealed class CoordinationServer : IAsyncDisposable
         }
     }
 
-    private async Task<Member?> OnRegister(Register reg, TcpClient client, NetworkStream stream, CancellationToken ct)
+    private async Task<Member?> OnRegister(Register reg, TcpClient client, Stream stream, CancellationToken ct)
     {
         // Verify membership MAC bound to this identity before admitting. A silent null left rejected clients hanging
         // on the response read forever (observed in the wild: "registering…" with no error) — answer, then close.
@@ -201,7 +203,7 @@ public sealed class CoordinationServer : IAsyncDisposable
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
 
-            if (!Wire.TryParse(r.Buffer, out var env)) continue; // not our protocol
+            if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol (plain magic or stealth box)
 
             switch (env.Type)
             {
@@ -277,7 +279,7 @@ public sealed class CoordinationServer : IAsyncDisposable
 
     /// <summary>Writes one control frame to a member's stream under the member's send gate — broadcasts, registration
     /// replies and pongs run on different threads and would otherwise interleave length-prefixed JSON.</summary>
-    private static async Task SendOnGateAsync(Member m, NetworkStream stream, ControlMessage msg, CancellationToken ct)
+    private static async Task SendOnGateAsync(Member m, Stream stream, ControlMessage msg, CancellationToken ct)
     {
         await m.SendGate.WaitAsync(ct).ConfigureAwait(false);
         try { await ControlFraming.WriteAsync(stream, msg, ct).ConfigureAwait(false); }
@@ -321,5 +323,6 @@ public sealed class CoordinationServer : IAsyncDisposable
         foreach (var m in members) try { m.ControlConn?.Dispose(); } catch { /* already gone */ }
 
         _udp.Dispose();
+        _udpBox.Dispose();
     }
 }

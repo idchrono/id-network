@@ -114,10 +114,10 @@ public static class ControlFraming
     public static async Task WriteAsync(Stream s, ControlMessage msg, CancellationToken ct)
     {
         var json = JsonSerializer.SerializeToUtf8Bytes(msg, Json);
-        var header = new byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(header, json.Length);
-        await s.WriteAsync(header, ct).ConfigureAwait(false);
-        await s.WriteAsync(json, ct).ConfigureAwait(false);
+        var frame = new byte[4 + json.Length]; // one single write: StealthStream treats each call as exactly one frame to seal
+        BinaryPrimitives.WriteInt32BigEndian(frame, json.Length);
+        json.CopyTo(frame.AsSpan(4));
+        await s.WriteAsync(frame, ct).ConfigureAwait(false);
     }
 
     public static async Task<ControlMessage?> ReadAsync(Stream s, CancellationToken ct)

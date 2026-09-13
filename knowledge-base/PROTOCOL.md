@@ -56,3 +56,10 @@ control Register JSON (exact bytes, discriminator first):
   {"t":"register","NodeIdHex":"2397...ec017","PubKeyHex":"7a1a...8522","Hostname":"phone","Gateway":true,"AuthMac":"573f...71dd"}
 control Ping JSON: {"t":"ping"}
 ```
+
+## Obfuscation ("stealth", anti-DPI) — optional, per-client
+
+Enabled by the client (`up --stealth`, Android checkbox); the server auto-detects and needs no flag. Keys derive from the mesh PSK: `SHA256(label || psk)` with labels `idnet-stealth-tcp-c2s-v1` / `-s2c-` (control, direction-separated) and `idnet-stealth-udp-v1`.
+
+* Control TCP: each frame becomes `[4-byte BE len][nonce(12)||ct||tag]` sealing the whole plain frame; server sniffs the first body byte (`{` = plain). Old clients unaffected.
+* UDP envelope: sealed as `[nonce][ct||tag]` over the full `Wire` datagram with 0..32 B random padding (also inside control seals, up to 64 B) so sizes stop fingerprinting. Receivers dual-parse — magic first, then box open — so mixed meshes work and the relay still forwards verbatim; a wrong PSK simply fails authentication like foreign traffic.
