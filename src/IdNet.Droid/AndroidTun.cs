@@ -50,8 +50,14 @@ public sealed class AndroidTun : ITun
 
     public void Dispose()
     {
-        try { _input.Close(); } catch { /* already gone */ }
-        try { _output.Close(); } catch { /* already gone */ }
-        try { _fd.Dispose(); } catch { /* already gone */ }
+
+        // Close the ParcelFileDescriptor FIRST — VpnService's InterfaceController watches exactly that close to tear the
+        // interface down; closing only the stream dups leaves the tunnel registered with a live fd inside our process.
+        try { _fd.Close(); } catch (Exception e) { Log("pfd close", e); }
+        try { _input.Close(); } catch (Exception e) { Log("input close", e); }
+        try { _output.Close(); } catch (Exception e) { Log("output close", e); }
     }
+
+    private static void Log(string what, Exception e) => Android.Util.Log.Info("idnet", $"AndroidTun.{what} threw: {e.GetType().Name}: {e.Message}");
+
 }

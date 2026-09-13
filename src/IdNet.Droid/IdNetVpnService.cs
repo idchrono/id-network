@@ -32,7 +32,15 @@ public sealed class IdNetVpnService : VpnService
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
         AppLog.Add($"service start: action={intent?.Action ?? "<connect>"} flags={flags}");
-        if (intent?.Action == ActionStop) { StopSelf(); return StartCommandResult.NotSticky; }
+        if (intent?.Action == ActionStop)
+        {
+            // While the VPN network is up, ConnectivityService keeps a BIND on this service — StopSelf alone never reaches
+            // OnDestroy. Tear down first (closing the tun fd makes the system unbind), then stop for good.
+            AppLog.Add("stop requested — tearing down tunnel");
+            _ = Task.Run(TeardownAsync);
+            StopSelf();
+            return StartCommandResult.NotSticky;
+        }
         if (_cts is not null) { AppLog.Add("already connected — ignoring duplicate start"); return StartCommandResult.NotSticky; }
 
         var cfg = PendingConfig; // null only when the system restarted us after a process kill (no in-memory handoff)
@@ -94,16 +102,23 @@ public sealed class IdNetVpnService : VpnService
         try { _cm?.RegisterDefaultNetworkCallback(_netCb); } catch { /* best effort */ }
     }
 
+    private readonly SemaphoreSlim _tdGate = new(1, 1); // serializes teardown: the stop intent and OnDestroy may both fire
+
     private async Task TeardownAsync()
     {
-        if (_cts is null) return;
-        await _cts.CancelAsync().ConfigureAwait(false); // supervisor closes the control socket -> server observes PeerLeft
+        await _tdGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_cts is null) return;
+            await _cts.CancelAsync().ConfigureAwait(false); // supervisor closes the control socket -> server observes PeerLeft
 
-        try { await _node!.DisposeAsync(); } catch { /* already gone */ }
-        _deferred?.Dispose(); // owns AndroidTun once attached: closes streams + fd, unblocking its reader
+            try { await _node!.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); }
+            _deferred?.Dispose(); // owns AndroidTun once attached: closes streams + fd, unblocking its reader
 
-        if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { /* best effort */ }
-        _cts = null; _node = null;
+            if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { /* best effort */ }
+            _cts = null; _node = null;
+        }
+        finally { _tdGate.Release(); }
     }
 
     public override void OnDestroy()
