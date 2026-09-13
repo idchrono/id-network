@@ -18,6 +18,7 @@ namespace IdNet.Droid;
 public sealed class MainActivity : Activity
 {
     private const int VpnConsentRequest = 1;
+    private const int FilePickRequest = 2;
 
     private List<Profile> _profiles = [];
     private readonly List<string> _nameList = [];
@@ -27,6 +28,8 @@ public sealed class MainActivity : Activity
 
     private EditText _host = null!, _tcpPort = null!, _udpPort = null!, _pskHex = null!;
     private CheckBox _fullTunnel = null!, _stealth = null!;
+    private Button _editBtn = null!, _appsBtn = null!;
+    private bool _editing; // form is read-only until "Edit" — selecting a profile and pressing Connect is the normal path
     private TextView _appsLabel = null!;
     private List<string> _selectedApps = []; // working copy of the split-tunnel allowlist for the profile being edited
     private TextView _status = null!, _logPanel = null!;
@@ -47,7 +50,9 @@ public sealed class MainActivity : Activity
         _names.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
         _spinner = new Spinner(this) { Adapter = _names };
         form.AddView(_spinner, Lp(LinearLayout.LayoutParams.MatchParent));
-        _spinner.ItemSelected += (_, e) => { if (!_switching && e.Position >= 0) SelectProfile(e.Position); };
+        // Spinner posts stale ItemSelected events (e.g. from NotifyDataSetChanged during import) that lag behind the real
+        // selection — only honour an event whose position still matches where the spinner actually sits, else it rolls back.
+        _spinner.ItemSelected += (_, e) => { if (!_switching && e.Position >= 0 && _spinner.SelectedItemPosition == e.Position) SelectProfile(e.Position); };
 
         var profileButtons = Row(form);
         AddButton(profileButtons, "New", (_, _) => NewProfile());
@@ -66,7 +71,7 @@ public sealed class MainActivity : Activity
         form.AddView(_stealth);
 
         var appsRow = Row(form);
-        AddButton(appsRow, "Apps…", (_, _) => PickApps());
+        _appsBtn = AddButton(appsRow, "Apps…", (_, _) => PickApps());
         _appsLabel = new TextView(this) { TextSize = 12f };
         appsRow.AddView(_appsLabel, Lp(LinearLayout.LayoutParams.MatchParent)); // summary of the split-tunnel selection
 
@@ -76,9 +81,10 @@ public sealed class MainActivity : Activity
         AddButton(connectRow, "Disconnect", (_, _) => StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionStop)));
 
         var saveRow = Row(form);
-        AddButton(saveRow, "Save", (_, _) => SaveSelected());
+        _editBtn = AddButton(saveRow, "Edit", (_, _) => ToggleEditing()); // form is locked until pressed; becomes Save while editing
         AddButton(saveRow, "Show log", (_, _) => ToggleLog());
         AddButton(saveRow, "Copy logs", (_, _) => CopyLogs());
+        AddButton(saveRow, "Clear log", (_, _) => AppLog.Clear());
 
         _status = new TextView(this) { TextSize = 14f }; // readable size; default was too small on some screens
         form.AddView(_status, Lp(LinearLayout.LayoutParams.MatchParent));
@@ -112,6 +118,7 @@ public sealed class MainActivity : Activity
         _switching = true;
         _spinner.SetSelection(index);
         LoadForm(p);
+        SetEditing(false); // switching profiles always lands on the read-only view of the newly selected one
         _status.Text = $"profile: {p.Name}";
         _switching = false;
     }
@@ -155,48 +162,64 @@ public sealed class MainActivity : Activity
                 _nameList.Add(unique);
                 _names.NotifyDataSetChanged();
                 SelectProfile(_profiles.Count - 1, loadForm: true);
+                SetEditing(true); // a brand-new profile is empty — go straight into editing it
             });
         dlg.SetNegativeButton("Cancel", (_, _) => { });
         dlg.Show();
     }
 
-    /// <summary>Paste a server-generated client config (idnet gen-config — compact JSON that embeds the PSK) and turn it
-    /// into a new profile. Kills the manual hex-key retyping that caused most "MAC mismatch" failures.</summary>
+    /// <summary>Opens the system document picker (visual file browser) to choose a server-generated config JSON
+    /// (idnet gen-config — embeds the PSK). Kills manual hex-key retyping that caused most "MAC mismatch" failures.</summary>
     private void ImportConfig()
     {
-        var input = new EditText(this) { Hint = "paste config JSON from idnet gen-config", InputType = InputTypes.ClassText | InputTypes.TextFlagMultiLine };
-        var dlg = new AlertDialog.Builder(this); // statement-per-call: the fluent setters are nullable-annotated
-        dlg.SetTitle("Import client config"); dlg.SetView(input);
-        dlg.SetPositiveButton("Import", (_, _) =>
-            {
-                try
-                {
-                    var cfg = ClientConfig.Parse(input.Text ?? "");
-                    SaveSelected(); // persist current edits before reshuffling list indices under them
-                    var name = ProfileStore.UniqueName(_profiles, string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Server : cfg.Name!);
-                    _profiles.Add(new Profile { Name = name, Host = cfg.Server, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort, PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth });
-                    _nameList.Add(name);
-                    _names.NotifyDataSetChanged();
-                    SelectProfile(_profiles.Count - 1, loadForm: true);
-                    AppLog.Add($"imported config for {cfg.Server} (stealth={cfg.Stealth})");
-                }
-                catch (Exception ex) // bad JSON / garbage hex — tell the user instead of silently dropping it
-                {
-                    _status.Text = $"import failed: {ex.Message}"; AppLog.Add($"config import error: {ex}");
-                    Toast.MakeText(this, "bad config", ToastLength.Long)?.Show();
-                }
-            });
-        dlg.SetNegativeButton("Cancel", (_, _) => { });
-        dlg.Show();
+        var pick = new Intent(Intent.ActionOpenDocument)!; // SAF: no storage permission needed, user picks explicitly
+        pick.AddCategory(Intent.CategoryOpenable);
+        pick.SetType("*/*"); // the concrete filter goes in ExtraMimeTypes — many providers report .json as application/octet-stream
+        pick.PutExtra(Intent.ExtraMimeTypes, ["application/json", "text/plain", "text/json"]);
+        try { StartActivityForResult(pick, FilePickRequest); }
+        catch (Exception ex) { _status.Text = $"no file picker available: {ex.Message}"; AppLog.Add($"file picker error: {ex}"); } // rare: device without a SAF provider
     }
 
-    private void SaveSelected()
+    /// <summary>Turns a parsed config into a freshly added + selected profile.</summary>
+    private void ImportProfile(ClientConfig cfg)
+    {
+        var name = ProfileStore.UniqueName(_profiles, string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Server : cfg.Name!);
+        _profiles.Add(new Profile { Name = name, Host = cfg.Server, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort, PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth });
+        _nameList.Add(name);
+        _names.NotifyDataSetChanged();
+        SelectProfile(_profiles.Count - 1, loadForm: true); // lands read-only — pick it from the spinner and press Connect
+        AppLog.Add($"imported config for {cfg.Server} (stealth={cfg.Stealth})");
+    }
+
+    /// <summary>Edit↔Save toggle: the form is read-only by default so "pick profile → Connect" can never be sabotaged by a
+    /// stray keystroke; pressing Edit unlocks every field, pressing Save validates + persists and locks again.</summary>
+    private void ToggleEditing()
+    {
+        if (!_editing)
+        {
+            SetEditing(true);
+            _status.Text = "editing — press Save when done";
+            return;
+        }
+        if (SaveSelected()) SetEditing(false); // invalid input keeps the form open with the error in status
+    }
+
+    private void SetEditing(bool on)
+    {
+        _editing = on;
+        foreach (var v in new Android.Views.View[] { _host, _tcpPort, _udpPort, _pskHex, _fullTunnel, _stealth, _appsBtn })
+            v.Enabled = on;
+        _editBtn.Text = on ? "Save" : "Edit";
+    }
+
+    private bool SaveSelected()
     {
         var idx = (int)_spinner.SelectedItemId;
-        if (!CollectForm(out var host, out var tcp, out var udp, out var pskHex)) return; // status already explains the problem
+        if (!CollectForm(out var host, out var tcp, out var udp, out var pskHex)) return false; // status already explains the problem
         _profiles[idx] = _profiles[idx] with { Host = host, TcpPort = tcp, UdpPort = udp, PskHex = pskHex, FullTunnel = _fullTunnel.Checked, Stealth = _stealth.Checked, Apps = [.. _selectedApps] };
         ProfileStore.Save(this, _profiles, idx);
         _status.Text = $"saved '{_profiles[idx].Name}'";
+        return true;
     }
 
     private void Connect()
@@ -219,6 +242,22 @@ public sealed class MainActivity : Activity
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode == FilePickRequest)
+        {
+            if (resultCode != Result.Ok || data?.Data is not global::Android.Net.Uri uri) return; // user cancelled — nothing to do
+            try
+            {
+                using var stream = ContentResolver!.OpenInputStream(uri)!; // SAF content:// grant lives only for this read
+                var cfg = ClientConfig.Parse(new System.IO.StreamReader(stream).ReadToEnd());
+                ImportProfile(cfg);
+            }
+            catch (Exception ex) // unreadable or malformed file — report, never crash the picker flow
+            {
+                _status.Text = $"import failed: {ex.Message}"; AppLog.Add($"config import error: {ex}");
+                Toast.MakeText(this, "bad config file", ToastLength.Long)?.Show();
+            }
+            return;
+        }
         if (requestCode == VpnConsentRequest && resultCode == Result.Ok) StartVpn(); // consent granted -> proceed
         else _status.Text = "VPN permission denied";
     }

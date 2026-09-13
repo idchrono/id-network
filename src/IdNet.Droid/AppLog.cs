@@ -28,6 +28,13 @@ public static class AppLog
 
     public static int LineCount { get { lock (Gate) return Lines.Count; } }
 
+    /// <summary>Drops every buffered line (UI "Clear log"); subscribers refresh so the panel empties immediately.</summary>
+    public static void Clear()
+    {
+        lock (Gate) Lines.Clear();
+        Changed?.Invoke();
+    }
+
     public static string Snapshot()
     {
         lock (Gate) return new StringBuilder().AppendJoin('\n', Lines).ToString();
