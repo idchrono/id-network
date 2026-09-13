@@ -70,6 +70,9 @@ int Serve(string[] a)
     {
         server.Start();
         Console.WriteLine($"idnet v{AppVersion.Current} serve listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
+        // Echo the key actually in use: every "membership MAC mismatch" rejection means client ≠ this value, so printing it
+        // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
+        Console.WriteLine($"psk in use : {Convert.ToHexString(psk).ToLowerInvariant()}");
 
         if (exitNode)
         {
