@@ -1,0 +1,81 @@
+# idnet — run the mesh in containers (docker compose / podman-compose).
+# One image, three roles selected by profile:
+#   docker compose --profile server      up -d    # coordination + relay server (VPS)
+#   docker compose --profile exit        up -d    # same + acts as internet exit gateway (host network)
+#   IDNET_SERVER=vps.example.com \
+#   docker compose --profile node        up -d    # join the mesh; TUN lives in this container's netns
+# Recommended entry point: ./scripts/container.sh (engine auto-detect + PSK handling).
+# Full guide: knowledge-base/containerization.md
+
+name: idnet
+
+x-idnet-build: &idnet-build
+  context: .
+  dockerfile: Dockerfile
+
+# The CLI reads the raw file bytes as the network PSK; bind-mount it read-only, never bake it into an image.
+# (the bind-mount string itself is repeated per service — YAML can't splice list items portably)
+x-psk-env: &psk-env
+  IDNET_PSK_FILE: /etc/idnet/psk.hex
+
+services:
+  # Coordination + relay server. No TUN, no privileges — just publish TCP (control) and UDP (data).
+  server:
+    profiles: ["server"]
+    image: idnet:${IDNET_IMAGE_TAG:-latest}
+    build: *idnet-build
+    command: ["serve", "--tcp", "7443", "--udp", "7443"]
+    environment: *psk-env
+    volumes:
+      - ${IDNET_PSK_HOST_FILE:-./idnet-psk.hex}:/etc/idnet/psk.hex:ro,z
+    ports:
+      - "${IDNET_TCP_PORT:-7443}:7443/tcp"
+      - "${IDNET_UDP_PORT:-7443}:7443/udp"
+    init: true
+    restart: unless-stopped
+
+  # Server that is ALSO the internet exit gateway (`serve --exit-node`): embedded TUN + iptables
+  # MASQUERADE, so members can `up --full-tunnel`. Must run on the host network for NAT to cover
+  # real traffic; with podman use a rootful connection. Members join it via the published ports of
+  # whatever interface carries that host's public IP (ports are shared with the host here).
+  exit-node-server:
+    profiles: ["exit"]
+    image: idnet:${IDNET_IMAGE_TAG:-latest}
+    build: *idnet-build
+    command: ["serve", "--tcp", "7443", "--udp", "7443", "--exit-node", "--gateway-key", "/data/gateway-key.json"]
+    environment: *psk-env
+    volumes:
+      - ${IDNET_PSK_HOST_FILE:-./idnet-psk.hex}:/etc/idnet/psk.hex:ro,z
+      - idnet-gateway-data:/data   # persists the gateway identity keypair across restarts
+    network_mode: host
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    devices:
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    init: true
+    restart: unless-stopped
+
+  # Mesh node. The TUN device (and the 100.64.0.0/16 route) live inside this container's network
+  # namespace, so its own traffic goes through the mesh; sibling containers join by sharing it:
+  #   network_mode: "service:node"
+  node:
+    profiles: ["node"]
+    image: idnet:${IDNET_IMAGE_TAG:-latest}
+    build: *idnet-build
+    command: ["up", "--server", "${IDNET_SERVER:-none}", "--tcp-port", "${IDNET_NODE_TCP_PORT:-7443}", "--udp-port", "${IDNET_NODE_UDP_PORT:-7443}", "--key", "/data/key.json"]
+    environment: *psk-env
+    volumes:
+      - ${IDNET_PSK_HOST_FILE:-./idnet-psk.hex}:/etc/idnet/psk.hex:ro,z
+      - idnet-node-data:/data      # persists this node's identity keypair across restarts
+    devices:
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    init: true
+    restart: unless-stopped
+
+volumes:
+  idnet-node-data:
+  idnet-gateway-data:

@@ -100,6 +100,19 @@ The published binary needs **no .NET install** on the target; run it directly wi
 
 For step-by-step deployment with these standalone artifacts (distribute → PSK → server + firewall → join → verify), see [knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
 
+## Run in Docker / Podman
+
+One image for both roles, driven by compose profiles and a wrapper that auto-detects the engine (`$CONTAINER_ENGINE`, else docker, else podman):
+
+```bash
+./scripts/container.sh build                              # -> idnet:latest (docker or podman)
+./scripts/container.sh serve --tcp 7443 --udp 7443        # VPS; auto-generates ./idnet-psk.hex on first run
+# copy the server's idnet-psk.hex to this host (or export IDNET_PSK_HEX), then:
+./scripts/container.sh join --server vps.example.com      # TUN lives inside the container
+```
+
+The node's mesh interface exists in its container's network namespace — sibling containers share it with `network_mode: "service:node"`. A gateway variant (`serve --exit-node`) runs on host network. Image, PSK handling and podman caveats: [knowledge-base/containerization.md](./knowledge-base/containerization.md).
+
 ## Exit node & full tunnel
 
 The simplest setup makes **the server itself** the internet exit — one process does coordination + egress:

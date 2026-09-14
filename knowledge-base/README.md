@@ -14,6 +14,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a min
 | [server.md](./server.md) | Coordination server: registry, IP allocation, whoami/relay/punch-hints, lifecycle |
 | [node-agent.md](./node-agent.md) | Node agent: TUN device, session establishment, path selection & relay fallback, CLI + env vars |
 | [deploy-run.md](./deploy-run.md) | Operational guide: run the server and join nodes using standalone `build.sh` artifacts |
+| [containerization.md](./containerization.md) | Running in Docker/Podman: image, compose profiles (`server`/`exit`/`node`), TUN-in-container semantics, PSK handling, podman caveats |
 | [security-and-limitations.md](./security-and-limitations.md) | Trust model, what is and isn't protected, known limitations, roadmap |
 
 ## Source layout (ground truth)
@@ -22,6 +23,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a min
 src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Control.cs Tun.cs CoordinationServer.cs MeshNode.cs
 src/IdNet.Cli/      Program.cs        # single CLI for BOTH roles: `serve` (server) | `init` / `up` (client). Linux only.
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs
+Dockerfile compose.yaml scripts/container.sh   # container image + profiles (server|exit|node), docker or podman. Linux only.
 ```
 
 ## Quick start

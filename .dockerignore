@@ -1,0 +1,16 @@
+# keep the build context minimal — only Core + Cli sources are compiled into the image
+.git
+.gitignore
+bin/
+obj/
+artifacts/
+TestResults/
+
+# secrets must never reach an image layer (compose bind-mounts the PSK at runtime instead)
+idnet-psk*.hex
+*.psk
+
+knowledge-base/
+tests/
+src/IdNet.Droid/
+README.md
