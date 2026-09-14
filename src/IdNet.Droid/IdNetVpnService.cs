@@ -40,7 +40,21 @@ public sealed class IdNetVpnService : VpnService
 
     public override IBinder? OnBind(Intent? intent) => null; // started service, never bound
 
-    public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
+    // Serialises every start/stop command end-to-end. Without it two near-simultaneous OnStartCommands (double tap,
+    // intent redelivery) both saw _cts == null and spawned TWO MeshNodes sharing one identity — the server bounced them
+    // between connections in an endless reconnect storm with stealth auth failures on every frame.
+    private readonly SemaphoreSlim _startGate = new(1);
+
+    public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId) => HandleStartAsync(intent, flags).GetAwaiter().GetResult(); // Android main thread: blocking here is the documented pattern and keeps commands ordered
+
+    private async Task<StartCommandResult> HandleStartAsync(Intent? intent, StartCommandFlags flags)
+    {
+        await _startGate.WaitAsync().ConfigureAwait(false);
+        try { return StartCore(intent, flags); }
+        finally { _startGate.Release(); }
+    }
+
+    private StartCommandResult StartCore(Intent? intent, StartCommandFlags flags)
     {
         AppLog.Add($"service start: action={intent?.Action ?? "<connect>"} flags={flags}");
         if (intent?.Action == ActionStop)
@@ -57,7 +71,8 @@ public sealed class IdNetVpnService : VpnService
         if (_cts is not null) // an attempt/supervisor from a previous press (or network switch) is still running —
         {                     // honour the explicit request: restart with PendingConfig instead of silently ignoring it,
             AppLog.Add("connection already active — restarting with the new request"); // else pressing Connect after moving Wi-Fi→LTE does nothing until retry luck
-            if (cfg is not null) _ = Task.Run(async () => { await TeardownAsync().ConfigureAwait(false); await ConnectAsync(cfg); });
+            // Safe to fire-and-forget: every entry point takes _startGate, so a later command waits for this teardown+connect.
+            if (cfg is not null) _ = Task.Run(async () => { await TeardownAsync().ConfigureAwait(false); await ConnectAsync(cfg).ConfigureAwait(false); });
             return StartCommandResult.NotSticky;
         }
 
@@ -70,7 +85,7 @@ public sealed class IdNetVpnService : VpnService
     {
         try
         {
-            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} stealth={cfg.Stealth} apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} app v{AppVersion.Current}");
+            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} stealth={cfg.Stealth} apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} app v{AppVersion.Current} network: {DescribeNetwork()}");
             PostNotification("idnet: connecting…");
 
             var keyPath = Path.Combine(FilesDir!.Path!, "key.json"); // app-private storage; same JSON format as the CLI's --key file
@@ -80,7 +95,7 @@ public sealed class IdNetVpnService : VpnService
             _deferred = new DeferredTun("idnet");
 
             // protect() must run before connect(): a socket already routed through our own tunnel can't be moved out of it.
-            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } });
+            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
 
             AppLog.Add("registering with coordination server…");
@@ -101,8 +116,10 @@ public sealed class IdNetVpnService : VpnService
                 foreach (var pkg in cfg.AllowedApps)
                     try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Add($"skipping app {pkg}: {ex.Message}"); } // uninstalled since saved / unknown uid
 
+            var swTun = System.Diagnostics.Stopwatch.StartNew(); // Establish() can hang behind VPN-permission or a stuck tuner — timing makes that visible
             var pfd = builder.Establish();        // null => platform refused: another VPN owns the slot / consent missing
             if (pfd is null) throw new InvalidOperationException("VpnService.Builder established nothing — another VPN holds the slot?");
+            AppLog.Add($"tun interface up in {swTun.ElapsedMilliseconds} ms");
             _deferred.Attach(new AndroidTun(pfd)); // buffered packets flush now; traffic starts flowing
 
             WatchNetworkChanges();                // Wi-Fi <-> LTE handover: reconnect now, don't wait for the 60 s dead-link deadline
@@ -141,8 +158,45 @@ public sealed class IdNetVpnService : VpnService
     private void WatchNetworkChanges()
     {
         _cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
-        _netCb = new NetworkCallback(() => _node?.ForceReconnect()); // closing the control socket makes Core reconnect on the current network at once
+        _netCb = new NetworkCallback(net => { if (IsVpn(net)) return; AppLog.Add($"network change ({DescribeNetwork()}) — forcing reconnect"); _node?.ForceReconnect(); }); // closing the control socket makes Core reconnect on the current network at once
         try { _cm?.RegisterDefaultNetworkCallback(_netCb); } catch { /* best effort */ }
+    }
+
+    /// <summary>True when a network is our own idnet VPN tunnel — its appearance/disappearance must not trigger a forced
+    /// reconnect (that would be reacting to ourselves right after establishing or tearing down).</summary>
+    private bool IsVpn(Network? net)
+    {
+        if (net is null) return false;
+        try
+        {
+            var cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
+            var caps = cm?.GetNetworkCapabilities(net);
+            return caps is not null && caps.HasTransport(global::Android.Net.TransportType.Vpn);
+        }
+        catch { return false; } // conservative: on doubt, allow the reconnect like before
+    }
+
+    /// <summary>Human-readable summary of whichever network is active right now (Wi-Fi vs cellular + interface) —
+    /// the single most useful context line when a connection succeeds on one transport and fails on another.</summary>
+    private string DescribeNetwork()
+    {
+        try
+        {
+            var cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
+            var net = cm?.ActiveNetwork;
+            if (net is null) return "none";
+            var caps = cm!.GetNetworkCapabilities(net);
+            var kind = caps switch
+            {
+                _ when caps.HasTransport(global::Android.Net.TransportType.Wifi) => "wifi",
+                _ when caps.HasTransport(global::Android.Net.TransportType.Cellular) => "cellular",
+                _ when caps.HasTransport(global::Android.Net.TransportType.Ethernet) => "ethernet",
+                _ => "other"
+            };
+            var links = cm.GetLinkProperties(net); // interface name (wlan0/rmnet0) pins down the actual path
+            return links?.InterfaceName is { Length: > 0 } ifn ? $"{kind} ({ifn})" : kind;
+        }
+        catch (Exception ex) { return $"? ({ex.GetType().Name})"; } // never let diagnostics break a connect attempt
     }
 
     private readonly SemaphoreSlim _tdGate = new(1, 1); // serializes teardown: the stop intent and OnDestroy may both fire
@@ -154,13 +208,16 @@ public sealed class IdNetVpnService : VpnService
         {
             SetState(false); // UI flips back to "Connect" as soon as teardown begins, even if it was never fully up
             if (_cts is null) return;
+            var swTd = System.Diagnostics.Stopwatch.StartNew(); // each step timed: a hung dispose/close shows up as one huge slice
             await _cts.CancelAsync().ConfigureAwait(false); // supervisor closes the control socket -> server observes PeerLeft
 
-            try { await _node!.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); }
+            try { await _node!.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); } // closes control TCP -> server sees PeerLeft
+            AppLog.Add($"teardown: mesh node closed in {swTd.ElapsedMilliseconds} ms");
             _deferred?.Dispose(); // owns AndroidTun once attached: closes streams + fd, unblocking its reader
 
             if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { /* best effort */ }
             _cts = null; _node = null;
+            AppLog.Add($"teardown complete in {swTd.ElapsedMilliseconds} ms");
         }
         finally { _tdGate.Release(); }
     }
@@ -201,10 +258,10 @@ public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net
 /// <summary>Bridges ConnectivityManager callbacks to a lambda; kept as a field so we can unregister cleanly.</summary>
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback
 {
-    private readonly Action _onNetworkChanged;
-    public NetworkCallback(Action onNetworkChanged) => _onNetworkChanged = onNetworkChanged;
+    private readonly Action<Network?> _onNetworkChanged; // the specific network involved — lets us ignore our own tun0 events
+    public NetworkCallback(Action<Network?> onNetworkChanged) => _onNetworkChanged = onNetworkChanged;
 
     // The default-network callback fires for the initial network too — a harmless nudge when nothing is broken.
-    public override void OnAvailable(Network? network) => _onNetworkChanged();
-    public override void OnLost(Network? network) => _onNetworkChanged();
+    public override void OnAvailable(Network? network) => _onNetworkChanged(network);
+    public override void OnLost(Network? network) => _onNetworkChanged(network);
 }
