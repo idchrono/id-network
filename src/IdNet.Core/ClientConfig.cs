@@ -14,6 +14,7 @@ public sealed record ClientConfig
     [JsonPropertyName("pskHex")] public required string PskHex { get; init; }          // mesh PSK, lowercase hex — the whole point of this file
     [JsonPropertyName("stealth")] public bool Stealth { get; init; }                    // anti-DPI obfuscation on by default when the server build supports it
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [JsonPropertyName("name")] public string? Name { get; init; } // optional profile hint
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [JsonPropertyName("dns")] public IReadOnlyList<string>? Dns { get; init; } // resolvers to reach THROUGH the tunnel (via the exit node); omit for provider-default (leaky but safe)
 
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
 
@@ -27,6 +28,9 @@ public sealed record ClientConfig
         var cfg = JsonSerializer.Deserialize<ClientConfig>(json) ?? throw new ArgumentException("empty client config");
         if (string.IsNullOrWhiteSpace(cfg.Server)) throw new ArgumentException("client config: server is required");
         Convert.FromHexString(cfg.PskHex); // fail fast with FormatException on garbage keys, not at connect time
+        if (cfg.Dns is not null) foreach (var d in cfg.Dns)
+            if (!System.Net.IPAddress.TryParse(d, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+                throw new ArgumentException($"client config: dns entry '{d}' is not an IPv4 address");
         return cfg;
     }
 

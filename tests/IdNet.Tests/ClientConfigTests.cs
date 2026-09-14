@@ -25,6 +25,27 @@ public class ClientConfigTests
         Assert.False(back.Stealth);
     }
 
+    [Fact]
+    public void Dns_List_Round_Trips()
+    {
+        var cfg = new ClientConfig { Server = "h", PskHex = "aa", Dns = ["100.64.0.1", "1.1.1.1"] };
+        var back = ClientConfig.Parse(cfg.ToJson());
+        Assert.Equal(new[] { "100.64.0.1", "1.1.1.1" }, back.Dns);
+    }
+
+    [Fact]
+    public void Dns_Empty_Is_Omitted_From_Json()
+    {
+        var cfg = new ClientConfig { Server = "h", PskHex = "aa" };
+        Assert.DoesNotContain("dns", cfg.ToJson());
+    }
+
+    [Fact]
+    public void Dns_Rejects_Non_IPv4()
+    {
+        Assert.Throws<ArgumentException>(() => ClientConfig.Parse("""{"server":"h","pskHex":"aa","dns":["example.com"]}"""));
+    }
+
     [Theory]
     [InlineData("{}")]                    // no server
     [InlineData("""{"server":"h","pskHex":"zz"}""")] // garbage hex must fail at parse time, not connect time

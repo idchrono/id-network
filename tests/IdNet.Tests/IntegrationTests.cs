@@ -68,6 +68,40 @@ public class IntegrationTests
         Assert.Equal(payload, System.Text.Encoding.UTF8.GetString(arrived[20..])); // same bytes survived encrypt->relay/direct->decrypt
     }
 
+    /// <summary>Split mode with Options.DnsServers: packets to the configured resolver must reach the gateway, packets
+    /// to any other external destination must be dropped — otherwise "private DNS" would silently carry all traffic.</summary>
+    [Fact]
+    public async Task Split_Mode_Routes_Configured_Dns_To_Gateway()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        server.Start();
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+        await using var a = new MeshNode(KeyPair.Generate(), Psk, tunA,
+            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort)) { DnsServers = [IPAddress.Parse("8.8.8.8")] });
+        await using var b = new MeshNode(KeyPair.Generate(), Psk, tunB,
+            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), AdvertiseGateway: true));
+
+        System.Threading.Channels.Channel<byte[]> arrived = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+        _ = obsB.RunAsync((pkt, len, _) => { arrived.Writer.TryWrite(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+        await WaitUntilAsync(() => a.HasGateway && a.GetEndpointsFor(b.NodeIdHex).Count > 0, 8_000);
+
+        obsA.Write(FakeIpv4(IPAddress.Parse("9.9.9.9"), "not-dns-must-be-dropped")); // external but NOT on the dns list
+        using var quiet = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => arrived.Reader.WaitToReadAsync(quiet.Token).AsTask()); // the channel must stay silent — the packet was dropped
+
+        obsA.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "dns-query-over-tunnel"));
+        using var readTok = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await arrived.Reader.WaitToReadAsync(readTok.Token);
+        var got = await arrived.Reader.ReadAsync();
+        Assert.Equal("dns-query-over-tunnel", System.Text.Encoding.UTF8.GetString(got[20..])); // the resolver query rode the mesh to the exit node
+    }
+
     [Fact] public Task Delivers_Packet_Direct() => RunDeliveryScenarioAsync(forceRelay: false);
     [Fact] public Task Delivers_Packet_Via_Relay() => RunDeliveryScenarioAsync(forceRelay: true);
 

@@ -116,7 +116,7 @@ Alternatively a separate member can offer egress with `up --as-gateway` on any h
 How it works & caveats:
 - The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `serve --exit-node`, an embedded gateway node (own identity + TUN) registers with its own server and reaches remote members through relay — forwarding + MASQUERADE are enabled automatically at startup (`install-service.sh server --exit-node` also persists them). A separate `up --as-gateway` host must forward + NAT itself.
 - Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet cleanup-routing`.
-- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS may leak unless you also push/redirect resolvers through the tunnel (not handled here). Experimental: validated at the app layer, not against every NAT/firewall setup.
+- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS: `--dns IP` (or the `dns` array in a client config / Android profile) routes those resolvers through the tunnel to the exit node — on Android both split and full tunnel; on Linux you still resolve via the local system resolver unless you route it yourself. Experimental: validated at the app layer, not against every NAT/firewall setup.
 
 ## Security notes & current limitations (MVP)
 

@@ -19,7 +19,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so there this can stay null.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
-        Action<string>? Diag = null); // verbose per-step diagnostics for the host app (connection phases, reconnects, data-plane stats)
+        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null); // DnsServers: resolvers that must be reached THROUGH the tunnel (via the gateway) even in split mode
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -149,8 +149,8 @@ public sealed class MeshNode : IAsyncDisposable
         Peer? peer;
         if (_ipToNode.TryGetValue(ip, out var nodeIdHex))
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
-        else if (_opt.FullTunnel && _gatewayNodeId is not null && _peers.TryGetValue(_gatewayNodeId, out var gw))
-            peer = gw; // internet-bound default route via the exit node (it forwards + NATs out its WAN)
+        else if (_gatewayNodeId is not null && _peers.TryGetValue(_gatewayNodeId, out var gw) && (_opt.FullTunnel || _opt.DnsServers?.Contains(ip) == true))
+            peer = gw; // internet-bound default route via the exit node (it forwards + NATs out its WAN); configured resolvers too, even in split mode
         else return;
 
         await SendIpPacketAsync(peer, span.ToArray(), ct).ConfigureAwait(false);

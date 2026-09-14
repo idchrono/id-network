@@ -17,9 +17,9 @@ const string Usage = """
                        --verbose: per-connection + UDP counter diagnostics ([diag] lines)
       idnet init   [--key PATH]
       idnet gen-config --server HOST (--psk-hex HEX | --psk-file PATH) [--tcp-port PORT] [--udp-port PORT]
-                       [--stealth] [--name NAME] [-o FILE]     print a client config (contains the PSK — hand it over privately)
-      idnet up     [--config FILE] [--server HOST] [--tcp-port PORT] [--udp-port PORT] [--key PATH]
-                       [--as-gateway] [--full-tunnel] [--stealth]   explicit flags override --config values
+                       [--stealth] [--name NAME] [--dns IP ...] [-o FILE]   print a client config (contains the PSK — hand it over privately)
+      idnet up     [--config FILE] [--server HOST] [--tcp-port PORT] [--udp-port PORT] [--key PATH] [--dns IP ...]
+                       [--as-gateway] [--full-tunnel] [--stealth]   explicit flags override --config values; --dns routes those resolvers through the tunnel
       idnet cleanup-routing          remove full-tunnel ip rules/table left behind (crash recovery)
 
     Exit node: the simplest setup is `serve --exit-node` — the server itself advertises the gateway and enables
@@ -128,10 +128,15 @@ int GenConfig(string[] a)
     try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")); }
     catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 2; }
 
+    string[] dns; // normalize + reject junk at generation time, not on every client that imports the file
+    try { dns = [.. GetVals(a, "--dns").Select(x => IPAddress.Parse(x).ToString())]; }
+    catch (Exception ex) { Console.Error.WriteLine($"error: bad --dns value: {ex.Message}"); return 2; }
+
     var cfg = new ClientConfig
     {
         Server = server, TcpPort = GetInt(a, "--tcp-port", 7443), UdpPort = GetInt(a, "--udp-port", 7443),
         PskHex = Convert.ToHexString(psk).ToLowerInvariant(), Stealth = HasFlag(a, "--stealth"), Name = GetVal(a, "--name"),
+        Dns = dns.Length > 0 ? dns : null,
     };
 
     var json = cfg.ToJson(); // compact: paste into the Android import dialog or scp straight to a client host
@@ -155,6 +160,11 @@ async Task<int> UpAsync(string[] a)
     var keyPath = KeyPathArg(a) ?? DefaultKeyPath();
     bool asGateway = HasFlag(a, "--as-gateway"); // gateway advertisement is a per-run choice, never taken from the config file
     bool fullTunnel = HasFlag(a, "--full-tunnel"), stealth = HasFlag(a, "--stealth") || cfg?.Stealth == true;
+    var dnsFromFlags = GetVals(a, "--dns");
+    var dnsStr = dnsFromFlags.Length > 0 ? dnsFromFlags : cfg?.Dns;
+    IPAddress[] dns;
+    try { dns = [.. (dnsStr ?? []).Select(IPAddress.Parse)]; }
+    catch (Exception ex) { Console.Error.WriteLine($"error: bad dns address: {ex.Message}"); return 2; }
 
     byte[] psk;
     try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file"), fallbackHex: cfg?.PskHex); }
@@ -171,7 +181,7 @@ async Task<int> UpAsync(string[] a)
 
     using (tun)
     {
-        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth);
+        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth, DnsServers: dns.Length > 0 ? dns : null);
         await using var node = new MeshNode(kp, psk, tun, opt);
         node.PeerPresenceChanged += p => Console.WriteLine(
             p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");
@@ -257,6 +267,7 @@ static byte[] LoadPsk(string? hexArg, string? fileArg, string? fallbackHex = nul
 
 static string? GetVal(string[] a, string flag) { for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) return a[i + 1]; return null; }
 static int GetInt(string[] a, string flag, int def) => int.TryParse(GetVal(a, flag), out var v) ? v : def;
+static string[] GetVals(string[] a, string flag) { var r = new List<string>(); for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) r.Add(a[i + 1]); return [.. r]; }
 static string? KeyPathArg(string[] a) => GetVal(a, "--key");
 
 static string DefaultKeyPath() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "key.json");
