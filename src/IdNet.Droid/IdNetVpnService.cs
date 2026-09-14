@@ -52,9 +52,15 @@ public sealed class IdNetVpnService : VpnService
             StopSelf();
             return StartCommandResult.NotSticky;
         }
-        if (_cts is not null) { AppLog.Add("already connected — ignoring duplicate start"); return StartCommandResult.NotSticky; }
-
         var cfg = PendingConfig; // null only when the system restarted us after a process kill (no in-memory handoff)
+
+        if (_cts is not null) // an attempt/supervisor from a previous press (or network switch) is still running —
+        {                     // honour the explicit request: restart with PendingConfig instead of silently ignoring it,
+            AppLog.Add("connection already active — restarting with the new request"); // else pressing Connect after moving Wi-Fi→LTE does nothing until retry luck
+            if (cfg is not null) _ = Task.Run(async () => { await TeardownAsync().ConfigureAwait(false); await ConnectAsync(cfg); });
+            return StartCommandResult.NotSticky;
+        }
+
         if (cfg is null) { AppLog.Add("ERROR: no connection config supplied (process was killed?) — stopping"); StopSelf(); return StartCommandResult.NotSticky; }
         _ = Task.Run(() => ConnectAsync(cfg));
         return StartCommandResult.NotSticky; // Core reconnects by itself; no system restart dance needed
@@ -107,11 +113,30 @@ public sealed class IdNetVpnService : VpnService
         catch (OperationCanceledException) { AppLog.Add("connection cancelled (disconnect/teardown)"); }
         catch (Exception ex)
         {
+            var msg = FriendlyError(ex, cfg.ServerEp.Address); // e.g. a LAN address is simply unreachable from mobile data — say so
             AppLog.Add($"FAILED: {ex}"); // full type + stack into the in-app log, not just the notification shade
             await TeardownAsync().ConfigureAwait(false); // never leave half-state behind
-            PostNotification($"idnet: failed — {ex.Message}");
+            PostNotification($"idnet: failed — {msg}");
         }
     }
+
+    /// <summary>Turns raw socket errors into actionable advice for the common "works on Wi-Fi, fails on LTE" case.</summary>
+    internal static string FriendlyError(Exception ex, System.Net.IPAddress host)
+    {
+        // Android's SocketException exposes the raw Linux errno, not the managed SocketError enum: 110 ETIMEDOUT, 113 EHOSTUNREACH, 101 ENETUNREACH.
+        var se = ex as System.Net.Sockets.SocketException;
+        if (se is not null && IsPrivateLan(host)) // any socket failure against a LAN address from the phone's current network — almost always "wrong network for this host"
+            return $"{ex.Message} — {host} is a private LAN address, unreachable from mobile data. Use the server's public IP in ⚙ Settings → Edit and forward its ports on the router.";
+        var unreachable = se?.ErrorCode is 110 or 113 or 101;
+        if (unreachable)
+            return $"{ex.Message} — server not reachable: check it is running, the port is forwarded through NAT/firewall, and your carrier allows inbound connections";
+        return ex.Message;
+    }
+
+    private static bool IsPrivateLan(System.Net.IPAddress a) =>
+        a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && new byte[] { 10, 127 } .Contains(a.GetAddressBytes()[0]) /* 10/8, loopback */ ||
+        (a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && a.GetAddressBytes() is var b && ((b[0] == 192 && b[1] == 168) || (b[0] == 172 && b[1] >= 16 && b[1] <= 31))) /* RFC1918 */ ||
+        a.IsIPv6LinkLocal;
 
     private void WatchNetworkChanges()
     {
