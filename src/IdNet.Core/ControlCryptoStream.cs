@@ -7,24 +7,27 @@ public sealed class ControlCryptoStream : Stream
 {
     private readonly Stream _inner;
     private readonly byte[]? _serverPsk; // non-null = server side: the first frame decides the mode (sniffer)
+    private readonly Action<string>? _diag;
 
     private StealthBox? _tx, _rx;        // null + plainMode = passthrough; set once the mode is known
     private bool _plainMode;
+    private bool _modeLogged;            // announce the stealth/plain decision exactly once per connection
     private byte[] _pending = [];        // decrypted bytes not yet handed to ReadAsync
     private int _pos;
 
     /// <summary>Client side: the user enabled stealth up front, so both directions are sealed from byte one.</summary>
-    public ControlCryptoStream(Stream inner, byte[] psk, bool stealth)
+    public ControlCryptoStream(Stream inner, byte[] psk, bool stealth, Action<string>? diag = null)
     {
         _inner = inner;
-        if (stealth) Enable(StealthBox.DeriveKey(psk, "idnet-stealth-tcp-c2s-v1"), StealthBox.DeriveKey(psk, "idnet-stealth-tcp-s2c-v1")); // direction-separated keys
+        _diag = diag;
+        if (stealth) { Enable(StealthBox.DeriveKey(psk, "idnet-stealth-tcp-c2s-v1"), StealthBox.DeriveKey(psk, "idnet-stealth-tcp-s2c-v1")); _modeLogged = true; diag?.Invoke("control: sealing enabled (anti-DPI)"); } // direction-separated keys
     }
 
     /// <summary>Server side: plaintext JSON starts with '{', a stealth frame cannot — the first received frame decides,
     /// and replies follow whatever mode the client chose. Old plain clients keep working untouched.</summary>
-    public static ControlCryptoStream ForServer(Stream inner, byte[] psk) => new(inner, serverPsk: psk);
+    public static ControlCryptoStream ForServer(Stream inner, byte[] psk, Action<string>? diag = null) => new(inner, serverPsk: psk, diag: diag);
 
-    private ControlCryptoStream(Stream inner, byte[]? serverPsk = null) { _inner = inner; _serverPsk = serverPsk; }
+    private ControlCryptoStream(Stream inner, byte[]? serverPsk = null, Action<string>? diag = null) { _inner = inner; _serverPsk = serverPsk; _diag = diag; }
 
     private void Enable(byte[] txKey, byte[] rxKey) { _tx = new StealthBox(txKey); _rx = new StealthBox(rxKey); }
     public bool IsStealth => !_plainMode && _tx is not null; // for logging after the handshake decision
@@ -75,13 +78,16 @@ public sealed class ControlCryptoStream : Stream
     private (byte[] Payload, bool Preframed) ResolveFrame(byte[] body)
     {
         if (_serverPsk is not null && _tx is null && !_plainMode) // sniffer's first decision (client side already decided in the ctor)
-            if (body.Length > 0 && body[0] == (byte)'{') _plainMode = true;
-            else Enable(StealthBox.DeriveKey(_serverPsk, "idnet-stealth-tcp-s2c-v1"), StealthBox.DeriveKey(_serverPsk, "idnet-stealth-tcp-c2s-v1")); // mirrored: we receive c2s
+            if (body.Length > 0 && body[0] == (byte)'{') { _plainMode = true; LogMode("PLAIN json — client without stealth"); }
+            else { Enable(StealthBox.DeriveKey(_serverPsk, "idnet-stealth-tcp-s2c-v1"), StealthBox.DeriveKey(_serverPsk, "idnet-stealth-tcp-c2s-v1")); LogMode("STEALTH envelope — sealed both ways"); } // mirrored: we receive c2s
 
         if (_plainMode || _rx is null) return (body, false);
-        if (!_rx.TryOpen(body, out var payload)) throw new InvalidDataException("stealth control frame failed authentication"); // tampered or mode mismatch mid-stream
+        if (!_rx.TryOpen(body, out var payload)) { _diag?.Invoke($"control: stealth frame FAILED authentication ({body.Length} B) — wrong PSK or tampering"); throw new InvalidDataException("stealth control frame failed authentication"); } // tampered or mode mismatch mid-stream
         return (payload, true); // sealed a whole framed write — already [len][json]
     }
+
+
+    private void LogMode(string what) { if (_modeLogged || _diag is null) return; _modeLogged = true; _diag($"control: sniffed {what}"); }
 
     private async Task<bool> ReadFull(byte[] dst, int count, CancellationToken ct)
     {
