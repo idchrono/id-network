@@ -9,6 +9,12 @@ namespace IdNet.Core;
 public sealed class CoordinationServer : IAsyncDisposable
 {
     private readonly byte[] _psk;
+    // Short-lived IP leases: a reconnecting node (its old control socket closes ~instantly on ForceReconnect) must get its
+    // previous overlay IP back, otherwise the tun keeps the old address while the directory advertises a new one.
+    private readonly Dictionary<string, (string Ip, DateTime Utc)> _ipLeases = new();
+    private static readonly TimeSpan LeaseTtl = TimeSpan.FromMinutes(5);
+    private readonly Action<string>? _diag; // optional verbose sink (connection lifecycle, UDP counters) — null in tests
+    private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
     private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
@@ -41,6 +47,7 @@ public sealed class CoordinationServer : IAsyncDisposable
         public bool IsGateway = gateway;         // advertises internet exit for full-tunnel clients
         public string? ClientVersion;            // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
+        public Stream? ControlStream; // the member's MODE-AWARE stream (crypto-wrapped when stealth) — never write raw to ControlConn.GetStream(): broadcasts leaked plaintext into sealed sessions
         public IPEndPoint? ObservedUdp;   // learned from WhoAmI or any relayed packet's source
 
         /// <summary>Refreshed on every control frame received (incl. pings). The presence reaper evicts members
@@ -57,9 +64,10 @@ public sealed class CoordinationServer : IAsyncDisposable
     /// <param name="udpPort">Data-plane UDP port for whoami/relay.</param>
     /// <param name="presenceTimeout">Evict members whose control channel has been silent this long (default 45 s;
     /// nodes ping every 15 s). Short values exist for tests only.</param>
-    public CoordinationServer(byte[] psk, int tcpPort, int udpPort, TimeSpan? presenceTimeout = null)
+    public CoordinationServer(byte[] psk, int tcpPort, int udpPort, TimeSpan? presenceTimeout = null, Action<string>? diag = null)
     {
         _psk = psk;
+        _diag = diag; // verbose per-connection / UDP diagnostics for the serve console
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         _tcp = new TcpListener(IPAddress.Any, tcpPort);
         _udp = new UdpClient(udpPort); // binds immediately (ephemeral when 0)
@@ -74,6 +82,18 @@ public sealed class CoordinationServer : IAsyncDisposable
         _ = AcceptLoopAsync(_cts.Token);
         _ = UdpLoopAsync(_cts.Token);
         _ = PresenceReaperAsync(_cts.Token); // evict members whose heartbeat went silent (half-open NAT links never close)
+        if (_diag is not null) _ = StatsLoopAsync(_cts.Token); // periodic UDP visibility when diagnostics are on
+
+    }
+
+    private async Task StatsLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try { await Task.Delay(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+            int members; lock (_gate) members = _members.Count;
+            _diag?.Invoke($"udp: rx={Interlocked.Read(ref _udpRx)} relayed={Interlocked.Read(ref _udpRelayed)} dropped={Interlocked.Read(ref _udpDropped)}, members={members}"); // dropped>0 with rx==0 => wrong PSK or port not really forwarded; rx growing but clients see nothing => forward points elsewhere
+        }
     }
 
     // ---- Control plane (TCP) ---------------------------------------------------------
@@ -95,9 +115,11 @@ public sealed class CoordinationServer : IAsyncDisposable
     {
         string? nodeIdHex = null;
         Member? self = null; // bound after a successful Register; carries the send gate + liveness clock for this connection
+        var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
+        _diag?.Invoke($"tcp: connection from {remote}");
         try
         {
-            using var stream = (Stream)ControlCryptoStream.ForServer(client.GetStream(), _psk); // sniffs the first frame: plain JSON or stealth box; replies follow the client's mode
+            using var stream = (Stream)ControlCryptoStream.ForServer(client.GetStream(), _psk, diag: m => _diag?.Invoke($"{remote}: {m}")); // sniffs the first frame: plain JSON or stealth box; replies follow the client's mode
             while (!ct.IsCancellationRequested)
             {
                 var msg = await ControlFraming.ReadAsync(stream, ct).ConfigureAwait(false);
@@ -121,7 +143,7 @@ public sealed class CoordinationServer : IAsyncDisposable
                 }
             }
         }
-        catch (IOException) { /* connection reset */ }
+        catch (IOException e) { _diag?.Invoke($"tcp: {remote} reset — {e.Message}"); } // connection reset mid-session
         finally
         {
             // Only evict if this connection is still the member's live one: a reconnecting node rebinds ControlConn to its
@@ -129,6 +151,7 @@ public sealed class CoordinationServer : IAsyncDisposable
             bool mine = false;
             lock (_gate) mine = nodeIdHex is not null && _members.TryGetValue(nodeIdHex!, out var cur) && ReferenceEquals(cur, self) && self!.ControlConn == client;
             if (mine) RemoveMember(nodeIdHex!);
+            _diag?.Invoke($"tcp: {remote} closed{(nodeIdHex is null ? " (never registered)" : $" node={nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}")}");
             client.Dispose();
         }
     }
@@ -157,7 +180,8 @@ public sealed class CoordinationServer : IAsyncDisposable
             if (!string.IsNullOrEmpty(reg.Hostname)) member.Hostname = reg.Hostname; // refresh device name on (re)register
             member.IsGateway = reg.Gateway;                                          // gateway advertisement may change
             if (!string.IsNullOrEmpty(reg.ClientVersion)) member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
-            member.ControlConn = client; // (re)bind the live control connection
+            member.ControlConn = client;   // (re)bind the live control connection
+            member.ControlStream = stream; // and its mode-aware wrapper — all server->client writes go through it
             assignedIp = member.OverlayIp;
             displayName = member.Hostname;
 
@@ -174,10 +198,18 @@ public sealed class CoordinationServer : IAsyncDisposable
 
     private Member AddMemberLocked(Register reg)
     {
-        var ip = AllocateIp();
+        var ip = TakeLeaseLocked(reg.NodeIdHex) ?? AllocateIp(); // reconnect within the lease window keeps its old address (the tun still holds it!)
+        _ipLeases.Remove(reg.NodeIdHex);                        // active again — no longer a candidate for reuse by someone else
         var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname, reg.Gateway);
         _members[reg.NodeIdHex] = m;
         return m;
+    }
+
+    private string? TakeLeaseLocked(string nodeIdHex)
+    {
+        if (!_ipLeases.TryGetValue(nodeIdHex, out var lease)) return null;
+        _ipLeases.Remove(nodeIdHex); // expired or not, it's consumed either way (caller falls back to a fresh allocation when expired)
+        return DateTime.UtcNow - lease.Utc <= LeaseTtl ? lease.Ip : null;
     }
 
     private void OnPunchRequest(string fromNodeId, PunchRequest req)
@@ -203,7 +235,8 @@ public sealed class CoordinationServer : IAsyncDisposable
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
 
-            if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol (plain magic or stealth box)
+            if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) { Interlocked.Increment(ref _udpDropped); continue; } // not our protocol (plain magic or stealth box) — wrong PSK or foreign noise
+            Interlocked.Increment(ref _udpRx);
 
             switch (env.Type)
             {
@@ -216,6 +249,7 @@ public sealed class CoordinationServer : IAsyncDisposable
                     if (env.DstId.Length == 16)
                     {
                         RecordObserved(env.SrcId, r.RemoteEndPoint); // relaying also reveals the sender's address
+                        Interlocked.Increment(ref _udpRelayed);
                         RelayTo(env.DstId, r.Buffer);
                     }
                     break;
@@ -271,9 +305,9 @@ public sealed class CoordinationServer : IAsyncDisposable
 
     private static async Task SafeSendAsync(Member target, ControlMessage msg)
     {
-        var conn = target.ControlConn; // may be replaced by a re-registration mid-flight; the gate keeps frames atomic per member either way
-        if (conn is null || !conn.Connected) return;
-        try { await SendOnGateAsync(target, conn.GetStream(), msg, CancellationToken.None).ConfigureAwait(false); }
+        var stream = target.ControlStream; // may be replaced by a re-registration mid-flight; the gate keeps frames atomic per member either way
+        if (stream is null || target.ControlConn?.Connected != true) return;
+        try { await SendOnGateAsync(target, stream, msg, CancellationToken.None).ConfigureAwait(false); }
         catch { /* peer vanished; cleanup happens on its read loop */ }
     }
 
@@ -305,7 +339,7 @@ public sealed class CoordinationServer : IAsyncDisposable
     private void RemoveMember(string nodeIdHex)
     {
         string? overlayIp = null, hostname = ""; bool removedAny = false;
-        lock (_gate) if ((removedAny = _members.Remove(nodeIdHex, out var m))) { overlayIp = m!.OverlayIp; hostname = m.Hostname ?? ""; }
+        lock (_gate) if ((removedAny = _members.Remove(nodeIdHex, out var m))) { overlayIp = m!.OverlayIp; hostname = m.Hostname ?? ""; if (overlayIp is not null) _ipLeases[nodeIdHex] = (overlayIp, DateTime.UtcNow); } // lease the address for a quick reconnect
         if (!removedAny) return; // already gone (e.g. a re-registering peer's stale connection closing)
 
         Broadcast(new PeerLeft { NodeIdHex = nodeIdHex }, except: null);
