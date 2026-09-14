@@ -18,7 +18,8 @@ public sealed class MeshNode : IAsyncDisposable
     /// and TCP control sockets before use). Android passes VpnService.Protect — without it a full-tunnel VPN loops its own
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so there this can stay null.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
-        bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false);
+        bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
+        Action<string>? Diag = null); // verbose per-step diagnostics for the host app (connection phases, reconnects, data-plane stats)
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -28,6 +29,11 @@ public sealed class MeshNode : IAsyncDisposable
     private TcpClient? _control;   // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
     private Stream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
     private long _lastControlActivityUtcTicks = DateTime.UtcNow.Ticks; // refreshed by every received frame incl. Pong
+
+    // Diagnostics: optional sink + cheap counters so the host app can see what the data plane is actually doing.
+    private Action<string>? Diag => _opt.Diag;
+    private long _udpTx, _udpRx;                       // tun-facing UDP frames sent/received (since start)
+    private int _reconnects;                           // supervisor reconnect count for log lines
 
     /// <summary>Heartbeat cadence: ping this often to refresh NAT state; if nothing arrives (not even a Pong) for
     /// DeadLinkTimeout the control channel is treated as half-open and reconnected.</summary>
@@ -188,6 +194,7 @@ public sealed class MeshNode : IAsyncDisposable
             await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false); // try first known candidate directly
         else
             await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);      // relay through the server
+        Interlocked.Increment(ref _udpTx);
     }
 
     private static IPEndPoint? FirstRoutableEndpoint(Peer? peer) => peer?.Endpoints.FirstOrDefault(e => !IPAddress.IsLoopback(e.Address));
@@ -204,6 +211,7 @@ public sealed class MeshNode : IAsyncDisposable
             catch (ObjectDisposedException) { break; }
 
             if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol / foreign traffic
+            Interlocked.Increment(ref _udpRx);
 
             try // a single malformed or forged packet must never kill the receive loop
             {
@@ -240,7 +248,7 @@ public sealed class MeshNode : IAsyncDisposable
 
         Handshake done;
         try { done = peer.Pending.Complete(m2); }
-        catch (CryptographicFailure) { return; } // forged/mismatched reply -> drop
+        catch (CryptographicFailure) { Diag?.Invoke($"udp: handshake reply from {nodeIdHex} failed verification — dropped"); return; } // forged/mismatched reply -> drop
 
         lock (peer)
         {
@@ -248,6 +256,7 @@ public sealed class MeshNode : IAsyncDisposable
             peer.Recv = new CipherState(done.RecvKey!);
             peer.Pending = null;
         }
+        Diag?.Invoke($"udp: secure channel to {nodeIdHex} established"); // path (direct vs relay) becomes visible from the first OnData line below
         await FlushQueueAsync(peer).ConfigureAwait(false); // deliver IP packets buffered during the handshake
     }
 
@@ -258,7 +267,7 @@ public sealed class MeshNode : IAsyncDisposable
 
         byte[]? ipPacket;
         lock (peer) ipPacket = peer.Recv?.Open(frame); // null on auth failure / replay -> drop
-        if (ipPacket is not null && !from.Equals(_opt.ServerUdp)) peer.DirectEp ??= from;
+        if (ipPacket is not null && !from.Equals(_opt.ServerUdp)) { var wasRelayOnly = peer.DirectEp is null; peer.DirectEp ??= from; if (wasRelayOnly) Diag?.Invoke($"udp: direct path to {nodeIdHex} via {from} (hole punched — no more relay)"); }
 
         if (ipPacket is not null) _tun.Write(ipPacket);
     }
@@ -280,15 +289,19 @@ public sealed class MeshNode : IAsyncDisposable
     /// Throws on failure — callers decide whether that is fatal (first connect) or retryable (reconnect).</summary>
     private async Task<(TcpClient Client, Stream Stream)> ConnectAndRegisterAsync(CancellationToken ct)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew(); // one clock for the whole dial+register so failures show where time went
+        Diag?.Invoke($"tcp: dialing {_opt.ServerControlTcp}…");
         var control = new TcpClient(AddressFamily.InterNetwork); // create the socket up front so we can mark it before connect
         if (_opt.FullTunnel && OperatingSystem.IsLinux()) TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
         _opt.ProtectSocket?.Invoke(control.Client);            // Android: protect BEFORE connecting — a connected socket already inside the tunnel can't be moved out
         await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
+        Diag?.Invoke($"tcp: connected to {_opt.ServerControlTcp} in {sw.ElapsedMilliseconds} ms");
         control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
 
-        var stream = (Stream)new ControlCryptoStream(control.GetStream(), _psk, _opt.Stealth); // seals every control frame when stealth is on; plain passthrough otherwise
+        var stream = (Stream)new ControlCryptoStream(control.GetStream(), _psk, _opt.Stealth, diag: Diag); // seals every control frame when stealth is on; plain passthrough otherwise
         var mac = Membership.ComputeMac(_psk, NodeIdHex, _kp.Public.ToHex()).ToHex();
         await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = Dns.GetHostName(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, AuthMac = mac }, ct).ConfigureAwait(false);
+        Diag?.Invoke($"tcp: register sent (stealth={_opt.Stealth}), waiting for answer…");
 
         // A silent server (old build that never answers a rejected register, or a middlebox eating the reply) must not hang us.
         using var responseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -297,9 +310,9 @@ public sealed class MeshNode : IAsyncDisposable
         {
             switch (await ControlFraming.ReadAsync(stream, responseTimeout.Token).ConfigureAwait(false))
             {
-                case Registered reg: ApplyRegistration(reg); break;
-                case RegisterRejected rej: throw new InvalidOperationException($"registration rejected by server: {rej.Reason}");
-                default: throw new InvalidOperationException("expected Registered response from server");
+                case Registered reg: ApplyRegistration(reg); Diag?.Invoke($"tcp: registered ok in {sw.ElapsedMilliseconds} ms — ip={reg.AssignedIp} peers={reg.Peers.Count}"); break;
+                case RegisterRejected rej: Diag?.Invoke($"tcp: REJECTED after {sw.ElapsedMilliseconds} ms: {rej.Reason}"); throw new InvalidOperationException($"registration rejected by server: {rej.Reason}");
+                default: Diag?.Invoke($"tcp: unexpected reply after {sw.ElapsedMilliseconds} ms (expected Registered)"); throw new InvalidOperationException("expected Registered response from server");
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -323,7 +336,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// half-open TCP (blackholed by NAT) never errors on its own; only missed Pong replies reveal that it is gone.</summary>
     /// <summary>Drops the current control connection so the supervisor reconnects immediately — used when the platform
     /// reports a network change (Wi-Fi -> LTE) instead of waiting out the dead-link deadline on the old path.</summary>
-    public void ForceReconnect() { try { _control?.Dispose(); } catch { /* already gone; supervisor will notice */ } }
+    public void ForceReconnect() { Diag?.Invoke("network change reported — dropping control socket for immediate reconnect"); try { _control?.Dispose(); } catch { /* already gone; supervisor will notice */ } }
 
     private async Task ControlSupervisorAsync(CancellationToken ct)
     {
@@ -343,14 +356,16 @@ public sealed class MeshNode : IAsyncDisposable
                     try { await ControlFraming.WriteAsync(_controlStream!, new ControlPing(), CancellationToken.None).ConfigureAwait(false); }
                     catch (Exception e) when (e is IOException or ObjectDisposedException) { pingFailed = true; }
 
-                    if (pingFailed || DateTime.UtcNow.Ticks - Volatile.Read(ref _lastControlActivityUtcTicks) >= DeadLinkTimeout.Ticks) break; // dead link -> reconnect below
+                    if (pingFailed) { Diag?.Invoke("control: ping write failed — link is dead, reconnecting"); break; } // dead link -> reconnect below
+                    if (DateTime.UtcNow.Ticks - Volatile.Read(ref _lastControlActivityUtcTicks) >= DeadLinkTimeout.Ticks) { Diag?.Invoke($"control: no reply for {(int)DeadLinkTimeout.TotalSeconds}s — treating as half-open, reconnecting"); break; }
                     continue; // pendingRead stays in flight across the ping
                 }
 
                 ControlMessage? msg;
                 try { msg = await pendingRead.ConfigureAwait(false); }
-                catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException) { break; } // link dropped -> reconnect below
-                if (msg is null) break; // clean EOF: server closed the control channel
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down, not a link problem
+                catch (Exception e) { Diag?.Invoke($"control: read error — {e.GetType().Name}: {e.Message}"); break; } // link dropped -> reconnect below
+                if (msg is null) { Diag?.Invoke("control: server closed the connection (clean EOF), reconnecting"); break; }
 
                 Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
                 switch (msg)
@@ -384,6 +399,7 @@ public sealed class MeshNode : IAsyncDisposable
 
             var dead = Interlocked.Exchange(ref _control, null); // close the broken socket so the server observes our departure...
             try { dead?.Dispose(); } catch { /* already gone */ }
+            Diag?.Invoke($"tcp: reconnect attempt #{++_reconnects} to {_opt.ServerControlTcp}…");
             try
             {
                 var (client, stream) = await ConnectAndRegisterAsync(ct).ConfigureAwait(false); // ...only after the new session is live
@@ -393,7 +409,7 @@ public sealed class MeshNode : IAsyncDisposable
                 backoff = TimeSpan.FromSeconds(1);
             }
             catch (OperationCanceledException) { return; } // shutting down mid-reconnect
-            catch (Exception) when (!ct.IsCancellationRequested) { /* unreachable server / bad PSK: retry with backoff */ }
+            catch (Exception e) when (!ct.IsCancellationRequested) { Diag?.Invoke($"tcp: reconnect attempt #{_reconnects} failed — {e.Message}; retrying with backoff"); /* unreachable server / bad PSK */ }
         }
     }
 
@@ -402,9 +418,11 @@ public sealed class MeshNode : IAsyncDisposable
     {
         var probe = Wire.Encode(UdpType.WhoAmI, _kp.Id, Array.Empty<byte>(), ReadOnlySpan<byte>.Empty);
         if (_udpBox is not null) probe = _udpBox.Seal(probe, 32);
-        while (!ct.IsCancellationRequested)
+        for (var tick = 0; !ct.IsCancellationRequested; tick++)
         {
             try { await _udp.SendAsync(probe, _opt.ServerUdp, ct).ConfigureAwait(false); } catch { /* transient */ }
+            if (_opt.Diag is not null && tick % 6 == 5) // ~every minute: a heartbeat of the data plane so "connected but silent" is visible in logs
+                Diag?.Invoke($"stats: udp tx={Interlocked.Read(ref _udpTx)} rx={Interlocked.Read(ref _udpRx)}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}");
             try { await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
         }
     }

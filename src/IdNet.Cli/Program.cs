@@ -13,7 +13,8 @@ const string Usage = """
     idnet — lightweight self-hosted mesh VPN (Linux)
 
       idnet serve  [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
-                       [--exit-node [--gateway-key PATH]]   also act as the internet exit gateway (root needed)
+                       [--exit-node [--gateway-key PATH]] [--verbose]
+                       --verbose: per-connection + UDP counter diagnostics ([diag] lines)
       idnet init   [--key PATH]
       idnet gen-config --server HOST (--psk-hex HEX | --psk-file PATH) [--tcp-port PORT] [--udp-port PORT]
                        [--stealth] [--name NAME] [-o FILE]     print a client config (contains the PSK — hand it over privately)
@@ -63,7 +64,8 @@ int Serve(string[] a)
         try { gwTun = new LinuxTun("idnetgw%d"); }
         catch (Exception ex) { Console.Error.WriteLine($"--exit-node needs a TUN device: {ex.Message}\n(run as root or grant CAP_NET_ADMIN, or drop --exit-node)"); return 1; }
 
-    var server = new CoordinationServer(psk, tcp, udp);
+    var verbose = HasFlag(args, "--verbose"); // per-connection + UDP counter diagnostics for debugging reachability/NAT issues
+    var server = new CoordinationServer(psk, tcp, udp, diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null);
     server.PresenceChanged += p => Console.WriteLine(
         p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp}){(string.IsNullOrEmpty(p.Version) ? "" : $" v{p.Version}")}" : $"[mesh] - {Lbl(p)} left");
     server.RegistrationRefused += r => Console.WriteLine(
