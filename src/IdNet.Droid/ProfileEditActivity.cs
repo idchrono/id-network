@@ -20,6 +20,7 @@ public sealed class ProfileEditActivity : Activity
     private CheckBox _fullTunnel = null!, _stealth = null!;
     private TextView _appsLabel = null!;
     private List<string> _selectedApps = [];
+    private EditText _dns = null!;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -35,6 +36,7 @@ public sealed class ProfileEditActivity : Activity
         _tcpPort = AddNumeric(form, "TCP port", p.TcpPort.ToString());
         _udpPort = AddNumeric(form, "UDP port", p.UdpPort.ToString());
         _pskHex = AddLabeled(form, "PSK (hex)", p.PskHex);
+        _dns = AddLabeled(form, "DNS via tunnel (IPv4, comma-separated; needs exit node)", string.Join(", ", p.Dns));
 
         _fullTunnel = new CheckBox(this) { Text = "Full tunnel (all traffic through the exit node)", Checked = p.FullTunnel };
         form.AddView(_fullTunnel);
@@ -63,11 +65,15 @@ public sealed class ProfileEditActivity : Activity
     private void SaveAndReturn()
     {
         if (!Validate(out var msg)) { Fail(msg); return; } // stay open so the user can fix it
+        List<string> dns;
+        try { dns = [.. (_dns.Text ?? "").Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(x => System.Net.IPAddress.Parse(x).ToString())]; }
+        catch (FormatException) { Fail("DNS: every server must be an IPv4 address"); return; }
         var updated = new Profile
         {
             Name = _name.Text!.Trim(), Host = (_host.Text ?? "").Trim(), TcpPort = int.Parse(_tcpPort.Text!), UdpPort = int.Parse(_udpPort.Text!),
             PskHex = Convert.ToHexString(Convert.FromHexString((_pskHex.Text ?? "").Trim())), // normalize hex case for storage/comparison
-            FullTunnel = _fullTunnel.Checked, Stealth = _stealth.Checked, Apps = [.. _selectedApps],
+            FullTunnel = _fullTunnel.Checked, Stealth = _stealth.Checked, Apps = [.. _selectedApps], Dns = dns,
         };
         var data = new Intent(); data.PutExtra(ExtraProfileJson, JsonSerializer.Serialize(updated));
         SetResult(Result.Ok, data); Finish();

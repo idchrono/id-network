@@ -120,7 +120,7 @@ public sealed class MainActivity : Activity
         _toggleBtn.SetBackgroundColor(up ? Color.ParseColor("#D9534F") : Color.ParseColor("#5CB85C")); // red = active call to stop, green = go
         var p = _active < _profiles.Count ? _profiles[_active] : null;
         if (p is not null)
-            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.Stealth ? " · 🛡 anti-DPI" : "")}{(p.FullTunnel ? " · full tunnel" : "")}" +
+            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.Stealth ? " · 🛡 anti-DPI" : "")}{(p.FullTunnel ? " · full tunnel" : "")}{(p.Dns.Count > 0 ? $" · dns {p.Dns.Count}" : "")}" +
                             $" · apps {(p.Apps.Count == 0 ? "ALL" : p.Apps.Count.ToString())}";
 
         if (up) _status.Text = $"connected — {IdNetVpnService.ConnectedIp}"; // green comes with the button; keep text plain
@@ -139,8 +139,11 @@ public sealed class MainActivity : Activity
         byte[] psk;
         try { psk = Convert.FromHexString(p.PskHex); } catch (FormatException) { Fail($"profile '{p.Name}' PSK is not hex — fix it in ⚙ Settings → Edit"); return; }
 
+        // Profile DNS servers travel through the tunnel; with none configured we keep the old default (1.1.1.1 without
+        // extra routes = plain network path — nothing breaks, but queries don't get the mesh's privacy).
+        var dns = p.Dns.Count > 0 ? [.. p.Dns.Select(IPAddress.Parse)] : new List<IPAddress> { IPAddress.Parse("1.1.1.1") };
         IdNetVpnService.PendingConfig = new ConnectionConfig(
-            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, p.FullTunnel, DnsServers: [IPAddress.Parse("1.1.1.1")], AllowedApps: [.. p.Apps], Stealth: p.Stealth);
+            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, p.FullTunnel, DnsServers: dns, AllowedApps: [.. p.Apps], Stealth: p.Stealth);
 
         // Prepare() returns the consent-launcher intent when approval is still needed, null once granted.
         var prep = VpnService.Prepare(this);

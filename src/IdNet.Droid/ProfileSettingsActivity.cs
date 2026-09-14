@@ -112,7 +112,7 @@ public sealed class ProfileSettingsActivity : Activity
             using var stream = ContentResolver!.OpenInputStream(uri)!; // SAF content:// grant lives only for this read
             var cfg = ClientConfig.Parse(new System.IO.StreamReader(stream).ReadToEnd());
             var name = ProfileStore.UniqueName(_profiles, string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Server : cfg.Name!);
-            _profiles.Add(new Profile { Name = name, Host = cfg.Server, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort, PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth });
+            _profiles.Add(new Profile { Name = name, Host = cfg.Server, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort, PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth, Dns = cfg.Dns?.ToList() ?? [] });
             ProfileStore.Save(this, _profiles, _active);
             Refresh();
             AppLog.Add($"imported config for {cfg.Server} (stealth={cfg.Stealth})");

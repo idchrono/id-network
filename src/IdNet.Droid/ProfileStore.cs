@@ -20,6 +20,10 @@ public sealed record Profile
     /// <summary>Obfuscate both planes against Deep Packet Inspection (ChaCha20-Poly1305 + random padding). The server
     /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
     public bool Stealth { get; init; }
+
+    /// <summary>IPv4 resolvers whose traffic must go THROUGH the tunnel (needs an exit node); the phone's other traffic
+    /// keeps its normal route in split mode. Empty = platform default (queries may leak to the local network).</summary>
+    public List<string> Dns { get; init; } = [];
 }
 
 /// <summary>Named profiles persisted as one JSON array in the "idnet" SharedPreferences file. A config saved by a

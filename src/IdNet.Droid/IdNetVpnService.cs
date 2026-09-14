@@ -108,7 +108,15 @@ public sealed class IdNetVpnService : VpnService
                 .AddAddress($"{ip}", 16)          // our assigned address on the /16 mesh
                 .AddRoute("100.64.0.0", 16);      // overlay always goes through the tunnel
             if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0); // capture everything else too
-            foreach (var dns in cfg.DnsServers) builder.AddDnsServer(dns.ToString()!); // without DNS, resolution leaks or dies once we take the default route
+            foreach (var dns in cfg.DnsServers)
+            {
+                builder.AddDnsServer(dns.ToString()!); // without DNS, resolution leaks or dies once we take the default route
+                // Split mode: a resolver outside the overlay is only reachable through the tunnel if we declare a route for it —
+                // MeshNode then hands such packets to the gateway (drops them when no exit node is connected).
+                if (!cfg.FullTunnel && !IsOverlay(dns)) builder.AddRoute($"{dns}", 32); // Android wants the bare address; prefix goes in the second argument
+            }
+            if (!cfg.FullTunnel && cfg.DnsServers.Any(d => !IsOverlay(d)))
+                AppLog.Add("dns via tunnel: no full tunnel — resolver queries ride to the exit node; with no gateway registered they will simply drop (names stop resolving)");
 
             // Split tunnel: when specific apps are picked, ONLY their traffic enters the tunnel — every other app keeps
             // using the phone's normal network. Empty list = no restriction (ALL). Allowed/disallowed lists cannot mix.
@@ -149,6 +157,8 @@ public sealed class IdNetVpnService : VpnService
             return $"{ex.Message} — server not reachable: check it is running, the port is forwarded through NAT/firewall, and your carrier allows inbound connections";
         return ex.Message;
     }
+
+    private static bool IsOverlay(System.Net.IPAddress a) => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && a.GetAddressBytes() is [100, 64, ..]; // 100.64.0.0/16 mesh space (already routed)
 
     private static bool IsPrivateLan(System.Net.IPAddress a) =>
         a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && new byte[] { 10, 127 } .Contains(a.GetAddressBytes()[0]) /* 10/8, loopback */ ||
