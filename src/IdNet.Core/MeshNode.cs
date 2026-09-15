@@ -103,7 +103,14 @@ public sealed class MeshNode : IAsyncDisposable
         _ = Task.Run(() => WhoAmILoopAsync(ct), CancellationToken.None);                  // keep our observed addr fresh on server
 
         // Drive the data plane in the background so StartAsync returns once we're registered.
-        _ = Task.Run(() => _tun.RunAsync(OnTunPacketAsync, ct), CancellationToken.None);
+        // A single bad packet (e.g. a queued ICMP-refused SocketException from a dead endpoint) must not
+        // kill the reader loop — the control plane staying up would hide a silent data-plane death.
+        _ = Task.Run(() => _tun.RunAsync(async (pkt, len, c) =>
+        {
+            try { await OnTunPacketAsync(pkt, len, c).ConfigureAwait(false); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception e) { Diag?.Invoke($"tun: packet handler failed: {e.Message} — data plane continues"); }
+        }, ct), CancellationToken.None);
     }
 
     private void ApplyRegistration(Registered reg)
@@ -151,7 +158,7 @@ public sealed class MeshNode : IAsyncDisposable
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
         else if (_gatewayNodeId is not null && _peers.TryGetValue(_gatewayNodeId, out var gw) && (_opt.FullTunnel || _opt.DnsServers?.Contains(ip) == true))
             peer = gw; // internet-bound default route via the exit node (it forwards + NATs out its WAN); configured resolvers too, even in split mode
-        else return;
+        else { var b = ip.GetAddressBytes(); if (b[0] == 100 && (b[1] & 0xC0) == 64) Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)"); return; } // 100.64.0.0/16
 
         await SendIpPacketAsync(peer, span.ToArray(), ct).ConfigureAwait(false);
     }
@@ -169,9 +176,14 @@ public sealed class MeshNode : IAsyncDisposable
         await SendFrameAsync(UdpType.Data, peer.NodeIdHex, frame, peer, ct).ConfigureAwait(false);
     }
 
+    /// <summary>A handshake attempt that never gets an HsReply (dropped packet, peer still starting, stale
+    /// endpoint) must not wedge the pair forever: re-initiate once the attempt is older than this.</summary>
+    private static readonly TimeSpan HandshakeRetryAfter = TimeSpan.FromSeconds(15);
+
     private async Task StartHandshakeAsync(Peer peer, CancellationToken ct)
     {
-        if (peer.Pending is not null || peer.SessionReady) return; // already in flight / done
+        if (peer.SessionReady) return;
+        if (peer.Pending is not null && DateTime.UtcNow - peer.LastHandshakeAttemptUtc < HandshakeRetryAfter) return; // in flight / recently tried
 
         var (pending, m1) = Handshake.Initiate(_kp.Private, peer.PubKey);
         peer.Pending = pending;
@@ -189,11 +201,20 @@ public sealed class MeshNode : IAsyncDisposable
         if (_udpBox is not null) datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
 
         if (!_opt.ForceRelay && peer?.DirectEp is not null)
+        {
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
+            Diag?.Invoke($"udp: send {type} to {dstNodeIdHex} via direct {peer.DirectEp}");
+        }
         else if (!_opt.ForceRelay && FirstRoutableEndpoint(peer) is { } ep)
+        {
             await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false); // try first known candidate directly
+            Diag?.Invoke($"udp: send {type} to {dstNodeIdHex} via candidate {ep}");
+        }
         else
+        {
             await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);      // relay through the server
+            Diag?.Invoke($"udp: send {type} to {dstNodeIdHex} via relay {_opt.ServerUdp}");
+        }
         Interlocked.Increment(ref _udpTx);
     }
 
@@ -212,6 +233,7 @@ public sealed class MeshNode : IAsyncDisposable
 
             if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol / foreign traffic
             Interlocked.Increment(ref _udpRx);
+            Diag?.Invoke($"udp: recv {env.Type} from {Identity.Display(env.SrcId)} @ {r.RemoteEndPoint}");
 
             try // a single malformed or forged packet must never kill the receive loop
             {
@@ -267,6 +289,7 @@ public sealed class MeshNode : IAsyncDisposable
 
         byte[]? ipPacket;
         lock (peer) ipPacket = peer.Recv?.Open(frame); // null on auth failure / replay -> drop
+        if (ipPacket is null) Diag?.Invoke($"udp: data from {nodeIdHex} failed auth/replay (recv={(peer.Recv is null ? "null" : "set")}) — dropped");
         if (ipPacket is not null && !from.Equals(_opt.ServerUdp)) { var wasRelayOnly = peer.DirectEp is null; peer.DirectEp ??= from; if (wasRelayOnly) Diag?.Invoke($"udp: direct path to {nodeIdHex} via {from} (hole punched — no more relay)"); }
 
         if (ipPacket is not null) _tun.Write(ipPacket);

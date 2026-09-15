@@ -111,7 +111,7 @@ One image for both roles, driven by compose profiles and a wrapper that auto-det
 ./scripts/container.sh join --server vps.example.com      # TUN lives inside the container
 ```
 
-The node's mesh interface exists in its container's network namespace — sibling containers share it with `network_mode: "service:node"`. A gateway variant (`serve --exit-node`) runs on host network. Image, PSK handling and podman caveats: [knowledge-base/containerization.md](./knowledge-base/containerization.md).
+The node's mesh interface exists in its container's network namespace — sibling containers share it with `network_mode: "service:node"`. A gateway variant (`serve --exit-node`) runs on host network. One gotcha: when server and node containers share a host, the node must reach the server by container name/IP on the shared docker network (`IDNET_SERVER=server`), not via a host-published port — docker NAT otherwise poisons the endpoint the server records for the node and node-to-node traffic never flows. Image, PSK handling, this pitfall and podman caveats: [knowledge-base/containerization.md](./knowledge-base/containerization.md).
 
 ## Exit node & full tunnel
 

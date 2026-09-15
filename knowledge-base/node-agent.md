@@ -17,6 +17,7 @@ The UDP socket is bound to an ephemeral local port in the constructor (so receiv
 ## TUN device (`Tun.cs`)
 
 - **`LinuxTun`** — opens `/dev/net/tun`, issues `ioctl(TUNSETIFF)` with flags `IFF_TUN | IFF_NO_PI` (raw IP packets, no extra header), then does blocking `read()`/`write()`. The reader runs on a dedicated long-running thread so it never starves the ThreadPool; `Dispose()` closes the fd, which unblocks the pending read. Requires **root or CAP_NET_ADMIN**.
+- **Fault isolation** — `MeshNode` wraps the packet callback so an exception inside one packet's handling (e.g. a queued `SocketException` when the kernel reports an ICMP port-unreachable for a frame sent to a dead endpoint) is logged and skipped, never allowed to kill the reader loop: the control plane staying green must not hide a silent data-plane death.
 - **`LoopbackTun`** — an in-memory pair (via `System.Threading.Channels`) used by tests and single-host experiments with no privileges: writing to one end makes the packet readable on the other.
 
 ## Outbound path: TUN → encrypted UDP (`OnTunPacketAsync`)
@@ -37,8 +38,8 @@ flowchart TD
 Parses the envelope and dispatches `HsInit` / `HsReply` / `Data`. Each packet is processed inside a `try/catch (CryptographicFailure)` so one forged or malformed frame can never kill the receive loop. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN.
 
 ## Session establishment
-- **Initiator** (`StartHandshakeAsync`): `Handshake.Initiate(ourPriv, peerPub)`, store `Pending`, send `HsInit`. On `HsReply`: `Pending.Complete(m2)` → set Send/Recv ciphers → flush queue.
-- **Responder** (`OnHandshakeInit`): `Handshake.Respond(m1, ourPriv)` (throws on forged input → dropped) → set ciphers → reply `HsReply`. If the frame arrived directly (source ≠ server UDP endpoint), that source is recorded as a confirmed direct path (`DirectEp`).
+- **Initiator** (`StartHandshakeAsync`): `Handshake.Initiate(ourPriv, peerPub)`, store `Pending`, send `HsInit`. On `HsReply`: `Pending.Complete(m2)` → set Send/Recv ciphers → flush queue. An attempt that never gets an `HsReply` (dropped packet, peer still starting, stale/dead endpoint) is retried on the next outbound packet once it is older than 15 s — a single lost first attempt must not wedge the peer pair forever.
+- **Responder** (`OnHandshakeInit`): `Handshake.Respond(m1, ourPriv)` (throws on forged input → dropped) → set ciphers → reply `HsReply`. If the frame arrived directly (source ≠ server UDP endpoint), that source is recorded as a confirmed direct path (`DirectEp`) — this is also how a node whose directory entry was learned through NAT learns a sender's real address: the sender's first direct frame carries the truth in its source field.
 
 ## Path selection & relay fallback (`SendFrameAsync`)
 For each outbound frame, in priority order:
@@ -56,8 +57,10 @@ The client role of the same single binary that runs `serve`:
 
 ```bash
 idnet init                                   # create/load ~/.config/idnet/key.json; print node id + pubkey
-IDNET_PSK_HEX=… idnet up --server vps.example.com [--tcp-port 7443] [--udp-port 7443] [--key path]
+IDNET_PSK_HEX=… idnet up --server vps.example.com [--tcp-port 7443] [--udp-port 7443] [--key path] [--verbose]
 ```
+
+`--verbose` (stderr) turns on data-plane diagnostics mirroring `serve --verbose`: every received frame (`udp: recv <type> from <node> @ <endpoint>`), every send with the chosen path (`via direct / candidate / relay <endpoint>`), handshake establishment and failures, and TUN drops for unknown overlay IPs. This is the first thing to look at when a member "connects" but traffic doesn't flow — the endpoint each node learned for the other is visible line by line.
 
 `up`: resolve the server to IPv4, create `LinuxTun("idnet%d")`, build a `MeshNode`, start it in the background, wait for the assigned overlay IP (≤10 s), then wire up the kernel:
 
@@ -68,6 +71,8 @@ ip route replace 100.64.0.0/16 dev idnetN      # one aggregate route; TUN is lay
 ```
 
 Ctrl+C leaves the mesh (disposes node + closes the fd). PSK comes from `IDNET_PSK_HEX` or `IDNET_PSK_FILE`; it must match the server. Running without privileges fails fast with a clear "need root/CAP_NET_ADMIN" message when TUN creation is refused.
+
+**Overlay-IP reassignment.** The server allocates overlay IPs from an in-memory counter, so a server restart hands out *different* addresses on (re)registration (a quick eviction+rejoin without a server restart instead gets the same IP back from the short lease). A long-lived `up` process therefore watches `MeshNode.OverlayIp`: when a (re)registration assigns a new one, the CLI re-runs the `ip addr add … / route replace …` wiring for it. The old address is left on the interface — harmless, and peers whose directory is not yet updated keep reaching the node on it. Without this, a node would silently keep only its pre-restart IP after the server comes back and become unreachable to the mesh under its new address.
 
 ## Presence notifications (`PeerPresenceChanged`) & roster
 

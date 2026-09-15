@@ -19,7 +19,8 @@ const string Usage = """
       idnet gen-config --server HOST (--psk-hex HEX | --psk-file PATH) [--tcp-port PORT] [--udp-port PORT]
                        [--stealth] [--name NAME] [--dns IP ...] [-o FILE]   print a client config (contains the PSK — hand it over privately)
       idnet up     [--config FILE] [--server HOST] [--tcp-port PORT] [--udp-port PORT] [--key PATH] [--dns IP ...]
-                       [--as-gateway] [--full-tunnel] [--stealth]   explicit flags override --config values; --dns routes those resolvers through the tunnel
+                       [--as-gateway] [--full-tunnel] [--stealth] [--verbose]   explicit flags override --config values; --dns routes those resolvers through the tunnel
+                       --verbose: data-plane diagnostics ([diag] lines, stderr)
       idnet cleanup-routing          remove full-tunnel ip rules/table left behind (crash recovery)
 
     Exit node: the simplest setup is `serve --exit-node` — the server itself advertises the gateway and enables
@@ -160,6 +161,7 @@ async Task<int> UpAsync(string[] a)
     var keyPath = KeyPathArg(a) ?? DefaultKeyPath();
     bool asGateway = HasFlag(a, "--as-gateway"); // gateway advertisement is a per-run choice, never taken from the config file
     bool fullTunnel = HasFlag(a, "--full-tunnel"), stealth = HasFlag(a, "--stealth") || cfg?.Stealth == true;
+    var diag = HasFlag(a, "--verbose") ? (Action<string>)(m => Console.Error.WriteLine($"[diag] {m}")) : null;
     var dnsFromFlags = GetVals(a, "--dns");
     var dnsStr = dnsFromFlags.Length > 0 ? dnsFromFlags : cfg?.Dns;
     IPAddress[] dns;
@@ -181,7 +183,7 @@ async Task<int> UpAsync(string[] a)
 
     using (tun)
     {
-        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth, DnsServers: dns.Length > 0 ? dns : null);
+        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth, Diag: diag, DnsServers: dns.Length > 0 ? dns : null);
         await using var node = new MeshNode(kp, psk, tun, opt);
         node.PeerPresenceChanged += p => Console.WriteLine(
             p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");
@@ -209,6 +211,22 @@ async Task<int> UpAsync(string[] a)
             catch (Exception ex) { Console.Error.WriteLine($"could not enable full tunnel: {ex.Message}"); TeardownFullTunnel(); return 4; }
             Console.WriteLine(node.HasGateway ? "full-tunnel ON: default route via exit gateway." : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins.");
         }
+
+        // A server restart resets its IP allocation counter: on (re)register the node may get a NEW overlay IP while
+        // the kernel interface still holds the old one. Watch for reassignment and reconfigure (add, keep the old —
+        // the lease may hand the old IP back, and stale peers keep working until the directory catches up).
+        var configuredIp = ip;
+        _ = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(5), cts.Token); } catch (OperationCanceledException) { break; }
+                var cur = node.OverlayIp;
+                if (cur is null || cur.Equals(configuredIp)) continue;
+                try { ConfigureInterface(tun.Name, cur); configuredIp = cur; Console.WriteLine($"overlay IP reassigned: {tun.Name} = {cur}/16"); }
+                catch (Exception e) { Console.Error.WriteLine($"could not apply new overlay IP {cur}: {e.Message}"); }
+            }
+        }, cts.Token);
 
         try { await Task.Delay(Timeout.Infinite, cts.Token); } catch (OperationCanceledException) { }
         finally { if (fullTunnel) TeardownFullTunnel(); } // graceful stop; hard kills are cleaned by `idnet cleanup-routing` / systemd ExecStopPost

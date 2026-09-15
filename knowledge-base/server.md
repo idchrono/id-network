@@ -25,7 +25,7 @@ class Member { string NodeIdHex, PubKeyHex, OverlayIp; TcpClient? ControlConn; I
 uint _nextIp;   // monotonic counter into 100.64.0.0/16
 ```
 
-`ObservedUdp` is each member's public UDP endpoint as seen by the server (from `WhoAmI`, or from the source of any frame it relays). It is what peers use to reach that member directly, and where relayed frames are forwarded.
+`ObservedUdp` is each member's public UDP endpoint as seen by the server (from `WhoAmI`, or from the source of any frame it relays). It is what peers use to reach that member directly, and where relayed frames are forwarded. Because it is *observed*, it only works if the server sees the member's real egress address: a node whose traffic is source-rewritten before reaching the server (e.g. docker NAT for container→host-published-port traffic — see [containerization.md](./containerization.md)) gets a poisoned entry, and both direct path and relay fail for that node until it connects through an unrewritten path.
 
 ## Overlay IP allocation
 
