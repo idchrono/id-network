@@ -19,7 +19,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so there this can stay null.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
-        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null); // DnsServers: resolvers that must be reached THROUGH the tunnel (via the gateway) even in split mode
+        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, TimeSpan? KeepaliveInterval = null); // DnsServers: resolvers that must be reached THROUGH the tunnel (via the gateway) even in split mode; KeepaliveInterval: idle-peer probe cadence (also scales stale-session detection to 3x)
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -39,6 +39,22 @@ public sealed class MeshNode : IAsyncDisposable
     /// DeadLinkTimeout the control channel is treated as half-open and reconnected.</summary>
     private static readonly TimeSpan PingInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan DeadLinkTimeout = TimeSpan.FromSeconds(60); // ~3 missed pings + margin
+
+    /// <summary>A handshake with no reply for this long is abandoned and re-initiated on the next packet — a lost
+    /// HsInit/HsReply datagram must not wedge the peer in Pending forever (its OutQueue would grow drop-oldest).</summary>
+    private static readonly TimeSpan HandshakeRetryAfter = TimeSpan.FromSeconds(8);
+
+    /// <summary>IP packets buffered per peer while its handshake is in flight; oldest are dropped when full.</summary>
+    private const int MaxQueuedPackets = 256;
+
+    // Data-plane keepalive cadence (overridable via Options for tests/battery tuning). A session with no authenticated
+    // reply for 3x this interval while we keep sending is declared stale and torn down, forcing a fresh handshake.
+    private readonly TimeSpan _keepaliveInterval = TimeSpan.FromSeconds(20);
+    private readonly TimeSpan _staleSessionAfter = TimeSpan.FromSeconds(60);
+
+    /// <summary>Zero-length payload marker: an encrypted Data frame with no IP packet inside is a session-level
+    /// keepalive probe — the receiver answers in kind instead of writing to its TUN. Proves BOTH path and keys.</summary>
+    private static readonly byte[] KeepaliveProbe = [];
 
     public string NodeIdHex { get; }
     public IPAddress? OverlayIp { get; private set; }   // assigned by the server on registration
@@ -62,6 +78,7 @@ public sealed class MeshNode : IAsyncDisposable
     public MeshNode(KeyPair kp, byte[] psk, ITun tun, Options opt)
     {
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
+        if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         NodeIdHex = Identity.Display(kp.Id);
         if (opt.Stealth) _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1"));
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
@@ -78,15 +95,46 @@ public sealed class MeshNode : IAsyncDisposable
         public string Hostname = "";                      // device name from the directory (display label)
         public bool IsGateway;                            // peer advertises internet exit (full-tunnel target)
         public string? ClientVersion;                     // peer's app build stamp from the directory (diagnostics only)
-        public List<IPEndPoint> Endpoints = new();
+
+        // Endpoints are read on the TUN/UDP hot paths while the control loop adds to them: copy-on-write behind a
+        // volatile reference, so readers always see an immutable snapshot and concurrent writers never tear the list.
+        private volatile IReadOnlyList<IPEndPoint> _endpoints = [];
+        public IReadOnlyList<IPEndPoint> Endpoints => _endpoints;
+        public void AddEndpoint(IPEndPoint ep)
+        {
+            lock (this)
+            {
+                var current = _endpoints;
+                if (Contains(current, ep)) return;
+                var next = new List<IPEndPoint>(current.Count + 1);
+                foreach (var e in current) next.Add(e);
+                next.Add(ep);
+                _endpoints = next;
+            }
+        }
+        private static bool Contains(IReadOnlyList<IPEndPoint> list, IPEndPoint ep)
+        {
+            for (int i = 0; i < list.Count; i++) if (list[i].Equals(ep)) return true;
+            return false;
+        }
 
         // Session (populated once the handshake completes on either side).
         public CipherState? Send, Recv;
         public Handshake.PendingInitiator? Pending;   // set while we wait for HsReply
-        public readonly Queue<byte[]> OutQueue = new();  // IP packets buffered until the session is ready
+        public readonly Queue<byte[]> OutQueue = new();  // IP packets buffered until the session is ready (bounded: drop-oldest)
 
         public IPEndPoint? DirectEp;                  // endpoint confirmed directly reachable (via Pong/Data)
-        public DateTime LastHandshakeAttemptUtc;
+        public DateTime LastHandshakeAttemptUtc;      // gates re-initiation of a stalled handshake
+        public DateTime LastEncryptedRxUtc = DateTime.UtcNow;  // last frame that AUTHENTICATED from this peer — the staleness clock
+        public DateTime LastDataTxUtc;                // last Data frame we sent it ("we're talking, they answer nothing" detector)
+
+        /// <summary>True when a session exists but authenticated replies stopped while we keep sending: the peer most
+        /// likely restarted (its replay window/keys reset), so every frame we send fails its AEAD silently forever.</summary>
+        public bool SessionLooksStale(TimeSpan staleAfter) =>
+            Send is not null && Recv is not null
+            && LastDataTxUtc > LastEncryptedRxUtc
+            && DateTime.UtcNow - LastEncryptedRxUtc >= staleAfter;
+
         public bool SessionReady => Send is not null && Recv is not null;
     }
 
@@ -101,6 +149,7 @@ public sealed class MeshNode : IAsyncDisposable
         _ = Task.Run(() => ControlSupervisorAsync(ct), CancellationToken.None);           // reads updates, pings, reconnects across drops
         _ = Task.Run(() => UdpReceiveLoopAsync(ct), CancellationToken.None);
         _ = Task.Run(() => WhoAmILoopAsync(ct), CancellationToken.None);                  // keep our observed addr fresh on server
+        _ = Task.Run(() => KeepaliveSweepAsync(ct), CancellationToken.None);              // idle-peer probes + stale-session teardown
 
         // Drive the data plane in the background so StartAsync returns once we're registered.
         _ = Task.Run(() => _tun.RunAsync(OnTunPacketAsync, ct), CancellationToken.None);
@@ -116,6 +165,10 @@ public sealed class MeshNode : IAsyncDisposable
     private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
+        // A placeholder created by a racing TUN-path lookup (empty pubkey — handshake impossible) must adopt the real
+        // static key once known; otherwise that peer could never be handshaked and every packet to it would blackhole.
+        if (pub.Length == Crypto.KeyLen && peer.PubKey.Length != Crypto.KeyLen)
+            lock (peer) if (peer.PubKey.Length != Crypto.KeyLen) peer.PubKey = pub;
         if (!string.IsNullOrEmpty(hostname)) peer.Hostname = hostname; // device name is authoritative once known
         if (gateway) { peer.IsGateway = true; _gatewayNodeId ??= nodeIdHex; } // remember an exit node for full-tunnel default routing
         if (!string.IsNullOrEmpty(clientVersion)) peer.ClientVersion = clientVersion;
@@ -124,11 +177,7 @@ public sealed class MeshNode : IAsyncDisposable
             peer.OverlayIp = ip;
             _ipToNode[ip] = nodeIdHex;
         }
-        foreach (var e in endpoints)
-        {
-            var ep = ParseEp(e);
-            if (!peer.Endpoints.Contains(ep)) peer.Endpoints.Add(ep);
-        }
+        foreach (var e in endpoints) peer.AddEndpoint(ParseEp(e)); // dedup + snapshot swap inside AddEndpoint
     }
 
     /// <summary>Snapshot of currently-known peers for display: device name + overlay IP (+ gateway flag).</summary>
@@ -160,7 +209,12 @@ public sealed class MeshNode : IAsyncDisposable
     {
         if (!peer.SessionReady)
         {
-            lock (peer.OutQueue) peer.OutQueue.Enqueue(ipPacket); // buffer until the handshake completes
+            // Buffer until the handshake completes — bounded drop-oldest so a permanently unreachable peer cannot grow memory.
+            lock (peer.OutQueue)
+            {
+                if (peer.OutQueue.Count >= MaxQueuedPackets) peer.OutQueue.Dequeue();
+                peer.OutQueue.Enqueue(ipPacket);
+            }
             await StartHandshakeAsync(peer, ct).ConfigureAwait(false);
             return;
         }
@@ -171,11 +225,21 @@ public sealed class MeshNode : IAsyncDisposable
 
     private async Task StartHandshakeAsync(Peer peer, CancellationToken ct)
     {
-        if (peer.Pending is not null || peer.SessionReady) return; // already in flight / done
+        if (peer.PubKey.Length != Crypto.KeyLen) return; // identity still unknown to the directory — nothing to authenticate against
 
-        var (pending, m1) = Handshake.Initiate(_kp.Private, peer.PubKey);
-        peer.Pending = pending;
-        peer.LastHandshakeAttemptUtc = DateTime.UtcNow;
+        Handshake.PendingInitiator pending; byte[] m1; bool retrying;
+        lock (peer)
+        {
+            if (peer.SessionReady) return;
+            if (peer.Pending is not null && DateTime.UtcNow - peer.LastHandshakeAttemptUtc < HandshakeRetryAfter) return; // in flight, still fresh
+
+            // Either no attempt yet or the previous one went unanswered (lost datagram / dead path): replace it and retry.
+            (pending, m1) = Handshake.Initiate(_kp.Private, peer.PubKey);
+            retrying = peer.Pending is not null;
+            peer.Pending = pending;
+            peer.LastHandshakeAttemptUtc = DateTime.UtcNow;
+        }
+        if (retrying) Diag?.Invoke($"udp: handshake to {peer.NodeIdHex} went unanswered — re-initiating");
         await SendFrameAsync(UdpType.HsInit, peer.NodeIdHex, m1, peer, ct).ConfigureAwait(false);
     }
 
@@ -188,6 +252,8 @@ public sealed class MeshNode : IAsyncDisposable
         var datagram = Wire.Encode(type, _kp.Id, Identity.FromDisplay(dstNodeIdHex), body);
         if (_udpBox is not null) datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
 
+        if (type == UdpType.Data && peer is not null) peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector
+
         if (!_opt.ForceRelay && peer?.DirectEp is not null)
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
         else if (!_opt.ForceRelay && FirstRoutableEndpoint(peer) is { } ep)
@@ -197,7 +263,15 @@ public sealed class MeshNode : IAsyncDisposable
         Interlocked.Increment(ref _udpTx);
     }
 
-    private static IPEndPoint? FirstRoutableEndpoint(Peer? peer) => peer?.Endpoints.FirstOrDefault(e => !IPAddress.IsLoopback(e.Address));
+    /// <summary>Candidate endpoint for a direct send: the MOST RECENTLY learned non-loopback address. Endpoints are only
+    /// appended, so after a peer restarts its fresh address (last) wins over stale entries that would blackhole frames.</summary>
+    private static IPEndPoint? FirstRoutableEndpoint(Peer? peer)
+    {
+        var eps = peer?.Endpoints; // volatile snapshot: safe to walk without locking
+        if (eps is null) return null;
+        for (int i = eps.Count - 1; i >= 0; i--) if (!IPAddress.IsLoopback(eps[i].Address)) return eps[i];
+        return null;
+    }
 
     // ---- UDP receive -> TUN ------------------------------------------------------------
 
@@ -220,6 +294,8 @@ public sealed class MeshNode : IAsyncDisposable
                     case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint).ConfigureAwait(false); break;
                     case UdpType.HsReply: await OnHandshakeReply(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
                     case UdpType.Data: await OnData(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint).ConfigureAwait(false); break;
+                    case UdpType.Ping: await OnPing(env.SrcId, r.RemoteEndPoint).ConfigureAwait(false); break;
+                    case UdpType.Pong: OnPong(env.SrcId, r.RemoteEndPoint); break;
                 }
             }
             catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
@@ -235,6 +311,7 @@ public sealed class MeshNode : IAsyncDisposable
         {
             peer.Send = new CipherState(done.SendKey!);
             peer.Recv = new CipherState(done.RecvKey!);
+            peer.LastEncryptedRxUtc = DateTime.UtcNow; // a fresh handshake is proof of life — restarts the staleness clock
             if (!from.Equals(_opt.ServerUdp)) peer.DirectEp = from; // came directly -> that endpoint works
         }
 
@@ -255,6 +332,7 @@ public sealed class MeshNode : IAsyncDisposable
             peer.Send = new CipherState(done.SendKey!);
             peer.Recv = new CipherState(done.RecvKey!);
             peer.Pending = null;
+            peer.LastEncryptedRxUtc = DateTime.UtcNow; // authenticated reply -> the link is alive, reset the staleness clock
         }
         Diag?.Invoke($"udp: secure channel to {nodeIdHex} established"); // path (direct vs relay) becomes visible from the first OnData line below
         await FlushQueueAsync(peer).ConfigureAwait(false); // deliver IP packets buffered during the handshake
@@ -267,9 +345,85 @@ public sealed class MeshNode : IAsyncDisposable
 
         byte[]? ipPacket;
         lock (peer) ipPacket = peer.Recv?.Open(frame); // null on auth failure / replay -> drop
-        if (ipPacket is not null && !from.Equals(_opt.ServerUdp)) { var wasRelayOnly = peer.DirectEp is null; peer.DirectEp ??= from; if (wasRelayOnly) Diag?.Invoke($"udp: direct path to {nodeIdHex} via {from} (hole punched — no more relay)"); }
+        if (ipPacket is null) return;
 
-        if (ipPacket is not null) _tun.Write(ipPacket);
+        peer.LastEncryptedRxUtc = DateTime.UtcNow; // the frame authenticated: this peer's session keys are live
+        if (!from.Equals(_opt.ServerUdp)) { var wasRelayOnly = peer.DirectEp is null; peer.DirectEp ??= from; if (wasRelayOnly) Diag?.Invoke($"udp: direct path to {nodeIdHex} via {from} (hole punched — no more relay)"); }
+
+        // A zero-length payload is an encrypted keepalive probe, not an IP packet: answer in kind so the sender sees
+        // authenticated life, and never hand it to the TUN stack.
+        if (ipPacket.Length == 0)
+        {
+            var send = peer.Send; // may be torn down concurrently by the sweep — then there is nothing to seal with
+            if (send is not null) await SendFrameAsync(UdpType.Data, nodeIdHex, send.Seal(KeepaliveProbe), peer, CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
+
+        _tun.Write(ipPacket);
+    }
+
+    /// <summary>Plaintext liveness probe from a known member: answer with Pong so it can confirm this path (and keep NAT
+    /// bindings warm) without any IP traffic. Unknown senders are ignored — an unauthenticated stranger must not be able
+    /// to use us as a ping-pong reflector.</summary>
+    private async Task OnPing(byte[] srcId, IPEndPoint from)
+    {
+        var nodeIdHex = Identity.Display(srcId);
+        if (!_peers.TryGetValue(nodeIdHex, out var peer)) return; // not in our directory -> drop (no reflection for non-members)
+
+        await SendFrameAsync(UdpType.Pong, nodeIdHex, [], peer, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    /// <summary>A Pong that arrived directly proves a working UDP path to the sender even without IP traffic flowing;
+    /// it says nothing about session keys (plaintext), so it deliberately does NOT touch the staleness clock.</summary>
+    private void OnPong(byte[] srcId, IPEndPoint from)
+    {
+        if (!_peers.TryGetValue(Identity.Display(srcId), out var peer)) return;
+        if (!from.Equals(_opt.ServerUdp)) peer.DirectEp ??= from; // direct Pong -> hole punched / path confirmed
+    }
+
+    /// <summary>Periodic data-plane sweep: tear down sessions that stopped answering with authenticated frames (the peer
+    /// restarted — its counters/keys reset, so our traffic now fails AEAD silently forever) and probe idle peers.
+    /// Session-ready peers get an encrypted empty-Data keepalive; not-yet-sessioned ones a plaintext Ping.</summary>
+    private async Task KeepaliveSweepAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try { await Task.Delay(_keepaliveInterval, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+
+            foreach (var peer in _peers.Values)
+            {
+                if (peer.SessionLooksStale(_staleSessionAfter))
+                {
+                    // Drop only the dead session and its confirmed-direct shortcut — the directory's endpoint list stays:
+                    // a restarted peer usually re-appears there with a fresh address, and relay covers us meanwhile.
+                    lock (peer) { peer.Send = null; peer.Recv = null; peer.Pending = null; }
+                    peer.DirectEp = null;
+                    Diag?.Invoke($"udp: session to {peer.NodeIdHex} went stale (no authenticated reply for {(int)_staleSessionAfter.TotalSeconds}s) — torn down, re-handshaking on next packet");
+                    continue; // let the directory repopulate endpoints before probing
+                }
+
+                if (!peer.SessionReady && peer.PubKey.Length != Crypto.KeyLen) continue; // placeholder without an identity: nothing we can do yet
+
+                try
+                {
+                    if (peer.SessionReady)
+                    {
+                        var send = peer.Send; // only probe when the link is idle — recent traffic already keeps NAT bindings warm
+                        var lastActivity = peer.LastEncryptedRxUtc > peer.LastDataTxUtc ? peer.LastEncryptedRxUtc : peer.LastDataTxUtc;
+                        if (send is not null && DateTime.UtcNow - lastActivity >= _keepaliveInterval)
+                            await SendFrameAsync(UdpType.Data, peer.NodeIdHex, send.Seal(KeepaliveProbe), peer, ct).ConfigureAwait(false);
+                    }
+                    else if (peer.Pending is not null && DateTime.UtcNow - peer.LastHandshakeAttemptUtc < HandshakeRetryAfter * 2)
+                    {
+                        // A handshake is in flight: keep the path warm so its packets hole-punch alongside it.
+                        await SendFrameAsync(UdpType.Ping, peer.NodeIdHex, [], peer, ct).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception e) when (e is not OperationCanceledException) { /* transient socket error; next sweep retries */ }
+
+                if (ct.IsCancellationRequested) return;
+            }
+        }
     }
 
     private async Task FlushQueueAsync(Peer peer)
@@ -382,7 +536,7 @@ public sealed class MeshNode : IAsyncDisposable
                         break;
 
                     case PunchHint h when _peers.TryGetValue(h.FromNodeIdHex, out var peer):
-                        foreach (var e in h.Endpoints) { var ep = ParseEp(e); if (!peer.Endpoints.Contains(ep)) peer.Endpoints.Add(ep); }
+                        foreach (var e in h.Endpoints) peer.AddEndpoint(ParseEp(e));
                         await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
                         break;
 
@@ -433,10 +587,12 @@ public sealed class MeshNode : IAsyncDisposable
     public IReadOnlyList<IPEndPoint> GetEndpointsFor(string nodeIdHex) => _peers.TryGetValue(nodeIdHex, out var p) ? p.Endpoints : [];
     private Peer GetOrCreatePeer(byte[] srcId, byte[] pubKey) => _peers.GetOrAdd(Identity.Display(srcId), id => new Peer(pubKey) { NodeIdHex = id });
 
-    /// <summary>Destination IPv4 from a raw IP packet (offset 16 in the fixed header). Returns null for non-IPv4.</summary>
+    /// <summary>Destination IPv4 from a raw IP packet. The dst address sits at fixed offset 16 of the base header
+    /// (options follow it), but IHL must still be sane — below 5 is a malformed packet we must not route.</summary>
     private static IPAddress? ExtractDestination(ReadOnlySpan<byte> pkt)
     {
         if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return null; // IPv4 only in this MVP
+        if ((pkt[0] & 0x0F) < 5) return null;                    // IHL below the minimum header size -> garbage, drop
         return new IPAddress(pkt.Slice(16, 4));
     }
 

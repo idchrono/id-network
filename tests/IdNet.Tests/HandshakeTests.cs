@@ -87,4 +87,22 @@ public class HandshakeTests
         Assert.NotNull(rx.Open(f0));   // older but within window -> ok
         Assert.Null(rx.Open(f0));      // replay of an already-accepted frame -> rejected
     }
+
+    [Fact]
+    public void Restarted_Peer_Counters_Are_Rejected_By_The_Old_Window()
+    {
+        // Why a stale session must be TORN DOWN, not reused: after a peer restarts, its fresh CipherState counts from 0
+        // while the old receiver's replay window sits far ahead — every frame is dropped as "too old", even with a valid
+        // key. Recovery means replacing both CipherStates (MeshNode does this by re-handshaking).
+        var key = new byte[32]; RandomNumberGenerator.Fill(key);
+
+        var txOld = new CipherState(key);
+        var rxOld = new CipherState(key);
+        for (int i = 0; i < 100; i++) Assert.NotNull(rxOld.Open(txOld.Seal(new byte[] { (byte)i }))); // advance the window far ahead
+
+        var txNew = new CipherState(key); // "peer restarted": counters begin again at 0
+        Assert.Null(rxOld.Open(txNew.Seal("post-restart"u8))); // silently dropped by the old receiver...
+        var rxNew = new CipherState(key); // ...but a fresh session state accepts it fine
+        Assert.Equal("post-restart", System.Text.Encoding.UTF8.GetString(rxNew.Open(txNew.Seal("post-restart"u8))!));
+    }
 }

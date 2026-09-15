@@ -297,11 +297,13 @@ public class IntegrationTests
     [Fact]
     public async Task Node_Auto_Reconnects_After_Server_Restart()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20)); // fixed ports so the restarted server binds identically
-        const int TcpPort = 17443, UdpPort = 17444;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
-        var server1 = new CoordinationServer(Psk, tcpPort: TcpPort, udpPort: UdpPort);
+        // Ephemeral ports — fixed numbers collide with a live idnet instance and with parallel runs. The restarted
+        // server must rebind identically (the node dials one address), so it reuses the exact ports learned from server1.
+        var server1 = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
         server1.Start();
+        int TcpPort = server1.TcpPort, UdpPort = server1.UdpPort;
         MeshNode.Options Opts() => new(new IPEndPoint(IPAddress.Loopback, TcpPort), new IPEndPoint(IPAddress.Loopback, UdpPort));
 
         var (tunA, _) = LoopbackTun.CreatePair();
@@ -321,6 +323,60 @@ public class IntegrationTests
         }
 
         Assert.NotNull(nodeA.OverlayIp); // still a member of the mesh after reconnecting
+    }
+
+    /// <summary>A restarted member resets its session state (new keys/counters), so a peer holding the old CipherState fails every frame silently — AEAD drops are invisible. Here B re-registers with the SAME identity while A still holds the dead session (the server rebinds the member, no PeerLeft reaches A): only stale-session detection can heal traffic.</summary>
+    [Fact]
+    public async Task Session_Recovers_After_Peer_Restart()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        server.Start();
+
+        // A gets a short keepalive so stale-session detection (3x) fires in ~2 s instead of the production minute.
+        var diagsA = new List<string>();
+        MeshNode.Options Opts(TimeSpan? keepalive = null, Action<string>? diag = null) =>
+            new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort)) { KeepaliveInterval = keepalive, Diag = diag };
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        await using var a = new MeshNode(KeyPair.Generate(), Psk, tunA, Opts(TimeSpan.FromMilliseconds(600), m => { lock (diagsA) diagsA.Add(m); }));
+
+        var kpB = KeyPair.Generate(); // same identity across the restart — only its session state is recreated
+        var (tunB1, obsB1) = LoopbackTun.CreatePair();
+        var b1 = new MeshNode(kpB, Psk, tunB1, Opts());
+
+        var first = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = obsB1.RunAsync((pkt, len, _) => { first.TrySetResult(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
+
+        await a.StartAsync(cts.Token);
+        await b1.StartAsync(cts.Token);
+
+        // Establish the session: one packet must arrive at B's first incarnation.
+        obsA.Write(FakeIpv4(b1.OverlayIp!, "pre-restart"));
+        Assert.Equal("pre-restart", await first.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token));
+
+        // Restart B while b1 is still registered: the server rebinds the member to the new connection, so no PeerLeft
+        // reaches A — its cached session must be healed by stale-session detection alone.
+        var (tunB2, obsB2) = LoopbackTun.CreatePair();
+        await using var b2 = new MeshNode(kpB, Psk, tunB2, Opts());
+        await b2.StartAsync(cts.Token);
+
+        var recovered = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = obsB2.RunAsync((pkt, len, _) => { recovered.TrySetResult(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
+
+        await b1.DisposeAsync(); // old incarnation gone: A's frames now seal to dead keys toward a closed socket — silence
+
+        string? got = null;
+        var deadline = DateTime.UtcNow.AddSeconds(15); // stale teardown (~2 s) + re-handshake must complete well within this
+        for (int i = 0; got is null && DateTime.UtcNow < deadline; i++)
+        {
+            obsA.Write(FakeIpv4(b2.OverlayIp!, $"recover-{i}"));
+            try { got = await recovered.Task.WaitAsync(TimeSpan.FromMilliseconds(300), cts.Token); } catch (TimeoutException) { }
+        }
+
+        Assert.NotNull(got); // traffic to the restarted member flows again with no manual intervention on A...
+        Assert.StartsWith("recover-", got);
+        lock (diagsA) Assert.Contains(diagsA, m => m.Contains("stale")); // ...and it was the stale-session teardown that healed it
     }
 
     [Fact]
