@@ -69,7 +69,9 @@ localhost.
 | задача | статус |
 |---|---|
 | T0 контракты | ✅ готова (см. артефакты ниже) |
-| T1–T9 | не начаты |
+| T1 мульти-сети Core | ✅ готова (см. артефакты ниже) |
+| T2 networks.json CRUD | ✅ готова (см. артефакты ниже) |
+| T3–T9 | не начаты |
 
 **Артефакты T0 — это контракт, менять его можно только синхронно во всех трёх местах:**
 - `src/IdNet.Core/Registry.cs` — интерфейсы `INetworkRegistry`, `INetworkAdmin`,
@@ -78,6 +80,43 @@ localhost.
   семантика закреплена тестами);
 - `knowledge-base/web-api-contract.md` — JSON-формы REST + SSE;
 - `tests/IdNet.Tests/RegistryContractTests.cs` — исполняемая семантика контракта.
+
+**Артефакты T1+T2 (трек A) — уже в коде, для треков B/C:**
+- `src/IdNet.Core/CoordinationServer.cs` — **полностью переписан**: `Dictionary<networkId, Net>`,
+  где `Net` = свои `Members`/`Leases`/`NextHost`/подсеть/stealth-снаппер. Реализует
+  `INetworkRegistry` + `IDeviceDirectory` **нативно** (live-данные, не snapshot): `GetNetworks`,
+  `FindNetwork`, `GetDevices`, `TryResolve`, `PresenceChanged` (DeviceEvent). Старый конструктор
+  `(psk, tcp, udp, …)` сохранён — одна сеть «default», 100.64.0.0/16, legacy-аллокатор.
+- **Wire-изменения** (`Control.cs`, `ControlCryptoStream.cs`): `Register.Network` (отсутствует =
+  legacy default-сеть + legacy-MAC `{nodeId}|{pubKey}`; есть = network-bound MAC
+  `{networkId}|{nodeId}|{pubKey}`), `Registered.Subnet` (CIDR, старые клиенты игнорируют),
+  `MeshPresence`/`RegistrationRefused` получили опциональный `NetworkId`. Серверный UDP/stealth
+  пробуют ключ **каждой** сети (AEAD → ложных срабатываний нет). Изоляция: relay/punch/broadcast
+  не пересекают сети; дубликат nodeId между сетями отклоняется (MVP-лимит, «already registered»).
+- `src/IdNet.Core/NetworkStore.cs` (новый, T2) — `INetworkAdmin` + persist `networks.json`
+  (атомарный tmp+move). Сети: default (legacy PSK из аргумента, 100.64.0.0/16) + новые
+  (id = slug от имени, свой рандомный PSK, подсеть 100.65.{n}.0/24). `Create` роняет
+  `ArgumentException` («already exists») на дубль имени (case-insensitive) → web мапит в 409;
+  `Delete("default") == false`. `CreateDeviceConfig(networkId, name, stealth, serverHost)` —
+  тот же `ClientConfig` (теперь с полем `Network`), что и `gen-config`.
+- Клиент: `ClientConfig.Network` (json `"network"`), `MeshNode.Options.NetworkId`,
+  `MeshNode.OverlaySubnet` (из `Registered.Subnet`), network-bound MAC в Register.
+  CLI: `serve --networks <file.json>`, `gen-config --network <id>`, `up --network <id>`.
+- **Тесты**: `tests/IdNet.Tests/NetworkStoreTests.cs` + `tests/IdNet.Tests/MultiNetworkTests.cs`
+  (18 тестов, control-level: изоляция, MAC-привязка, legacy-совместимость, directory, события).
+
+**Заметки для трека B (web):**
+- `serve` с `--networks` строит `NetworkStore(path, psk, tcp, udp)` и отдаёт снапшот в
+  `new CoordinationServer(networks, …)`; web-админка получает `INetworkAdmin` = сам
+  `NetworkStore` (CRUD + invite). Без `--networks` — мост `SingleNetworkRegistry(server)`
+  (он требует `server.SnapshotMembers()` / `server.PskHex` — оба есть).
+- **`SingleNetworkRegistry` больше не обязателен**: сервер сам реализует контракты T0.
+  Мост можно удалить при слиянии, оставив `NetworkStore` как admin-сторону.
+- `INetworkAdmin.CreateDeviceConfig` получил параметр `bool stealth = false` (для «Add device»
+  с tunnel-флагом) — контракт в `Registry.cs` и `web-api-contract.md` уже синхронны.
+- Известный env-fail в тест-свите (НЕ регрессия): `Node_Auto_Reconnects_After_Server_Restart`
+  падает, если на хосте уже запущен idnet на фикс-портах (TCP 17443).
+
 
 ### T0 — Контракты (последовательно, первая; ~полдня) ✅ ГОТОВО
 Зафиксировать до старта остальных:
@@ -88,8 +127,8 @@ localhost.
 Всё остальное строится по контракту и тестируется на моках, поэтому треки расходятся
 параллельно сразу после T0.
 
-### Трек A — Core: мульти-сети (после T0)
-- **T1** Мульти-сеть в `CoordinationServer`: модель сети, реестры по сетям,
+### Трек A — Core: мульти-сети (после T0) ✅ ГОТОВ
+- **T1** ✅ Мульти-сеть в `CoordinationServer`: модель сети, реестры по сетям,
   `Register.Network`, MAC с network id, изоляция relay/punch/broadcast, подсети и leases
   per-network. Крупная задача, только этот трек трогает протокол и существующие тесты.
 - **T2** Хранилище `networks.json` + CRUD-сервис (PSK генерит сервер). Параллельно с T1:

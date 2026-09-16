@@ -1,40 +1,74 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.CompilerServices;
 
 namespace IdNet.Core;
 
-/// <summary>The coordination server (runs on the VPS). Responsibilities:</summary>
-public sealed class CoordinationServer : IAsyncDisposable
+/// <summary>The coordination server (runs on the VPS). Responsibilities: per-network member registries, directory
+/// broadcasts, whoami/relay on the shared UDP port, and presence reaping.
+///
+/// Multi-network partitioning: every hosted network has its own PSK, member table, IP allocator and lease window
+/// (<see cref="Net"/>). Directory broadcasts, punch hints and cross-member relay never cross that boundary — a frame
+/// between two networks is dropped, not forwarded, because the node ids of the two meshes are unrelated to each
+/// other's peers.</summary>
+public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDeviceDirectory
 {
-    private readonly byte[] _psk;
-    // Short-lived IP leases: a reconnecting node (its old control socket closes ~instantly on ForceReconnect) must get its
-    // previous overlay IP back, otherwise the tun keeps the old address while the directory advertises a new one.
-    private readonly Dictionary<string, (string Ip, DateTime Utc)> _ipLeases = new();
-    private static readonly TimeSpan LeaseTtl = TimeSpan.FromMinutes(5);
-    private readonly Action<string>? _diag; // optional verbose sink (connection lifecycle, UDP counters) — null in tests
-    private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
+    // One hosted network: PSK + members + allocator + leases. All multi-network isolation hangs on this partitioning.
+    private sealed class Net(HostedNetwork info)
+    {
+        public readonly string Id = info.Id;
+        public readonly string Name = info.Name;
+        public readonly byte[] Psk = info.Psk;
+        public readonly OverlaySubnet Subnet = OverlaySubnet.Parse(info.Subnet); // validated at boot: a bad CIDR fails fast, not mid-allocation
+        public readonly Dictionary<string, Member> Members = new();   // nodeIdHex -> member
+        public readonly Dictionary<string, (string Ip, DateTime Utc)> Leases = new(); // short-lived IP leases for quick reconnects
+        public uint NextHost; // 1-based counter into the subnet (first joiner gets base+1, exactly like the legacy single-mesh server)
+
+        public NetworkInfo Info => new(Id, Name, Subnet.Cidr);
+    }
+
+    private readonly Dictionary<string, Net> _nets = new(); // networkId -> partition; the default network is always present
+    private readonly List<StealthBox> _udpBoxes = new();    // one parse-only box per network (stealth datagrams carry no network id)
     private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
-    private readonly StealthBox _udpBox; // parse-only: accepts stealth datagrams from obfuscated clients (responses stay plain — receivers dual-parse)
+    private readonly Action<string>? _diag; // optional verbose sink (connection lifecycle, UDP counters) — null in tests
+    private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
     private CancellationTokenSource _cts = new();
 
-    // Registry: nodeId(hex) -> member. Guarded by _gate for mutations that must be atomic w.r.t. broadcasts.
+    private static readonly TimeSpan LeaseTtl = TimeSpan.FromMinutes(5); // a reconnecting node must get its previous overlay IP back within this window
+
+    // Registry: networkId -> members. Guarded by _gate for mutations that must be atomic w.r.t. broadcasts.
     private readonly object _gate = new();
-    private readonly Dictionary<string, Member> _members = new();
-    private uint _nextIp; // counter into 100.64.0.0/16
+    private Action<DeviceEvent>? _registryPresence; // INetworkRegistry.PresenceChanged subscribers (explicit interface event)
 
     public int TcpPort { get; private set; }
     public int UdpPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
+
+    /// <summary>PSK of the implicit default network, lowercase hex (legacy property: single-network deployments had
+    /// exactly one PSK; multi-network servers keep it as "the" PSK for tooling that predates networks).</summary>
+    public string PskHex => Convert.ToHexString(_nets[NetworkInfo.DefaultNetworkId].Psk).ToLowerInvariant();
+
+    /// <summary>Flat snapshot of every member across all networks for the management plane (web UI, tests).
+    /// Names may be empty when a client registered without one.</summary>
+    public IReadOnlyList<MemberSnapshot> SnapshotMembers()
+    {
+        lock (_gate)
+            return
+            [
+                .. _nets.Values
+                    .SelectMany(n => n.Members.Values)
+                    .Select(m => new MemberSnapshot(
+                        m.NodeIdHex, m.Hostname ?? "", m.OverlayIp, m.LastSeenUtc,
+                        m.ObservedUdp is null ? null : FromEp(m.ObservedUdp), m.IsGateway, m.ClientVersion ?? "")),
+            ];
+    }
 
     /// <summary>Raised when a member's presence changes: first admitted = joined(true); control connection dropped = left(false).
     /// Carries the device hostname (when known) so the CLI can label members by name. Core stays free of console I/O.</summary>
     public event Action<MeshPresence>? PresenceChanged;
 
-    /// <summary>Raised when a control connection is refused (bad membership MAC or malformed frame). Carries the remote
-    /// address so an operator can spot misconfigured clients — wrong PSK, old build, port-forward to the wrong host.</summary>
+    /// <summary>Raised when a control connection is refused (bad membership MAC, unknown network, malformed frame). Carries the
+    /// remote address and the network that was targeted, so an operator can spot misconfigured clients.</summary>
     public event Action<RegistrationRefused>? RegistrationRefused;
 
     /// <summary>A connected mesh member.</summary>
@@ -44,8 +78,8 @@ public sealed class CoordinationServer : IAsyncDisposable
         public string PubKeyHex = pubKeyHex;
         public string OverlayIp = overlayIp;
         public string Hostname = hostname;      // device name from registration (display label)
-        public bool IsGateway = gateway;         // advertises internet exit for full-tunnel clients
-        public string? ClientVersion;            // app build stamp reported at registration (diagnostics only)
+        public bool IsGateway = gateway;        // advertises internet exit for full-tunnel clients
+        public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
         public Stream? ControlStream; // the member's MODE-AWARE stream (crypto-wrapped when stealth) — never write raw to ControlConn.GetStream(): broadcasts leaked plaintext into sealed sessions
         public IPEndPoint? ObservedUdp;   // learned from WhoAmI or any relayed packet's source
@@ -59,19 +93,31 @@ public sealed class CoordinationServer : IAsyncDisposable
         public readonly SemaphoreSlim SendGate = new(1, 1);
     }
 
-    /// <param name="psk">Network membership secret (shared with nodes).</param>
-    /// <param name="tcpPort">Control-plane TCP port (0 = ephemeral, read back via TcpPort after Start).</param>
-    /// <param name="udpPort">Data-plane UDP port for whoami/relay.</param>
-    /// <param name="presenceTimeout">Evict members whose control channel has been silent this long (default 45 s;
-    /// nodes ping every 15 s). Short values exist for tests only.</param>
+    /// <param name="psk">Legacy single-network form: the PSK becomes the implicit default network (pre-multi-network
+    /// deployments stay byte-identical: same subnet, same IP allocation order).</param>
     public CoordinationServer(byte[] psk, int tcpPort, int udpPort, TimeSpan? presenceTimeout = null, Action<string>? diag = null)
+        : this([new HostedNetwork(NetworkInfo.DefaultNetworkId, "Default", psk, NetworkStore.DefaultSubnet)], tcpPort, udpPort, presenceTimeout, diag)
+    { }
+
+    /// <param name="networks">Hosted networks (from a NetworkStore snapshot). The default network must be among them —
+    /// legacy clients that send no Network field have to land somewhere.</param>
+    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, TimeSpan? presenceTimeout = null, Action<string>? diag = null)
     {
-        _psk = psk;
+        if (networks.Count == 0) throw new ArgumentException("at least one network is required");
         _diag = diag; // verbose per-connection / UDP diagnostics for the serve console
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
+        foreach (var n in networks)
+        {
+            if (!NetworkInfo.IsSafeLabel(n.Id)) throw new ArgumentException($"network id '{n.Id}' is not a safe label");
+            if (_nets.ContainsKey(n.Id)) throw new ArgumentException($"duplicate network id '{n.Id}'");
+            _nets[n.Id] = new Net(n);
+            _udpBoxes.Add(new StealthBox(StealthBox.DeriveKey(n.Psk, "idnet-stealth-udp-v1"))); // parse-only: sealed datagrams reveal no network id, so every box is tried
+        }
+        if (!_nets.ContainsKey(NetworkInfo.DefaultNetworkId))
+            throw new ArgumentException($"network '{NetworkInfo.DefaultNetworkId}' is required: legacy clients register without a network field");
+
         _tcp = new TcpListener(IPAddress.Any, tcpPort);
         _udp = new UdpClient(udpPort); // binds immediately (ephemeral when 0)
-        _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1"));
     }
 
     public void Start()
@@ -83,7 +129,6 @@ public sealed class CoordinationServer : IAsyncDisposable
         _ = UdpLoopAsync(_cts.Token);
         _ = PresenceReaperAsync(_cts.Token); // evict members whose heartbeat went silent (half-open NAT links never close)
         if (_diag is not null) _ = StatsLoopAsync(_cts.Token); // periodic UDP visibility when diagnostics are on
-
     }
 
     private async Task StatsLoopAsync(CancellationToken ct)
@@ -91,7 +136,7 @@ public sealed class CoordinationServer : IAsyncDisposable
         while (!ct.IsCancellationRequested)
         {
             try { await Task.Delay(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
-            int members; lock (_gate) members = _members.Count;
+            int members; lock (_gate) members = _nets.Values.Sum(n => n.Members.Count);
             _diag?.Invoke($"udp: rx={Interlocked.Read(ref _udpRx)} relayed={Interlocked.Read(ref _udpRelayed)} dropped={Interlocked.Read(ref _udpDropped)}, members={members}"); // dropped>0 with rx==0 => wrong PSK or port not really forwarded; rx growing but clients see nothing => forward points elsewhere
         }
     }
@@ -115,11 +160,12 @@ public sealed class CoordinationServer : IAsyncDisposable
     {
         string? nodeIdHex = null;
         Member? self = null; // bound after a successful Register; carries the send gate + liveness clock for this connection
+        Net? selfNet = null;
         var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
         _diag?.Invoke($"tcp: connection from {remote}");
         try
         {
-            using var stream = (Stream)ControlCryptoStream.ForServer(client.GetStream(), _psk, diag: m => _diag?.Invoke($"{remote}: {m}")); // sniffs the first frame: plain JSON or stealth box; replies follow the client's mode
+            using var stream = (Stream)ControlCryptoStream.ForServer(client.GetStream(), _nets.Values.Select(n => n.Psk).ToArray(), diag: m => _diag?.Invoke($"{remote}: {m}")); // sniffs the first frame: plain JSON or stealth box under SOME network's key; replies follow the client's mode
             while (!ct.IsCancellationRequested)
             {
                 var msg = await ControlFraming.ReadAsync(stream, ct).ConfigureAwait(false);
@@ -130,12 +176,12 @@ public sealed class CoordinationServer : IAsyncDisposable
                 switch (msg)
                 {
                     case Register reg:
-                        self = await OnRegister(reg, client, stream, ct).ConfigureAwait(false);
-                        nodeIdHex = self?.NodeIdHex;
-                        if (self is null) return; // rejected — RegisterRejected already sent; finally closes the socket
+                        var (member, net) = await OnRegister(reg, client, stream, ct).ConfigureAwait(false);
+                        if (member is null) return; // rejected — RegisterRejected already sent; finally closes the socket
+                        self = member; selfNet = net; nodeIdHex = member.NodeIdHex;
                         break;
-                    case PunchRequest pr when nodeIdHex is not null:
-                        OnPunchRequest(nodeIdHex, pr);
+                    case PunchRequest pr when nodeIdHex is not null && selfNet is not null:
+                        OnPunchRequest(selfNet!, nodeIdHex!, pr); // the when-clause above proves both non-null
                         break;
                     case ControlPing when self is not null: // heartbeat reply keeps the node's own liveness clock fresh too
                         await SendOnGateAsync(self, stream, new ControlPong(), ct).ConfigureAwait(false);
@@ -149,34 +195,59 @@ public sealed class CoordinationServer : IAsyncDisposable
             // Only evict if this connection is still the member's live one: a reconnecting node rebinds ControlConn to its
             // new socket first, and a presence-reaped member was already removed — neither should be double-counted as gone.
             bool mine = false;
-            lock (_gate) mine = nodeIdHex is not null && _members.TryGetValue(nodeIdHex!, out var cur) && ReferenceEquals(cur, self) && self!.ControlConn == client;
-            if (mine) RemoveMember(nodeIdHex!);
+            lock (_gate) mine = nodeIdHex is not null && selfNet is not null && selfNet!.Members.TryGetValue(nodeIdHex, out var cur) && ReferenceEquals(cur, self) && self!.ControlConn == client;
+            if (mine) RemoveMember(selfNet!, nodeIdHex!);
             _diag?.Invoke($"tcp: {remote} closed{(nodeIdHex is null ? " (never registered)" : $" node={nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}")}");
             client.Dispose();
         }
     }
 
-    private async Task<Member?> OnRegister(Register reg, TcpClient client, Stream stream, CancellationToken ct)
+    private async Task<(Member?, Net?)> OnRegister(Register reg, TcpClient client, Stream stream, CancellationToken ct)
     {
-        // Verify membership MAC bound to this identity before admitting. A silent null left rejected clients hanging
-        // on the response read forever (observed in the wild: "registering…" with no error) — answer, then close.
+        // Which partition is this join for? A missing field is the legacy default network — old clients never send it.
+        var netId = string.IsNullOrEmpty(reg.Network) ? NetworkInfo.DefaultNetworkId : reg.Network;
+        Net? net;
+        lock (_gate) net = _nets.TryGetValue(netId, out var n) ? n : null;
+        if (net is null)
+        {
+            await RejectAsync(stream, client, reg, $"unknown network '{netId}' — this server hosts: {string.Join(", ", _nets.Keys)}", netId);
+            return (null, null);
+        }
+
+        // Verify membership MAC bound to this identity (and, when the client named a network, to THAT network) before
+        // admitting. A silent null left rejected clients hanging on the response read forever (observed in the wild:
+        // "registering…" with no error) — answer, then close.
         string? rejectReason = null;
-        try { if (!Membership.VerifyMac(_psk, reg.NodeIdHex, reg.PubKeyHex, Convert.FromHexString(reg.AuthMac))) rejectReason = "membership MAC mismatch (wrong PSK?)"; }
+        try
+        {
+            var provided = Convert.FromHexString(reg.AuthMac);
+            var ok = string.IsNullOrEmpty(reg.Network)
+                ? Membership.VerifyMac(net.Psk, reg.NodeIdHex, reg.PubKeyHex, provided)            // legacy canonical form: default-network joins only
+                : Membership.VerifyMacForNetwork(net.Psk, reg.Network!, reg.NodeIdHex, reg.PubKeyHex, provided);
+            if (!ok) rejectReason = "membership MAC mismatch (wrong PSK?)";
+        }
         catch (FormatException) { rejectReason = "malformed AuthMac in register frame"; } // not valid hex — likely a foreign or corrupted client
+
+        if (rejectReason is null)
+        {
+            string? otherNet = null;
+            lock (_gate) otherNet = FindNetOfMemberLocked(reg.NodeIdHex, exclude: net);
+            if (otherNet is not null)
+                rejectReason = $"node id already registered in network '{otherNet}' — one keypair may join one network per server (MVP limit)";
+        }
         if (rejectReason is not null)
         {
-            try { await ControlFraming.WriteAsync(stream, new RegisterRejected { Reason = rejectReason }, ct).ConfigureAwait(false); } catch (IOException) { /* client already gone */ }
-            RegistrationRefused?.Invoke(new RegistrationRefused(RefusedAddr(client), reg.NodeIdHex ?? "", reg.Hostname ?? "", rejectReason));
-            return null;
+            await RejectAsync(stream, client, reg, rejectReason, netId);
+            return (null, null);
         }
 
         List<PeerEntry> snapshot;
         string assignedIp, displayName; bool isNewMember; Member member;
         lock (_gate)
         {
-            isNewMember = !_members.ContainsKey(reg.NodeIdHex);
-            member = _members.TryGetValue(reg.NodeIdHex, out var existing) && existing != null
-                ? existing : AddMemberLocked(reg);
+            isNewMember = !net.Members.ContainsKey(reg.NodeIdHex);
+            member = net.Members.TryGetValue(reg.NodeIdHex, out var existing) && existing != null
+                ? existing : AddMemberLocked(net, reg);
             if (!string.IsNullOrEmpty(reg.Hostname)) member.Hostname = reg.Hostname; // refresh device name on (re)register
             member.IsGateway = reg.Gateway;                                          // gateway advertisement may change
             if (!string.IsNullOrEmpty(reg.ClientVersion)) member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
@@ -185,38 +256,56 @@ public sealed class CoordinationServer : IAsyncDisposable
             assignedIp = member.OverlayIp;
             displayName = member.Hostname;
 
-            snapshot = _members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList();
+            snapshot = net.Members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList(); // this network's directory only
         }
 
-        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current }, ct).ConfigureAwait(false);
+        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr }, ct).ConfigureAwait(false);
 
-        // Tell everyone else about the newcomer.
-        Broadcast(new PeerJoined { Peer = ToEntry(_members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
-        if (isNewMember) PresenceChanged?.Invoke(new MeshPresence(reg.NodeIdHex, displayName, assignedIp, true, member.ClientVersion ?? "")); // genuine join only, not reconnects
-        return member;
+        // Tell everyone else in THIS network about the newcomer.
+        Broadcast(net, new PeerJoined { Peer = ToEntry(net.Members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
+        if (isNewMember)
+        {
+            var version = member.ClientVersion ?? "";
+            PresenceChanged?.Invoke(new MeshPresence(reg.NodeIdHex, displayName, assignedIp, true, version, net.Id)); // genuine join only, not reconnects
+            RaiseRegistryPresence(true, net, member);
+        }
+        return (member, net);
     }
 
-    private Member AddMemberLocked(Register reg)
+    private async Task RejectAsync(Stream stream, TcpClient client, Register reg, string reason, string netId)
     {
-        var ip = TakeLeaseLocked(reg.NodeIdHex) ?? AllocateIp(); // reconnect within the lease window keeps its old address (the tun still holds it!)
-        _ipLeases.Remove(reg.NodeIdHex);                        // active again — no longer a candidate for reuse by someone else
+        try { await ControlFraming.WriteAsync(stream, new RegisterRejected { Reason = reason }, CancellationToken.None).ConfigureAwait(false); } catch (IOException) { /* client already gone */ }
+        RegistrationRefused?.Invoke(new RegistrationRefused(RefusedAddr(client), reg.NodeIdHex ?? "", reg.Hostname ?? "", reason, netId));
+    }
+
+    private Member AddMemberLocked(Net net, Register reg)
+    {
+        var ip = TakeLeaseLocked(net, reg.NodeIdHex) ?? AllocateIp(net); // reconnect within the lease window keeps its old address (the tun still holds it!)
+        net.Leases.Remove(reg.NodeIdHex);                               // active again — no longer a candidate for reuse by someone else
         var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname, reg.Gateway);
-        _members[reg.NodeIdHex] = m;
+        net.Members[reg.NodeIdHex] = m;
         return m;
     }
 
-    private string? TakeLeaseLocked(string nodeIdHex)
+    private string? TakeLeaseLocked(Net net, string nodeIdHex)
     {
-        if (!_ipLeases.TryGetValue(nodeIdHex, out var lease)) return null;
-        _ipLeases.Remove(nodeIdHex); // expired or not, it's consumed either way (caller falls back to a fresh allocation when expired)
+        if (!net.Leases.TryGetValue(nodeIdHex, out var lease)) return null;
+        net.Leases.Remove(nodeIdHex); // expired or not, it's consumed either way (caller falls back to a fresh allocation when expired)
         return DateTime.UtcNow - lease.Utc <= LeaseTtl ? lease.Ip : null;
     }
 
-    private void OnPunchRequest(string fromNodeId, PunchRequest req)
+    /// <summary>The network a member with this node id lives in (excluding <paramref name="exclude"/>), or null.
+    /// Node ids are pubkey-derived and globally unique, so a hit in another partition means the same keypair already
+    /// joined elsewhere — rejected rather than silently shadowed.</summary>
+    private string? FindNetOfMemberLocked(string nodeIdHex, Net? exclude = null) =>
+        _nets.Values.FirstOrDefault(n => n != exclude && n.Members.ContainsKey(nodeIdHex))?.Id;
+
+    private void OnPunchRequest(Net net, string fromNodeId, PunchRequest req)
     {
         // Forward a hint to the target so it can start punching toward us too. Include our observed endpoint.
+        // The target must live in the SAME network: punch hints are directory traffic and never cross partitions.
         Member? from, to;
-        lock (_gate) { _members.TryGetValue(fromNodeId, out from); _members.TryGetValue(req.ToNodeIdHex, out to); }
+        lock (_gate) { net.Members.TryGetValue(fromNodeId, out from); net.Members.TryGetValue(req.ToNodeIdHex, out to); }
         if (from?.ControlConn is null || to?.ControlConn is null) return;
 
         var eps = new List<string>();
@@ -235,7 +324,7 @@ public sealed class CoordinationServer : IAsyncDisposable
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
 
-            if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) { Interlocked.Increment(ref _udpDropped); continue; } // not our protocol (plain magic or stealth box) — wrong PSK or foreign noise
+            if (!TryParseAnyNetwork(r.Buffer, out var env)) { Interlocked.Increment(ref _udpDropped); continue; } // not our protocol (plain magic or any network's stealth box) — wrong PSK or foreign noise
             Interlocked.Increment(ref _udpRx);
 
             switch (env.Type)
@@ -245,43 +334,74 @@ public sealed class CoordinationServer : IAsyncDisposable
                     RecordObserved(env.SrcId, r.RemoteEndPoint);
                     break;
 
-                default: // relay any peer-directed frame verbatim to its destination endpoint
+                default: // relay any peer-directed frame verbatim to its destination endpoint (same-network check below)
                     if (env.DstId.Length == 16)
                     {
                         RecordObserved(env.SrcId, r.RemoteEndPoint); // relaying also reveals the sender's address
-                        Interlocked.Increment(ref _udpRelayed);
-                        RelayTo(env.DstId, r.Buffer);
+                        if (RelayTo(env.DstId, r.Buffer, env.SrcId)) Interlocked.Increment(ref _udpRelayed);
+                        else { Interlocked.Increment(ref _udpDropped); _diag?.Invoke($"udp: relay dropped — no same-network destination for {Identity.Display(env.DstId)}"); }
                     }
                     break;
             }
         }
     }
 
-    private void RelayTo(byte[] dstId, byte[] originalDatagram)
+    /// <summary>Plain envelope first (constant magic, no allocation), then each network's stealth box in turn — a sealed
+    /// datagram carries no network id, and AEAD tags make a wrong-key open cryptographically negligible.</summary>
+    private bool TryParseAnyNetwork(ReadOnlySpan<byte> data, out Wire.Parsed parsed)
     {
-        Member? target = FindByNodeId(dstId);
-        if (target?.ObservedUdp is not null) _udp.Send(originalDatagram, target.ObservedUdp); // don't know where to send -> drop
+        if (Wire.TryParse(data, out parsed)) return true;
+        foreach (var box in _udpBoxes)
+            if (box.TryOpen(data, out var inner) && Wire.TryParse(inner, out parsed)) return true;
+        parsed = default;
+        return false;
+    }
+
+    /// <summary>Relay a frame verbatim to its destination's observed endpoint. Cross-network frames are dropped, not
+    /// forwarded: the envelope names only node ids, so isolation has to be enforced here from the membership tables —
+    /// a member of net A can at worst push bytes that net B's member will fail to decrypt (AEAD), never reach one.</summary>
+    private bool RelayTo(byte[] dstId, byte[] originalDatagram, byte[] srcId)
+    {
+        (Net N, Member M)? target = null, source = null;
+        lock (_gate)
+        {
+            foreach (var n in _nets.Values)
+                if (n.Members.TryGetValue(Identity.Display(dstId), out var m)) { target = (n, m); break; }
+            if (srcId.Length == 16)
+                foreach (var n in _nets.Values)
+                    if (n.Members.TryGetValue(Identity.Display(srcId), out var s)) { source = (n, s); break; }
+        }
+        var ep = target?.M.ObservedUdp;
+        if (ep is null) return false; // no known destination (or none in this server's networks) -> drop
+        if (source is not null && target is not null && source.Value.N != target.Value.N)
+        { _diag?.Invoke($"udp: cross-network relay blocked: {Identity.Display(srcId)} ({source.Value.N.Id}) -> {Identity.Display(dstId)} ({target.Value.N.Id})"); return false; }
+        _udp.Send(originalDatagram, ep); // the server forwards verbatim — no re-encoding, no special relay message type
+        return true;
     }
 
     /// <summary>Record a node's observed public UDP endpoint; when newly learned, rebroadcast the directory entry
-    /// so peers can reach it directly instead of relying on relay.</summary>
+    /// (within its own network) so peers can reach it directly instead of relying on relay.</summary>
     private void RecordObserved(byte[] nodeId, IPEndPoint ep)
     {
-        Member? m = null; bool learned = false;
-        lock (_gate) if (_members.TryGetValue(Identity.Display(nodeId), out var mm))
-            if (mm.ObservedUdp is null || !mm.ObservedUdp.Equals(ep)) { mm.ObservedUdp = ep; m = mm; learned = true; }
+        (Net N, Member M)? found = null;
+        lock (_gate)
+            foreach (var n in _nets.Values)
+                if (n.Members.TryGetValue(Identity.Display(nodeId), out var mm))
+                {
+                    if (mm.ObservedUdp is null || !mm.ObservedUdp.Equals(ep)) { mm.ObservedUdp = ep; found = (n, mm); }
+                    break; // node ids are globally unique: first (only) partition hit wins
+                }
 
-        if (learned && m is not null) Broadcast(new PeerJoined { Peer = ToEntry(m) }, except: null);
+        if (found is not null) Broadcast(found.Value.N, new PeerJoined { Peer = ToEntry(found.Value.M) }, except: null);
     }
 
     // ---- helpers ---------------------------------------------------------------------
 
-    private Member? FindByNodeId(byte[] id) => _members.TryGetValue(Identity.Display(id), out var m) ? m : null;
-
-    private string AllocateIp()
+    private string AllocateIp(Net net)
     {
-        uint n = ++_nextIp; // start at 100.64.0.1 (skip .0 network and .1 gateway-ish)
-        return $"100.64.{(n >> 8) & 0xFF}.{n & 0xFF}";
+        if (net.NextHost + 1 >= net.Subnet.Hosts) throw new InvalidOperationException($"overlay subnet {net.Subnet.Cidr} is exhausted");
+        net.NextHost++;
+        return net.Subnet.IpAt(net.NextHost);
     }
 
     private PeerEntry ToEntry(Member m) => new()
@@ -296,10 +416,11 @@ public sealed class CoordinationServer : IAsyncDisposable
     private static string FromEp(IPEndPoint ep) => $"{ep.Address}:{ep.Port}";
     public static IPEndPoint ParseEp(string s) { var p = s.Split(':'); return new IPEndPoint(IPAddress.Parse(p[0]), int.Parse(p[1])); }
 
-    private void Broadcast(ControlMessage msg, string? except)
+    /// <summary>Broadcast one directory message to every connected member of ONE network (optionally skipping one).</summary>
+    private void Broadcast(Net net, ControlMessage msg, string? except)
     {
         List<Member> targets;
-        lock (_gate) targets = _members.Values.Where(m => m.NodeIdHex != except && m.ControlConn is not null).ToList();
+        lock (_gate) targets = net.Members.Values.Where(m => m.NodeIdHex != except && m.ControlConn is not null).ToList();
         foreach (var t in targets) _ = SafeSendAsync(t, msg);
     }
 
@@ -329,21 +450,77 @@ public sealed class CoordinationServer : IAsyncDisposable
         {
             try { await Task.Delay(period, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
 
-            List<string> stale;
+            List<(Net Net, string Id)> stale = [];
             lock (_gate)
-                stale = _members.Values.Where(m => DateTime.UtcNow - m.LastSeenUtc > _presenceTimeout).Select(m => m.NodeIdHex).ToList();
-            foreach (var id in stale) RemoveMember(id); // also closes nothing here — the member's own read loop exits when its dead socket finally errors out
+                foreach (var n in _nets.Values)
+                    stale.AddRange(n.Members.Values.Where(m => DateTime.UtcNow - m.LastSeenUtc > _presenceTimeout).Select(m => (n, m.NodeIdHex)));
+            foreach (var (net, id) in stale) RemoveMember(net, id); // also closes nothing here — the member's own read loop exits when its dead socket finally errors out
         }
     }
 
-    private void RemoveMember(string nodeIdHex)
+    private void RemoveMember(Net net, string nodeIdHex)
     {
-        string? overlayIp = null, hostname = ""; bool removedAny = false;
-        lock (_gate) if ((removedAny = _members.Remove(nodeIdHex, out var m))) { overlayIp = m!.OverlayIp; hostname = m.Hostname ?? ""; if (overlayIp is not null) _ipLeases[nodeIdHex] = (overlayIp, DateTime.UtcNow); } // lease the address for a quick reconnect
+        string? overlayIp = null, hostname = ""; bool removedAny = false; Member? gone = null;
+        lock (_gate)
+            if ((removedAny = net.Members.Remove(nodeIdHex, out var m)))
+            {
+                gone = m;
+                overlayIp = m!.OverlayIp; hostname = m.Hostname ?? "";
+                net.Leases[nodeIdHex] = (overlayIp, DateTime.UtcNow); // lease the address for a quick reconnect
+            }
         if (!removedAny) return; // already gone (e.g. a re-registering peer's stale connection closing)
 
-        Broadcast(new PeerLeft { NodeIdHex = nodeIdHex }, except: null);
-        PresenceChanged?.Invoke(new MeshPresence(nodeIdHex, hostname, overlayIp, false));
+        Broadcast(net, new PeerLeft { NodeIdHex = nodeIdHex }, except: null);
+        PresenceChanged?.Invoke(new MeshPresence(nodeIdHex, hostname, overlayIp, false, "", net.Id));
+        RaiseRegistryPresence(false, net, gone);
+    }
+
+    // ---- INetworkRegistry / IDeviceDirectory (management plane) ---------------------------
+
+    public IReadOnlyList<NetworkInfo> GetNetworks() { lock (_gate) return _nets.Values.Select(n => n.Info).ToArray(); }
+
+    public NetworkInfo? FindNetwork(string networkId) { lock (_gate) return _nets.TryGetValue(networkId, out var n) ? n.Info : null; }
+
+    public IReadOnlyList<DeviceStatus> GetDevices(string networkId)
+    {
+        lock (_gate)
+            return _nets.TryGetValue(networkId, out var net)
+                ? [.. net.Members.Values.Select(m => ToStatus(net, m))]
+                : [];
+    }
+
+    public bool TryResolve(string networkId, string deviceName, out string? overlayIp)
+    {
+        lock (_gate)
+            if (_nets.TryGetValue(networkId, out var net))
+                foreach (var m in net.Members.Values)
+                    if (string.Equals(m.Hostname, deviceName, StringComparison.OrdinalIgnoreCase))
+                    { overlayIp = m.OverlayIp; return true; } // only registered members resolve: offline == NXDOMAIN by construction
+        overlayIp = null;
+        return false;
+    }
+
+    private static DeviceStatus ToStatus(Net net, Member m, TimeSpan presenceTimeout) => new(
+        m.NodeIdHex, m.Hostname ?? "", m.OverlayIp,
+        Online: DateTime.UtcNow - m.LastSeenUtc <= presenceTimeout,
+        LastSeenUtc: m.LastSeenUtc,
+        PublicEndpoint: m.ObservedUdp is null ? null : FromEp(m.ObservedUdp),
+        Gateway: m.IsGateway,
+        ClientVersion: m.ClientVersion ?? "");
+
+    private DeviceStatus ToStatus(Net net, Member m) => ToStatus(net, m, _presenceTimeout);
+
+    private void RaiseRegistryPresence(bool joined, Net net, Member m)
+    {
+        Action<DeviceEvent>? handlers;
+        lock (_gate) handlers = _registryPresence;
+        handlers?.Invoke(new DeviceEvent(joined, net.Id, m.NodeIdHex, m.Hostname ?? "", m.OverlayIp)); // outside the gate: subscribers may call back into us
+    }
+
+    event Action<DeviceEvent>? INetworkRegistry.PresenceChanged
+    {
+        add { lock (_gate) _registryPresence += value; }
+        remove { lock (_gate) _registryPresence -= value; }
     }
 
     public async ValueTask DisposeAsync()
@@ -353,10 +530,14 @@ public sealed class CoordinationServer : IAsyncDisposable
 
         // Close live control connections so nodes observe EOF immediately and reconnect elsewhere instead of waiting out a dead link.
         List<Member> members;
-        lock (_gate) { members = [.. _members.Values]; _members.Clear(); }
+        lock (_gate) { members = [.. _nets.Values.SelectMany(n => n.Members.Values)]; _nets.Clear(); }
         foreach (var m in members) try { m.ControlConn?.Dispose(); } catch { /* already gone */ }
 
         _udp.Dispose();
-        _udpBox.Dispose();
+        foreach (var b in _udpBoxes) b.Dispose();
     }
 }
+
+/// <summary>Flat, serializable projection of one member for the management plane (web UI, tests). A raw server view
+/// across ALL networks — the per-network, liveness-evaluated form is <see cref="DeviceStatus"/>.</summary>
+public sealed record MemberSnapshot(string NodeIdHex, string Name, string OverlayIp, DateTime LastSeenUtc, string? ObservedUdp, bool Gateway, string ClientVersion);

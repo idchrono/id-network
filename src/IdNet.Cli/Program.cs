@@ -13,14 +13,18 @@ const string Usage = """
     idnet — lightweight self-hosted mesh VPN (Linux)
 
       idnet serve  [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
-                       [--exit-node [--gateway-key PATH]] [--verbose]
-                       --verbose: per-connection + UDP counter diagnostics ([diag] lines)
+                        [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose]
+                        --networks: networks.json with hosted networks; the --psk value becomes the "default" network
+                        --verbose: per-connection + UDP counter diagnostics ([diag] lines)
       idnet init   [--key PATH]
       idnet gen-config --server HOST (--psk-hex HEX | --psk-file PATH) [--tcp-port PORT] [--udp-port PORT]
-                       [--stealth] [--name NAME] [--dns IP ...] [-o FILE]   print a client config (contains the PSK — hand it over privately)
+                        [--stealth] [--name NAME] [--network ID] [--dns IP ...] [-o FILE]
+                        print a client config (contains the PSK — hand it over privately); --network targets a hosted network
       idnet up     [--config FILE] [--server HOST] [--tcp-port PORT] [--udp-port PORT] [--key PATH] [--dns IP ...]
-                       [--as-gateway] [--full-tunnel] [--stealth] [--verbose]   explicit flags override --config values; --dns routes those resolvers through the tunnel
-                       --verbose: data-plane diagnostics ([diag] lines, stderr)
+                        [--as-gateway] [--full-tunnel] [--stealth] [--network ID] [--verbose]
+                        explicit flags override --config values; --dns routes those resolvers through the tunnel;
+                        --network selects the hosted network to join (default: the one in the config, or "default")
+                        --verbose: data-plane diagnostics ([diag] lines, stderr)
       idnet cleanup-routing          remove full-tunnel ip rules/table left behind (crash recovery)
 
     Exit node: the simplest setup is `serve --exit-node` — the server itself advertises the gateway and enables
@@ -55,6 +59,21 @@ int Serve(string[] a)
     try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")); }
     catch (Exception ex) { Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; }
 
+    // Hosted networks: without --networks the server is the legacy single-mesh deployment (the PSK IS the default
+    // network). With it, networks.json adds named networks with their own PSKs/subnets; the file's "default" row
+    // (if present) wins over --psk for that network only.
+    NetworkStore? store = null;
+    IReadOnlyList<HostedNetwork> networks;
+    try
+    {
+        var networksPath = GetVal(a, "--networks");
+        store = networksPath is null ? null : new NetworkStore(networksPath, psk, tcp, udp);
+        networks = store is null
+            ? [new HostedNetwork(NetworkInfo.DefaultNetworkId, "Default", psk, NetworkStore.DefaultSubnet)]
+            : store.Snapshot();
+    }
+    catch (Exception ex) { Console.Error.WriteLine($"--networks: {ex.Message}\n" + Usage); return 2; }
+
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
@@ -66,19 +85,26 @@ int Serve(string[] a)
         catch (Exception ex) { Console.Error.WriteLine($"--exit-node needs a TUN device: {ex.Message}\n(run as root or grant CAP_NET_ADMIN, or drop --exit-node)"); return 1; }
 
     var verbose = HasFlag(args, "--verbose"); // per-connection + UDP counter diagnostics for debugging reachability/NAT issues
-    var server = new CoordinationServer(psk, tcp, udp, diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null);
-    server.PresenceChanged += p => Console.WriteLine(
-        p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp}){(string.IsNullOrEmpty(p.Version) ? "" : $" v{p.Version}")}" : $"[mesh] - {Lbl(p)} left");
+    var server = new CoordinationServer(networks, tcp, udp, diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null);
+    bool multiNet = networks.Count > 1;
+    server.PresenceChanged += p =>
+    {
+        var net = multiNet && !string.IsNullOrEmpty(p.NetworkId) ? p.NetworkId + "/" : ""; // label joins by network once there is more than one
+        Console.WriteLine(p.Joined ? $"[mesh] + {net}{Lbl(p)} joined  ({p.OverlayIp}){(string.IsNullOrEmpty(p.Version) ? "" : $" v{p.Version}")}" : $"[mesh] - {net}{Lbl(p)} left");
+    };
     server.RegistrationRefused += r => Console.WriteLine(
-        $"[mesh] ! refused from {r.RemoteAddress} node={Short(r.NodeIdHex)} host='{Name(r.Hostname, r.NodeIdHex)}': {r.Reason}");
+        $"[mesh] ! refused from {r.RemoteAddress} node={Short(r.NodeIdHex)} host='{Name(r.Hostname, r.NodeIdHex)}' net='{r.NetworkId}': {r.Reason}");
 
     try
     {
         server.Start();
         Console.WriteLine($"idnet v{AppVersion.Current} serve listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
+        foreach (var n in networks)
+            Console.WriteLine($"network    : '{n.Id}' — {n.Name}  subnet={n.Subnet}");
         // Echo the key actually in use: every "membership MAC mismatch" rejection means client ≠ this value, so printing it
         // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
-        Console.WriteLine($"psk in use : {Convert.ToHexString(psk).ToLowerInvariant()}");
+        // (Other networks' PSKs live in the networks file only — not printed.)
+        Console.WriteLine($"psk in use : {server.PskHex}   (network 'default')");
 
         if (exitNode)
         {
@@ -90,7 +116,7 @@ int Serve(string[] a)
 
             var ip = WaitForOverlayIpAsync(gwNode, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
             if (ip is null) { Console.Error.WriteLine("--exit-node: gateway failed to register with the server"); return 3; }
-            ConfigureInterface(gwTun!.Name, ip); // mesh route back into the TUN so return traffic gets encrypted again
+            ConfigureInterface(gwTun!.Name, ip, gwNode.OverlaySubnet); // mesh route back into the TUN so return traffic gets encrypted again
 
             try { SetupExitNodeNat(); } catch (Exception ex) { Console.Error.WriteLine($"warning: NAT/forwarding setup incomplete: {ex.Message}"); }
             Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}/16), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for 100.64.0.0/16 enabled.");
@@ -138,7 +164,10 @@ int GenConfig(string[] a)
         Server = server, TcpPort = GetInt(a, "--tcp-port", 7443), UdpPort = GetInt(a, "--udp-port", 7443),
         PskHex = Convert.ToHexString(psk).ToLowerInvariant(), Stealth = HasFlag(a, "--stealth"), Name = GetVal(a, "--name"),
         Dns = dns.Length > 0 ? dns : null,
+        Network = GetVal(a, "--network"),
     };
+    if (!string.IsNullOrEmpty(cfg.Network) && !NetworkInfo.IsSafeLabel(cfg.Network!))
+    { Console.Error.WriteLine($"error: bad --network value '{cfg.Network}' (want a DNS-safe label)\n"); return 2; }
 
     var json = cfg.ToJson(); // compact: paste into the Android import dialog or scp straight to a client host
     var outPath = GetVal(a, "-o");
@@ -161,6 +190,9 @@ async Task<int> UpAsync(string[] a)
     var keyPath = KeyPathArg(a) ?? DefaultKeyPath();
     bool asGateway = HasFlag(a, "--as-gateway"); // gateway advertisement is a per-run choice, never taken from the config file
     bool fullTunnel = HasFlag(a, "--full-tunnel"), stealth = HasFlag(a, "--stealth") || cfg?.Stealth == true;
+    var networkId = GetVal(a, "--network") ?? cfg?.Network; // hosted network to join (null/absent = legacy default)
+    if (!string.IsNullOrEmpty(networkId) && !NetworkInfo.IsSafeLabel(networkId!))
+    { Console.Error.WriteLine($"error: bad --network value '{networkId}' (want a DNS-safe label)\n"); return 2; }
     var diag = HasFlag(a, "--verbose") ? (Action<string>)(m => Console.Error.WriteLine($"[diag] {m}")) : null;
     var dnsFromFlags = GetVals(a, "--dns");
     var dnsStr = dnsFromFlags.Length > 0 ? dnsFromFlags : cfg?.Dns;
@@ -183,18 +215,18 @@ async Task<int> UpAsync(string[] a)
 
     using (tun)
     {
-        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth, Diag: diag, DnsServers: dns.Length > 0 ? dns : null);
+        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth, Diag: diag, DnsServers: dns.Length > 0 ? dns : null, NetworkId: networkId);
         await using var node = new MeshNode(kp, psk, tun, opt);
         node.PeerPresenceChanged += p => Console.WriteLine(
             p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");
-        Console.WriteLine($"idnet v{AppVersion.Current} connecting to {server} (control :{tcpPort}, data udp :{udpPort}) as {Identity.Display(kp.Id)}…");
+        Console.WriteLine($"idnet v{AppVersion.Current} connecting to {server} (control :{tcpPort}, data udp :{udpPort}) as {Identity.Display(kp.Id)}{(string.IsNullOrEmpty(networkId) ? "" : $" on network '{networkId}'")}…");
         _ = Task.Run(() => node.StartAsync(cts.Token), cts.Token);
 
         var ip = await WaitForOverlayIpAsync(node, TimeSpan.FromSeconds(10));
         if (ip is null) { Console.Error.WriteLine("timed out waiting for an overlay IP from the server"); return 3; }
 
-        ConfigureInterface(tun.Name, ip);
-        Console.WriteLine($"mesh up: {tun.Name} = {ip}/16  (server v{node.ServerVersion ?? "?"}). Ctrl+C to leave.");
+        ConfigureInterface(tun.Name, ip, node.OverlaySubnet);
+        Console.WriteLine($"mesh up: {tun.Name} = {ip}/{Prefix(node.OverlaySubnet)}  (server v{node.ServerVersion ?? "?"}). Ctrl+C to leave.");
 
         // Show every device already connected (by name) so the joiner sees who is on the mesh right now.
         var peers = node.GetPeers();
@@ -223,7 +255,7 @@ async Task<int> UpAsync(string[] a)
                 try { await Task.Delay(TimeSpan.FromSeconds(5), cts.Token); } catch (OperationCanceledException) { break; }
                 var cur = node.OverlayIp;
                 if (cur is null || cur.Equals(configuredIp)) continue;
-                try { ConfigureInterface(tun.Name, cur); configuredIp = cur; Console.WriteLine($"overlay IP reassigned: {tun.Name} = {cur}/16"); }
+                try { ConfigureInterface(tun.Name, cur, node.OverlaySubnet); configuredIp = cur; Console.WriteLine($"overlay IP reassigned: {tun.Name} = {cur}/{Prefix(node.OverlaySubnet)}"); }
                 catch (Exception e) { Console.Error.WriteLine($"could not apply new overlay IP {cur}: {e.Message}"); }
             }
         }, cts.Token);
@@ -252,11 +284,23 @@ static async Task<IPAddress?> WaitForOverlayIpAsync(MeshNode node, TimeSpan time
     return null;
 }
 
-static void ConfigureInterface(string iface, IPAddress ip)
+/// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from the
+/// server's Registered reply (per-network CIDR); the legacy default is 100.64.0.0/16. TUN is layer-3, so one route
+/// for the whole subnet — no ARP.</summary>
+static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16")
 {
-    Run("ip", $"addr add {ip}/16 dev {iface}");
+    Run("ip", $"addr add {ip}/{Prefix(subnet)} dev {iface}");
     Run("ip", $"link set {iface} up mtu 1400");
-    Run("ip", "route replace 100.64.0.0/16 dev " + iface); // one route for the whole mesh (TUN is layer-3, no ARP)
+    Run("ip", $"route replace {subnet} dev {iface}");
+}
+
+/// <summary>Prefix length of a CIDR ("100.64.0.0/16" → 16); tolerant of a bare address (defaults to 16, the legacy mesh).</summary>
+static int Prefix(string subnetCidr)
+{
+    var slash = subnetCidr.IndexOf('/');
+    if (slash >= 0 && slash + 1 < subnetCidr.Length && int.TryParse(subnetCidr[(slash + 1)..], out var p))
+        return p;
+    return 16;
 }
 
 static void Run(string file, string arguments)

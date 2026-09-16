@@ -85,9 +85,11 @@ public interface INetworkAdmin
     bool Delete(string networkId);
 
     /// <summary>The "Add device" invite: builds the same ClientConfig JSON as <c>idnet gen-config>, filled with this
-    /// network's PSK and subnet-allocated join info. serverHost = address clients dial (null → implementation default,
-    /// e.g. the Host header of the web request). The returned config contains a secret — never log it.</summary>
-    ClientConfig CreateDeviceConfig(string networkId, string deviceName, string? serverHost = null);
+    /// network's PSK and subnet-allocated join info. <paramref name="stealth"/> toggles anti-DPI obfuscation in the
+    /// config (the <c>--stealth</c> of gen-config); <paramref name="serverHost"/> = address clients dial
+    /// (null → implementation default, e.g. the Host header of the web request). The returned config contains a
+    /// secret — never log it.</summary>
+    ClientConfig CreateDeviceConfig(string networkId, string deviceName, bool stealth = false, string? serverHost = null);
 }
 
 /// <summary>Name → overlay IP lookup backing DNS-by-name (T6): resolves <c>&lt;device&gt;.&lt;networkId&gt;.idnet</c>.

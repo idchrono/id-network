@@ -46,6 +46,8 @@ public sealed record Register : ControlMessage
     public required string Hostname { get; init; }
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
     public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics; old clients omit it
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Network { get; init; }                // target network id; null/absent = legacy default network (old clients)
     public required string AuthMac { get; init; }        // HMAC-SHA256(psk, canonical) hex — see Membership
 }
 
@@ -55,6 +57,8 @@ public sealed record Registered : ControlMessage
     public required string AssignedIp { get; init; }
     public required List<PeerEntry> Peers { get; init; }
     public string? ServerVersion { get; init; }          // server build stamp so clients can log/report it
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Subnet { get; init; }                 // overlay subnet CIDR of the joined network (e.g. "100.65.2.0/24"); old clients ignore it and assume 100.64.0.0/16
 }
 
 /// <summary>A single mesh member as seen in the directory (server broadcasts these on join/leave/update).</summary>
@@ -71,13 +75,13 @@ public sealed record PeerEntry
 
 /// <summary>In-process view-model for a presence transition, delivered by the server's and agent's events. NOT a wire message.</summary>
 /// <param name="Name">Device hostname if known, else empty — callers fall back to a short node id for display.</param>
-public sealed record MeshPresence(string NodeIdHex, string Name, string? OverlayIp, bool Joined, string Version = "");
+public sealed record MeshPresence(string NodeIdHex, string Name, string? OverlayIp, bool Joined, string Version = "", string NetworkId = "");
 
 /// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.</summary>
 public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "");
 
 /// <summary>In-process view of a refused control connection (bad MAC or malformed frame), delivered by the server's event. NOT a wire message.</summary>
-public sealed record RegistrationRefused(string RemoteAddress, string NodeIdHex, string Hostname, string Reason);
+public sealed record RegistrationRefused(string RemoteAddress, string NodeIdHex, string Hostname, string Reason, string NetworkId = "");
 
 /// <summary>Node -> server: please tell peer X I want to reach it (kick off hole punching).</summary>
 public sealed record PunchRequest : ControlMessage
@@ -97,13 +101,24 @@ public sealed record PunchHint : ControlMessage
 /// bound to a specific identity.</summary>
 public static class Membership
 {
-    /// <summary>Raw HMAC-SHA256 over the canonical registration identity. Callers hex-encode for the wire.</summary>
+    /// <summary>Raw HMAC-SHA256 over the canonical registration identity. Callers hex-encode for the wire.
+    /// This legacy form (no network) stays valid only for registrations that omit Register.Network — i.e. old clients
+    /// and explicit default-network joins; it must never admit a node into another hosted network.</summary>
     public static byte[] ComputeMac(byte[] psk, string nodeIdHex, string pubKeyHex) =>
         Crypto.HmacSha256(psk, System.Text.Encoding.UTF8.GetBytes($"{nodeIdHex}|{pubKeyHex}"));
+
+    /// <summary>Network-bound variant: the network id is mixed into the MAC input so a PSK stolen/reused for one
+    /// network cannot forge a join into another even if both networks were ever to share a secret.</summary>
+    public static byte[] ComputeMacForNetwork(byte[] psk, string networkId, string nodeIdHex, string pubKeyHex) =>
+        Crypto.HmacSha256(psk, System.Text.Encoding.UTF8.GetBytes($"{networkId}|{nodeIdHex}|{pubKeyHex}"));
 
     /// <summary>Constant-time verification of a registration MAC (provided as raw bytes).</summary>
     public static bool VerifyMac(byte[] psk, string nodeIdHex, string pubKeyHex, byte[] provided) =>
         System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(ComputeMac(psk, nodeIdHex, pubKeyHex), provided);
+
+    /// <summary>Constant-time verification of a network-bound registration MAC.</summary>
+    public static bool VerifyMacForNetwork(byte[] psk, string networkId, string nodeIdHex, string pubKeyHex, byte[] provided) =>
+        System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(ComputeMacForNetwork(psk, networkId, nodeIdHex, pubKeyHex), provided);
 }
 
 /// <summary>Length-prefixed JSON framing shared by the TCP control channel (server and node).</summary>
