@@ -31,7 +31,7 @@ A node's public endpoint is whatever UDP source address the server observed (`Wh
 - **Unaudited.** Reviewed only by unit tests, not an external audit.
 
 ### NAT traversal is best-effort
-`PunchRequest`/`PunchHint` provide simultaneous-open signaling and relay covers failures, but there's no full ICE / port-prediction — symmetric-NAT pairs typically fall back to relay (slower, server sees traffic volume). `Ping`/`Pong` are defined for keepalive/direct-path confirmation but **not yet dispatched** in the agent.
+`PunchRequest`/`PunchHint` provide simultaneous-open signaling and relay covers failures, but there's no full ICE / port-prediction — symmetric-NAT pairs typically fall back to relay (slower, server sees traffic volume). `Ping`/`Pong` keepalive and direct-path confirmation are now dispatched in the agent: idle session-ready peers get an encrypted empty-`Data` probe (proves path *and* keys), a handshake-in-flight peer gets plaintext Pings; stale sessions (no authenticated reply for 3× the keepalive interval while sending) are torn down and re-handshaked.
 
 ### Server is a single point of failure & metadata sink
 - In-memory, no persistence or HA: a restart forces every node to re-register and re-handshake; overlay IPs aren't recycled across restarts predictably.
@@ -45,4 +45,4 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
 - Linux nodes only for the real TUN path (macOS/Windows not implemented); tests use in-memory loopback TUNs.
 
 ## Roadmap to close these gaps
-Per-device certs + ACLs · endpoint verification via control channel · bind handshake transcript into transport keys / first-frame AAD · full ICE hole-punching with port prediction · wire up `Ping`/`Pong` keepalive & direct-path confirmation · IPv6 · config file + systemd service · rate limiting on the server's UDP surface · multi-relay failover (DERP-style) and HA coordination.
+Per-device certs + ACLs · endpoint verification via control channel · bind handshake transcript into transport keys / first-frame AAD · full ICE hole-punching with port prediction · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · config file + systemd service · rate limiting on the server's UDP surface · multi-relay failover (DERP-style) and HA coordination.

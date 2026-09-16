@@ -70,10 +70,4 @@ public sealed class CipherState(byte[] key)
         }
     }
 
-    /// <summary>Reset counters/keys after a re-handshake on the same connection.</summary>
-    public void Reset(byte[] newKey)
-    {
-        Array.Copy(newKey, _key, Math.Min(_key.Length, newKey.Length));
-        _sendCounter = 0; _started = false; _highest = 0; _window = 0;
-    }
 }

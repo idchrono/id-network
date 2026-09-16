@@ -9,8 +9,9 @@ Runs on every device in the mesh: owns the TUN interface, establishes encrypted 
 3. Launch background loops and **return** (so callers can proceed):
    - `_tun.RunAsync(OnTunPacket…)` — the data-plane driver,
    - `UdpReceiveLoopAsync` — inbound frames → decrypt → write to TUN,
-   - `ControlReadLoopAsync` — apply `PeerJoined` / `PunchHint`,
-   - `WhoAmILoopAsync` — send a `WhoAmI` probe immediately, then every 10 s.
+    - `ControlReadLoopAsync` — apply `PeerJoined` / `PunchHint`,
+    - `WhoAmILoopAsync` — send a `WhoAmI` probe immediately, then every 10 s,
+    - `KeepaliveSweepAsync` — every 20 s: encrypted keepalive to idle sessioned peers, plaintext Pings around in-flight handshakes, stale-session teardown.
 
 The UDP socket is bound to an ephemeral local port in the constructor (so receives work and `WhoAmI` reports a real address).
 
@@ -35,10 +36,12 @@ flowchart TD
 `ExtractDestination` reads the IPv4 destination at header offset 16 (IPv4-only in this MVP). If no session exists yet, the packet is queued and a handshake begins; once it completes, `FlushQueueAsync` drains buffered packets as Data frames.
 
 ## Inbound path: UDP → TUN (`UdpReceiveLoopAsync`)
-Parses the envelope and dispatches `HsInit` / `HsReply` / `Data`. Each packet is processed inside a `try/catch (CryptographicFailure)` so one forged or malformed frame can never kill the receive loop. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN.
+Parses the envelope and dispatches `HsInit` / `HsReply` / `Data` / `Ping` / `Pong`. Each packet is processed inside a `try/catch (CryptographicFailure)` so one forged or malformed frame can never kill the receive loop. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN. A zero-length decrypted payload is a keepalive probe, not an IP packet — it is answered in kind and never handed to the stack.
 
 ## Session establishment
-- **Initiator** (`StartHandshakeAsync`): `Handshake.Initiate(ourPriv, peerPub)`, store `Pending`, send `HsInit`. On `HsReply`: `Pending.Complete(m2)` → set Send/Recv ciphers → flush queue. An attempt that never gets an `HsReply` (dropped packet, peer still starting, stale/dead endpoint) is retried on the next outbound packet once it is older than 15 s — a single lost first attempt must not wedge the peer pair forever.
+- **Initiator** (`StartHandshakeAsync`): `Handshake.Initiate(ourPriv, peerPub)`, store `Pending`, send `HsInit`. On `HsReply`: `Pending.Complete(m2)` → set Send/Recv ciphers → flush queue. An attempt that never gets an `HsReply` (dropped packet, peer still starting, stale/dead endpoint) is abandoned and re-initiated on the next outbound packet once it is older than 8 s — a single lost first attempt must not wedge the peer pair forever. A placeholder peer whose static key the directory hasn't delivered yet is skipped (nothing to authenticate against) until `UpsertPeer` adopts the real key.
+- **Responder** (`OnHandshakeInit`): `Handshake.Respond(m1, ourPriv)` (throws on forged input → dropped) → set ciphers → reply `HsReply`. If the frame arrived directly (source ≠ server UDP endpoint), that source is recorded as a confirmed direct path (`DirectEp`) — this is also how a node whose directory entry was learned through NAT learns a sender's real address: the sender's first direct frame carries the truth in its source field.
+- **Stale-session recovery** (`KeepaliveSweepAsync`): a session where authenticated replies stopped while we keep sending (peer restarted — its replay window/keys reset, so every frame now fails its AEAD silently forever) is torn down after ~60 s (3× the 20 s keepalive interval): ciphers and `DirectEp` dropped, the next packet re-handshakes over the current directory endpoints. The sweep also probes: idle session-ready peers get an encrypted empty-payload Data keepalive; peers with a handshake in flight get plaintext Pings to keep NAT bindings and hole punches warm.
 - **Responder** (`OnHandshakeInit`): `Handshake.Respond(m1, ourPriv)` (throws on forged input → dropped) → set ciphers → reply `HsReply`. If the frame arrived directly (source ≠ server UDP endpoint), that source is recorded as a confirmed direct path (`DirectEp`) — this is also how a node whose directory entry was learned through NAT learns a sender's real address: the sender's first direct frame carries the truth in its source field.
 
 ## Path selection & relay fallback (`SendFrameAsync`)
@@ -46,7 +49,7 @@ For each outbound frame, in priority order:
 
 1. **`ForceRelay`** set → always send to the server (used by tests; also a manual "relay-only" mode).
 2. peer has `DirectEp` (a confirmed direct endpoint) → send there directly.
-3. peer has directory endpoints but none confirmed yet → try the first candidate directly.
+3. peer has directory endpoints but none confirmed yet → try the **most recently learned** non-loopback candidate directly (endpoints are only appended, so after a peer restarts its fresh address beats stale entries that would blackhole frames).
 4. otherwise → send to the **server**, which relays it verbatim by `dstId`.
 
 The receiving code is identical regardless of path — relay transparency lives entirely in routing, not new message types (see [wire-protocol.md](./wire-protocol.md)).

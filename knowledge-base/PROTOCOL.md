@@ -16,7 +16,7 @@ Liveness contract: node sends `"t":"ping"` every 15 s of silence and treats the 
 ## UDP data plane envelope (`Wire.cs`)
 
 Every datagram: `[magic u32 BE = "IDN1" (0x49444E31)][type u8][srcId 16B][dstId 16B][body...]`.
-Types: `1 HsInit`, `2 HsReply` (bodies are Noise m1/m2), `3 Data` (CipherState frame, see below), `6 WhoAmI` (empty body; server replies type `7` with body = encoded endpoint and records the sender's observed address), `4/5 Ping/Pong` reserved (unused — keepalive lives on control TCP).
+Types: `1 HsInit`, `2 HsReply` (bodies are Noise m1/m2; an unanswered handshake attempt is re-initiated after ~8 s), `3 Data` (CipherState frame, see below — a zero-length payload inside the encrypted frame is a keepalive probe, answered in kind and never written to the TUN), `6 WhoAmI` (empty body; server replies type `7` with body = encoded endpoint and records the sender's observed address), `4 Ping` / `5 Pong` — plaintext liveness probes: a node answers only when srcId is a known member (no reflection for strangers); a directly-received Pong confirms the UDP path but, being unauthenticated, never counts as session life. A sweep every 20 s (`Options.KeepaliveInterval`) probes idle peers; a session with no *authenticated* reply for 3× that interval while we keep sending is torn down and re-handshaked (a restarted peer's reset counters would otherwise fail AEAD silently forever).
 Server relays any non-WhoAmI datagram verbatim to `dstId`'s member. Endpoint encoding: `[family u8 0=v4|1=v6][addr][port u16 BE]`; endpoint lists prefix with `[count u8]`.
 
 ## Handshake (`Noise.cs`, protocol name `"IdNet-XK-1"`) — XK-like, initiator knows responder's static from the directory

@@ -12,9 +12,9 @@ public class StealthSoakTests
     public async Task Stealth_Node_Stays_Registered_For_30s()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        int tcp = 19443, udp = 19444;
-        var server = new CoordinationServer(Psk, tcpPort: tcp, udpPort: udp);
+        var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0); // ephemeral — fixed ports collide with live instances/parallel runs
         server.Start();
+        int tcp = server.TcpPort, udp = server.UdpPort;
         var (tunA, _) = LoopbackTun.CreatePair();
         var diags = new List<string>(); int reconnects = 0; bool failedAuthSeen = false;
         await using var node = new MeshNode(KeyPair.Generate(), Psk, tunA,
