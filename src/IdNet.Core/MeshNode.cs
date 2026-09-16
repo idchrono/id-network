@@ -16,10 +16,10 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <param name="ProtectSocket">Platform hook to exempt our own sockets from the TUN (called on both the UDP data-plane
     /// and TCP control sockets before use). Android passes VpnService.Protect — without it a full-tunnel VPN loops its own
-    /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so there this can stay null.</param>
+    /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so here this can stay null.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
-        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, TimeSpan? KeepaliveInterval = null); // DnsServers: resolvers that must be reached THROUGH the tunnel (via the gateway) even in split mode; KeepaliveInterval: idle-peer probe cadence (also scales stale-session detection to 3x)
+        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null); // DnsServers: resolvers that must be reached THROUGH the tunnel (via the gateway) even in split mode; NetworkId: which hosted network to join (null = legacy default); Name: device name to register (from the config/invite — becomes the DNS label in the network), falling back to the OS hostname; KeepaliveInterval: idle-peer probe cadence (also scales stale-session detection to 3x)
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -58,6 +58,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     public string NodeIdHex { get; }
     public IPAddress? OverlayIp { get; private set; }   // assigned by the server on registration
+    public string OverlaySubnet { get; private set; } = "100.64.0.0/16"; // the joined network's overlay CIDR (legacy default until the server says otherwise)
 
     /// <summary>The coordination server's build stamp, learned from its Registered reply (null until registered).
     /// Lets clients log/report version parity with the server — a support requirement across phone/CLI builds.</summary>
@@ -165,6 +166,7 @@ public sealed class MeshNode : IAsyncDisposable
     private void ApplyRegistration(Registered reg)
     {
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
+        if (!string.IsNullOrEmpty(reg.Subnet)) OverlaySubnet = reg.Subnet; // older servers omit it: stay on the legacy /16
         ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
         foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion);
     }
@@ -470,8 +472,12 @@ public sealed class MeshNode : IAsyncDisposable
         control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
 
         var stream = (Stream)new ControlCryptoStream(control.GetStream(), _psk, _opt.Stealth, diag: Diag); // seals every control frame when stealth is on; plain passthrough otherwise
-        var mac = Membership.ComputeMac(_psk, NodeIdHex, _kp.Public.ToHex()).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = Dns.GetHostName(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, AuthMac = mac }, ct).ConfigureAwait(false);
+        // A named network is proven with a network-bound MAC; omitting it keeps the legacy form (default network, old servers).
+        var netId = string.IsNullOrEmpty(_opt.NetworkId) ? null : _opt.NetworkId;
+        var mac = (netId is null
+            ? Membership.ComputeMac(_psk, NodeIdHex, _kp.Public.ToHex())
+            : Membership.ComputeMacForNetwork(_psk, netId, NodeIdHex, _kp.Public.ToHex())).ToHex();
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = string.IsNullOrWhiteSpace(_opt.Name) ? Dns.GetHostName() : _opt.Name!.Trim(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, Network = netId, AuthMac = mac }, ct).ConfigureAwait(false);
         Diag?.Invoke($"tcp: register sent (stealth={_opt.Stealth}), waiting for answer…");
 
         // A silent server (old build that never answers a rejected register, or a middlebox eating the reply) must not hang us.

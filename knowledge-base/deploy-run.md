@@ -69,6 +69,39 @@ ping 100.64.x.y        # traffic is encrypted end-to-end; direct if possible, el
 ip addr show idnetN    # this host's mesh IP
 ```
 
+## Multi-network, web UI and DNS (optional flags)
+
+The base deployment above is a single shared-PSK mesh. The same binary also supports three optional add-ons — all off by default, so a stock VPS + clients setup is unchanged.
+
+### Multiple networks (`serve --networks <file>`)
+
+`idnet serve … --psk-file /etc/idnet/psk.hex --networks /etc/idnet/networks.json` hosts several independent meshes on one server:
+
+- `--psk` / `--psk-file` is the PSK of the implicit **`default`** network (`100.64.0.0/16`) — clients that don't name a network keep working exactly as before.
+- `networks.json` holds the rest — `{"networks":[{"id","name","pskHex","subnet"}]}`. Each created network gets a `/24` in `100.65.0.0/16` (first is `100.65.1.0/24`), its own PSK and its own device list.
+- Files are loaded at startup and written back on changes (the web UI edits the same file); the legacy `networks.json` layout (`{"pskHex":…}`) is migrated automatically.
+- A client joins one network per server: `idnet up --server … --network <id>`, or via a config file with `"network":"<id>"` — `idnet gen-config --server … --network <id> --name NAME` (or the web UI's "Add device") prints one.
+- Isolation is enforced server-side (directory, join/leave broadcasts, punch hints and relay are per-network; a keypair is rejected on its second network). See [security-and-limitations.md](./security-and-limitations.md) for what is *not* partitioned.
+
+### Web management UI (`serve --web [port]`)
+
+```bash
+idnet serve … --web 8787
+# web ui    : http://127.0.0.1:8787/   admin token: 3f9c1d…   (printed once at startup)
+```
+
+- Binds **127.0.0.1** by default (override deliberately with `--web-host`). The admin token is generated at startup unless pinned with `--web-token` or env `IDNET_WEB_TOKEN`; it is the *only* guard — treat it like a credential.
+- Capabilities: networks list/create/rename/delete, live device table (SSE), device remove, and "Add device" → generates a client config (network PSK + name + server) for download or QR.
+- Typical access pattern: `ssh -L 8787:127.0.0.1:8787 vps` and open `http://127.0.0.1:8787/` in a browser.
+- API contract: [web-api-contract.md](./web-api-contract.md).
+
+### DNS by name (`serve --dns` / `--dns-port <p>`)
+
+- `--dns` listens on UDP :53 (needs root, e.g. in a systemd unit or container with `--cap-add=NET_BIND_SERVICE`); `--dns-port 5353` avoids the privileged port.
+- Zone `idnet.` only: `<name>.<network>.idnet` → member's overlay IP (TTL 5 s; NXDOMAIN when offline). Anything outside the zone is REFUSED — no upstream forwarding, so it is safe to list first in a resolver chain.
+- Device name = config name (`gen-config --name` / web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a collision in one network resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The plain name is stable per device across restarts (re-claim, like IP leases).
+- Client setup: point the system resolver at the VPS (`resolv.conf` / NetworkManager), or for a full-tunnel member pass `up --dns <vps-ip>` so `idnet.` queries traverse the mesh to an exit node.
+
 ## Notes & troubleshooting
 
 - **Ports**: the VPS must accept inbound TCP *and* UDP on `--tcp`/`--udp`. Clients only make outbound connections. Behind a router/NAT, forward **both protocols** — forwarding only TCP is a classic trap: presence/join work (control plane is TCP) but no traffic ever flows (`ip -s link show <tun>` RX stays 0 on the gateway; overlay pings fail). Verify with `sudo tcpdump -ni any udp port 7443` while a client sends something.

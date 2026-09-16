@@ -6,7 +6,7 @@ namespace IdNet.Core;
 public sealed class ControlCryptoStream : Stream
 {
     private readonly Stream _inner;
-    private readonly byte[]? _serverPsk; // non-null = server side: the first frame decides the mode (sniffer)
+    private readonly System.Collections.Generic.IReadOnlyList<byte[]>? _serverPsks; // non-null = server side: the first frame decides the mode (sniffer); one candidate per hosted network
     private readonly Action<string>? _diag;
 
     private StealthBox? _tx, _rx;        // null + plainMode = passthrough; set once the mode is known
@@ -25,9 +25,14 @@ public sealed class ControlCryptoStream : Stream
 
     /// <summary>Server side: plaintext JSON starts with '{', a stealth frame cannot — the first received frame decides,
     /// and replies follow whatever mode the client chose. Old plain clients keep working untouched.</summary>
-    public static ControlCryptoStream ForServer(Stream inner, byte[] psk, Action<string>? diag = null) => new(inner, serverPsk: psk, diag: diag);
+    public static ControlCryptoStream ForServer(Stream inner, byte[] psk, Action<string>? diag = null) => new(inner, serverPsks: [psk], diag: diag);
 
-    private ControlCryptoStream(Stream inner, byte[]? serverPsk = null, Action<string>? diag = null) { _inner = inner; _serverPsk = serverPsk; _diag = diag; }
+    /// <summary>Multi-network variant: a stealth first frame carries no network id (that would be its own fingerprint),
+    /// so the sniffer tries every hosted network's key until one opens it — ChaCha20-Poly1305 tags make false hits
+    /// cryptographically negligible. The stream then pins to whichever candidate authenticated.</summary>
+    public static ControlCryptoStream ForServer(Stream inner, System.Collections.Generic.IReadOnlyList<byte[]> psks, Action<string>? diag = null) => new(inner, serverPsks: psks, diag: diag);
+
+    private ControlCryptoStream(Stream inner, System.Collections.Generic.IReadOnlyList<byte[]>? serverPsks = null, Action<string>? diag = null) { _inner = inner; _serverPsks = serverPsks; _diag = diag; }
 
     private void Enable(byte[] txKey, byte[] rxKey) { _tx = new StealthBox(txKey); _rx = new StealthBox(rxKey); }
     public bool IsStealth => !_plainMode && _tx is not null; // for logging after the handshake decision
@@ -77,9 +82,29 @@ public sealed class ControlCryptoStream : Stream
 
     private (byte[] Payload, bool Preframed) ResolveFrame(byte[] body)
     {
-        if (_serverPsk is not null && _tx is null && !_plainMode) // sniffer's first decision (client side already decided in the ctor)
+        if (_serverPsks is not null && _tx is null && !_plainMode) // sniffer's first decision (client side already decided in the ctor)
+        {
             if (body.Length > 0 && body[0] == (byte)'{') { _plainMode = true; LogMode("PLAIN json — client without stealth"); }
-            else { Enable(StealthBox.DeriveKey(_serverPsk, "idnet-stealth-tcp-s2c-v1"), StealthBox.DeriveKey(_serverPsk, "idnet-stealth-tcp-c2s-v1")); LogMode("STEALTH envelope — sealed both ways"); } // mirrored: we receive c2s
+            else
+            {
+                // One candidate key pair per hosted network: the first frame names no network, so try each until the AEAD tag opens it.
+                for (int i = 0; i < _serverPsks.Count; i++)
+                {
+                    var psk = _serverPsks[i];
+                    var probe = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-tcp-c2s-v1")); // mirrored: we receive c2s
+                    if (probe.TryOpen(body, out var opened))
+                    {
+                        _tx = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-tcp-s2c-v1")); // reply direction for this network's key
+                        _rx = probe; // keep the box that authenticated — reuse its opened payload
+                        LogMode($"STEALTH envelope — sealed both ways, network key #{i + 1}");
+                        return (opened, true);
+                    }
+                    probe.Dispose();
+                }
+                _diag?.Invoke($"control: stealth frame FAILED authentication ({body.Length} B) — no hosted network's PSK opens it");
+                throw new InvalidDataException("stealth control frame failed authentication");
+            }
+        }
 
         if (_plainMode || _rx is null) return (body, false);
         if (!_rx.TryOpen(body, out var payload)) { _diag?.Invoke($"control: stealth frame FAILED authentication ({body.Length} B) — wrong PSK or tampering"); throw new InvalidDataException("stealth control frame failed authentication"); } // tampered or mode mismatch mid-stream

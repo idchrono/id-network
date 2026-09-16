@@ -1,0 +1,316 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+
+namespace IdNet.Core;
+
+/// <summary>Minimal DNS wire codec — just enough for idnet's embedded resolver (plan T6): A/AAAA queries for the
+/// <c>*.idnet</c> zone and their responses. No EDNS, no update, no compression in queries (resolvers don't compress
+/// the question section), one-level pointer handling in answers.</summary>
+public static class DnsWire
+{
+    public const ushort TypeA = 1;
+    public const ushort TypeAAAA = 28;
+
+    public const int RcodeNoError = 0;
+    public const int RcodeFormErr = 1;
+    public const int RcodeNxDomain = 3;
+    public const int RcodeRefused = 5;
+
+    private const ushort FlagQR = 0x8000, FlagRD = 0x0100, FlagRA = 0x0080;
+    private const int HeaderLen = 12, QuestionOffset = 12;
+
+    /// <summary>Builds a standard A/AAAA query: header + question, RD set, no additional section.</summary>
+    public static byte[] BuildQuery(ushort id, string name, ushort qtype)
+    {
+        var nameBytes = EncodeName(name);
+        var pkt = new byte[HeaderLen + nameBytes.Length + 4];
+        WriteU16(pkt, 0, id);
+        WriteU16(pkt, 2, FlagRD);
+        WriteU16(pkt, 4, 1); // qdcount
+        nameBytes.CopyTo(pkt.AsSpan(HeaderLen));
+        WriteU16(pkt, HeaderLen + nameBytes.Length, qtype);
+        WriteU16(pkt, HeaderLen + nameBytes.Length + 2, 1); // IN class
+        return pkt;
+    }
+
+    /// <summary>Parses a query's header + first question. False on anything malformed (short packet, bad label,
+    /// empty name) — callers drop such datagrams silently; there is no id to answer with.</summary>
+    public static bool TryParseQuery(ReadOnlySpan<byte> data, out ushort id, out string name, out ushort qtype, out bool recursionDesired)
+    {
+        id = 0; name = ""; qtype = 0; recursionDesired = false;
+        if (data.Length < HeaderLen + 1 + 2 + 2) return false;
+        id = ReadU16(data[0..2]);
+        recursionDesired = (ReadU16(data[2..4]) & FlagRD) != 0;
+        if (ReadU16(data[4..6]) != 1) return false; // exactly one question
+        if (!TryReadName(data, QuestionOffset, out name, out var afterName)) return false;
+        if (afterName + 4 > data.Length) return false;
+        qtype = ReadU16(data.Slice(afterName, 2));
+        return name.Length > 0;
+    }
+
+    /// <summary>Builds the response for a query: echoes the question, optionally one A answer (name as a 0xC00C
+    /// pointer to the question), RA set. Rcode carries NOERROR/NXDOMAIN/REFUSED.</summary>
+    public static byte[] BuildResponse(ushort id, string name, ushort qtype, int rcode, bool recursionDesired, int ttl, IPAddress? aRecord)
+    {
+        var nameBytes = EncodeName(name);
+        var hasAnswer = aRecord is not null;
+        var pkt = new byte[HeaderLen + nameBytes.Length + 4 + (hasAnswer ? 16 : 0)];
+        WriteU16(pkt, 0, id);
+        WriteU16(pkt, 2, (ushort)(FlagQR | (recursionDesired ? FlagRD : 0) | FlagRA | (rcode & 0x000F)));
+        WriteU16(pkt, 4, 1); // qdcount
+        WriteU16(pkt, 6, (ushort)(hasAnswer ? 1 : 0)); // ancount
+        nameBytes.CopyTo(pkt.AsSpan(HeaderLen));
+        WriteU16(pkt, HeaderLen + nameBytes.Length, qtype);
+        WriteU16(pkt, HeaderLen + nameBytes.Length + 2, 1);
+
+        if (aRecord is not null)
+        {
+            var at = HeaderLen + nameBytes.Length + 4;
+            pkt[at] = 0xC0; pkt[at + 1] = 0x0C; // pointer to the question name
+            WriteU16(pkt, at + 2, TypeA);
+            WriteU16(pkt, at + 4, 1);
+            WriteU32(pkt, at + 6, (uint)ttl);
+            WriteU16(pkt, at + 10, 4);
+            aRecord.GetAddressBytes().CopyTo(pkt.AsSpan(at + 12, 4));
+        }
+        return pkt;
+    }
+
+    /// <summary>Parses a response header + answer section. Only A records are surfaced (as addresses); other types
+    /// are skipped. <paramref name="answers"/> is empty on NOERROR-without-data and on errors.</summary>
+    public static bool TryParseResponse(ReadOnlySpan<byte> data, out ushort id, out int rcode, out List<(ushort Type, int Ttl, IPAddress? A)> answers)
+    {
+        id = 0; rcode = -1; answers = [];
+        if (data.Length < HeaderLen) return false;
+        id = ReadU16(data[0..2]);
+        if ((ReadU16(data[2..4]) & FlagQR) == 0) return false;
+        rcode = ReadU16(data[2..4]) & 0x000F;
+        var ancount = ReadU16(data[6..8]);
+        if (!TryReadName(data, QuestionOffset, out _, out var afterName)) return false;
+        var at = afterName + 4; // skip the question's type+class
+        for (int i = 0; i < ancount; i++)
+        {
+            if (!TryReadName(data, at, out _, out var r)) return false;
+            var type = ReadU16(data.Slice(r, 2));
+            var ttl = (int)ReadU32(data.Slice(r + 4, 4));
+            var rdlen = ReadU16(data.Slice(r + 8, 2));
+            if (r + 10 + rdlen > data.Length) return false;
+            if (type == TypeA && rdlen == 4)
+            {
+                var ip = new byte[4];
+                data.Slice(r + 10, 4).CopyTo(ip);
+                answers.Add((TypeA, ttl, new IPAddress(ip)));
+            }
+            at = r + 10 + rdlen;
+        }
+        return true;
+    }
+
+    // ---- name (de)serialization -----------------------------------------------------------
+
+    private static byte[] EncodeName(string name)
+    {
+        name = name.TrimEnd('.');
+        var labels = name.Split('.');
+        var total = 1;
+        foreach (var l in labels)
+        {
+            if (l.Length is 0 or > 63) throw new ArgumentException($"bad DNS label in '{name}'");
+            total += 1 + l.Length;
+        }
+        var bytes = new byte[total];
+        var at = 0;
+        foreach (var l in labels)
+        {
+            bytes[at++] = (byte)l.Length;
+            Encoding.ASCII.GetBytes(l, 0, l.Length, bytes, at);
+            at += l.Length;
+        }
+        bytes[at] = 0; // root
+        return bytes;
+    }
+
+    /// <summary>Reads a (possibly pointer-compressed) domain name. A label-length byte &gt;= 0xC0 is a compression
+    /// pointer — followed, with a hop guard; on success <paramref name="newOffset"/> points just past the name as
+    /// written (after the pointer bytes, not into the pointed-to section), so callers can keep scanning.</summary>
+    private static bool TryReadName(ReadOnlySpan<byte> data, int offset, out string name, out int newOffset)
+    {
+        name = "";
+        newOffset = offset; // defensive: valid value even on failure paths
+        var sb = new StringBuilder();
+        var at = offset;
+        var end = -1; // position just past the name as written; set once a pointer is followed
+        var hops = 0;
+        while (true)
+        {
+            if (at >= data.Length) return false;
+            var len = data[at];
+            if (len == 0)
+            {
+                if (end < 0) end = at + 1;
+                break;
+            }
+            if ((len & 0xC0) == 0xC0)
+            {
+                if (end >= 0 || at + 1 >= data.Length) return false; // pointer inside a pointed-to section / truncated
+                var ptr = ((len & 0x3F) << 8) | data[at + 1];
+                if (ptr >= data.Length) return false;
+                end = at + 2;
+                at = ptr;
+                if (++hops > 4) return false;
+                continue;
+            }
+            if (len > 63 || at + 1 + len > data.Length) return false;
+            for (var i = 0; i < len; i++)
+                if (data[at + 1 + i] > 127) return false; // non-ASCII label — not a plain name we serve
+            sb.Append(sb.Length > 0 ? "." : "").Append(Encoding.ASCII.GetString(data.Slice(at + 1, len)));
+            at += 1 + len;
+            if (sb.Length > 255) return false;
+        }
+        newOffset = end;
+        name = sb.ToString();
+        return name.Length > 0;
+    }
+
+    private static ushort ReadU16(ReadOnlySpan<byte> d) => (ushort)((d[0] << 8) | d[1]);
+    private static uint ReadU32(ReadOnlySpan<byte> d) => (uint)((d[0] << 24) | (d[1] << 16) | (d[2] << 8) | d[3]);
+    private static void WriteU16(byte[] d, int at, ushort v) { d[at] = (byte)(v >> 8); d[at + 1] = (byte)v; }
+    private static void WriteU32(byte[] d, int at, uint v) { d[at] = (byte)(v >> 24); d[at + 1] = (byte)(v >> 16); d[at + 2] = (byte)(v >> 8); d[at + 3] = (byte)v; }
+}
+
+/// <summary>The embedded DNS resolver for the mesh (plan T6): answers <c>&lt;device&gt;.&lt;network&gt;.idnet</c>
+/// A-queries from the live member directory, so mesh nodes reach each other by name. It serves exactly one zone —
+/// everything outside <c>*.idnet</c> gets REFUSED so the OS resolver stack falls back to the next configured
+/// nameserver (no upstream forwarding in this MVP). Device names are matched through <see cref="NormalizeName"/>,
+/// the same normalization the server applies at registration, so a hostname like "Alice Laptop" resolves as
+/// "alice-laptop". TTL is short on purpose: overlay IPs are leases and move on re-registration.</summary>
+public sealed class DnsServer : IAsyncDisposable
+{
+    /// <summary>The zone this server is authoritative for: <c>&lt;device&gt;.&lt;network&gt;.idnet</c>.</summary>
+    public const string Zone = "idnet";
+
+    /// <summary>Answer TTL in seconds. Short because a member's overlay IP can be re-allocated to someone else
+    /// right after it leaves; long because re-resolving on every lookup is pointless.</summary>
+    public const int TtlSeconds = 5;
+
+    private readonly IDeviceDirectory _directory;
+    private readonly UdpClient _udp;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Action<string>? _diag;
+    private int _started;
+
+    /// <summary>Actual bound port (the real value when constructed with port 0 — tests use that).</summary>
+    public int Port { get; }
+
+    /// <param name="directory">Live name→IP source: the CoordinationServer itself (or InMemoryNetworkRegistry in tests).</param>
+    /// <param name="port">UDP port to bind (0 = ephemeral). Port 53 needs root — a non-privileged serve picks a
+    /// high port and the client points its resolver at host:port.</param>
+    public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null)
+    {
+        _directory = directory ?? throw new ArgumentNullException(nameof(directory));
+        _diag = diag;
+        _udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
+        Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
+    }
+
+    public void Start()
+    {
+        if (Interlocked.Exchange(ref _started, 1) == 1) return;
+        _ = Task.Run(() => ReceiveLoopAsync(_cts.Token));
+    }
+
+    /// <summary>Turns a raw device name (hostname, invite name, query label) into the canonical directory form:
+    /// lowercase, runs of non-alphanumerics collapsed to single hyphens, trimmed, capped at a DNS label (63).
+    /// Empty result = nothing usable (the server then falls back to a node-id derived name at registration).</summary>
+    public static string NormalizeName(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return "";
+        var sb = new StringBuilder(name.Length);
+        foreach (var c in name.ToLowerInvariant())
+        {
+            if ((c is >= 'a' and <= 'z') || (c is >= '0' and <= '9')) sb.Append(c);
+            else if (sb.Length > 0 && sb[^1] != '-') sb.Append('-');
+        }
+        var s = sb.ToString().Trim('-');
+        if (s.Length > 63) s = s[..63].Trim('-');
+        return s;
+    }
+
+    private async Task ReceiveLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            UdpReceiveResult r;
+            try { r = await _udp.ReceiveAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
+
+            try { await HandleAsync(r).ConfigureAwait(false); }
+            catch { _diag?.Invoke("dns: failed to handle a query"); }
+        }
+    }
+
+    private async Task HandleAsync(UdpReceiveResult r)
+    {
+        if (!DnsWire.TryParseQuery(r.Buffer, out var id, out var name, out var qtype, out var rd))
+        {
+            _diag?.Invoke($"dns: dropped malformed query from {r.RemoteEndPoint}");
+            return;
+        }
+
+        byte[] reply;
+        // Parsed names carry no trailing dot, so the zone match is on the bare zone label.
+        if (!name.EndsWith(Zone, StringComparison.OrdinalIgnoreCase))
+        {
+            // Foreign name: REFUSED (not NXDOMAIN) so resolvers that list us first fall back to the next nameserver.
+            reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeRefused, rd, 0, null);
+        }
+        else
+        {
+            // "<name…>.<network>.idnet" — the last label before the zone is the network id, everything before it
+            // is the (possibly dotted) device name. Both are case-insensitive per DNS.
+            var rest = name[..^Zone.Length].TrimEnd('.').ToLowerInvariant(); // the slice leaves the separator dot behind
+            var dot = rest.LastIndexOf('.');
+            var networkId = dot >= 0 ? rest[(dot + 1)..] : rest;
+            var namePart = dot > 0 ? rest[..dot] : "";
+            var norm = NormalizeName(namePart);
+
+            IPAddress? ip = null;
+            if (norm.Length > 0) TryResolveIt(networkId, norm, out ip);
+
+            if (ip is null)
+                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNxDomain, rd, 0, null);
+            else if (qtype == DnsWire.TypeA)
+                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, TtlSeconds, ip);
+            else
+                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 0, null); // AAAA/anything else: NODATA — the overlay is IPv4
+            _diag?.Invoke($"dns: {name} -> {(ip is null ? "NXDOMAIN" : ip)}");
+        }
+
+        try { await _udp.SendAsync(reply, r.RemoteEndPoint).ConfigureAwait(false); }
+        catch (SocketException) { /* responder vanished between receive and send — nothing to do */ }
+    }
+
+    private bool TryResolveIt(string networkId, string normalizedDeviceName, out IPAddress? ip)
+    {
+        ip = null;
+        try
+        {
+            if (_directory.TryResolve(networkId, normalizedDeviceName, out var s) && s is not null
+                && IPAddress.TryParse(s, out var parsed))
+            {
+                ip = parsed;
+                return true;
+            }
+        }
+        catch { /* a broken directory must not take the resolver down */ }
+        return false;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _cts.CancelAsync().ConfigureAwait(false);
+        try { _udp.Dispose(); } catch { /* already gone */ }
+    }
+}

@@ -1,8 +1,9 @@
 # idnet — a lightweight self-hosted mesh VPN (Tailscale-alike)
 
-A minimal, dependency-light overlay network that joins several devices into one private
-IPv4 mesh (`100.64.0.0/16`), with end-to-end encryption and NAT traversal via a small
-self-hosted coordination + relay server. Written in C# / .NET 10 for Linux nodes.
+A minimal, dependency-light overlay network that joins several devices into one (or several) private
+IPv4 mesh(es) (`100.64.0.0/16` per network), with end-to-end encryption and NAT traversal via a small
+self-hosted coordination + relay server, plus an embedded web admin UI and a DNS-by-name zone.
+Written in C# / .NET 10 for Linux nodes.
 
 ```
    laptop ─┐                                   ┌─ home-server
@@ -47,6 +48,7 @@ openssl rand -hex 32 > /etc/idnet-psk.hex
 dotnet run --project src/IdNet.Cli -c Release -- \
     serve --tcp 7443 --udp 7443 --psk-file /etc/idnet-psk.hex
 # opens TCP :7443 (control) and UDP :7443 (data/relay). Open both in the firewall.
+# optional: --networks file.json (multi-network) · --web [PORT] (admin UI) · --dns / --dns-port (DNS zone)
 ```
 
 ## Run — node (Linux, needs root or CAP_NET_ADMIN for TUN)
@@ -71,6 +73,45 @@ connected devices (2):
 
 [mesh] + carol-phone joined  (100.64.0.4)     # later — on every member's console too
 ```
+
+## Multiple networks on one server
+
+One server can host **several independent meshes** — each with its own PSK, device list and overlay subnet. Clients that don't name a network stay on the implicit `default` network (`100.64.0.0/16`, the legacy single-PSK deployment); each created network gets its own `/24` in `100.65.0.0/16`:
+
+```bash
+# VPS: --psk is the "default" network's key; the JSON file holds the rest (created via the web UI)
+idnet serve --tcp 7443 --udp 7443 --psk-file /etc/idnet/psk.hex --networks /etc/idnet/networks.json
+# network    : 'default' — Default  subnet=100.64.0.0/16
+# network    : 'work'    — Work     subnet=100.65.1.0/24
+
+# a client picks its network from its config (web-UI generated) or explicitly:
+idnet up --server vps.example.com --network work
+idnet gen-config --server vps.example.com --network work --name office-phone -o office-phone.json
+```
+
+Networks are isolated server-side: peer directory, join/leave broadcasts, punch hints and relay never cross networks, and one keypair may join one network per server. Details: [knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
+
+## Web management UI
+
+`serve --web` embeds an admin UI — networks CRUD, live device table, and "Add device" (generates a ready client config with the network's PSK, for download or Android QR):
+
+```bash
+idnet serve … --web 8787
+# web ui    : http://127.0.0.1:8787/   admin token: 3f…   (printed once at startup)
+```
+
+Bound to **127.0.0.1 by default**; the printed token guards the API (pin it with `--web-token` or env `IDNET_WEB_TOKEN`). Exposing it on another interface (`--web-host`) is a deliberate operator choice — the token is the only guard.
+
+## DNS by name
+
+`serve --dns` (UDP :53, needs root) or `serve --dns-port PORT` runs an embedded DNS server for the `idnet.` zone — `<name>.<network>.idnet` resolves to the member's overlay IP. The name is the device name from its config (`gen-config --name` / the web UI's "Add device"), sanitized to a DNS label; if two devices in one network share a name the later one gets a short node-id suffix, so both stay resolvable. Offline members are NXDOMAIN (their IP lease may already be reused).
+
+```
+$ dig +short @vps.example.com office-phone.work.idnet
+100.65.1.4
+```
+
+Point a client's resolver at the VPS (system resolver, or `up --dns <vps>` which routes those queries through the tunnel to an exit node). Foreign names get REFUSED, so a resolver stack that lists the idnet server first simply falls through to the next nameserver — there is no upstream forwarding.
 
 ## Helper scripts (recommended)
 
