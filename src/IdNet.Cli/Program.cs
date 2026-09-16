@@ -13,8 +13,10 @@ const string Usage = """
     idnet — lightweight self-hosted mesh VPN (Linux)
 
       idnet serve  [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
-                        [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose]
+                        [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose] [--dns | --dns-port PORT]
                         --networks: networks.json with hosted networks; the --psk value becomes the "default" network
+                        --dns: serve the embedded DNS zone 'idnet.' on UDP :53 (--dns-port PORT to pick another);
+                               nodes then reach each other as <name>.<network>.idnet — REFUSED for foreign names
                         --verbose: per-connection + UDP counter diagnostics ([diag] lines)
                         --web: embedded admin UI (default port 8787, binds 127.0.0.1); the admin token is
                                printed on startup (or set via --web-token / env IDNET_WEB_TOKEN). Bind other
@@ -77,12 +79,16 @@ int Serve(string[] a)
     }
     catch (Exception ex) { Console.Error.WriteLine($"--networks: {ex.Message}\n" + Usage); return 2; }
 
+    // Embedded DNS (plan T7): bare --dns = the standard port 53 (needs root); --dns-port picks any port. Off otherwise.
+    var dnsPort = GetInt(a, "--dns-port", -1);
+    if (dnsPort < 0) dnsPort = HasFlag(a, "--dns") ? 53 : 0;
+
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
     // Exit-node mode: the server also joins its own mesh as an advertised gateway (own identity + TUN), so members can
     // route ALL traffic through this host with `up --full-tunnel` — no separate gateway process needed. Needs root/CAP_NET_ADMIN.
-    LinuxTun? gwTun = null; MeshNode? gwNode = null;
+    LinuxTun? gwTun = null; MeshNode? gwNode = null; DnsServer? dns = null;
     IdNet.Cli.Web.WebServer? web = null; SingleNetworkRegistry? webRegistry = null;
     if (exitNode)
         try { gwTun = new LinuxTun("idnetgw%d"); }
@@ -109,6 +115,21 @@ int Serve(string[] a)
         // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
         // (Other networks' PSKs live in the networks file only — not printed.)
         Console.WriteLine($"psk in use : {server.PskHex}   (network 'default')");
+
+        if (dnsPort > 0)
+        {
+            try
+            {
+                dns = new DnsServer(server, dnsPort, verbose ? m => Console.WriteLine($"[diag] {m}") : null);
+                dns.Start();
+                Console.WriteLine($"dns       : udp :{dns.Port}  zone '{DnsServer.Zone}.'   resolve as <name>.<network>.idnet  (foreign names -> REFUSED)");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"--dns: cannot bind UDP :{dnsPort} ({ex.Message}) — port 53 needs root; retry with --dns-port");
+                return 1;
+            }
+        }
 
         if (exitNode)
         {
@@ -158,6 +179,7 @@ int Serve(string[] a)
     {
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         webRegistry?.Dispose();
+        dns?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         gwNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // closes the gateway's control socket -> server observes departure
         gwTun?.Dispose();
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -246,7 +268,7 @@ async Task<int> UpAsync(string[] a)
 
     using (tun)
     {
-        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth, Diag: diag, DnsServers: dns.Length > 0 ? dns : null, NetworkId: networkId);
+        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth, Diag: diag, DnsServers: dns.Length > 0 ? dns : null, NetworkId: networkId, Name: cfg?.Name);
         await using var node = new MeshNode(kp, psk, tun, opt);
         node.PeerPresenceChanged += p => Console.WriteLine(
             p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");

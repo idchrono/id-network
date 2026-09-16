@@ -78,6 +78,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public string PubKeyHex = pubKeyHex;
         public string OverlayIp = overlayIp;
         public string Hostname = hostname;      // device name from registration (display label)
+        /// <summary>The effective DNS name in this member's network: the sanitized hostname, or that name plus a
+        /// short node-id suffix when a collision needed disambiguation (assigned once at first registration, stable
+        /// across reconnects like the IP lease — <see cref="AssignDirectoryNameLocked"/>). What the management UI
+        /// shows and what <c>&lt;name&gt;.&lt;network&gt;.idnet</c> resolves.</summary>
+        public string DirectoryName = "";
         public bool IsGateway = gateway;        // advertises internet exit for full-tunnel clients
         public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
@@ -248,7 +253,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             isNewMember = !net.Members.ContainsKey(reg.NodeIdHex);
             member = net.Members.TryGetValue(reg.NodeIdHex, out var existing) && existing != null
                 ? existing : AddMemberLocked(net, reg);
-            if (!string.IsNullOrEmpty(reg.Hostname)) member.Hostname = reg.Hostname; // refresh device name on (re)register
+            if (!string.IsNullOrEmpty(reg.Hostname)) member.Hostname = reg.Hostname; // refresh display name on (re)register
+            if (isNewMember) member.DirectoryName = AssignDirectoryNameLocked(net, member); // first appearance decides the DNS name; stable thereafter
             member.IsGateway = reg.Gateway;                                          // gateway advertisement may change
             if (!string.IsNullOrEmpty(reg.ClientVersion)) member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
             member.ControlConn = client;   // (re)bind the live control connection
@@ -285,6 +291,23 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname, reg.Gateway);
         net.Members[reg.NodeIdHex] = m;
         return m;
+    }
+
+    /// <summary>The effective DNS name for a freshly registered member: the sanitized hostname, or a
+    /// <c>name-&lt;nodeId[:6]&gt;</c> suffix when another live member of THIS network already holds it. The DNS zone is a
+    /// flat namespace per network, so collisions must stay resolvable — and the name the management UI shows for a
+    /// device is exactly the label that resolves (the caller holds the gate and the new member is already in
+    /// <c>net.Members</c>, so the collision scan sees every contender).</summary>
+    private static string AssignDirectoryNameLocked(Net net, Member m)
+    {
+        var d = DnsServer.NormalizeName(m.Hostname);
+        if (d.Length == 0) d = "node-" + m.NodeIdHex[..8]; // an unnamed device still gets a stable, guessable label
+        if (net.Members.Values.Any(x => !ReferenceEquals(x, m) && x.DirectoryName == d))
+        {
+            var base_ = d.Length > 63 - 7 ? d[..(63 - 7)] : d; // keep the whole result within one DNS label
+            d = base_ + "-" + m.NodeIdHex[..6];
+        }
+        return d;
     }
 
     private string? TakeLeaseLocked(Net net, string nodeIdHex)
@@ -491,17 +514,18 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     public bool TryResolve(string networkId, string deviceName, out string? overlayIp)
     {
+        var name = DnsServer.NormalizeName(deviceName); // queries may carry raw casing/dots; stored names are already normalized
         lock (_gate)
             if (_nets.TryGetValue(networkId, out var net))
                 foreach (var m in net.Members.Values)
-                    if (string.Equals(m.Hostname, deviceName, StringComparison.OrdinalIgnoreCase))
-                    { overlayIp = m.OverlayIp; return true; } // only registered members resolve: offline == NXDOMAIN by construction
+                    if (m.DirectoryName == name)
+                        { overlayIp = m.OverlayIp; return true; } // only registered members resolve: offline == NXDOMAIN by construction
         overlayIp = null;
         return false;
     }
 
     private static DeviceStatus ToStatus(Net net, Member m, TimeSpan presenceTimeout) => new(
-        m.NodeIdHex, m.Hostname ?? "", m.OverlayIp,
+        m.NodeIdHex, m.DirectoryName.Length > 0 ? m.DirectoryName : m.Hostname ?? "", m.OverlayIp,
         Online: DateTime.UtcNow - m.LastSeenUtc <= presenceTimeout,
         LastSeenUtc: m.LastSeenUtc,
         PublicEndpoint: m.ObservedUdp is null ? null : FromEp(m.ObservedUdp),
@@ -514,7 +538,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     {
         Action<DeviceEvent>? handlers;
         lock (_gate) handlers = _registryPresence;
-        handlers?.Invoke(new DeviceEvent(joined, net.Id, m.NodeIdHex, m.Hostname ?? "", m.OverlayIp)); // outside the gate: subscribers may call back into us
+        handlers?.Invoke(new DeviceEvent(joined, net.Id, m.NodeIdHex, m.DirectoryName.Length > 0 ? m.DirectoryName : m.Hostname ?? "", m.OverlayIp)); // outside the gate: subscribers may call back into us
     }
 
     event Action<DeviceEvent>? INetworkRegistry.PresenceChanged

@@ -109,7 +109,7 @@ public class NetworkStoreTests
         Assert.False(store.Delete(NetworkInfo.DefaultNetworkId)); // the legacy network is never deletable
         Assert.False(store.Delete("nope"));
         Assert.True(store.Delete(n.NetworkId));
-        Assert.False(store.Snapshot().Any(x => x.Id == n.NetworkId));
+        Assert.DoesNotContain(store.Snapshot(), x => x.Id == n.NetworkId);
     }
 
     [Fact]

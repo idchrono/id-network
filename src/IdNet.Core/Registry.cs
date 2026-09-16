@@ -35,7 +35,9 @@ public sealed record NetworkInfo(string NetworkId, string Name, string Subnet)
 /// NOT a wire message: nodes never see this shape.</summary>
 public sealed record DeviceStatus(
     string NodeIdHex,           // 16-byte fingerprint, hex (stable device identity)
-    string Name,                // device name from registration; also the DNS label candidate in its network
+    string Name,                // the device's effective DNS name in its network: the sanitized registration name,
+                                // with a short node-id suffix when a collision needed disambiguation — exactly what
+                                // <c>&lt;name&gt;.&lt;networkId&gt;.idnet</c> resolves (and what the UI shows)
     string OverlayIp,
     bool Online,                // control heartbeat seen within the presence timeout — implementations decide freshness
     DateTime LastSeenUtc,       // last control frame received; basis for both Online and a "last seen" column
@@ -93,8 +95,10 @@ public interface INetworkAdmin
 }
 
 /// <summary>Name → overlay IP lookup backing DNS-by-name (T6): resolves <c>&lt;device&gt;.&lt;networkId&gt;.idnet</c>.
-/// Lookups are case-insensitive on the device name. Only currently registered members resolve — an offline member is
-/// NXDOMAIN, never a stale answer, because its IP lease may already be handed to someone else.</summary>
+/// Lookups are case-insensitive on the device name and match the normalized form (see DnsServer.NormalizeName):
+/// "ALICE.PC" finds "alice-pc". Collisions are disambiguated at registration (the later joiner gets a short node-id
+/// suffix on its name), so a name always resolves to a single member. Only currently registered members resolve — an
+/// offline member is NXDOMAIN, never a stale answer, because its IP lease may already be handed to someone else.</summary>
 public interface IDeviceDirectory
 {
     bool TryResolve(string networkId, string deviceName, out string? overlayIp);

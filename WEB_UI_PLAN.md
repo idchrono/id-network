@@ -74,7 +74,10 @@ localhost.
 | T3 каркас web (serve --web) | ✅ готова (см. ниже) |
 | T4 REST + SSE endpoints | ✅ готова (см. ниже) |
 | T5 фронт (статика) | ✅ готова (см. ниже) |
-| T6–T9 | не начаты |
+| T6 DNS-компонент | ✅ готов (см. артефакты ниже) |
+| T7 DNS-интеграция | ✅ готова (см. артефакты ниже) |
+| T8 интеграция+тесты | не начата |
+| T9 доки | не начата |
 
 **Артефакты T0 — это контракт, менять его можно только синхронно во всех трёх местах:**
 - `src/IdNet.Core/Registry.cs` — интерфейсы `INetworkRegistry`, `INetworkAdmin`,
@@ -139,6 +142,34 @@ localhost.
 - Известный env-fail в тест-свите (НЕ регрессия): `Node_Auto_Reconnects_After_Server_Restart`
   падает, если на хосте уже запущен idnet на фикс-портах (TCP 17443).
 
+**Трек C (DNS) — ГОТОВ (T6–T7), для финала:**
+- `src/IdNet.Core/DnsServer.cs` (новый) — `DnsServer` (UDP, зона `idnet.`) + `DnsWire`
+  (минимальный DNS-кодек: query/response, A-ответы с 0xC00C-компрессией имени). Сервит
+  `IDeviceDirectory` (живой `CoordinationServer` или `InMemoryNetworkRegistry` в тестах).
+  Семантика: `<имя…>.<сеть>.idnet` — последнее label до зоны = network id, всё перед ним =
+  имя (может быть с точками); оба стороны матчат через один нормализатор
+  `DnsServer.NormalizeName` (lowercase, не-alnum → `-`, ≤ 63). A → overlay IP (TTL 5 c),
+  AAAA/прочие → NOERROR без записей (IPv4-only), неизвестное имя/сеть → NXDOMAIN,
+  чужая зона → **REFUSED** (resolver-стек упадёт на следующий nameserver; форвардинга в MVP нет).
+- **Имя = DNS-лейбл, сквозно**: зарегистрированный hostname санитизируется в
+  `Member.DirectoryName` при первом регистре (stable через reconnect, как IP-lease);
+  **коллизия в сети → суффикс `name-<nodeId[:6]>`** у позднего (оба резолвятся).
+  `TryResolve`, `DeviceStatus.Name` (web-UI показывает ровно то, что резолвится),
+  `DeviceEvent.Name` — по `DirectoryName`. Legacy: без имени → `node-<nodeId[:8]>`.
+- Клиент: `MeshNode.Options.Name` — имя из конфига (`gen-config --name` / invite UI)
+  регистрируется вместо OS-хостнейма (контракт web-api: «deviceName becomes the DNS label»
+  теперь исполняемый). `up` передаёт `cfg?.Name`.
+- `Program.cs`: `serve --dns` (UDP :53, нужен root) / `--dns-port PORT` (any port) —
+  встроенный DNS-сервер на живом сервере; печать `dns : :PORT  zone 'idnet.'` при старте.
+- **Тесты**: `DnsServerTests.cs` (юнит, фейковый directory: rcode'ы, кейсы, точки в имени,
+  TTL, eviction, нормализатор) + `DnsIntegrationTests.cs` (реальный сервер: резолв по
+  sanitized-имени, изоляция между сетями, коллизия-суффикс, offline → NXDOMAIN).
+  Общий control/DNS хелпер вынесен в `tests/IdNet.Tests/ControlClient.cs`.
+- Контракт синхронизирован: `Registry.cs` (комменты `DeviceStatus.Name`/`IDeviceDirectory`),
+  `knowledge-base/web-api-contract.md` (секция «DNS note — implemented» + devices: только
+  live-члены, name = резолвимый лейбл).
+
+
 
 ### T0 — Контракты (последовательно, первая; ~полдня) ✅ ГОТОВО
 Зафиксировать до старта остальных:
@@ -165,12 +196,12 @@ localhost.
 - **T5** ✅ Фронт: один статический HTML+JS без сборки — список сетей, таблица устройств
   live через SSE, «Add device» (инвайт → скачивание/копирование конфига), CRUD сетей.
 
-### Трек C — DNS (после T0, параллельно A и B)
-- **T6** Компонент UDP DNS-сервера поверх `IDeviceDirectory`: `<имя>.<сеть>.idnet` → IP,
+### Трек C — DNS (после T0, параллельно A и B) ✅ ГОТОВ
+- **T6** ✅ Компонент UDP DNS-сервера поверх `IDeviceDirectory`: `<имя>.<сеть>.idnet` → IP,
   санитизация имён в labels, коллизии через суффикс nodeId. Юнит-тесты на фейковом
   directory — без зависимости от T1.
-- **T7** Врезка в `serve` (`--dns-port`) + клиентская часть: направить resolver узла
-  (механизм `--dns` уже есть для full-tunnel). Блокирована T1 и T6.
+- **T7** ✅ Врезка в `serve` (`--dns` / `--dns-port`) + клиентская часть: имя из конфига
+  (`--name` invite'а) регистрируется как DNS-имя; `--dns IP` для full-tunnel уже был.
 
 ### Финал — интеграция (последовательно)
 - **T8** Прогнать/обновить integration-тесты: две сети на одном порту, изоляция

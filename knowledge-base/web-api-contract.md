@@ -49,8 +49,10 @@ wiring (T1). Response `204` empty.
 
 ### GET /api/networks/{id}/devices
 
-Source: `INetworkRegistry.GetDevices(id)`. Unknown id → `404`. Members both online and offline are listed; the UI
-renders status from `online`/`lastSeenUtc`.
+Source: `INetworkRegistry.GetDevices(id)`. Unknown id → `404`. The implementation lists members with a live control
+registration (the presence-reaped view of "online"); a device's `name` is its **effective DNS name** — the sanitized
+registration name, suffixed with a short node id when two devices in the network share one — i.e. exactly the label
+that resolves as `<name>.<networkId>.idnet`.
 
 ```json
 { "devices": [ {
@@ -101,8 +103,19 @@ enough for a toast meanwhile).
 | POST/PATCH/DELETE /api/networks…, POST …/{id}/invite | `INetworkAdmin` (T2 storage) |
 | GET /api/events | `INetworkRegistry.PresenceChanged` |
 
-## DNS note (track C)
+## DNS note (track C) — implemented (T6/T7)
 
 DNS-by-name is **not** part of this HTTP API — it consumes `IDeviceDirectory.TryResolve(networkId, deviceName)` and
-answers `<device>.<networkId>.idnet → overlay IP`. Case-insensitive on the device name; only currently registered
-members resolve (offline = NXDOMAIN). See plan T6/T7.
+answers `<device>.<networkId>.idnet → overlay IP` from `serve --dns` (UDP :53) or `serve --dns-port PORT`.
+Semantics:
+
+- Case-insensitive on both the device name and the network label; the device-name part may be dotted
+  (`alice.pc.work.idnet` finds the registered `alice-pc`) — both sides match through the same normalization
+  (`DnsServer.NormalizeName`: lowercase, non-alphanumerics → `-`, ≤ 63 chars).
+- A/AAAA in zone: A → the member's overlay IP (TTL 5 s); AAAA and other types → NOERROR with no answer (IPv4-only
+  overlay). Unknown name or network → NXDOMAIN.
+- **Collisions**: the server suffixes the later joiner's directory name with a short node id at registration
+  (`dual`, `dual-a1b2c3`) — both stay resolvable, and the web UI shows the resolvable label.
+- **Offline = NXDOMAIN** (the lease may already be reused).
+- Names outside `*.idnet` → **REFUSED** (not NXDOMAIN), so resolvers that list the idnet server first fall through
+  to the next configured nameserver; there is no upstream forwarding in this MVP.
