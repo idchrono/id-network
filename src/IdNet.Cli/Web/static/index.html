@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>idnet — mesh control</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="gate" class="gate hidden">
+  <form id="gate-form" class="card">
+    <h1>idnet <span class="dim">mesh control</span></h1>
+    <p class="dim">Enter the admin token printed by <code>idnet serve --web</code>.</p>
+    <input id="token-input" type="password" placeholder="admin token" autocomplete="off" autofocus>
+    <button type="submit" class="primary">Connect</button>
+    <p id="gate-error" class="error"></p>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <h1>idnet <span class="dim">mesh control</span></h1>
+    <div class="header-right">
+      <span id="conn" class="conn"></span>
+      <button id="logout" class="ghost" title="forget the token and sign in again">change token</button>
+    </div>
+  </header>
+
+  <main>
+    <aside>
+      <h2>Networks</h2>
+      <ul id="networks"></ul>
+      <button id="new-net" class="ghost wide">+ new network</button>
+    </aside>
+
+    <section>
+      <div class="net-head">
+        <h2 id="net-title"></h2>
+        <span id="net-subnet" class="dim"></span>
+        <span class="spacer"></span>
+        <button id="invite" class="primary">+ add device</button>
+        <button id="rename-net" class="ghost">rename</button>
+        <button id="del-net" class="ghost danger">delete</button>
+      </div>
+      <table id="devices">
+        <thead>
+          <tr><th>name</th><th>overlay ip</th><th>status</th><th>gw</th><th>version</th><th>endpoint</th><th>last seen</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p id="devices-empty" class="dim">no devices in this network yet — use “+ add device” to generate a config.</p>
+    </section>
+  </main>
+
+  <div id="toasts"></div>
+</div>
+
+<div id="modal" class="modal-backdrop hidden">
+  <div id="modal-card" class="card"></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

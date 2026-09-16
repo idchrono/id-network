@@ -16,6 +16,9 @@ const string Usage = """
                         [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose]
                         --networks: networks.json with hosted networks; the --psk value becomes the "default" network
                         --verbose: per-connection + UDP counter diagnostics ([diag] lines)
+                        --web: embedded admin UI (default port 8787, binds 127.0.0.1); the admin token is
+                               printed on startup (or set via --web-token / env IDNET_WEB_TOKEN). Bind other
+                               interfaces with --web-host on purpose — the token then guards the API.
       idnet init   [--key PATH]
       idnet gen-config --server HOST (--psk-hex HEX | --psk-file PATH) [--tcp-port PORT] [--udp-port PORT]
                         [--stealth] [--name NAME] [--network ID] [--dns IP ...] [-o FILE]
@@ -80,6 +83,7 @@ int Serve(string[] a)
     // Exit-node mode: the server also joins its own mesh as an advertised gateway (own identity + TUN), so members can
     // route ALL traffic through this host with `up --full-tunnel` — no separate gateway process needed. Needs root/CAP_NET_ADMIN.
     LinuxTun? gwTun = null; MeshNode? gwNode = null;
+    IdNet.Cli.Web.WebServer? web = null; SingleNetworkRegistry? webRegistry = null;
     if (exitNode)
         try { gwTun = new LinuxTun("idnetgw%d"); }
         catch (Exception ex) { Console.Error.WriteLine($"--exit-node needs a TUN device: {ex.Message}\n(run as root or grant CAP_NET_ADMIN, or drop --exit-node)"); return 1; }
@@ -122,11 +126,38 @@ int Serve(string[] a)
             Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}/16), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for 100.64.0.0/16 enabled.");
         }
 
+        // Web control plane (plan T3): static UI + REST + SSE over the T0 registry contracts, bound to localhost
+        // by default. The server itself is the live INetworkRegistry; the admin side is the networks.json store
+        // (T2) when --networks is given, else the transitional SingleNetworkRegistry (invites only).
+        if (GetPortFlag(a, "--web") is int webPort)
+        {
+            try
+            {
+                var webHost = GetVal(a, "--web-host") ?? "127.0.0.1";
+                _ = IPAddress.Parse(webHost); // fail loud here, not inside Kestrel
+                var token = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN")
+                    ?? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                if (store is null) webRegistry = new SingleNetworkRegistry(server);
+                INetworkAdmin admin = store ?? (INetworkAdmin)webRegistry!; // networks.json store (T2) when present, else the transitional bridge
+                web = new IdNet.Cli.Web.WebServer(new IdNet.Cli.Web.WebOptions(webHost, webPort, token, server, admin));
+                web.Start();
+                Console.WriteLine($"web ui    : {web.BaseUrl}   admin token: {token}");
+                Console.WriteLine("            (invite 'server host' defaults to the request's Host header — set it explicitly when using a tunnel)");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"--web: cannot start the web ui: {ex.Message}");
+                return 1;
+            }
+        }
+
         Console.WriteLine("Ctrl+C to stop.");
         try { Task.Delay(Timeout.Infinite, cts.Token).Wait(cts.Token); } catch (Exception e) when (e is AggregateException or OperationCanceledException) { }
     }
     finally
     {
+        web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        webRegistry?.Dispose();
         gwNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // closes the gateway's control socket -> server observes departure
         gwTun?.Dispose();
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -329,6 +360,14 @@ static byte[] LoadPsk(string? hexArg, string? fileArg, string? fallbackHex = nul
 
 static string? GetVal(string[] a, string flag) { for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) return a[i + 1]; return null; }
 static int GetInt(string[] a, string flag, int def) => int.TryParse(GetVal(a, flag), out var v) ? v : def;
+// Optional port flag: absent = null; bare `--web` (or a non-numeric value) = the 8787 default.
+static int? GetPortFlag(string[] a, string flag, int def = 8787)
+{
+    for (int i = 0; i < a.Length; i++)
+        if (a[i] == flag)
+            return i + 1 < a.Length && int.TryParse(a[i + 1], out var p) && p is >= 0 and <= 65535 ? p : def;
+    return null;
+}
 static string[] GetVals(string[] a, string flag) { var r = new List<string>(); for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) r.Add(a[i + 1]); return [.. r]; }
 static string? KeyPathArg(string[] a) => GetVal(a, "--key");
 

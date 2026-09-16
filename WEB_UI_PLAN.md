@@ -71,7 +71,10 @@ localhost.
 | T0 контракты | ✅ готова (см. артефакты ниже) |
 | T1 мульти-сети Core | ✅ готова (см. артефакты ниже) |
 | T2 networks.json CRUD | ✅ готова (см. артефакты ниже) |
-| T3–T9 | не начаты |
+| T3 каркас web (serve --web) | ✅ готова (см. ниже) |
+| T4 REST + SSE endpoints | ✅ готова (см. ниже) |
+| T5 фронт (статика) | ✅ готова (см. ниже) |
+| T6–T9 | не начаты |
 
 **Артефакты T0 — это контракт, менять его можно только синхронно во всех трёх местах:**
 - `src/IdNet.Core/Registry.cs` — интерфейсы `INetworkRegistry`, `INetworkAdmin`,
@@ -105,15 +108,34 @@ localhost.
 - **Тесты**: `tests/IdNet.Tests/NetworkStoreTests.cs` + `tests/IdNet.Tests/MultiNetworkTests.cs`
   (18 тестов, control-level: изоляция, MAC-привязка, legacy-совместимость, directory, события).
 
-**Заметки для трека B (web):**
-- `serve` с `--networks` строит `NetworkStore(path, psk, tcp, udp)` и отдаёт снапшот в
-  `new CoordinationServer(networks, …)`; web-админка получает `INetworkAdmin` = сам
-  `NetworkStore` (CRUD + invite). Без `--networks` — мост `SingleNetworkRegistry(server)`
-  (он требует `server.SnapshotMembers()` / `server.PskHex` — оба есть).
-- **`SingleNetworkRegistry` больше не обязателен**: сервер сам реализует контракты T0.
-  Мост можно удалить при слиянии, оставив `NetworkStore` как admin-сторону.
+**Трек B (web) — ГОТОВ (T3–T5), для треков C/финала:**
+- `src/IdNet.Cli/Web/WebServer.cs` — ASP.NET Core (Minimal API) внутри `serve`:
+  - `GET /api/networks`, `GET/PATCH/DELETE /api/networks/{id}`, `GET /api/networks/{id}/devices`,
+    `POST /api/networks/{id}/invite` — ровно по `knowledge-base/web-api-contract.md`;
+  - `GET /api/events` — SSE поверх `INetworkRegistry.PresenceChanged` (event `presence`,
+    keepalive `: ping` 15 c, первый байт — `: connected` сразу, чтобы клиенты видели open-поток);
+  - auth: `Authorization: Bearer <token>`; для SSE дополнительно `?token=` (EventSource не умеет
+    заголовки) — сверка константного времени;
+  - статика UI раздаётся из embedded-ресурсов (`IdNet.Cli.Web.static.*`) catch-all-маршрутом
+    (в .NET 10 Kestrel не умеет sendfile из `IFileProvider` без реального пути).
+- `src/IdNet.Cli/Web/static/{index.html,style.css,app.js}` — фронт без сборщика: token-gate
+  (localStorage), список сетей, live-таблица устройств (SSE + рефетч 30 c), «Add device»
+  (инвайт → JSON-файл/копирование), CRUD сетей; все DOM-записи через `textContent`.
+- `Program.cs`: `serve --web [PORT]` (default 8787), `--web-host` (default 127.0.0.1),
+  `--web-token` (default: env `IDNET_WEB_TOKEN`, иначе рандом 32 hex, печатается в консоль).
+  Проводка: с `--networks` — `INetworkRegistry` = сам `CoordinationServer` (нативно, T1),
+  `INetworkAdmin` = `NetworkStore`; без `--networks` — оба = `SingleNetworkRegistry`
+  (CRUD-сети → `NotSupportedException` → HTTP 501, инвайты рабочие).
+- `src/IdNet.Core/SingleNetworkRegistry.cs` — переходный мост legacy single-PSK сервера к
+  контрактам T0. **Остался нужным**: он — admin/registry-сторона для `serve` без `--networks`
+  (самый частый деплой); удалить можно, только если сделать `networks.json` обязательным.
+  Точка расширения для трека C (DNS): `IDeviceDirectory.TryResolve` уже реализован.
 - `INetworkAdmin.CreateDeviceConfig` получил параметр `bool stealth = false` (для «Add device»
   с tunnel-флагом) — контракт в `Registry.cs` и `web-api-contract.md` уже синхронны.
+- Тесты: `tests/IdNet.Tests/LiveRegistryTests.cs` (реестр на живом control-протоколе, без TUN)
+  и `tests/IdNet.Tests/WebApiTests.cs` (REST/SSE по контракту на `InMemoryNetworkRegistry` +
+  stub-админе). Свит зелёный (83/83; см. env-fail ниже). UI прогнан в браузере: token-gate,
+  live-узел, инвайт, 501/409/404-пути.
 - Известный env-fail в тест-свите (НЕ регрессия): `Node_Auto_Reconnects_After_Server_Restart`
   падает, если на хосте уже запущен idnet на фикс-портах (TCP 17443).
 
@@ -134,14 +156,14 @@ localhost.
 - **T2** Хранилище `networks.json` + CRUD-сервис (PSK генерит сервер). Параллельно с T1:
   зависит от модели из T0, не от рефакторинга; слияние — точечное.
 
-### Трек B — Web UI (после T0, параллельно треку A)
-- **T3** Каркас ASP.NET в `serve`: флаг `--web PORT`, bind на localhost, admin-токен,
-  раздача статики. От Core не зависит вообще.
-- **T4** REST + SSE endpoints поверх `INetworkRegistry` (mock до готовности T1):
-  networks CRUD → T2, devices/invite — заглушки по контракту; после T1/T2 — подключение.
-- **T5** Фронт: один статический HTML+JS — список сетей, таблица устройств live через SSE,
-  «Add device» (скачивание конфига). Полностью параллельно с бэкендом на моках по T0;
-  интеграция в конце.
+### Трек B — Web UI (после T0, параллельно треку A) ✅ ГОТОВ
+- **T3** ✅ Каркас ASP.NET в `serve`: флаг `--web [PORT]` (+`--web-host`, `--web-token`),
+  bind на localhost, admin-токен (Bearer, `?token=` для SSE), раздача embedded-статики.
+- **T4** ✅ REST + SSE endpoints поверх `INetworkRegistry`/`INetworkAdmin` — подключены
+  нативно: с `--networks` читает живой сервер + `NetworkStore`, без — `SingleNetworkRegistry`
+  (CRUD → 501, инвайты рабочие).
+- **T5** ✅ Фронт: один статический HTML+JS без сборки — список сетей, таблица устройств
+  live через SSE, «Add device» (инвайт → скачивание/копирование конфига), CRUD сетей.
 
 ### Трек C — DNS (после T0, параллельно A и B)
 - **T6** Компонент UDP DNS-сервера поверх `IDeviceDirectory`: `<имя>.<сеть>.idnet` → IP,

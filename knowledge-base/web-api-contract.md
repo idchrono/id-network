@@ -1,8 +1,8 @@
 # Web management API — contract (T0)
 
-**Status: specification.** The endpoints below are not implemented yet (tracks B/T3–T4 build them, T1 makes the
-registry multi-network). This file is the pinned wire shape of the web UI ↔ server interface; the C# side of the same
-contract lives in [`src/IdNet.Core/Registry.cs`](../src/IdNet.Core/Registry.cs) (`INetworkRegistry`, `INetworkAdmin`,
+**Status: implemented** (`serve --web`, tracks B/T3–T5) and **pinned**. This file is the wire shape of the web UI ↔
+server interface; the C# side of the same contract lives in
+[`src/IdNet.Core/Registry.cs`](../src/IdNet.Core/Registry.cs) (`INetworkRegistry`, `INetworkAdmin`,
 `IDeviceDirectory`). **Change both together or not at all** — parallel tracks build against these shapes and mock them
 with `InMemoryNetworkRegistry`.
 
@@ -14,7 +14,8 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 - Plain HTTP (no TLS) bound to **127.0.0.1 by default**; exposing it on a public interface is an explicit operator
   choice and requires a token.
 - Every request must send `Authorization: Bearer <admin-token>` when a token is configured (serve flag/env — T3).
-  Missing/bad token → `401`.
+  Missing/bad token → `401`. **SSE exception:** `EventSource` cannot set headers, so `GET /api/events` also accepts
+  `?token=<admin-token>` (checked in constant time); the Bearer header still works there too.
 - Errors are always JSON: `{ "error": "<human-readable message>" }` with the status code carrying the class.
 
 ## Endpoints
@@ -66,13 +67,17 @@ renders status from `online`/`lastSeenUtc`.
 
 ### POST /api/networks/{id}/invite — add-device config (INetworkAdmin.CreateDeviceConfig)
 
-Request `{ "deviceName": "phone", "serverHost": "vps.example.com" }` (`serverHost` optional, defaults to the request's
-`Host`). `deviceName` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the device's DNS label; invalid → `400`.
+Request `{ "deviceName": "phone", "serverHost": "vps.example.com", "stealth": false }` — `serverHost` optional
+(defaults to the request's `Host`), `stealth` optional (default `false`, toggles anti-DPI obfuscation in the
+generated config). `deviceName` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the device's DNS label; invalid →
+`400`.
 
 Response `200 application/json`: a ready [ClientConfig](../src/IdNet.Core/ClientConfig.cs) (same shape as
-`idnet gen-config`). From T1 on, ClientConfig gains an optional `"network"` field so the config selects its network at
-register time — until then invites are valid for the default network only. **Contains the network PSK — sensitive:
-never log, never cache in proxies.** The UI offers it as file download / QR for Android import.
+`idnet gen-config`). The config carries the network's PSK and, when the server hosts multiple networks
+(`serve --networks`, T2 store), an optional `"network"` field so the client selects its network at register time; a
+legacy single-PSK `serve` (the `SingleNetworkRegistry` bridge) omits it — such invites are valid for the default
+network only. **Contains the network PSK — sensitive: never log, never cache in proxies.** The UI offers it as file
+download / QR for Android import.
 
 ### GET /api/events — presence stream (SSE)
 
@@ -83,8 +88,10 @@ event: presence
 data: {"joined":true,"networkId":"home-net","nodeIdHex":"9f2b…","name":"alice-laptop","overlayIp":"100.64.1.2"}
 ```
 
-`: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle. Clients treat events as cache
-invalidation: on any `presence` event, refetch that network's devices (the payload is enough for a toast meanwhile).
+The stream opens with a `: connected` comment line (flushed immediately so clients observe the stream as open before
+the first data), then a `: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle.
+Clients treat events as cache invalidation: on any `presence` event, refetch that network's devices (the payload is
+enough for a toast meanwhile).
 
 ## Endpoint → interface map (for track B wiring)
 

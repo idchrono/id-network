@@ -1,0 +1,229 @@
+using System.Net;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using IdNet.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace IdNet.Cli.Web;
+
+/// <summary>Options for the embedded web control plane (plan T3). Plain HTTP bound to the given host — 127.0.0.1
+/// by default; exposing it elsewhere is an explicit operator choice (--web-host) and the token then matters.</summary>
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin);
+
+/// <summary>Minimal ASP.NET Core control plane embedded in <c>serve</c> (plan T3/T4): static UI + REST + SSE, coded
+/// exclusively against the T0 contracts (INetworkRegistry / INetworkAdmin), so T1/T2 can swap the live multi-network
+/// implementation in without touching this file. Static files are embedded resources — the single-binary deploy stays
+/// intact. Wire shapes: knowledge-base/web-api-contract.md.</summary>
+public sealed class WebServer : IAsyncDisposable
+{
+    private readonly WebApplication _app;
+
+    public WebServer(WebOptions o)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
+        builder.Logging.ClearProviders(); // the CLI owns the console; no Kestrel noise interleaving [diag] lines
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Parse(o.Host), o.Port));
+        _app = builder.Build();
+
+        MapApi(o);
+    }
+
+    public void Start() => _app.Start();
+
+    /// <summary>Resolved listen URL (also resolves an ephemeral port 0 — meaningful after <see cref="Start"/>).</summary>
+    public string BaseUrl => _app.Urls.FirstOrDefault() ?? "http://127.0.0.1:0";
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await _app.StopAsync(TimeSpan.FromSeconds(3)); } catch { /* shutting down anyway */ }
+        await _app.DisposeAsync();
+    }
+
+    // ---- HTTP plumbing ------------------------------------------------------------------
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, // contract: null properties are omitted
+    };
+
+    private sealed record NameBody(string? Name);
+    private sealed record InviteBody(string? DeviceName, bool Stealth, string? ServerHost);
+
+    private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
+    {
+        if (status != StatusCodes.Status200OK) ctx.Response.StatusCode = status;
+        return Results.Json(JsonSerializer.SerializeToElement(payload, Json));
+    }
+
+    private static IResult Err(HttpContext ctx, string message, int status) => Ok(ctx, new { error = message }, status);
+
+    private static bool Authorized(HttpContext ctx, string expected)
+    {
+        string? provided = null;
+        if (System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(ctx.Request.Headers.Authorization, out var auth)
+            && string.Equals(auth.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
+            provided = auth.Parameter;
+        if (string.IsNullOrEmpty(provided)) provided = ctx.Request.Query["token"]; // EventSource cannot set headers — the SSE stream falls back to ?token=
+        if (string.IsNullOrEmpty(provided)) return false;
+        return CryptographicOperations.FixedTimeEquals(
+            System.Text.Encoding.UTF8.GetBytes(provided), System.Text.Encoding.UTF8.GetBytes(expected));
+    }
+
+    // ---- endpoints (wire shapes: knowledge-base/web-api-contract.md) -----------------------
+
+    private void MapApi(WebOptions o)
+    {
+        // ---- networks (reads: INetworkRegistry; writes: INetworkAdmin — 501 when the admin is the transitional
+        //      SingleNetworkRegistry bridge, i.e. a single-PSK serve without --networks) ----
+        _app.MapGet("/api/networks", (HttpContext ctx) =>
+            Authorized(ctx, o.Token) ? Ok(ctx, new { networks = o.Registry.GetNetworks() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
+        _app.MapGet("/api/networks/{id}", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            return o.Registry.FindNetwork(id) is NetworkInfo info
+                ? Ok(ctx, info)
+                : Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+        });
+
+        _app.MapPost("/api/networks", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var body = await ctx.Request.ReadFromJsonAsync<NameBody>(Json);
+            if (string.IsNullOrWhiteSpace(body?.Name)) return Err(ctx, "'name' is required", StatusCodes.Status400BadRequest);
+            try { return Ok(ctx, new { network = o.Admin.Create(body.Name.Trim()) }, StatusCodes.Status201Created); }
+            catch (NotSupportedException e) { return Err(ctx, e.Message, StatusCodes.Status501NotImplemented); }
+            catch (KeyNotFoundException e) { return Err(ctx, e.Message, StatusCodes.Status404NotFound); }
+            catch (ArgumentException e) { return Err(ctx, e.Message, e.Message.Contains("exists", StringComparison.OrdinalIgnoreCase) ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest); }
+        });
+
+        _app.MapPatch("/api/networks/{id}", async (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            var body = await ctx.Request.ReadFromJsonAsync<NameBody>(Json);
+            if (string.IsNullOrWhiteSpace(body?.Name)) return Err(ctx, "'name' is required", StatusCodes.Status400BadRequest);
+            try { return Ok(ctx, new { network = o.Admin.Rename(id, body.Name.Trim()) }); }
+            catch (NotSupportedException e) { return Err(ctx, e.Message, StatusCodes.Status501NotImplemented); }
+            catch (KeyNotFoundException e) { return Err(ctx, e.Message, StatusCodes.Status404NotFound); }
+            catch (ArgumentException e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+        });
+
+        _app.MapDelete("/api/networks/{id}", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            if (id == NetworkInfo.DefaultNetworkId) return Err(ctx, "the implicit 'default' network cannot be deleted", StatusCodes.Status409Conflict);
+            try { return o.Admin.Delete(id) ? Results.NoContent() : Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound); }
+            catch (NotSupportedException e) { return Err(ctx, e.Message, StatusCodes.Status501NotImplemented); }
+        });
+
+        // ---- devices + invites ------------------------------------------------------------
+        _app.MapGet("/api/networks/{id}/devices", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            return Ok(ctx, new { devices = o.Registry.GetDevices(id) });
+        });
+
+        _app.MapPost("/api/networks/{id}/invite", async (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            var body = await ctx.Request.ReadFromJsonAsync<InviteBody>(Json);
+            var name = body?.DeviceName?.Trim() ?? "";
+            if (!NetworkInfo.IsSafeLabel(name))
+                return Err(ctx, "'deviceName' must be a DNS-safe label: a-z, 0-9 and '-' (1..32 chars, no leading/trailing '-')", StatusCodes.Status400BadRequest);
+            // The UI may be reached through a tunnel where the Host header is a loopback; the request body wins in that case.
+            var serverHost = string.IsNullOrWhiteSpace(body?.ServerHost) ? ctx.Request.Host.Host : body!.ServerHost!.Trim();
+            try { return Ok(ctx, o.Admin.CreateDeviceConfig(id, name, body!.Stealth, serverHost)); }
+            catch (NotSupportedException e) { return Err(ctx, e.Message, StatusCodes.Status501NotImplemented); }
+            catch (KeyNotFoundException e) { return Err(ctx, e.Message, StatusCodes.Status404NotFound); }
+            catch (ArgumentException e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+        });
+
+        // ---- SSE presence stream (bridges INetworkRegistry.PresenceChanged) ---------------
+        _app.MapGet("/api/events", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; return; }
+            ctx.Response.ContentType = "text/event-stream";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            ctx.Response.Headers["X-Accel-Buffering"] = "no"; // reverse proxies must not buffer the stream
+            var gate = new SemaphoreSlim(1, 1); // event callbacks and the keepalive loop share this response
+            Action<DeviceEvent> onPresence = e => _ = Push(ctx, gate, e);
+            o.Registry.PresenceChanged += onPresence;
+            try
+            {
+                await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so clients see the stream as open (not after the first 15 s ping)
+                while (!ctx.RequestAborted.IsCancellationRequested)
+                {
+                    await Task.Delay(15_000, ctx.RequestAborted); // the contract pins a 15 s ping so proxies don't drop idle streams
+                    await Raw(ctx, gate, ": ping\n\n");
+                }
+            }
+            catch (OperationCanceledException) { /* client disconnected — the normal path */ }
+            catch (IOException) { /* client socket died mid-write */ }
+            finally { o.Registry.PresenceChanged -= onPresence; }
+        });
+
+        // ---- Static UI (embedded; the catch-all loses to the more specific /api routes) ----
+        var ui = EmbeddedUi.Load(typeof(WebServer).Assembly);
+        _app.MapGet("/", () => ui.Serve("index.html"));
+        _app.MapGet("/{*file}", (string file) => ui.Serve(file));
+
+        static async Task Raw(HttpContext ctx, SemaphoreSlim gate, string text)
+        {
+            await gate.WaitAsync();
+            try { await ctx.Response.WriteAsync(text); await ctx.Response.Body.FlushAsync(); }
+            finally { gate.Release(); }
+        }
+
+        static async Task Push(HttpContext ctx, SemaphoreSlim gate, DeviceEvent e)
+        {
+            try { await Raw(ctx, gate, $"event: presence\ndata: {JsonSerializer.SerializeToElement(e, Json).GetRawText()}\n\n"); }
+            catch { /* connection already dead; the keepalive loop's catch winds the handler down */ }
+        }
+    }
+}
+
+/// <summary>The UI files embedded in the binary (<c>IdNet.Cli.Web.static.*</c>), served from memory through a
+/// catch-all route. A small stand-in for UseStaticFiles: the file set is flat and fixed, and Kestrel's kernel
+/// sendfile wants a physical path — so the body is a plain copy. The whole UI is a few dozen KB.</summary>
+internal sealed class EmbeddedUi
+{
+    private static readonly FileExtensionContentTypeProvider Types = new();
+
+    private readonly Dictionary<string, byte[]> _files;
+
+    private EmbeddedUi(Dictionary<string, byte[]> files) { _files = files; }
+
+    public static EmbeddedUi Load(Assembly assembly)
+    {
+        const string prefix = "IdNet.Cli.Web.static.";
+        var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in assembly.GetManifestResourceNames())
+        {
+            if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            using var s = assembly.GetManifestResourceStream(name)!;
+            using var ms = new MemoryStream();
+            s.CopyTo(ms);
+            files[name[prefix.Length..]] = ms.ToArray();
+        }
+        return new EmbeddedUi(files);
+    }
+
+    public IResult Serve(string path)
+    {
+        var file = path.TrimStart('/');
+        if (file.Length == 0 || file.Contains('/') || file.Contains('\\') || file.Contains("..")) return Results.NotFound(); // flat layout, no traversal
+        if (!_files.TryGetValue(file, out var data)) return Results.NotFound();
+        return Results.File(data, Types.TryGetContentType(file, out var ct) ? ct : "application/octet-stream");
+    }
+}
