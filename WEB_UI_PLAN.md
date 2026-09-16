@@ -76,8 +76,8 @@ localhost.
 | T5 фронт (статика) | ✅ готова (см. ниже) |
 | T6 DNS-компонент | ✅ готов (см. артефакты ниже) |
 | T7 DNS-интеграция | ✅ готова (см. артефакты ниже) |
-| T8 интеграция+тесты | не начата |
-| T9 доки | не начата |
+| T8 интеграция+тесты | ✅ готова (см. артефакты ниже) |
+| T9 доки | ✅ готова (см. артефакты ниже) |
 
 **Артефакты T0 — это контракт, менять его можно только синхронно во всех трёх местах:**
 - `src/IdNet.Core/Registry.cs` — интерфейсы `INetworkRegistry`, `INetworkAdmin`,
@@ -171,7 +171,30 @@ localhost.
 
 
 
-### T0 — Контракты (последовательно, первая; ~полдня) ✅ ГОТОВО
+**Финал (T8+T9) — ГОТОВ:**
+- **T8** — `tests/IdNet.Tests/MultiNetworkDataPlaneTests.cs` (4 теста, реальные MeshNode + loopback TUN, не только control plane):
+  - две ноды в именованной сети «work» обмениваются пакетами TUN↔TUN (direct и `ForceRelay`);
+  - изоляция на data plane: нода из «default» не видит чужую в peers, пакет в чужой overlay IP не
+    долетает, **поддельный relay-фрейм** через серверный UDP (чужой dstId, `Wire.Encode`) дропается
+    server-side (`RelayTo` требует src+dst в одной сети) — TUN цели молчит;
+  - сквозная цепочка «имя из конфига → регистрация → DNS-ответ»: `office-phone.work.idnet` резолвится
+    в overlay IP, вторая нода с тем же именем получает суффикс `-<nodeId[:6]>`, и имена из DNS-зоны
+    = имена из management-плана (`GetDevices`).
+  - Регрессии после слияния: полный свит **106/106 green**, 0 warnings (почищены CS8602/CS8604 в
+    ранее закоммиченном коде `DnsServer`/`NetworkStore`/`CoordinationServer`).
+- **T9** — доки:
+  - `README.md`: секции «Multiple networks on one server», «Web management UI», «DNS by name»;
+  - `knowledge-base/deploy-run.md`: секция «Multi-network, web UI and DNS (optional flags)» —
+    флаг за флагом: `--networks`, `--web/--web-host/--web-token`, `--dns/--dns-port`, клиентские
+    `up --network`, `gen-config --network --name`, настройка резолвера;
+  - `knowledge-base/security-and-limitations.md`: новые подсекции (Web UI — токен как единственный
+    guard, DNS-зона выдаёт имена/online, мульти-сеть — управление/роутинг, а не крипто-граница:
+    data plane не партиционирован сетями, прямая сессия возможна при out-of-band утечке ключей) +
+    правки устаревших мест (PSK per network, persistence `networks.json`, «remove device» ≠ revocation);
+  - `knowledge-base/wire-protocol.md`: поля `Register.Network/Gateway/ClientVersion`,
+    `Registered.Subnet/ServerVersion`, новый `rejected`, network-bound MAC;
+  - `knowledge-base/server.md` (баннер «multi-network — всё per `Net`»), `architecture.md`
+    (подсети/маршруты), `knowledge-base/README.md` (индекс + source layout).
 Зафиксировать до старта остальных:
 - интерфейс реестра в Core: `INetworkRegistry` (сети, участники, статусы) и
   `IDeviceDirectory` (имя → overlay IP) для DNS;
@@ -203,12 +226,12 @@ localhost.
 - **T7** ✅ Врезка в `serve` (`--dns` / `--dns-port`) + клиентская часть: имя из конфига
   (`--name` invite'а) регистрируется как DNS-имя; `--dns IP` для full-tunnel уже был.
 
-### Финал — интеграция (последовательно)
-- **T8** Прогнать/обновить integration-тесты: две сети на одном порту, изоляция
-  relay/broadcast, чужой MAC отклоняется, DNS-резолв из реестра; починить регрессии после
-  слияния треков.
-- **T9** Документация: README (web UI, мульти-сети, DNS), knowledge-base/deploy-run.md,
-  security notes про доступ к web UI.
+### Финал — интеграция (последовательно) ✅ ГОТОВ
+- **T8** ✅ `MultiNetworkDataPlaneTests.cs`: две сети на одном порту на уровне data plane (реальные
+  MeshNode + TUN), изоляция relay (включая поддельный `Wire.Encode`-фрейм), DNS-резолв имени из
+  реестра end-to-end, коллизия имён; свит 106/106, 0 warnings.
+- **T9** ✅ README (web UI, мульти-сети, DNS), `deploy-run.md`, security notes (web UI токен,
+  DNS-зона, границы изоляции мульти-сетей) + синхронизация wire/server/architecture-док.
 
 ### Граф зависимостей
 
@@ -233,4 +256,5 @@ B — новый проект/папку web, C — один новый файл
 
 1. Регистрация — только генерация конфига/приглашения, или нужен **approval-режим**
    («запрос на джойн» с кнопкой в UI)? Это меняет протокол (pending-статус при Register).
-2. DNS — вариант A ок?
+   **Не решено** — MVP остаётся invite-only.
+2. DNS — вариант A ок? **Решено: A** (встроенный DNS-сервер, T6–T7).

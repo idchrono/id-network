@@ -491,7 +491,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 overlayIp = m!.OverlayIp; hostname = m.Hostname ?? "";
                 net.Leases[nodeIdHex] = (overlayIp, DateTime.UtcNow); // lease the address for a quick reconnect
             }
-        if (!removedAny) return; // already gone (e.g. a re-registering peer's stale connection closing)
+        if (!removedAny || gone is null) return; // already gone (e.g. a re-registering peer's stale connection closing)
 
         Broadcast(net, new PeerLeft { NodeIdHex = nodeIdHex }, except: null);
         PresenceChanged?.Invoke(new MeshPresence(nodeIdHex, hostname, overlayIp, false, "", net.Id));

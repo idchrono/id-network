@@ -2,6 +2,8 @@
 
 Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, and relay encrypted frames as a fallback. Source: `src/IdNet.Core/CoordinationServer.cs`, driven by the unified CLI's `serve` command in `src/IdNet.Cli/Program.cs`.
 
+> **Multi-network (current):** the server now hosts several independent networks — `default` (legacy single-PSK, `100.64.0.0/16`) plus created ones (own PSK, own `/24` in `100.65.0.0/16`), persisted via `NetworkStore` (`serve --networks <file>`). Every structure below is **per network** (`Net` holds its own `Members`, leases, and subnet cursor), and all of it — directory, broadcasts, punch hints, relay, whoami — is partitioned: a keypair joins one network per server, and cross-network relay is dropped. Registration MACs are network-bound (see [wire-protocol.md](./wire-protocol.md)). The web UI (`serve --web`) and the embedded DNS zone (`serve --dns`, see [web-api-contract.md](./web-api-contract.md)) are built on the `INetworkRegistry`/`INetworkAdmin`/`IDeviceDirectory` abstractions in `Registry.cs`. The single-network walkthrough below describes the `default` network's shape — read it as "one `Net`".
+
 ## Lifecycle & ports
 
 ```csharp

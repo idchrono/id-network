@@ -64,7 +64,7 @@ public static class DnsWire
         WriteU16(pkt, HeaderLen + nameBytes.Length, qtype);
         WriteU16(pkt, HeaderLen + nameBytes.Length + 2, 1);
 
-        if (hasAnswer)
+        if (aRecord is not null)
         {
             var at = HeaderLen + nameBytes.Length + 4;
             pkt[at] = 0xC0; pkt[at + 1] = 0x0C; // pointer to the question name

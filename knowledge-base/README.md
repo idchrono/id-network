@@ -1,6 +1,6 @@
 # idnet — Knowledge Base
 
-Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a minimal Tailscale-alike) written in C# / .NET 10. It joins several devices into one private IPv4 overlay (`100.64.0.0/16`) with end-to-end encryption and NAT traversal through a small coordination + relay server you run on your own VPS.
+Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a minimal Tailscale-alike) written in C# / .NET 10. It joins several devices into private IPv4 overlays (legacy `100.64.0.0/16`, plus a `/24` in `100.65.0.0/16` per created network) with end-to-end encryption and NAT traversal through a small coordination + relay server you run on your own VPS. One server can host several independent networks, plus an embedded web admin UI and a DNS-by-name zone (`<name>.<network>.idnet`).
 
 > This knowledge base describes the code as implemented in this repository. Where something is an MVP simplification or not yet built, it says so explicitly — do not assume production features that aren't documented here.
 
@@ -16,14 +16,15 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a min
 | [deploy-run.md](./deploy-run.md) | Operational guide: run the server and join nodes using standalone `build.sh` artifacts |
 | [containerization.md](./containerization.md) | Running in Docker/Podman: image, compose profiles (`server`/`exit`/`node`), TUN-in-container semantics, PSK handling, podman caveats |
 | [security-and-limitations.md](./security-and-limitations.md) | Trust model, what is and isn't protected, known limitations, roadmap |
-| [web-api-contract.md](./web-api-contract.md) | **Planned (T0):** web management API contract — REST/SSE JSON shapes for the UI (`INetworkRegistry`/`INetworkAdmin`), DNS-by-name directory interface; spec pinned before tracks B/C build on it |
+| [web-api-contract.md](./web-api-contract.md) | Web management API contract — REST/SSE JSON shapes (implemented in `serve --web`), device invites, DNS-by-name semantics (implemented in `serve --dns`) |
 
 ## Source layout (ground truth)
 
 ```
-src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Control.cs Tun.cs Registry.cs CoordinationServer.cs MeshNode.cs
-src/IdNet.Cli/      Program.cs        # single CLI for BOTH roles: `serve` (server) | `init` / `up` (client). Linux only.
-tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs
+src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Control.cs Tun.cs Registry.cs NetworkStore.cs DnsServer.cs CoordinationServer.cs MeshNode.cs
+src/IdNet.Cli/      Program.cs        # single CLI for BOTH roles: `serve` (server, optional --web/--networks/--dns) | `init` / `up` (client). Linux only.
+src/IdNet.Cli/Web/  WebServer.cs static/   # embedded web UI (Kestrel) + static SPA, token-gated
+tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs RegistryContractTests.cs NetworkStoreTests.cs MultiNetworkTests.cs DnsServerTests.cs DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs LiveRegistryTests.cs ControlClient.cs (shared test helper)
 Dockerfile compose.yaml scripts/container.sh   # container image + profiles (server|exit|node), docker or podman. Linux only.
 ```
 

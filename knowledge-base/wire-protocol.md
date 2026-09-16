@@ -55,8 +55,9 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
-| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `AuthMac` (hex HMAC — see below) |
-| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`) |
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?`, `ClientVersion?`, `Network?` (network id; absent = legacy `default`), `AuthMac` (hex HMAC — see below) |
+| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`) |
+| `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
 | `punch-req` | `PunchRequest` | node → server | `ToNodeIdHex` — "I want to reach this peer" |
@@ -71,7 +72,9 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 Joining is gated by a shared network **PSK**. A node proves it by MAC-ing its identity, and the server verifies in constant time:
 
 ```
-AuthMac = HMAC-SHA256( psk , "{nodeIdHex}|{pubKeyHex}" )   // hex-encoded on the wire
+AuthMac = HMAC-SHA256( psk , "{nodeIdHex}|{pubKeyHex}" )                     // legacy default network
+AuthMac = HMAC-SHA256( psk , "{networkId}|{nodeIdHex}|{pubKeyHex}" )         // named networks
 ```
+(hex-encoded on the wire.)
 
-This binds each join to a specific keypair (you can't register someone else's id without their PSK) and keeps registration stateless. It is *not* per-device authentication — see [security-and-limitations.md](./security-and-limitations.md).
+The network-bound variant mixes the network id into the MAC input, so a PSK reused/stolen for one network cannot forge a join into another. This binds each join to a specific keypair in a specific network (you can't register someone else's id without their PSK) and keeps registration stateless. It is *not* per-device authentication — see [security-and-limitations.md](./security-and-limitations.md).

@@ -122,8 +122,9 @@ public sealed class NetworkStore : INetworkAdmin
         lock (_gate)
         {
             if (networkId == NetworkInfo.DefaultNetworkId) return false; // deleting the legacy network would strand every old client
-            if (FindLocked(networkId) is null) return false;
-            _rows.Remove(FindLocked(networkId));
+            var row = FindLocked(networkId);
+            if (row is null) return false;
+            _rows.Remove(row);
             PersistLocked();
             return true;
         }
