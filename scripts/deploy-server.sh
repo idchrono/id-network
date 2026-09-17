@@ -20,6 +20,7 @@ EXIT_NODE=false
 TCP_PORT=7443
 UDP_PORT=7443
 PSK_FILE=""
+WEB_TOKEN=""
 REMOTE_DIR="/opt/idnet"
 SSH_PORT=""
 SSH_OPTS=()
@@ -43,6 +44,8 @@ Options:
   --udp PORT        data UDP port (default 7443)
   --psk-file PATH   local PSK file to install for legacy shared-PSK clients / the exit gateway
                     (default: ./idnet-psk.hex if present; otherwise the target keeps or generates its own)
+  --web-token CODE  admin code for the web UI (default: generated on the target, printed to the
+                    journal once). Sent over ssh stdin — never in argv, process lists or logs.
   --remote-dir DIR  remote staging dir for the binary/installer (default /opt/idnet)
   --port N          SSH port (default: from ssh config)
   --ssh-opt OPT     extra ssh option, repeatable (e.g. -i ~/.ssh/vps_key)
@@ -67,6 +70,7 @@ while [[ $# -gt 0 ]]; do
     --tcp)        TCP_PORT="$2"; shift 2 ;;
     --udp)        UDP_PORT="$2"; shift 2 ;;
     --psk-file)   PSK_FILE="$2"; shift 2 ;;
+    --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     --remote-dir) REMOTE_DIR="$2"; shift 2 ;;
     --port)       SSH_PORT="$2"; shift 2 ;;
     --ssh-opt)    SSH_OPTS+=("$2"); shift 2 ;;
@@ -195,8 +199,18 @@ deploy() {
   local remote_cmd=(bash "$REMOTE_DIR/install-service.sh" server --bin "$REMOTE_DIR/idnet-server" \
                     --tcp "$TCP_PORT" --udp "$UDP_PORT")
   $EXIT_NODE && remote_cmd+=(--exit-node)
-  echo "-- installing systemd unit on the target (role=server$([[ "$EXIT_NODE" == true ]] && echo ' + exit-node'))"
-  rsh "$SUDO" "${remote_cmd[@]}"
+  # --web-token value is injected on the target from stdin (the remote shell reads it into $t),
+  # so the code itself never appears in any argv, process list or log.
+  [[ -n "$WEB_TOKEN" ]] && remote_cmd+=(--web-token '"$t"')
+  echo "-- installing systemd unit on the target (role=server$([[ "$EXIT_NODE" == true ]] && echo ' + exit-node')$([[ -n "$WEB_TOKEN" ]] && echo ' + web token'))"
+  if $DRY_RUN; then
+    if [[ -n "$WEB_TOKEN" ]]; then echo "+ ssh $TARGET 'read -r t; ${remote_cmd[*]}'   (web token via stdin)"
+    else echo "+ ssh $TARGET $SUDO ${remote_cmd[*]}"; fi
+  elif [[ -n "$WEB_TOKEN" ]]; then
+    printf '%s\n' "$WEB_TOKEN" | "${SSH[@]}" "$TARGET" "read -r t; $SUDO ${remote_cmd[*]}"
+  else
+    rsh "$SUDO" "${remote_cmd[@]}"
+  fi
 }
 
 open_firewall() {
@@ -234,6 +248,8 @@ resolve_psk
 deploy
 $FIREWALL && open_firewall
 
+ADMIN_NOTE="admin code is printed to the logs"
+[[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the one you passed with --web-token"
 cat <<EOF
 
 == idnet server deployed to $TARGET (systemd) ==
@@ -242,7 +258,7 @@ cat <<EOF
   update : re-run this script — binary and unit are replaced in place
   remove : scripts/deploy-server.sh $TARGET --remove
   clients: add them in the web UI on the target's loopback — tunnel in with
-           ssh -L 8787:127.0.0.1:8787 $TARGET   (admin code is printed to the logs)
+           ssh -L 8787:127.0.0.1:8787 $TARGET   ($ADMIN_NOTE)
 EOF
 if [[ -n "$PSK_SOURCE" ]]; then
   echo "  PSK    : installed at $REMOTE_PSK on the target (legacy shared-PSK clients / exit gateway)."
