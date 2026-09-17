@@ -8,7 +8,7 @@ const state = {
   token: localStorage.getItem("idnet.token") || null,
   networks: [],
   netId: localStorage.getItem("idnet.netId") || null,
-  devices: [],
+  clients: [],
   es: null,
 };
 
@@ -73,7 +73,7 @@ async function loadAll() {
       localStorage.setItem("idnet.netId", state.netId || "");
     }
     renderNetworks();
-    if (state.netId) await loadDevices(state.netId);
+    if (state.netId) await loadClients(state.netId);
     connectSse();
   } catch (e) {
     if (String(e.message).includes("unauthorized")) return; // showGate already ran
@@ -81,12 +81,12 @@ async function loadAll() {
   }
 }
 
-async function loadDevices(netId) {
+async function loadClients(netId) {
   try {
-    const data = await api(`/api/networks/${encodeURIComponent(netId)}/devices`);
-    if (state.netId === netId) { state.devices = data.devices; renderDevices(); }
+    const data = await api(`/api/networks/${encodeURIComponent(netId)}/clients`);
+    if (state.netId === netId) { state.clients = data.clients; renderClients(); }
   } catch (e) {
-    if (!String(e.message).includes("unauthorized")) toast("load devices: " + e.message, true);
+    if (!String(e.message).includes("unauthorized")) toast("load clients: " + e.message, true);
   }
 }
 
@@ -100,7 +100,7 @@ function renderNetworks() {
       state.netId = n.networkId;
       localStorage.setItem("idnet.netId", n.networkId);
       renderNetworks();
-      loadDevices(n.networkId);
+      loadClients(n.networkId);
     };
     ul.append(li);
   }
@@ -123,32 +123,42 @@ function relTime(iso) {
   return new Date(iso).toLocaleDateString();
 }
 
-function renderDevices() {
+function renderClients() {
   renderNetHead();
-  const tb = $("#devices tbody");
+  const tb = $("#clients tbody");
   tb.replaceChildren();
-  $("#devices-empty").classList.toggle("hidden", state.devices.length > 0);
-  for (const d of state.devices) {
+  $("#clients-empty").classList.toggle("hidden", state.clients.length > 0);
+  for (const c of state.clients) {
     const tr = document.createElement("tr");
+    if (c.revoked) tr.className = "revoked";
+    const status = el("td");
+    status.append(
+      c.revoked
+        ? el("span", "badge rev", "revoked")
+        : el("span", "dot " + (c.online ? "on" : "off"), c.online ? "● online" : "○ offline"),
+    );
+    const actions = el("td", "row-actions");
+    if (!c.revoked) {
+      const revoke = el("button", "ghost danger", "revoke");
+      revoke.title = "revoke this device — its config stops working immediately";
+      revoke.onclick = () => confirmRevoke(c);
+      actions.append(revoke);
+    }
     tr.append(
-      el("td", "name", d.name || d.nodeIdHex.slice(0, 8)),
-      el("td", "mono", d.overlayIp || "—"),
-      (() => {
-        const t = el("td");
-        t.append(el("span", "dot " + (d.online ? "on" : "off"), d.online ? "● online" : "○ offline"));
-        return t;
-      })(),
-      el("td", null, d.gateway ? el("span", "badge", "gw") : "—"),
-      el("td", "mono dim", d.clientVersion || "—"),
-      el("td", "mono dim", d.publicEndpoint || "—"),
-      el("td", "dim", relTime(d.lastSeenUtc)),
+      el("td", "name", c.name),
+      status,
+      el("td", "mono", c.overlayIp || "—"),
+      el("td", "mono dim", c.clientVersion || "—"),
+      el("td", "dim", relTime(c.lastSeenUtc)),
+      el("td", "dim", c.createdAtUtc ? new Date(c.createdAtUtc).toLocaleDateString() : "—"),
+      actions,
     );
     tb.append(tr);
   }
 }
 
 // refresh relative "last seen" without refetching
-setInterval(() => { if (state.devices.length) renderDevices(); }, 30_000);
+setInterval(() => { if (state.clients.length) renderClients(); }, 30_000);
 
 // ---- SSE presence stream ------------------------------------------------------------
 
@@ -166,9 +176,9 @@ function connectSse() {
     let d;
     try { d = JSON.parse(ev.data); } catch { return; }
     toast(`${d.joined ? "joined" : "left"}: ${d.name || d.nodeIdHex} (${d.networkId})`);
-    loadDevices(d.networkId); // contract: events are cache invalidation — refetch for truth
+    loadClients(d.networkId); // contract: events are cache invalidation — refetch for truth
   });
-  es.onopen = () => { setConn(true); loadDevices(state.netId); };
+  es.onopen = () => { setConn(true); loadClients(state.netId); };
   es.onerror = () => setConn(false); // EventSource reconnects on its own
 }
 
@@ -244,7 +254,7 @@ $("#new-net").onclick = () => {
   input.placeholder = "name (e.g. home, work-office)";
   const card = actionCard(
     "new network",
-    p("Gets its own id, /24 subnet and a fresh PSK. The PSK is never shown here — devices join via an invite config."),
+    p("Gets its own id, /24 subnet and a fresh PSK. The PSK is never shown here — devices are added with “+ add device”."),
     field("name", input),
   );
   card.run(async () => {
@@ -289,14 +299,16 @@ $("#del-net").onclick = () => {
   modal(card);
 };
 
-// ---- invite ("add device") -------------------------------------------------------------
+// ---- add device / revoke (plan SPLIT T7) ------------------------------------------------
 
-$("#invite").onclick = () => {
+$("#add-device").onclick = () => {
   const net = state.networks.find((n) => n.networkId === state.netId);
   if (!net) return;
 
   const name = el("input");
   name.placeholder = "device name — DNS label: a-z, 0-9, '-' (e.g. alice-phone)";
+  const dns = el("input");
+  dns.placeholder = "resolvers via the tunnel, comma-separated (optional)";
   const host = el("input");
   host.placeholder = "server host the device dials (default: " + location.hostname + ")";
   const stealth = el("label", "check");
@@ -306,8 +318,9 @@ $("#invite").onclick = () => {
 
   const card = actionCard(
     "add device to " + net.name,
-    p("Generates a client config carrying this network's PSK — treat it like a password."),
+    p("Generates a one-time client config carrying this device's own key and PSK — treat it like a password. It is shown only once."),
     field("device name", name),
+    field("dns (optional)", dns),
     field("server host", host),
     stealth,
   );
@@ -315,18 +328,21 @@ $("#invite").onclick = () => {
     const deviceName = name.value.trim();
     if (!/^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(deviceName) && deviceName.length < 2)
       throw new Error("device name must look like a DNS label (a-z, 0-9, '-')");
-    const body = { deviceName, stealth: cb.checked };
+    const body = { name: deviceName, stealth: cb.checked };
+    const resolvers = dns.value.split(",").map((s) => s.trim()).filter(Boolean);
+    if (resolvers.length) body.dns = resolvers;
     if (host.value.trim()) body.serverHost = host.value.trim();
-    const cfg = await api(`/api/networks/${encodeURIComponent(net.networkId)}/invite`, {
+    const cfg = await api(`/api/networks/${encodeURIComponent(net.networkId)}/clients`, {
       method: "POST",
       body: JSON.stringify(body),
     });
-    showInvite(cfg);
+    showConfig(cfg);
+    loadClients(net.networkId); // the new row appears behind the config dialog
   });
   modal(card);
 };
 
-function showInvite(cfg) {
+function showConfig(cfg) {
   const text = JSON.stringify(cfg, null, 2);
   const pre = el("pre", "cfg", text);
   const btns = el("div", "btns");
@@ -347,10 +363,23 @@ function showInvite(cfg) {
   const card = el("div", "card");
   card.append(
     el("h2", null, "client config — " + (cfg.name || "device")),
-    p("Contains the network PSK. Hand it over a private channel (scp, password manager) or scan it in the Android app."),
+    p("Contains this device's private key and PSK. Hand it over a private channel (scp, password manager) or paste it in the Android app. It is never shown again."),
     pre,
     btns,
   );
+  modal(card);
+}
+
+function confirmRevoke(c) {
+  const card = actionCard(
+    "revoke " + c.name,
+    p(`The device '${c.name}' (${c.overlayIp || "offline"}) stops working immediately — its live session is dropped and its key no longer opens new traffic. This cannot be undone (the name frees up for a new device).`),
+  );
+  card.run(async () => {
+    await api(`/api/networks/${encodeURIComponent(c.networkId)}/clients/${encodeURIComponent(c.clientId)}`, { method: "DELETE" });
+    toast("revoke " + c.name);
+    loadClients(c.networkId);
+  });
   modal(card);
 }
 

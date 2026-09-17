@@ -86,12 +86,66 @@ public interface INetworkAdmin
     /// <see cref="NetworkInfo.DefaultNetworkId"/>. Live members of a deleted network are disconnected by T1 wiring.</summary>
     bool Delete(string networkId);
 
-    /// <summary>The "Add device" invite: builds the same ClientConfig JSON as <c>idnet gen-config>, filled with this
-    /// network's PSK and subnet-allocated join info. <paramref name="stealth"/> toggles anti-DPI obfuscation in the
-    /// config (the <c>--stealth</c> of gen-config); <paramref name="serverHost"/> = address clients dial
-    /// (null → implementation default, e.g. the Host header of the web request). The returned config contains a
-    /// secret — never log it.</summary>
+    /// <summary>Legacy shared-PSK "add device": builds a ClientConfig carrying this network's PSK (no per-client node
+    /// key is minted — that is <see cref="IClientAdmin.CreateClient"/>). Kept for pre-split default-network
+    /// deployments and tests. <paramref name="stealth"/> toggles anti-DPI obfuscation in the config;
+    /// <paramref name="serverHost"/> = address clients dial (null → implementation default, e.g. the Host header of
+    /// the web request). The returned config contains a secret — never log it.</summary>
     ClientConfig CreateDeviceConfig(string networkId, string deviceName, bool stealth = false, string? serverHost = null);
+}
+
+/// <summary>A configured client (device) as the management plane sees it — the clients.json row WITHOUT the node
+/// key's private half (the per-client secret, which only ever appears in the one-time CreateClient config). Live
+/// presence is NOT part of this record — it is merged from <see cref="INetworkRegistry"/> into
+/// <see cref="ClientStatus"/> by the web layer. NOT a wire message.</summary>
+public sealed record ClientRecord(
+    string ClientId,        // stable id allocated at creation ("c-" + 6 random hex); the revocation target
+    string Name,            // DNS-safe label, unique among ACTIVE clients of the network — the <c>&lt;name&gt;.&lt;network&gt;.idnet</c> label
+    string NetworkId,       // the network this client belongs to
+    string NodeIdHex,       // 16-byte fingerprint of the client's (server-generated) pubkey; joins presence lookups
+    DateTime CreatedAtUtc,
+    bool Revoked)           // revoked clients can no longer connect but stay in the list (audit trail)
+{ }
+
+/// <summary>A configured client merged with its live presence — the web UI's clients-table row (GET /clients).
+/// Built from <see cref="ClientRecord"/> (configuration) + <see cref="INetworkRegistry.GetDevices"/> (live); the
+/// record's identity fields win, presence fields are null/false when the client is not currently registered.</summary>
+public sealed record ClientStatus(
+    string ClientId,
+    string Name,
+    string NetworkId,
+    bool Online,            // a live control registration exists for this client's node id
+    string? OverlayIp,      // its current overlay address; null while offline (the lease may already be reused)
+    DateTime? LastSeenUtc,  // last control frame of the live session; null while offline
+    DateTime CreatedAtUtc,
+    bool Revoked,
+    string ClientVersion = "") // build stamp of the live session; "" while offline
+{ }
+
+/// <summary>Write side of client (device) configuration — the web UI's "Add device" / "Revoke", backed by
+/// clients.json (plan SPLIT T1, revised). There is no per-client secret: a client's identity is its node key (a
+/// server-generated X25519 pair) and its authorization is the shared network PSK. Like <see cref="INetworkAdmin"/>,
+/// secrets never surface as return values EXCEPT inside the one-time ClientConfig of CreateClient — that config is
+/// credential material (it carries the client's private node key) and must be delivered over a private channel,
+/// never logged.</summary>
+public interface IClientAdmin
+{
+    /// <summary>"Add device": generates the client's X25519 node keypair (its per-client identity), stores the record,
+    /// and returns the ready <see cref="ClientConfig"/> (stamped with the network's shared PSK) — the ONLY moment the
+    /// private key leaves the server. <paramref name="dns"/> = resolvers the client should route through the tunnel
+    /// (null/empty = none); <paramref name="serverHost"/> = the address clients dial (required — the web layer passes
+    /// its request Host). Throws ArgumentException on an invalid name or a name already held by an ACTIVE client of
+    /// the network (a revoked holder's name may be reused), KeyNotFoundException on an unknown network.</summary>
+    ClientConfig CreateClient(string networkId, string name, bool stealth, IReadOnlyList<string>? dns, string serverHost);
+
+    /// <summary>Configured clients of one network in creation order, secrets stripped. Empty list for an unknown
+    /// network — callers map 404 via INetworkRegistry.FindNetwork before listing.</summary>
+    IReadOnlyList<ClientRecord> GetClients(string networkId);
+
+    /// <summary>Revoke a client: its config stops working — the server refuses its (re)registration and evicts the
+    /// live session (server-side wiring on the store's ClientRevoked event closes the socket). Idempotent: revoking
+    /// an already-revoked record succeeds. False when the (network, clientId) pair is unknown.</summary>
+    bool RevokeClient(string networkId, string clientId);
 }
 
 /// <summary>Name → overlay IP lookup backing DNS-by-name (T6): resolves <c>&lt;device&gt;.&lt;networkId&gt;.idnet</c>.

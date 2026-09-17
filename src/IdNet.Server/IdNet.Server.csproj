@@ -1,9 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- Single executable used for BOTH server and client; subcommands select the role. -->
-    <AssemblyName>idnet</AssemblyName>
-    <RootNamespace>IdNet.Cli</RootNamespace>
+    <!-- Server role only (plan SPLIT T4): coordination + relay + web UI + DNS + exit node. The client is
+         src/IdNet.Client (a separate `idnet` binary); this one is `idnet-server`. -->
+    <AssemblyName>idnet-server</AssemblyName>
+    <RootNamespace>IdNet.Server</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <!-- Web control plane (plan T3): minimal ASP.NET Core embedded in the same binary, enabled by serve. -->

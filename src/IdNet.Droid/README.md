@@ -20,9 +20,17 @@ adb install -r <the .apk>                    # or: dotnet build ... -t:Run for a
 
 ## Using it
 
-1. Run `idnet serve --exit-node` (or any mesh with an advertised gateway) and make sure **both TCP and UDP** 7443 are reachable — see knowledge-base/deploy-run.md for the classic "TCP forwarded, UDP isn't" trap.
-2. Open the app: server IPv4 + ports, PSK hex (same value as `--psk-file` contents), tick full tunnel if wanted → Connect → accept the system VPN dialog.
-3. The phone appears in the mesh directory by hostname; with full tunnel its egress IP is the exit node's.
+Primary flow — join a mesh whose server you manage (its web UI mints your device):
+
+1. Make sure **both TCP and UDP** 7443 of the server are reachable from the phone — see knowledge-base/deploy-run.md for the classic "TCP forwarded, UDP isn't" trap.
+2. In the server's web UI, **Add device** (name, optional DNS/stealth) → get the one-time config (QR / copy / file).
+3. On the phone: **Profiles → Import** → pick the config JSON → tap the new profile → **Connect** → accept the system VPN dialog. The app connects with the imported node key, so the server admits it from its `clients.json` record (and "Revoke" later disables exactly this device).
+
+Legacy flow — a shared-PSK default network (no web-UI record): open the app and fill in the server IPv4 + ports + PSK
+hex (the `--psk-file` value) yourself; the keypair is generated in the app on first connect.
+
+With full tunnel ticked, the phone's egress IP is the mesh's advertised exit node's; it appears in the directory by its
+config name (or hostname for legacy profiles).
 
 ## Notes / current limits
 

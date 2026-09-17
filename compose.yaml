@@ -1,52 +1,64 @@
 # idnet — run the mesh in containers (docker compose / podman-compose).
-# One image, three roles selected by profile:
-#   docker compose --profile server      up -d    # coordination + relay server (VPS)
-#   docker compose --profile exit        up -d    # same + acts as internet exit gateway (host network)
+# Two images, selected by profile:
+#   docker compose --profile server      up -d    # coordination + relay server + web UI (VPS)   [Dockerfile.server]
+#   docker compose --profile exit        up -d    # same + acts as internet exit gateway (host net, root)
 #   IDNET_SERVER=vps.example.com \
-#   docker compose --profile node        up -d    # join the mesh; TUN lives in this container's netns
+#   docker compose --profile node        up -d    # join the mesh (LEGACY shared-PSK flow); TUN in this netns  [Dockerfile]
 # Recommended entry point: ./scripts/container.sh (engine auto-detect + PSK handling).
 # Full guide: knowledge-base/containerization.md
+#
+# The server needs NO shared secret: clients are added in its web UI (each gets a server-minted node key). The web UI
+# is published to the HOST's loopback only (127.0.0.1) — reach it there or tunnel in; the admin code is in the logs.
 
 name: idnet
 
-x-idnet-build: &idnet-build
+x-server-build: &server-build
+  context: .
+  dockerfile: Dockerfile.server
+
+x-client-build: &client-build
   context: .
   dockerfile: Dockerfile
 
-# The CLI reads the raw file bytes as the network PSK; bind-mount it read-only, never bake it into an image.
-# (the bind-mount string itself is repeated per service — YAML can't splice list items portably)
+# Legacy shared-secret bind-mount (client `node` profile + exit gateway only). Never baked into an image.
 x-psk-env: &psk-env
   IDNET_PSK_FILE: /etc/idnet/psk.hex
 
 services:
-  # Coordination + relay server. No TUN, no privileges — just publish TCP (control) and UDP (data).
+  # Coordination + relay server + web UI. Non-root, no TUN, no privileges — just publish TCP/UDP (for clients) and
+  # map the web port to the host loopback. Data (networks.json, clients.json) persists in the /data volume.
   server:
     profiles: ["server"]
-    image: idnet:${IDNET_IMAGE_TAG:-latest}
-    build: *idnet-build
-    command: ["serve", "--tcp", "7443", "--udp", "7443"]
-    environment: *psk-env
+    image: idnet-server:${IDNET_IMAGE_TAG:-latest}
+    build: *server-build
+    environment:
+      IDNET_WEB_TOKEN: ${IDNET_WEB_TOKEN:-}        # empty -> a code is generated and printed to `docker logs`
+      IDNET_TCP_PORT: ${IDNET_TCP_PORT:-7443}
+      IDNET_UDP_PORT: ${IDNET_UDP_PORT:-7443}
     volumes:
-      - ${IDNET_PSK_HOST_FILE:-./idnet-psk.hex}:/etc/idnet/psk.hex:ro,z
+      - idnet-data:/data
     ports:
       - "${IDNET_TCP_PORT:-7443}:7443/tcp"
       - "${IDNET_UDP_PORT:-7443}:7443/udp"
+      - "127.0.0.1:${IDNET_WEB_PORT:-8787}:8787/tcp"   # admin UI on host loopback only (not exposed externally)
     init: true
     restart: unless-stopped
 
-  # Server that is ALSO the internet exit gateway (`serve --exit-node`): embedded TUN + iptables
-  # MASQUERADE, so members can `up --full-tunnel`. Must run on the host network for NAT to cover
-  # real traffic; with podman use a rootful connection. Members join it via the published ports of
-  # whatever interface carries that host's public IP (ports are shared with the host here).
+  # Server that is ALSO the internet exit gateway (embedded TUN + iptables MASQUERADE), so members can
+  # `up --full-tunnel`. Needs root + NET_ADMIN + /dev/net/tun and the host network for NAT to cover real traffic.
+  # Uses the legacy default-network PSK (mount it or export IDNET_PSK_HEX) — unchanged by the per-client split.
   exit-node-server:
     profiles: ["exit"]
-    image: idnet:${IDNET_IMAGE_TAG:-latest}
-    build: *idnet-build
-    command: ["serve", "--tcp", "7443", "--udp", "7443", "--exit-node", "--gateway-key", "/data/gateway-key.json"]
-    environment: *psk-env
+    image: idnet-server:${IDNET_IMAGE_TAG:-latest}
+    build: *server-build
+    user: root
+    environment:
+      <<: *psk-env
+      IDNET_EXIT_NODE: "1"
+      IDNET_GATEWAY_KEY: /data/gateway-key.json
     volumes:
       - ${IDNET_PSK_HOST_FILE:-./idnet-psk.hex}:/etc/idnet/psk.hex:ro,z
-      - idnet-gateway-data:/data   # persists the gateway identity keypair across restarts
+      - idnet-gateway-data:/data
     network_mode: host
     sysctls:
       net.ipv4.ip_forward: "1"
@@ -57,13 +69,13 @@ services:
     init: true
     restart: unless-stopped
 
-  # Mesh node. The TUN device (and the 100.64.0.0/16 route) live inside this container's network
-  # namespace, so its own traffic goes through the mesh; sibling containers join by sharing it:
-  #   network_mode: "service:node"
+  # Mesh node (LEGACY shared-PSK flow): local keypair + the server's default-network PSK. New clients instead use a
+  # per-client config from the server's web UI (`idnet up --config FILE`) — see the host docs. TUN lives in this
+  # container's netns; sibling containers join by sharing it: network_mode: "service:node".
   node:
     profiles: ["node"]
     image: idnet:${IDNET_IMAGE_TAG:-latest}
-    build: *idnet-build
+    build: *client-build
     command: ["up", "--server", "${IDNET_SERVER:-none}", "--tcp-port", "${IDNET_NODE_TCP_PORT:-7443}", "--udp-port", "${IDNET_NODE_UDP_PORT:-7443}", "--key", "/data/key.json"]
     environment: *psk-env
     volumes:
@@ -77,5 +89,6 @@ services:
     restart: unless-stopped
 
 volumes:
+  idnet-data:
   idnet-node-data:
   idnet-gateway-data:

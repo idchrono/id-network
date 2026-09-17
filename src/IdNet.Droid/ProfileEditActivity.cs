@@ -21,11 +21,12 @@ public sealed class ProfileEditActivity : Activity
     private TextView _appsLabel = null!;
     private List<string> _selectedApps = [];
     private EditText _dns = null!;
+    private Profile _orig = null!; // the profile as opened — Save carries over its non-editable per-client identity
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
-        var p = JsonSerializer.Deserialize<Profile>(Intent?.GetStringExtra(ExtraProfileJson) ?? "") ?? new Profile();
+        var p = _orig = JsonSerializer.Deserialize<Profile>(Intent?.GetStringExtra(ExtraProfileJson) ?? "") ?? new Profile();
 
         var form = new LinearLayout(this) { Orientation = Orientation.Vertical };
         form.SetPadding(48, 96, 48, 32); // top padding clears the status bar — controls under it swallow taps
@@ -35,7 +36,16 @@ public sealed class ProfileEditActivity : Activity
         _host = AddLabeled(form, "Server host (IPv4)", p.Host);
         _tcpPort = AddNumeric(form, "TCP port", p.TcpPort.ToString());
         _udpPort = AddNumeric(form, "UDP port", p.UdpPort.ToString());
-        _pskHex = AddLabeled(form, "PSK (hex)", p.PskHex);
+
+        // Per-client (imported) profiles carry their own key + PSK from the config — the PSK below is then just the
+        // imported value, not something to manage. Legacy/manual profiles still need it entered by hand, hence the
+        // "legacy/manual" wording (plan SPLIT T8: PSK moves to the advanced/legacy tier).
+        _pskHex = AddLabeled(form, string.IsNullOrEmpty(p.NodeKeyHex) ? "PSK (hex) — legacy/manual" : "PSK (hex) — from imported config", p.PskHex);
+        if (p.NodeKeyHex.Length > 0)
+        {
+            var note = new TextView(this) { Text = $"Per-client device {(p.ClientId.Length > 0 ? p.ClientId : "—")} · network {(p.Network.Length > 0 ? p.Network : "default")} — its key is fixed by the imported config and cannot be changed here.", TextSize = 11f };
+            form.AddView(note);
+        }
         _dns = AddLabeled(form, "DNS via tunnel (IPv4, comma-separated; needs exit node)", string.Join(", ", p.Dns));
 
         _fullTunnel = new CheckBox(this) { Text = "Full tunnel (all traffic through the exit node)", Checked = p.FullTunnel };
@@ -74,6 +84,8 @@ public sealed class ProfileEditActivity : Activity
             Name = _name.Text!.Trim(), Host = (_host.Text ?? "").Trim(), TcpPort = int.Parse(_tcpPort.Text!), UdpPort = int.Parse(_udpPort.Text!),
             PskHex = Convert.ToHexString(Convert.FromHexString((_pskHex.Text ?? "").Trim())), // normalize hex case for storage/comparison
             FullTunnel = _fullTunnel.Checked, Stealth = _stealth.Checked, Apps = [.. _selectedApps], Dns = dns,
+            // Per-client identity is not editable in the form — carry it through unchanged (plan SPLIT T8).
+            NodeKeyHex = _orig.NodeKeyHex, ClientId = _orig.ClientId, Network = _orig.Network, DeviceName = _orig.DeviceName,
         };
         var data = new Intent(); data.PutExtra(ExtraProfileJson, JsonSerializer.Serialize(updated));
         SetResult(Result.Ok, data); Finish();

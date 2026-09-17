@@ -1,63 +1,68 @@
-# Run the mesh from a standalone artifact
+# Run the mesh from standalone artifacts
 
-How to start a coordination server and join nodes using the **self-contained binary** produced by [`scripts/build.sh`](../scripts/build.sh). It bundles the .NET runtime, so target hosts need no dependencies installed. The **same file** runs both roles — a subcommand picks one (`serve` for the server, `up`/`init` for a client). Linux only.
+How to start the server, add clients, and join nodes using the **self-contained binaries** produced by
+[`scripts/build.sh`](../scripts/build.sh) (`artifacts/idnet-server` and `artifacts/idnet`). They bundle the .NET
+runtime, so target hosts need no dependencies installed. There are now **two binaries** — the server and the client —
+and clients are added through the server's **web UI** rather than by distributing a shared secret. Linux only.
+
+> **TL;DR flow:** build → run `idnet-server` on the VPS (no PSK needed) → open the web UI → **Add device** → copy the
+> generated config to the device → `idnet up --config FILE`. The legacy shared-PSK flow is kept at the bottom for old
+> deployments.
 
 ## 0. Build once (any dev machine)
 
 ```bash
-./scripts/build.sh            # -> artifacts/idnet   (version stamped inside the binary)
+./scripts/build.sh            # -> artifacts/idnet-server + artifacts/idnet   (version stamped inside)
+# also artifacts/idnet-android.apk when an android toolchain is present (--android / --no-android)
 # version is YYYY.MM.DD.HHMMSS; pin with --version V or $BUILD_VERSION if you want reproducible builds.
 ```
 
-## 1. Distribute the binary
-
-One file goes everywhere — the VPS and every joining device:
+## 1. Distribute the binaries
 
 ```bash
-scp artifacts/idnet vps:/usr/local/bin/idnet   && ssh vps 'chmod +x /usr/local/bin/idnet'
-scp artifacts/idnet user@client:~/bin/idnet    # then chmod +x there
+scp artifacts/idnet-server vps:/usr/local/bin/idnet-server && ssh vps 'chmod +x /usr/local/bin/idnet-server'
+scp artifacts/idnet      user@client:~/bin/idnet            # then chmod +x there
 ```
 
-Installing it as plain `idnet` keeps the examples below tidy.
+## 2. Start the server (on the VPS)
 
-## 2. One shared network secret (PSK)
-
-Generate **once** and share it securely — every member must use the identical value. It is a bearer credential for joining; never commit it.
+Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`). The server needs **no shared
+secret**: web-UI clients are minted in the admin UI, and a private PSK is generated for the legacy `default` network if
+none is supplied (printed once — keep it for legacy devices).
 
 ```bash
-PSK=$(openssl rand -hex 32); echo "$PSK"     # keep this safe / distribute out-of-band
+idnet-server --tcp 7443 --udp 7443 --web
+# prints:
+#   idnet-server v… listening  control(tcp)=:7443  data(udp)=:7443
+#   web ui    : http://127.0.0.1:8787/   admin token: 3f9c1d…   (printed once at startup)
+# optional: --psk-hex/--psk-file (set the default network's PSK instead of minting) · --dns/--dns-port · --exit-node
 ```
 
-> Both roles accept the secret via `--psk-hex`/`--psk-file`, or env `IDNET_PSK_HEX`/`IDNET_PSK_FILE`. Using a hex string on both sides (`serve --psk-hex "$PSK"` and client env `IDNET_PSK_HEX="$PSK"`) is the least error-prone option.
+The web UI binds **127.0.0.1** by default — reach it with `ssh -L 8787:127.0.0.1:8787 vps` (or `--web-host` / a tunnel,
+deliberately). The admin token is the only guard; pin it with `--web-token` or env `IDNET_WEB_TOKEN`.
 
-## 3. Start the server (on the VPS)
+## 3. Add a client (in the web UI)
 
-Open **both** TCP and UDP for the control/data ports in your firewall (defaults below are `7443`):
+In the browser: pick a network → **Add device** → enter a name (+ optional DNS resolvers, server host, stealth) → the
+server mints the device's X25519 node key, stores the record, and shows the **one-time config** (copy / file download /
+QR for Android). It contains `nodeKeyHex` (the device's private key), the network PSK, and the connection params.
 
-```bash
-idnet serve --tcp 7443 --udp 7443 --psk-hex "$PSK"
-# prints: idnet serve listening  control(tcp)=:7443  data(udp)=:7443   -> ready
-```
+Deliver that file over a **private channel** — it is credential material (a private key), never log it.
 
 ## 4. Join a node (on each device, Linux)
 
-Needs **root or CAP_NET_ADMIN** — the agent creates the TUN interface and edits routes itself (`ip addr/link/route`). Pass the secret through `sudo`'s environment with an absolute key path so it isn't created under `/root`:
+Needs **root or CAP_NET_ADMIN** — the agent creates the TUN interface and edits routes itself (`ip addr/link/route`).
+The config file carries the key + PSK, so nothing else is needed:
 
 ```bash
-# 1) create this host's identity as your normal user (key at ~/.config/idnet/key.json):
-idnet init
-
-# 2) connect to the server:
-sudo env IDNET_PSK_HEX="$PSK" idnet up --server <vps-ip-or-dns> \
-     --tcp-port 7443 --udp-port 7443 --key "$HOME/.config/idnet/key.json"
-
+sudo idnet up --config ~/office-phone.json
 # log shows, e.g.: mesh up: idnet0 = 100.64.x.y/16
 ```
 
-Without privileges the TUN step fails fast with a clear message. To avoid `sudo` entirely, grant just what's needed once per binary:
+To avoid `sudo` entirely, grant just what's needed once per binary:
 
 ```bash
-sudo setcap cap_net_admin+ep ./idnet        # then run it unprivileged (still needs IDNET_PSK_HEX=…)
+sudo setcap cap_net_admin+ep ~/bin/idnet        # then run it unprivileged
 ```
 
 ## 5. Verify the mesh
@@ -69,71 +74,111 @@ ping 100.64.x.y        # traffic is encrypted end-to-end; direct if possible, el
 ip addr show idnetN    # this host's mesh IP
 ```
 
-## Multi-network, web UI and DNS (optional flags)
+## Revoke a client
 
-The base deployment above is a single shared-PSK mesh. The same binary also supports three optional add-ons — all off by default, so a stock VPS + clients setup is unchanged.
+In the web UI, **Revoke** on a client row: the server marks the record revoked, drops the live session, and refuses the
+device's next (re)registration (`client revoked`). The config file stops working; the record stays for the audit trail
+(and its name can be re-minted).
 
-### Multiple networks (`serve --networks <file>`)
+## Multi-network, web UI and DNS (optional)
 
-`idnet serve … --psk-file /etc/idnet/psk.hex --networks /etc/idnet/networks.json` hosts several independent meshes on one server:
+### Multiple networks
 
-- `--psk` / `--psk-file` is the PSK of the implicit **`default`** network (`100.64.0.0/16`) — clients that don't name a network keep working exactly as before.
-- `networks.json` holds the rest — `{"networks":[{"id","name","pskHex","subnet"}]}`. Each created network gets a `/24` in `100.65.0.0/16` (first is `100.65.1.0/24`), its own PSK and its own device list.
-- Files are loaded at startup and written back on changes (the web UI edits the same file); the legacy `networks.json` layout (`{"pskHex":…}`) is migrated automatically.
-- A client joins one network per server: `idnet up --server … --network <id>`, or via a config file with `"network":"<id>"` — `idnet gen-config --server … --network <id> --name NAME` (or the web UI's "Add device") prints one.
-- Isolation is enforced server-side (directory, join/leave broadcasts, punch hints and relay are per-network; a keypair is rejected on its second network). See [security-and-limitations.md](./security-and-limitations.md) for what is *not* partitioned.
+`idnet-server` hosts several independent meshes; networks are created/renamed/deleted in the web UI (persisted to
+`<data>/networks.json`):
 
-### Web management UI (`serve --web [port]`)
+- The implicit **`default`** network is `100.64.0.0/16` — the legacy single-PSK deployment, whose PSK is the
+  `--psk-hex`/`--psk-file` value (or a minted one).
+- Each created network gets its own PSK, its own device list, and its own `/24` in `100.65.0.0/16` (first is
+  `100.65.1.0/24`).
+- A client joins the network named in its config (or `--network <id>`). Isolation is enforced server-side (directory,
+  join/leave broadcasts, punch hints and relay are per-network; a keypair is rejected on its second network). See
+  [security-and-limitations.md](./security-and-limitations.md) for what is *not* partitioned.
+
+### DNS by name (`--dns` / `--dns-port <p>`)
+
+- `--dns` listens on UDP :53 (needs root, e.g. in a systemd unit or container with `--cap-add=NET_BIND_SERVICE`);
+  `--dns-port 5353` avoids the privileged port.
+- Zone `idnet.` only: `<name>.<network>.idnet` → member's overlay IP (TTL 5 s; NXDOMAIN when offline). Anything outside
+  the zone is REFUSED — no upstream forwarding, so it is safe to list first in a resolver chain.
+- Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
+  collision in one network resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
+  plain name is stable per device across restarts (re-claim, like IP leases).
+- Client setup: point the system resolver at the VPS (`resolv.conf` / NetworkManager), or for a full-tunnel member pass
+  `up --dns <vps-ip>` so `idnet.` queries traverse the mesh to an exit node.
+
+## Legacy flow (shared PSK + local keypair)
+
+Old deployments — and members that aren't minted through the web UI — still join the **default** network with a shared
+PSK and a locally generated keypair. Generate the secret **once** and share it securely (a bearer credential; never
+commit it):
 
 ```bash
-idnet serve … --web 8787
-# web ui    : http://127.0.0.1:8787/   admin token: 3f9c1d…   (printed once at startup)
+PSK=$(openssl rand -hex 32); echo "$PSK"     # keep this safe / distribute out-of-band
 ```
 
-- Binds **127.0.0.1** by default (override deliberately with `--web-host`). The admin token is generated at startup unless pinned with `--web-token` or env `IDNET_WEB_TOKEN`; it is the *only* guard — treat it like a credential.
-- Capabilities: networks list/create/rename/delete, live device table (SSE), device remove, and "Add device" → generates a client config (network PSK + name + server) for download or QR.
-- Typical access pattern: `ssh -L 8787:127.0.0.1:8787 vps` and open `http://127.0.0.1:8787/` in a browser.
-- API contract: [web-api-contract.md](./web-api-contract.md).
+```bash
+# server: pin the default network's PSK
+idnet-server --tcp 7443 --udp 7443 --psk-hex "$PSK" --web
 
-### DNS by name (`serve --dns` / `--dns-port <p>`)
+# each legacy member (Linux, root/CAP_NET_ADMIN):
+idnet init                                  # create this host's keypair (~/.config/idnet/key.json)
+sudo env IDNET_PSK_HEX="$PSK" idnet up --server <vps-ip-or-dns>
+```
 
-- `--dns` listens on UDP :53 (needs root, e.g. in a systemd unit or container with `--cap-add=NET_BIND_SERVICE`); `--dns-port 5353` avoids the privileged port.
-- Zone `idnet.` only: `<name>.<network>.idnet` → member's overlay IP (TTL 5 s; NXDOMAIN when offline). Anything outside the zone is REFUSED — no upstream forwarding, so it is safe to list first in a resolver chain.
-- Device name = config name (`gen-config --name` / web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a collision in one network resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The plain name is stable per device across restarts (re-claim, like IP leases).
-- Client setup: point the system resolver at the VPS (`resolv.conf` / NetworkManager), or for a full-tunnel member pass `up --dns <vps-ip>` so `idnet.` queries traverse the mesh to an exit node.
+Both roles accept the secret via `--psk-hex`/`--psk-file`, or env `IDNET_PSK_HEX`/`IDNET_PSK_FILE`. Legacy configs
+(no `nodeKeyHex`) use the local keypair + shared PSK; new web-UI configs use the minted `nodeKeyHex` + network PSK.
+`idnet init` prints a note that it is legacy.
 
 ## Notes & troubleshooting
 
-- **Ports**: the VPS must accept inbound TCP *and* UDP on `--tcp`/`--udp`. Clients only make outbound connections. Behind a router/NAT, forward **both protocols** — forwarding only TCP is a classic trap: presence/join work (control plane is TCP) but no traffic ever flows (`ip -s link show <tun>` RX stays 0 on the gateway; overlay pings fail). Verify with `sudo tcpdump -ni any udp port 7443` while a client sends something.
-- **Secret mismatch** → a node registers but is rejected (bad MAC) and never gets an overlay IP; double-check both sides use the same PSK bytes.
-- **No direct path** (symmetric NAT): traffic transparently falls back to server relay — connectivity still works, just slower. See [security-and-limitations.md](./security-and-limitations.md).
-- **Server restart**: state is in-memory; all nodes re-register and re-handshake automatically on their next activity.
-- Prefer the wrappers? `scripts/run-server.sh` / `join-mesh.sh` do build + PSK-file handling for you (they generate/read `./idnet-psk.hex`).
+- **Ports**: the VPS must accept inbound TCP *and* UDP on the control/data ports. Clients only make outbound
+  connections. Behind a router/NAT, forward **both protocols** — forwarding only TCP is a classic trap: presence/join
+  work (control plane is TCP) but no traffic ever flows (`ip -s link show <tun>` RX stays 0 on the gateway; overlay
+  pings fail). Verify with `sudo tcpdump -ni any udp port 7443` while a client sends something.
+- **Secret mismatch / revoked** → a node registers but is rejected (bad MAC, or `client revoked`) and never gets an
+  overlay IP; the server logs the refusal reason (`[mesh] ! refused … : <reason>`). For a revoked device, re-add it.
+- **No direct path** (symmetric NAT): traffic transparently falls back to server relay — connectivity still works, just
+  slower.
+- **Server restart**: live membership is in-memory; all nodes re-register and re-handshake automatically on their next
+  activity. `clients.json`/`networks.json` persist in the data dir, so records survive.
+- Prefer the wrappers? `scripts/run-server.sh` / `join-mesh.sh` do build + secret handling for you (legacy PSK file
+  `./idnet-psk.hex`).
 
 ## Run as a systemd service (Debian/Ubuntu)
 
-To run either role at boot instead of in the foreground, use [`scripts/install-service.sh`](../scripts/install-service.sh). It installs the binary to `/usr/local/bin/idnet`, writes and enables a unit under `/etc/systemd/system/`, and starts it. Re-running updates the service; `-n/--dry-run` previews everything without touching the system or requiring root.
+To run either role at boot instead of in the foreground, use [`scripts/install-service.sh`](../scripts/install-service.sh).
+It installs the binary to `/usr/local/bin/`, writes and enables a unit under `/etc/systemd/system/`, and starts it.
+Re-running updates the service; `-n/--dry-run` previews everything without touching the system or requiring root.
 
 ```bash
 sudo ./scripts/install-service.sh server                          # -> idnet-server.service (VPS)
-sudo ./scripts/install-service.sh client --server vps.example.com # -> idnet-node.service  (member)
-# sudo ./scripts/install-service.sh <role> --remove               # stop/disable/remove the unit (--purge-data also deletes secrets)
+sudo ./scripts/install-service.sh client --server vps.example.com # -> idnet-node.service  (legacy member)
+sudo ./scripts/install-service.sh client --config /var/lib/idnet/office-phone.json --server vps.example.com  # web-UI client
+# sudo ./scripts/install-service.sh <role> --remove               # stop/disable/remove the unit (--purge-data also deletes data)
 ```
 
 Notes:
-- **Server** runs as a dedicated unprivileged `idnet` account; its secret lives at `/etc/idnet/psk.hex` (generated on first install — copy it to every client). Open TCP/UDP 7443 in the firewall.
-- **Client** defaults to running as root because it creates a TUN device and edits routes (`CAP_NET_ADMIN`); the unit documents how to switch to an unprivileged user with `AmbientCapabilities=CAP_NET_ADMIN`. It also drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. The client's PSK must already be present (copied from the server) — it is never auto-generated here.
-- Both units set `KillSignal=SIGINT` so `systemctl stop` triggers the CLI's graceful Ctrl+C shutdown path.
+- **Server** runs as a dedicated unprivileged `idnet` account (web UI on by default, bound to 127.0.0.1); its data
+  (networks.json, clients.json) lives in `/var/lib/idnet/`, and a default-network PSK is generated at
+  `/etc/idnet/psk.hex` on first install if none is given. Open TCP/UDP 7443 in the firewall; the admin code is printed
+  to the journal on start (`journalctl -u idnet-server | grep 'admin code'`) unless you pass `--web-token`.
+- **Client** defaults to running as root because it creates a TUN device and edits routes (`CAP_NET_ADMIN`); the unit
+  documents how to switch to an unprivileged user with `AmbientCapabilities=CAP_NET_ADMIN`. It also drops
+  `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. With `--config` the unit uses the config's node
+  key + network PSK and needs no `/etc/idnet/psk.hex`; a legacy client must have the PSK present (never auto-generated
+  on the client side).
+- Both units set `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path.
 
 ### Exit gateway & full tunnel via services
 
 ```bash
 # egress host (e.g. the VPS): advertise as exit + enable forwarding/NAT automatically
-sudo ./scripts/install-service.sh client --server vps.example.com --exit-node
+sudo ./scripts/install-service.sh server --exit-node
 # a member that sends ALL its traffic through that exit; unit adds ExecStopPost=idnet cleanup-routing
 sudo ./scripts/install-service.sh client --server vps.example.com --full-tunnel
 ```
 
-`--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) and installs idempotent MASQUERADE/FORWARD rules for `100.64.0.0/16` in the unit's `ExecStartPre`. The exit node sees tunneled plaintext — only run it on hosts you trust. See [node-agent.md](./node-agent.md#exit-node--full-tunnel) for how routing and loop-avoidance work.
-
-
+`--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) and installs idempotent MASQUERADE/FORWARD rules
+for `100.64.0.0/16` in the unit's `ExecStartPre`. The exit node sees tunneled plaintext — only run it on hosts you
+trust. See [node-agent.md](./node-agent.md#exit-node--full-tunnel) for how routing and loop-avoidance work.

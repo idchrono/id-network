@@ -2,6 +2,12 @@
 
 Two transports: a **UDP data plane** (encrypted traffic + handshake) and a **TCP control plane** (registration/directory/punch). Source of truth: `src/IdNet.Core/Wire.cs` and `Control.cs`.
 
+> **The server/client split (plan SPLIT) changed NO wire format** — every frame, field and type below is exactly as it
+> was. What changed is *server-side policy* only: a node's identity is now frequently a server-minted node key (web-UI
+> "Add device"), and registration additionally checks the `clients.json` record (revoked / pubkey match) before the MAC
+> is verified against the **network's** PSK (still the shared network secret — see [security-and-limitations.md](./security-and-limitations.md)).
+> Old clients and new servers interoperate on the `default` network unchanged.
+
 ---
 
 ## UDP data plane (`Wire`)
@@ -81,6 +87,12 @@ Joining is gated by a shared network **PSK**. A node proves it by MAC-ing its id
 AuthMac = HMAC-SHA256( psk , "{nodeIdHex}|{pubKeyHex}" )                     // legacy default network
 AuthMac = HMAC-SHA256( psk , "{networkId}|{nodeIdHex}|{pubKeyHex}" )         // named networks
 ```
-(hex-encoded on the wire.)
+(hex-encoded on the wire.) `psk` is always the **network's** PSK — the same value every client of that network carries
+in its config. The network-bound variant mixes the network id into the MAC input, so a PSK reused/stolen for one network
+cannot forge a join into another. This binds each join to a specific keypair in a specific network (you can't register
+someone else's id without the network PSK) and keeps the MAC check stateless.
 
-The network-bound variant mixes the network id into the MAC input, so a PSK reused/stolen for one network cannot forge a join into another. This binds each join to a specific keypair in a specific network (you can't register someone else's id without their PSK) and keeps registration stateless. It is *not* per-device authentication — see [security-and-limitations.md](./security-and-limitations.md).
+On top of the MAC, a server wired to a `ClientStore` (all current deployments with a web UI) applies the **per-client
+record** check: the record looked up by `(network, nodeIdHex)` must not be revoked, and its stored `pubKeyHex` must
+match — that is what gives per-device revocation (see [server.md](./server.md) and [security-and-limitations.md](./security-and-limitations.md)).
+The MAC itself remains PSK-based, not per-device-certificate based.

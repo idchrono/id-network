@@ -24,6 +24,22 @@ public sealed record Profile
     /// <summary>IPv4 resolvers whose traffic must go THROUGH the tunnel (needs an exit node); the phone's other traffic
     /// keeps its normal route in split mode. Empty = platform default (queries may leak to the local network).</summary>
     public List<string> Dns { get; init; } = [];
+
+    // Per-client identity (plan SPLIT T8): set ONLY by importing a server-generated config — never hand-editable.
+    // A config carrying NodeKeyHex is a per-client device: the key below IS the identity and the PSK is its own.
+    // Empty = legacy profile (a local keypair generated on this phone + a shared network PSK).
+
+    /// <summary>The client's private X25519 key (hex) from the imported config. Empty = legacy (local key).</summary>
+    public string NodeKeyHex { get; init; } = "";
+
+    /// <summary>Stable id from the server's clients store (revocation target). Empty = legacy.</summary>
+    public string ClientId { get; init; } = "";
+
+    /// <summary>Target hosted network id to register into. Empty = legacy default network.</summary>
+    public string Network { get; init; } = "";
+
+    /// <summary>The device's DNS label from the config — sent as the register hostname. Empty = OS hostname.</summary>
+    public string DeviceName { get; init; } = "";
 }
 
 /// <summary>Named profiles persisted as one JSON array in the "idnet" SharedPreferences file. A config saved by a

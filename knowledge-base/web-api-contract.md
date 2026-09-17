@@ -67,19 +67,54 @@ that resolves as `<name>.<networkId>.idnet`.
 } ] }
 ```
 
-### POST /api/networks/{id}/invite — add-device config (INetworkAdmin.CreateDeviceConfig)
+### POST /api/networks/{id}/clients — add device (IClientAdmin.CreateClient)
 
-Request `{ "deviceName": "phone", "serverHost": "vps.example.com", "stealth": false }` — `serverHost` optional
-(defaults to the request's `Host`), `stealth` optional (default `false`, toggles anti-DPI obfuscation in the
-generated config). `deviceName` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the device's DNS label; invalid →
-`400`.
+Clients are created ONLY through the web UI (plan SPLIT T6) — the old `POST …/invite` endpoint and the CLI
+`gen-config` are removed.
 
-Response `200 application/json`: a ready [ClientConfig](../src/IdNet.Core/ClientConfig.cs) (same shape as
-`idnet gen-config`). The config carries the network's PSK and, when the server hosts multiple networks
-(`serve --networks`, T2 store), an optional `"network"` field so the client selects its network at register time; a
-legacy single-PSK `serve` (the `SingleNetworkRegistry` bridge) omits it — such invites are valid for the default
-network only. **Contains the network PSK — sensitive: never log, never cache in proxies.** The UI offers it as file
-download / QR for Android import.
+Request `{ "name": "office-phone", "serverHost": "vps.example.com", "stealth": false, "dns": ["100.65.1.1"] }` —
+`serverHost` optional (defaults to the request's `Host`), `stealth` optional (default `false`, toggles anti-DPI
+obfuscation in the generated config), `dns` optional (resolvers to route through the tunnel; each entry must be an
+IPv4 address). `name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the device's DNS label and is unique among
+ACTIVE clients of the network; invalid → `400`, duplicate → `409`, unknown network → `404`.
+
+Response `201 application/json`: a ready [ClientConfig](../src/IdNet.Core/ClientConfig.cs) carrying the client's
+**server-generated X25519 private node key** (`nodeKeyHex` — its per-client identity), the **network's shared PSK**
+(`pskHex` — authorization MAC + stealth key, same for every client of the network), `clientId`, `network`, `name`,
+`server`/ports, `stealth`, `dns`. **This is the only moment the private key leaves the server — the config is
+credential material: never log it, never cache it in proxies.** The UI offers it as copy / file download / QR for
+Android import. The server stores a record (node key fingerprint: `nodeIdHex` + `pubKeyHex`, no secrets) in
+clients.json; the client registers later with a MAC under the network PSK bound to `(network, nodeId, pubkey)`, so a
+leaked config compromises exactly that device and can be revoked (below).
+
+### GET /api/networks/{id}/clients — configured clients (IClientAdmin.GetClients + live presence)
+
+Source: `IClientAdmin.GetClients(id)` (clients.json, secrets stripped) merged with
+`INetworkRegistry.GetDevices(id)` (live presence, joined by `nodeIdHex`). Unknown id → `404`. Revoked clients stay
+listed (audit) with `revoked: true` and no live fields.
+
+```json
+{ "clients": [ {
+    "clientId": "c-9f2b7c",
+    "name": "office-phone",
+    "networkId": "default",
+    "online": true,
+    "overlayIp": "100.65.1.4",
+    "lastSeenUtc": "2026-09-16T04:40:00Z",
+    "createdAtUtc": "2026-09-15T18:02:11Z",
+    "revoked": false,
+    "clientVersion": "2026.09.16.044000"
+} ] }
+```
+
+`online`/`overlayIp`/`lastSeenUtc`/`clientVersion` come from the live session (null/""/omitted while offline);
+`createdAtUtc`/`revoked` come from the stored record.
+
+### DELETE /api/networks/{id}/clients/{clientId} — revoke (IClientAdmin.RevokeClient)
+
+Marks the record revoked and evicts the live session (the server closes the control connection and broadcasts
+`PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
+(re)registration is refused with `client revoked`.
 
 ### GET /api/events — presence stream (SSE)
 
@@ -100,7 +135,8 @@ enough for a toast meanwhile).
 | endpoint | method behind it |
 |---|---|
 | GET /api/networks, GET …/{id}, GET …/{id}/devices | `INetworkRegistry` |
-| POST/PATCH/DELETE /api/networks…, POST …/{id}/invite | `INetworkAdmin` (T2 storage) |
+| POST/PATCH/DELETE /api/networks… | `INetworkAdmin` (T2 storage) |
+| POST /api/networks/{id}/clients, GET …/clients, DELETE …/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) |
 | GET /api/events | `INetworkRegistry.PresenceChanged` |
 
 ## DNS note (track C) — implemented (T6/T7)

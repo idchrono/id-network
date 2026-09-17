@@ -1,20 +1,22 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using IdNet.Cli.Web;
 using IdNet.Core;
+using IdNet.Server.Web;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The embedded web control plane (plan T3/T4) over real HTTP, fed by InMemoryNetworkRegistry (T0 mock) —
-/// pins the wire shapes from knowledge-base/web-api-contract.md: auth, camelCase, null omission, 404/409/501 classes.</summary>
+/// <summary>The embedded web control plane (plan T3/T4, clients per plan SPLIT T6) over real HTTP, fed by
+/// InMemoryNetworkRegistry (T0 mock) + an in-memory IClientAdmin — pins the wire shapes from
+/// knowledge-base/web-api-contract.md: auth, camelCase, null omission, 401/404/409 classes.</summary>
 public class WebApiTests : IAsyncLifetime
 {
     private const string Token = "test-admin-token";
 
     private readonly InMemoryNetworkRegistry _registry = new();
     private readonly StubAdmin _admin = new();
+    private readonly StubClientAdmin _clients = new();
     private WebServer _web = null!;
     private HttpClient _http = null!;
 
@@ -22,7 +24,7 @@ public class WebApiTests : IAsyncLifetime
     {
         _registry.AddNetwork(new NetworkInfo(NetworkInfo.DefaultNetworkId, "Default", "100.64.0.0/16"));
         _registry.AddNetwork(new NetworkInfo("home-net", "Home", "100.64.1.0/24"));
-        _web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin));
+        _web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
         return Task.CompletedTask;
@@ -128,36 +130,88 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal("", alice.GetProperty("clientVersion").GetString());
     }
 
-    // ---- invites -----------------------------------------------------------------------------
+    // ---- clients (plan SPLIT T6) -----------------------------------------------------------------
 
     [Fact]
-    public async Task Invite_Returns_ClientConfig_With_Psk_And_Server_Defaults()
+    public async Task CreateClient_Returns_201_Config_With_NodeKey_And_Server_Defaults()
     {
-        using var res = await AuthAsync(HttpMethod.Post, "/api/networks/default/invite",
-            new { deviceName = "phone", stealth = true });
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var res = await AuthAsync(HttpMethod.Post, "/api/networks/default/clients",
+            new { name = "phone", stealth = true, dns = new[] { "100.64.0.1" } });
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
         Assert.Equal("127.0.0.1", doc.RootElement.GetProperty("server").GetString()); // Host header of the test request
         Assert.Equal("ab", doc.RootElement.GetProperty("pskHex").GetString());
         Assert.True(doc.RootElement.GetProperty("stealth").GetBoolean());
         Assert.Equal("phone", doc.RootElement.GetProperty("name").GetString());
+        Assert.Equal("default", doc.RootElement.GetProperty("network").GetString());
+        Assert.Matches(new System.Text.RegularExpressions.Regex(@"^c-[0-9a-f]{6}$"), doc.RootElement.GetProperty("clientId").GetString());
+        Assert.Matches(new System.Text.RegularExpressions.Regex(@"^[0-9a-f]{64}$"), doc.RootElement.GetProperty("nodeKeyHex").GetString());
+        Assert.Equal(1, doc.RootElement.GetProperty("dns").GetArrayLength());
     }
 
     [Fact]
-    public async Task Invite_Rejects_Bad_Device_Names_With_400()
+    public async Task CreateClient_Rejects_Bad_Names_With_400_And_Duplicates_With_409()
     {
         foreach (var bad in new[] { "", "UPPER", "bad name", "-lead", "trail-" })
         {
-            var res = await AuthAsync(HttpMethod.Post, "/api/networks/default/invite", new { deviceName = bad });
+            var res = await AuthAsync(HttpMethod.Post, "/api/networks/default/clients", new { name = bad });
             Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
         }
+        Assert.Equal(HttpStatusCode.Created, (await AuthAsync(HttpMethod.Post, "/api/networks/home-net/clients", new { name = "dup" })).StatusCode);
+        // safe labels are lowercase-only, so a duplicate is an exact match (the store's check is case-insensitive anyway)
+        Assert.Equal(HttpStatusCode.Conflict, (await AuthAsync(HttpMethod.Post, "/api/networks/home-net/clients", new { name = "dup" })).StatusCode);
     }
 
     [Fact]
-    public async Task Invite_On_Unknown_Network_Is_404()
+    public async Task CreateClient_On_Unknown_Network_Is_404()
     {
-        var res = await AuthAsync(HttpMethod.Post, "/api/networks/nope/invite", new { deviceName = "phone" });
+        var res = await AuthAsync(HttpMethod.Post, "/api/networks/nope/clients", new { name = "phone" });
         Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task Get_Clients_Merges_Records_With_Live_Presence()
+    {
+        ClientConfig cfg;
+        using (var created = await AuthAsync(HttpMethod.Post, "/api/networks/home-net/clients", new { name = "office-phone" }))
+            cfg = JsonSerializer.Deserialize<ClientConfig>(await created.Content.ReadAsStringAsync())!;
+        // The client's node id (derived from the stub's nodeKey) is not live yet — then simulate its registration.
+        var liveId = Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex!)).Id);
+        _registry.UpsertDevice("home-net", new DeviceStatus(liveId, "office-phone", "100.64.1.2",
+            Online: true, LastSeenUtc: new DateTime(2026, 9, 16, 4, 40, 0, DateTimeKind.Utc),
+            PublicEndpoint: null, Gateway: false, ClientVersion: "2026.09.16"));
+
+        using var res = await AuthAsync(HttpMethod.Get, "/api/networks/home-net/clients");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        var row = doc.RootElement.GetProperty("clients")[0];
+        Assert.Equal(cfg.ClientId, row.GetProperty("clientId").GetString());
+        Assert.Equal("office-phone", row.GetProperty("name").GetString());
+        Assert.True(row.GetProperty("online").GetBoolean());
+        Assert.Equal("100.64.1.2", row.GetProperty("overlayIp").GetString());
+        Assert.False(row.GetProperty("revoked").GetBoolean());
+        Assert.Equal("2026.09.16", row.GetProperty("clientVersion").GetString());
+        Assert.True(row.TryGetProperty("createdAtUtc", out _));
+        Assert.True(row.TryGetProperty("lastSeenUtc", out _));
+    }
+
+    [Fact]
+    public async Task Delete_Client_Is_204_Marks_Revoked_And_Unknown_Is_404()
+    {
+        ClientConfig cfg;
+        using (var created = await AuthAsync(HttpMethod.Post, "/api/networks/home-net/clients", new { name = "doomed" }))
+            cfg = JsonSerializer.Deserialize<ClientConfig>(await created.Content.ReadAsStringAsync())!;
+        Assert.Equal(HttpStatusCode.NoContent, (await AuthAsync(HttpMethod.Delete, $"/api/networks/home-net/clients/{cfg.ClientId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await AuthAsync(HttpMethod.Delete, $"/api/networks/home-net/clients/{cfg.ClientId}")).StatusCode); // idempotent
+
+        using var list = await AuthAsync(HttpMethod.Get, "/api/networks/home-net/clients");
+        using var doc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        var row = doc.RootElement.GetProperty("clients").EnumerateArray().Single(c => c.GetProperty("name").GetString() == "doomed");
+        Assert.True(row.GetProperty("revoked").GetBoolean());
+        Assert.False(row.GetProperty("online").GetBoolean()); // no live session — presence fields are off while revoked
+
+        Assert.Equal(HttpStatusCode.NotFound, (await AuthAsync(HttpMethod.Delete, "/api/networks/home-net/clients/c-deadbe")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await AuthAsync(HttpMethod.Get, "/api/networks/nope/clients")).StatusCode);
     }
 
     // ---- network writes: 501 until T2 ---------------------------------------------------------
@@ -234,14 +288,58 @@ public class WebApiTests : IAsyncLifetime
         Assert.Contains("app.js", html);
     }
 
-    /// <summary>Stand-in for the T2 networks.json admin: writes are 501 until track A lands them, invites work
-    /// (they only need a PSK, which T2's implementation will take from the stored network).</summary>
+    /// <summary>Stand-in for the transitional single-network admin: network writes are 501 (the real deployment
+    /// always has a NetworkStore now, but the web layer must still tolerate a throwing admin).</summary>
     private sealed class StubAdmin : INetworkAdmin
     {
-        public NetworkInfo Create(string name) => throw new NotSupportedException("needs T2");
-        public NetworkInfo Rename(string networkId, string newName) => throw new NotSupportedException("needs T2");
-        public bool Delete(string networkId) => throw new NotSupportedException("needs T2");
+        public NetworkInfo Create(string name) => throw new NotSupportedException("needs a networks store");
+        public NetworkInfo Rename(string networkId, string newName) => throw new NotSupportedException("needs a networks store");
+        public bool Delete(string networkId) => throw new NotSupportedException("needs a networks store");
         public ClientConfig CreateDeviceConfig(string networkId, string deviceName, bool stealth = false, string? serverHost = null) =>
-            new() { Server = serverHost ?? "127.0.0.1", PskHex = "ab", TcpPort = 7443, UdpPort = 7443, Stealth = stealth, Name = deviceName };
+            throw new NotSupportedException("legacy invites are removed (plan SPLIT): use POST /clients");
+    }
+
+    /// <summary>In-memory IClientAdmin (plan SPLIT T1) for the web tests: mirrors ClientStore's semantics — name
+    /// uniqueness among active clients, idempotent revoke, one-time config with a REAL keypair so the node id the
+    /// server will expect matches what the web layer joins presence on.</summary>
+    private sealed class StubClientAdmin : IClientAdmin
+    {
+        private readonly object _gate = new();
+        private readonly List<ClientRecord> _records = new();
+        private int _n;
+
+        public ClientConfig CreateClient(string networkId, string name, bool stealth, IReadOnlyList<string>? dns, string serverHost)
+        {
+            lock (_gate)
+            {
+                if (_records.Any(r => !r.Revoked && r.NetworkId == networkId && r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    throw new ArgumentException($"a client named '{name}' already exists in network '{networkId}' (revoke it first)");
+                var kp = KeyPair.Generate();
+                var id = $"c-{(++_n).ToString("x")}{Guid.NewGuid():N}"[..8]; // "c-" + 6 hex
+                _records.Add(new ClientRecord(id, name, networkId, Identity.Display(kp.Id), DateTime.UtcNow, false));
+                return new ClientConfig
+                {
+                    Server = serverHost, TcpPort = 7443, UdpPort = 7443, PskHex = "ab", Stealth = stealth, Name = name,
+                    Dns = dns is null or { Count: 0 } ? null : [.. dns], Network = networkId,
+                    ClientId = id, NodeKeyHex = kp.Private.ToHex(),
+                };
+            }
+        }
+
+        public IReadOnlyList<ClientRecord> GetClients(string networkId)
+        {
+            lock (_gate) return _records.Where(r => r.NetworkId == networkId).ToArray();
+        }
+
+        public bool RevokeClient(string networkId, string clientId)
+        {
+            lock (_gate)
+            {
+                var at = _records.FindIndex(r => r.NetworkId == networkId && r.ClientId == clientId);
+                if (at < 0) return false;
+                _records[at] = _records[at] with { Revoked = true };
+                return true;
+            }
+        }
     }
 }

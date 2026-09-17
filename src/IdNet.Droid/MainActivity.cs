@@ -143,7 +143,8 @@ public sealed class MainActivity : Activity
         // extra routes = plain network path — nothing breaks, but queries don't get the mesh's privacy).
         var dns = p.Dns.Count > 0 ? [.. p.Dns.Select(IPAddress.Parse)] : new List<IPAddress> { IPAddress.Parse("1.1.1.1") };
         IdNetVpnService.PendingConfig = new ConnectionConfig(
-            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, p.FullTunnel, DnsServers: dns, AllowedApps: [.. p.Apps], Stealth: p.Stealth);
+            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, p.FullTunnel, DnsServers: dns, AllowedApps: [.. p.Apps], Stealth: p.Stealth,
+            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName);
 
         // Prepare() returns the consent-launcher intent when approval is still needed, null once granted.
         var prep = VpnService.Prepare(this);

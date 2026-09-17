@@ -32,6 +32,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
     private readonly Action<string>? _diag; // optional verbose sink (connection lifecycle, UDP counters) — null in tests
+    // Per-client registration (plan SPLIT T2, revised): (networkId, nodeIdHex) -> the web-UI-minted record, or null.
+    // null = pure-legacy server (shared network PSKs only). Wired by the host to ClientStore.FindByNodeId. Identity is
+    // the node key; the shared network PSK proves authorization and drives stealth — so no per-client stealth boxes.
+    private readonly Func<string, string, ClientEntry?>? _clientLookup;
     private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
     private CancellationTokenSource _cts = new();
 
@@ -106,10 +110,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     /// <param name="networks">Hosted networks (from a NetworkStore snapshot). The default network must be among them —
     /// legacy clients that send no Network field have to land somewhere.</param>
-    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, TimeSpan? presenceTimeout = null, Action<string>? diag = null)
+    /// <param name="clientLookup">Per-client records (web-UI "Add device"): (networkId, nodeIdHex) -> record or null.
+    /// When provided, a registering node with a record is admitted if the record is not revoked, its pubkey matches,
+    /// and the MAC verifies against the network PSK; nodes without a record fall back to the shared-PSK path on the
+    /// default network only. null = legacy (every network admits shared-PSK joins).</param>
+    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Func<string, string, ClientEntry?>? clientLookup = null)
     {
         if (networks.Count == 0) throw new ArgumentException("at least one network is required");
         _diag = diag; // verbose per-connection / UDP diagnostics for the serve console
+        _clientLookup = clientLookup;
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         foreach (var n in networks)
         {
@@ -170,7 +179,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _diag?.Invoke($"tcp: connection from {remote}");
         try
         {
-            using var stream = (Stream)ControlCryptoStream.ForServer(client.GetStream(), _nets.Values.Select(n => n.Psk).ToArray(), diag: m => _diag?.Invoke($"{remote}: {m}")); // sniffs the first frame: plain JSON or stealth box under SOME network's key; replies follow the client's mode
+            // Sniffs the first frame: plain JSON or a stealth box under SOME network's key (stealth is per-network —
+            // the shared PSK — not per-client). Replies follow the client's mode.
+            using var stream = (Stream)ControlCryptoStream.ForServer(client.GetStream(), _nets.Values.Select(n => n.Psk).ToArray(), diag: m => _diag?.Invoke($"{remote}: {m}"));
             while (!ct.IsCancellationRequested)
             {
                 var msg = await ControlFraming.ReadAsync(stream, ct).ConfigureAwait(false);
@@ -219,19 +230,37 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             return (null, null);
         }
 
-        // Verify membership MAC bound to this identity (and, when the client named a network, to THAT network) before
-        // admitting. A silent null left rejected clients hanging on the response read forever (observed in the wild:
-        // "registering…" with no error) — answer, then close.
+        // Membership proof (plan SPLIT T2, revised): there is no per-client secret — a client's identity is its node
+        // key (nodeId = fingerprint of its public half), and the shared NETWORK PSK proves authorization. A node with a
+        // web-UI record is admitted if the record is not revoked, its pubkey matches, and the MAC verifies against the
+        // network PSK; a node without one falls back to the plain shared-PSK join — but only on the default network,
+        // since every other network is per-client (record) only. A silent null left rejected clients hanging on the
+        // response read forever (observed in the wild: "registering…" with no error) — answer, then close. A server
+        // without a ClientStore wired is a pre-split (legacy) deployment: every network admits shared-PSK joins.
+        // null = admitted.
         string? rejectReason = null;
-        try
+        if (_clientLookup is null)
         {
-            var provided = Convert.FromHexString(reg.AuthMac);
-            var ok = string.IsNullOrEmpty(reg.Network)
-                ? Membership.VerifyMac(net.Psk, reg.NodeIdHex, reg.PubKeyHex, provided)            // legacy canonical form: default-network joins only
-                : Membership.VerifyMacForNetwork(net.Psk, reg.Network!, reg.NodeIdHex, reg.PubKeyHex, provided);
-            if (!ok) rejectReason = "membership MAC mismatch (wrong PSK?)";
+            rejectReason = VerifySharedMac(net, reg);
         }
-        catch (FormatException) { rejectReason = "malformed AuthMac in register frame"; } // not valid hex — likely a foreign or corrupted client
+        else
+        {
+            var rec = _clientLookup(netId, reg.NodeIdHex);
+            if (rec is not null)
+            {
+                if (rec.Revoked) rejectReason = $"client revoked ({rec.ClientId})";
+                else if (!string.Equals(rec.PubKeyHex, reg.PubKeyHex, StringComparison.Ordinal)) rejectReason = $"key mismatch for client {rec.ClientId}";
+                else rejectReason = VerifySharedMac(net, reg); // network PSK; the record's config carries it, so the MAC matches
+            }
+            else if (netId == NetworkInfo.DefaultNetworkId)
+            {
+                rejectReason = VerifySharedMac(net, reg); // unrecorded legacy node on the default network
+            }
+            else
+            {
+                rejectReason = $"unknown client for network '{netId}' — add it via the web ui";
+            }
+        }
 
         if (rejectReason is null)
         {
@@ -276,6 +305,22 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             RaiseRegistryPresence(true, net, member);
         }
         return (member, net);
+    }
+
+    /// <summary>Shared-network-PSK membership proof (the pre-split form). Returns null when the MAC verifies, else the
+    /// refusal reason. The MAC form follows the Network field (absent = legacy form, named = network-bound), mirroring
+    /// exactly what the client computes, so a correctly-configured node always verifies.</summary>
+    private static string? VerifySharedMac(Net net, Register reg)
+    {
+        try
+        {
+            var provided = Convert.FromHexString(reg.AuthMac);
+            var ok = string.IsNullOrEmpty(reg.Network)
+                ? Membership.VerifyMac(net.Psk, reg.NodeIdHex, reg.PubKeyHex, provided)            // legacy canonical form: default-network joins only
+                : Membership.VerifyMacForNetwork(net.Psk, reg.Network!, reg.NodeIdHex, reg.PubKeyHex, provided);
+            return ok ? null : "membership MAC mismatch (wrong PSK?)";
+        }
+        catch (FormatException) { return "malformed AuthMac in register frame"; } // not valid hex — likely a foreign or corrupted client
     }
 
     private async Task RejectAsync(Stream stream, TcpClient client, Register reg, string reason, string netId)
@@ -369,8 +414,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
     }
 
-    /// <summary>Plain envelope first (constant magic, no allocation), then each network's stealth box in turn — a sealed
-    /// datagram carries no network id, and AEAD tags make a wrong-key open cryptographically negligible.</summary>
+    /// <summary>Plain envelope first (constant magic, no allocation), then each network's stealth box in turn — a
+    /// sealed datagram carries no network id, and AEAD tags make a wrong-key open cryptographically negligible.</summary>
     private bool TryParseAnyNetwork(ReadOnlySpan<byte> data, out Wire.Parsed parsed)
     {
         if (Wire.TryParse(data, out parsed)) return true;
@@ -496,6 +541,23 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         Broadcast(net, new PeerLeft { NodeIdHex = nodeIdHex }, except: null);
         PresenceChanged?.Invoke(new MeshPresence(nodeIdHex, hostname, overlayIp, false, "", net.Id));
         RaiseRegistryPresence(false, net, gone);
+    }
+
+    /// <summary>Force-remove a live member (client revocation, plan SPLIT T2): the normal departure path (lease,
+    /// PeerLeft, presence events) plus an immediate close of the control connection, so the evicted device observes
+    /// EOF now instead of at its next send. False when the node id has no live session in that network.</summary>
+    public bool EvictMember(string networkId, string nodeIdHex)
+    {
+        Net? net; TcpClient? conn;
+        lock (_gate)
+        {
+            net = _nets.TryGetValue(networkId, out var n) ? n : null;
+            conn = net is not null && net.Members.TryGetValue(nodeIdHex, out var m) ? m.ControlConn : null;
+        }
+        if (net is null || conn is null) return false;
+        RemoveMember(net, nodeIdHex);
+        try { conn.Dispose(); } catch { /* already gone */ }
+        return true;
     }
 
     // ---- INetworkRegistry / IDeviceDirectory (management plane) ---------------------------

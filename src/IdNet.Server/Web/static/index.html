@@ -11,7 +11,7 @@
 <div id="gate" class="gate hidden">
   <form id="gate-form" class="card">
     <h1>idnet <span class="dim">mesh control</span></h1>
-    <p class="dim">Enter the admin token printed by <code>idnet serve --web</code>.</p>
+    <p class="dim">Enter the admin token printed by <code>idnet-server --web</code>.</p>
     <input id="token-input" type="password" placeholder="admin token" autocomplete="off" autofocus>
     <button type="submit" class="primary">Connect</button>
     <p id="gate-error" class="error"></p>
@@ -39,17 +39,17 @@
         <h2 id="net-title"></h2>
         <span id="net-subnet" class="dim"></span>
         <span class="spacer"></span>
-        <button id="invite" class="primary">+ add device</button>
+        <button id="add-device" class="primary">+ add device</button>
         <button id="rename-net" class="ghost">rename</button>
         <button id="del-net" class="ghost danger">delete</button>
       </div>
-      <table id="devices">
+      <table id="clients">
         <thead>
-          <tr><th>name</th><th>overlay ip</th><th>status</th><th>gw</th><th>version</th><th>endpoint</th><th>last seen</th></tr>
+          <tr><th>name</th><th>status</th><th>overlay ip</th><th>version</th><th>last seen</th><th>created</th><th></th></tr>
         </thead>
         <tbody></tbody>
       </table>
-      <p id="devices-empty" class="dim">no devices in this network yet — use “+ add device” to generate a config.</p>
+      <p id="clients-empty" class="dim">no devices in this network yet — use “+ add device” to generate a config.</p>
     </section>
   </main>
 

@@ -20,8 +20,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\IdNet.Core\IdNet.Core.csproj" />
-    <!-- WebApiTests exercises the embedded ASP.NET control plane (plan T3/T4) over real HTTP. -->
-    <ProjectReference Include="..\..\src\IdNet.Cli\IdNet.Cli.csproj" />
+    <!-- WebApiTests exercises the embedded ASP.NET control plane (plan T3/T4, now in IdNet.Server) over real HTTP. -->
+    <ProjectReference Include="..\..\src\IdNet.Server\IdNet.Server.csproj" />
   </ItemGroup>
 
 </Project>

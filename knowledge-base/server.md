@@ -1,8 +1,10 @@
 # Coordination server (`CoordinationServer`)
 
-Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, and relay encrypted frames as a fallback. Source: `src/IdNet.Core/CoordinationServer.cs`, driven by the unified CLI's `serve` command in `src/IdNet.Cli/Program.cs`.
+Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI + embedded DNS. Source: `src/IdNet.Core/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
-> **Multi-network (current):** the server now hosts several independent networks — `default` (legacy single-PSK, `100.64.0.0/16`) plus created ones (own PSK, own `/24` in `100.65.0.0/16`), persisted via `NetworkStore` (`serve --networks <file>`). Every structure below is **per network** (`Net` holds its own `Members`, leases, and subnet cursor), and all of it — directory, broadcasts, punch hints, relay, whoami — is partitioned: a keypair joins one network per server, and cross-network relay is dropped. Registration MACs are network-bound (see [wire-protocol.md](./wire-protocol.md)). The web UI (`serve --web`) and the embedded DNS zone (`serve --dns`, see [web-api-contract.md](./web-api-contract.md)) are built on the `INetworkRegistry`/`INetworkAdmin`/`IDeviceDirectory` abstractions in `Registry.cs`. The single-network walkthrough below describes the `default` network's shape — read it as "one `Net`".
+> **Multi-network + per-client (current):** the server hosts several independent networks — `default` (legacy shared-PSK, `100.64.0.0/16`) plus created ones (own PSK, own `/24` in `100.65.0.0/16`), persisted via `NetworkStore` (`<data>/networks.json`). Every structure below is **per network** (`Net` holds its own `Members`, leases, and subnet cursor), and all of it — directory, broadcasts, punch hints, relay, whoami — is partitioned: a keypair joins one network per server, and cross-network relay is dropped.
+>
+> **Clients** are managed through the web UI (`--web`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Registration admits a recorded node only if the record is not revoked, the pubkey matches, and the MAC verifies against the **network's PSK** (the config the UI generated carries that PSK). There is no per-client secret — the node key is the identity, the network PSK is the shared authorization + stealth key (stealth stays **per-network**: one `StealthBox` per network). The legacy default network still admits unrecorded shared-PSK joins. See [wire-protocol.md](./wire-protocol.md) and [web-api-contract.md](./web-api-contract.md). The single-network walkthrough below describes the `default` network's shape — read it as "one `Net`".
 
 ## Lifecycle & ports
 
@@ -15,7 +17,7 @@ await server.DisposeAsync();    // cancels loops, stops listeners
 
 - **TCP** (control): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`.
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.
-Both default to port `7443` in the CLI; open both protocols in the firewall.
+Both default to port `7443` in `idnet-server`; open both protocols in the firewall.
 
 ## Registry
 
@@ -40,13 +42,18 @@ A re-registering member (same `nodeIdHex`) keeps its previously assigned IP (`Ad
 
 ## Registration flow
 
-1. Node sends `Register{NodeIdHex, PubKeyHex, Hostname, AuthMac}` over TCP.
-2. Server verifies `Membership.VerifyMac(psk, …)`; a bad MAC ⇒ reject (no member created).
+1. Node sends `Register{NodeIdHex, PubKeyHex, Hostname, AuthMac, Network?}` over TCP (the control stream may be plain or stealth-box sealed under some network's key — the server sniffs the first frame and follows the client's mode).
+2. `netId = Network ?? "default"`. The server resolves membership:
+   - **Recorded client** (a `clientLookup(netId, NodeIdHex)` record exists — wired from `ClientStore.FindByNodeId`): admit only if the record is **not revoked** (`client revoked (c-…)`), the **pubkey matches** (`key mismatch for client c-…`), and the MAC verifies against the **network's PSK** (`VerifyMacForNetwork(net.Psk, …)`; the generated config carries exactly that PSK).
+   - **Unrecorded on `default`**: the legacy path — verify the MAC against the default network's shared PSK.
+   - **Unrecorded on any other network**: reject `unknown client for network '…' — add it via the web ui` (created networks are record-only).
+   - A server with **no `ClientStore` wired** (pre-split deployment) takes the legacy path for every network.
+   Any failure ⇒ a `RegisterRejected{Reason}` is sent and the connection closed (never a silent hang).
 3. Create-or-reuse the `Member`, bind its live `ControlConn`.
 4. Reply `Registered{AssignedIp, Peers[]}` — a snapshot of everyone *except* the newcomer.
 5. Broadcast `PeerJoined` to all other members so their directories stay fresh.
 
-On TCP disconnect (`HandleControlAsync` finally), the member is removed and `PeerLeft` is broadcast.
+On TCP disconnect (`HandleControlAsync` finally), the member is removed and `PeerLeft` is broadcast. **Revoke** (web UI) marks the record revoked, evicts the live session the same way (`EvictMember`), and makes the next (re)registration hit step 2's revoked branch — the config stops working.
 
 ## UDP loop: whoami + relay
 
@@ -63,6 +70,9 @@ switch (env.Type) {
 ### Endpoint propagation
 When a member's observed UDP endpoint becomes newly known or changes, `RecordObserved` **re-broadcasts** its directory entry as `PeerJoined`. That is how peers learn reachable addresses and can switch from relay to direct — no extra message type needed.
 
+### Stealth (per-network)
+With anti-DPI stealth enabled, control TCP and UDP datagrams are sealed (see [PROTOCOL.md](./PROTOCOL.md)). The server does not know which key sealed an incoming datagram (a sealed envelope carries no network id), so `TryParseAnyNetwork` tries the plain magic first, then each **network's** `StealthBox` in turn — an AEAD open under the wrong key is cryptographically negligible. There is exactly one box per network (keyed from the shared network PSK), so the cost is O(networks) per datagram. This is why stealth is per-network, not per-client: every client of a network shares its PSK, so a peer can open another peer's sealed datagram.
+
 ## Hole-punch signaling (`OnPunchRequest`)
 A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (carrying the requester's observed endpoints) to the target's control connection, so both sides can attempt simultaneous direct UDP toward each other. This is best-effort signaling only — there is no full ICE/port-prediction state machine yet ([security-and-limitations.md](./security-and-limitations.md)).
 
@@ -73,9 +83,9 @@ A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (car
 
 ## Presence notifications (`PresenceChanged`)
 
-The server raises `event Action<MeshPresence>` on genuine membership transitions: `Joined=true` when a member is **first admitted** (not on reconnects), `false` when its control connection drops (`RemoveMember`). A `MeshPresence(NodeIdHex, Name, OverlayIp, Joined)` carries the member's **device hostname** as `Name`. The CLI's `serve` command subscribes and prints `[mesh] + <name> joined (<ip>)` / `[mesh] - <name> left`, falling back to a short node id when no hostname is known. This is separate from directory/endpoint broadcasts: `RecordObserved` rebroadcasts `PeerJoined` purely to propagate addresses, which does **not** fire this event — so each join is announced exactly once.
+The server raises `event Action<MeshPresence>` on genuine membership transitions: `Joined=true` when a member is **first admitted** (not on reconnects), `false` when its control connection drops (`RemoveMember`). A `MeshPresence(NodeIdHex, Name, OverlayIp, Joined)` carries the member's **device name** as `Name`. `idnet-server` subscribes and prints `[mesh] + <name> joined (<ip>)` / `[mesh] - <name> left`, falling back to a short node id when no name is known. This is separate from directory/endpoint broadcasts: `RecordObserved` rebroadcasts `PeerJoined` purely to propagate addresses, which does **not** fire this event — so each join is announced exactly once.
 
 ## Device naming & the initial roster
 
-A member's display name is its device **hostname**, sent in `Register.Hostname`, stored on the server's `Member`, and carried in every directory entry (`PeerEntry.Hostname`). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster.
+A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`), or the OS hostname for legacy devices — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.<network>.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster.
 

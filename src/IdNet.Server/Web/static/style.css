@@ -91,7 +91,12 @@ td .mono, .mono { font-family: var(--mono); font-size: 12.5px; }
 .dot.on { color: var(--accent); }
 .dot.off { color: var(--dim); }
 .badge { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--dim); }
-#devices-empty { font-size: 13px; padding: 18px; text-align: center; }
+.badge.rev { color: var(--err); border-color: var(--err); }
+tr.revoked td { opacity: .5; }
+tr.revoked td.name { text-decoration: line-through; }
+.row-actions { text-align: right; }
+.row-actions button { font-size: 12px; }
+#clients-empty { font-size: 13px; padding: 18px; text-align: center; }
 
 /* ---- toasts ---- */
 #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }

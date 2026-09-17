@@ -1,4 +1,4 @@
-# keep the build context minimal — only Core + Cli sources are compiled into the image
+# keep the build context minimal — only the Core + the role project (Server or Client) are compiled into an image
 .git
 .gitignore
 bin/

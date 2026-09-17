@@ -1,6 +1,6 @@
 # Node agent (`MeshNode`)
 
-Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; driven by the unified CLI's `init`/`up` commands in `src/IdNet.Cli/Program.cs`.
+Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; driven by the **`idnet` client** binary's `up`/`init` commands in `src/IdNet.Client/Program.cs` (and, on Android, by the `VpnService` — see [android-client.md](./android-client.md)).
 
 ## Lifecycle (`StartAsync`)
 
@@ -56,14 +56,25 @@ The receiving code is identical regardless of path — relay transparency lives 
 
 ## CLI (`idnet up` / `idnet init`)
 
-The client role of the same single binary that runs `serve`:
+The **`idnet`** client binary (separate from the server's `idnet-server`):
 
 ```bash
+# primary — a web-UI-generated config file (carries the node key + network PSK + server/ports):
+sudo idnet up --config office-phone.json [--verbose]
+
+# legacy — local keypair + shared default-network PSK:
 idnet init                                   # create/load ~/.config/idnet/key.json; print node id + pubkey
 IDNET_PSK_HEX=… idnet up --server vps.example.com [--tcp-port 7443] [--udp-port 7443] [--key path] [--verbose]
+
+idnet cleanup-routing                        # remove full-tunnel ip rules/table left behind (crash recovery)
 ```
 
-`--verbose` (stderr) turns on data-plane diagnostics mirroring `serve --verbose`: every received frame (`udp: recv <type> from <node> @ <endpoint>`), every send with the chosen path (`via direct / candidate / relay <endpoint>`), handshake establishment and failures, and TUN drops for unknown overlay IPs. This is the first thing to look at when a member "connects" but traffic doesn't flow — the endpoint each node learned for the other is visible line by line.
+With `--config`, identity comes from the config's `nodeKeyHex` (the server-minted key) and the PSK from `pskHex` (the
+network's) — nothing else to distribute. Explicit flags (`--server`, `--tcp-port`, …) override config values; `--network`
+selects the hosted network (default: the config's, or `default`). A legacy config (no `nodeKeyHex`) uses the local
+keypair + a shared PSK from `--psk-hex`/`--psk-file` or `IDNET_PSK_HEX`/`IDNET_PSK_FILE`.
+
+`--verbose` (stderr) turns on data-plane diagnostics mirroring the server's: every received frame (`udp: recv <type> from <node> @ <endpoint>`), every send with the chosen path (`via direct / candidate / relay <endpoint>`), handshake establishment and failures, and TUN drops for unknown overlay IPs. This is the first thing to look at when a member "connects" but traffic doesn't flow — the endpoint each node learned for the other is visible line by line.
 
 `up`: resolve the server to IPv4, create `LinuxTun("idnet%d")`, build a `MeshNode`, start it in the background, wait for the assigned overlay IP (≤10 s), then wire up the kernel:
 
@@ -73,7 +84,7 @@ ip link set   idnetN     up mtu 1400
 ip route replace 100.64.0.0/16 dev idnetN      # one aggregate route; TUN is layer-3, no ARP needed
 ```
 
-Ctrl+C leaves the mesh (disposes node + closes the fd). PSK comes from `IDNET_PSK_HEX` or `IDNET_PSK_FILE`; it must match the server. Running without privileges fails fast with a clear "need root/CAP_NET_ADMIN" message when TUN creation is refused.
+Ctrl+C leaves the mesh (disposes node + closes the fd). Running without privileges fails fast with a clear "need root/CAP_NET_ADMIN" message when TUN creation is refused.
 
 **Overlay-IP reassignment.** The server allocates overlay IPs from an in-memory counter, so a server restart hands out *different* addresses on (re)registration (a quick eviction+rejoin without a server restart instead gets the same IP back from the short lease). A long-lived `up` process therefore watches `MeshNode.OverlayIp`: when a (re)registration assigns a new one, the CLI re-runs the `ip addr add … / route replace …` wiring for it. The old address is left on the interface — harmless, and peers whose directory is not yet updated keep reaching the node on it. Without this, a node would silently keep only its pre-restart IP after the server comes back and become unreachable to the mesh under its new address.
 
@@ -89,7 +100,7 @@ Each `MeshPresence` carries the peer's device hostname as `Name`. The CLI's `up`
 
 A member started with `--as-gateway` sets `Register.Gateway=true`; the server stores it on the `Member`, carries it in every directory entry (`PeerEntry.Gateway`), and `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`).
 
-The simplest exit is **the server itself**: `serve --exit-node` runs an embedded gateway node inside the coordination process — its own keypair (`--gateway-key`, default `/var/lib/idnet/server-gateway-key.json`) and TUN (`idnetgw%d`), registered over loopback with `AdvertiseGateway=true`. Remote members reach it through relay: `SendFrameAsync` never direct-sends to loopback endpoints (they would blackhole a remote sender; relaying reaches the embedded gateway fine). At startup the server enables forwarding + MASQUERADE for `100.64.0.0/16` using the same idempotent chains as `install-service.sh --exit-node`.
+The simplest exit is **the server itself**: `idnet-server --exit-node` runs an embedded gateway node inside the coordination process — its own keypair (`--gateway-key`, default `/var/lib/idnet/server-gateway-key.json`) and TUN (`idnetgw%d`), registered over loopback with `AdvertiseGateway=true`. Remote members reach it through relay: `SendFrameAsync` never direct-sends to loopback endpoints (they would blackhole a remote sender; relaying reaches the embedded gateway fine). At startup the server enables forwarding + MASQUERADE for `100.64.0.0/16` using the same idempotent chains as `install-service.sh server --exit-node`.
 
 When a member runs with `--full-tunnel`, its `Options.FullTunnel=true` changes two things:
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.

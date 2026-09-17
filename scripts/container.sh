@@ -2,17 +2,18 @@
 # Run idnet in a container — works with EITHER Docker or Podman (auto-detected).
 # Thin wrapper over compose.yaml so the PSK handling matches run-server.sh / join-mesh.sh.
 #
-#   ./scripts/container.sh build  [--tag TAG]                       build the image (idnet:TAG, default latest)
-#   ./scripts/container.sh serve  [--tcp P] [--udp P] [--exit-node] [--psk-file F]   run the coordination server
-#   ./scripts/container.sh join   --server HOST [--tcp-port P] [--udp-port P] [--psk-file F]   join the mesh (TUN in-container)
+#   ./scripts/container.sh build  [--tag TAG] [--server|--client]    build image(s) (default: both)
+#   ./scripts/container.sh serve  [--tcp P] [--udp P] [--exit-node]  run the coordination server (+ web UI)
+#   ./scripts/container.sh join   --server HOST [--tcp-port P] [--udp-port P] [--psk-file F]   join the mesh (legacy)
 #   ./scripts/container.sh logs   [service]                         follow container logs
 #   ./scripts/container.sh ps                                       list idnet containers
 #   ./scripts/container.sh down                                     stop everything
 #
 # Engine: $CONTAINER_ENGINE, else docker, else podman. Compose: `<engine> compose`, falling back to
-# docker-compose / podman-compose binaries. Image tag also via $IDNET_IMAGE_TAG.
-# Network secret (same rules as the host scripts): --psk-file or ./idnet-psk.hex; serve auto-generates it,
-# join never does (it must match the mesh). IDNET_PSK_HEX is honored too — materialized into the PSK file.
+# docker-compose / podman-compose binaries. Image tags also via $IDNET_IMAGE_TAG (idnet / idnet-server).
+# The SERVER needs no shared secret — clients are added in its web UI (each gets a server-minted node key). The
+# legacy `join` and `--exit-node` flows still use a shared PSK: --psk-file or ./idnet-psk.hex (serve --exit-node
+# auto-generates it; join never does — it must match the mesh). IDNET_PSK_HEX is honored too.
 
 set -euo pipefail
 
@@ -21,7 +22,7 @@ PSK_FILE="$REPO_ROOT/idnet-psk.hex"
 IMAGE_TAG="${IDNET_IMAGE_TAG:-latest}"
 ALL_PROFILES=(--profile server --profile exit --profile node)
 
-usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 # --- engine + compose detection -----------------------------------------------------------------
 detect_engine() {
@@ -50,16 +51,25 @@ require_psk() { # $1 = serve|join ; leaves absolute $PSK_FILE ready for the bind
 }
 
 compose_up() { # $@ = extra compose args ; runs detached with one profile active
-  IDNET_PSK_HOST_FILE="$PSK_FILE" IDNET_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" up -d "$@"
+  IDNET_PSK_HOST_FILE="${PSK_FILE}" IDNET_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" up -d "$@"
+}
+
+build_image() { # $1 = dockerfile, $2 = image name ; $BUILD_VERSION already set
+  echo "== building $2:$IMAGE_TAG (v$BUILD_VERSION) with $ENGINE =="
+  "$ENGINE" build -f "$1" --build-arg BUILD_VERSION="$BUILD_VERSION" -t "$2:$IMAGE_TAG" "$REPO_ROOT"
+  echo "done: $2:$IMAGE_TAG"
 }
 
 # --- subcommands -----------------------------------------------------------------------------------
 cmd_build() {
-  while [[ $# -gt 0 ]]; do case "$1" in --tag) IMAGE_TAG="$2"; shift 2 ;; -h|--help) usage; exit 0 ;; *) echo "unknown argument: $1" >&2; usage; exit 2 ;; esac; done
-  local version; version="${BUILD_VERSION:-$(date +%Y.%m.%d.%H%M%S)}"   # same stamp as scripts/build.sh
-  echo "== building idnet:$IMAGE_TAG (v$version) with $ENGINE =="
-  "$ENGINE" build --build-arg BUILD_VERSION="$version" -t "idnet:$IMAGE_TAG" "$REPO_ROOT"
-  echo "done: idnet:$IMAGE_TAG"
+  local target=both
+  while [[ $# -gt 0 ]]; do case "$1" in
+    --tag) IMAGE_TAG="$2"; shift 2 ;; --server) target=server; shift ;; --client) target=client; shift ;;
+    -h|--help) usage; exit 0 ;; *) echo "unknown argument: $1" >&2; usage; exit 2 ;; esac
+  done
+  BUILD_VERSION="${BUILD_VERSION:-$(date +%Y.%m.%d.%H%M%S)}"   # same stamp as scripts/build.sh
+  [[ "$target" != client ]] && build_image Dockerfile.server "idnet-server"
+  [[ "$target" != server ]] && build_image Dockerfile "idnet"
 }
 
 cmd_serve() {
@@ -69,16 +79,17 @@ cmd_serve() {
     --psk-file) PSK_FILE="$2"; shift 2 ;; --exit-node) profile=exit; shift ;;
     -h|--help) usage; exit 0 ;; *) echo "unknown argument: $1" >&2; usage; exit 2 ;; esac
   done
-  require_psk serve
+  [[ "$profile" == exit ]] && require_psk serve   # the exit gateway joins the legacy default network (needs the shared PSK)
   export IDNET_TCP_PORT="$tcp" IDNET_UDP_PORT="$udp"
   compose_up --profile "$profile"
   cat <<EOF
 
 == idnet server up ($ENGINE, profile=$profile) ==
   control TCP :$tcp   data UDP :$udp   (open BOTH in your firewall; exit-node uses the host network)
-join a client with:
-  ./scripts/container.sh join --server <this-host-public-ip-or-dns> --tcp-port $tcp --udp-port $udp
-  # and copy this host's idnet-psk.hex to that machine, or export the same IDNET_PSK_HEX
+$( [[ "$profile" == exit ]] \
+   && echo "  (exit gateway on the legacy default network — PSK from ${PSK_FILE})" \
+   || echo "add a client: open the web ui at http://127.0.0.1:${IDNET_WEB_PORT:-8787} (admin code: ./scripts/container.sh logs),"
+   echo "  choose 'Add device', copy the generated config to the device, then run:  idnet up --config <file>" )
 logs:  ./scripts/container.sh logs
 EOF
 }

@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Build ONE standalone idnet binary (used for BOTH server and client via subcommands) for Linux.
-# Output is self-contained single-file — no .NET install needed on target.
-# Output is self-contained single-file named simply ./artifacts/idnet. The build version (YYYY.MM.DD.HHMMSS)
-# is stamped inside the binary via InformationalVersion, not in the file name.
-# Additionally builds the Android client APK when its toolchain is present (--android to require it).
+# Build the standalone idnet binaries for Linux: idnet-server (coordination + relay + web UI)
+# and idnet (the client). Output is self-contained single-file — no .NET install needed on target.
+# The build version (YYYY.MM.DD.HHMMSS) is stamped inside each binary via InformationalVersion,
+# not in the file name. Additionally builds the Android client APK when its toolchain is
+# present (--android to require it).
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-$(command -v dotnet || true)}"
-PROJ="src/IdNet.Cli/IdNet.Cli.csproj"   # single project: server + client in one executable
+SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"   # -> idnet-server (coordination + relay + web UI)
+CLIENT_PROJ="src/IdNet.Client/IdNet.Client.csproj"   # -> idnet (the mesh client)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
 CONFIG="Release"
 OUT="$REPO_ROOT/artifacts"
@@ -21,22 +22,24 @@ ANDROID=auto               # auto | on | off
 
 usage() {
   cat <<'USAGE'
-Build a single self-contained idnet binary into ./artifacts/.
-The same file runs as server (`idnet serve`) or client (`idnet up`). Linux only.
+Build self-contained idnet binaries into ./artifacts/:
+  idnet-server — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
+  idnet        — mesh client (Linux; `idnet up --config FILE`)
 Also builds the Android APK (artifacts/idnet-android.apk) when an android toolchain is detected;
 use --android to make it mandatory, --no-android to skip even if available.
 
 Usage: scripts/build.sh [options]
   --framework-dependent   Emit portable (smaller) output that needs .NET installed on the host.
   -r, --runtime RID       Target runtime identifier (default auto-detected for this machine).
-  --trim                  IL-trim to shrink the binary (CAUTION: verify at runtime; JSON/crypto may need testing).
+  --trim                  IL-trim to shrink the binaries (CAUTION: verify at runtime; JSON/crypto may need testing).
   --android               Also build the Android APK and fail if its toolchain is missing.
   --no-android            Skip the Android APK even when a toolchain exists.
   --out DIR               Output directory (default ./artifacts).
   --version V             Pin the version string instead of using the current date.
   -h, --help              Show this help.
 
-Output file: ./artifacts/idnet  (version is stamped inside via InformationalVersion; precedence --version > $BUILD_VERSION env > $(date +%Y.%m.%d.%H%M%S))
+Output files: ./artifacts/idnet-server, ./artifacts/idnet  (version is stamped inside via
+InformationalVersion; precedence --version > $BUILD_VERSION env > $(date +%Y.%m.%d.%H%M%S))
 USAGE
 }
 
@@ -68,7 +71,7 @@ if [[ -z "$RID" ]]; then
   esac
 fi
 
-# Final artifact is named simply `idnet` (the apphost name from AssemblyName). The build version is still
+# Artifacts are named by each project's AssemblyName (idnet-server, idnet). The build version is still
 # stamped inside the binary via InformationalVersion; it just isn't part of the file name.
 
 extra=()
@@ -80,18 +83,24 @@ else
   extra+=(--no-self-contained)
 fi
 
-echo "==> publishing $PROJ -> ${OUT}/idnet (v${VERSION})"
-# Version lives in InformationalVersion; we avoid -p:Version because its HHMMSS part exceeds the UInt16
-# limit enforced on AssemblyVersion/FileVersion. IncludeSourceRevisionInInformationalVersion=false keeps the
-# string EXACTLY YYYY.MM.DD.HHMMSS (no +<gitsha> suffix). DebugType=none drops .pdb files.
-"$DOTNET" publish "$PROJ" -c "$CONFIG" -o "$OUT" --nologo \
-  -p:InformationalVersion="$VERSION" \
-  -p:IncludeSourceRevisionInInformationalVersion=false \
-  -p:DebugType=none \
-  "${extra[@]}"
+publish_one() { # $1 = project, $2 = expected output name
+  echo "==> publishing $1 -> ${OUT}/$2 (v${VERSION})"
+  # Version lives in InformationalVersion; we avoid -p:Version because its HHMMSS part exceeds the UInt16
+  # limit enforced on AssemblyVersion/FileVersion. IncludeSourceRevisionInInformationalVersion=false keeps the
+  # string EXACTLY YYYY.MM.DD.HHMMSS (no +<gitsha> suffix). DebugType=none drops .pdb files.
+  "$DOTNET" publish "$1" -c "$CONFIG" -o "$OUT" --nologo \
+    -p:InformationalVersion="$VERSION" \
+    -p:IncludeSourceRevisionInInformationalVersion=false \
+    -p:DebugType=none \
+    "${extra[@]}"
+}
+
+publish_one "$SERVER_PROJ" idnet-server
+publish_one "$CLIENT_PROJ" idnet
 
 echo "done."
-if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binary (no .NET required on target):"; else echo "portable binary (.NET runtime required on target):"; fi
+if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binaries (no .NET required on target):"; else echo "portable binaries (.NET runtime required on target):"; fi
+echo "  $OUT/idnet-server"
 echo "  $OUT/idnet"
 
 # ---- Android APK ---------------------------------------------------------------------
@@ -136,4 +145,4 @@ if [[ "$build_apk" == true ]]; then
   echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-android.apk"
 fi
 
-echo "run:   $OUT/idnet serve --help | up --server HOST ..."
+echo "run:   $OUT/idnet-server --help | $OUT/idnet up --config FILE ..."

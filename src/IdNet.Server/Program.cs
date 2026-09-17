@@ -1,0 +1,326 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using IdNet.Core;
+
+// idnet-server — the coordination + relay server (Linux, VPS). Clients are managed ONLY through the embedded web
+// UI (plan SPLIT): "Add device" mints a per-client node keypair (the device's identity), stores the record in
+// clients.json and hands the operator the one-time client config (node key + the network's shared PSK). The client
+// binary is separate (src/IdNet.Client → `idnet`).
+
+const string Usage = """
+    idnet-server — lightweight self-hosted mesh VPN, server side (Linux)
+
+      idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
+                   [--data DIR] [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose] [--dns | --dns-port PORT]
+                   [--web [PORT]] [--web-host HOST] [--web-token TOKEN]
+
+      --psk-hex/--psk-file   the "default" network's shared PSK (legacy: old clients + the built-in exit node);
+                             env IDNET_PSK_HEX / IDNET_PSK_FILE. Must match what legacy clients use.
+      --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
+      --networks PATH        legacy: networks.json at an explicit path (default <data>/networks.json)
+      --dns                  serve the embedded DNS zone 'idnet.' on UDP :53 (--dns-port PORT to pick another);
+                             nodes then reach each other as <name>.<network>.idnet — REFUSED for foreign names
+      --web [PORT]           embedded admin UI (default port 8787, binds 127.0.0.1). The admin code is printed on
+                             startup (or set via --web-token / env IDNET_WEB_TOKEN). Bind other interfaces with
+                             --web-host on purpose — the code then guards the API. Clients are added/revoked here.
+       --exit-node            the server also joins its own mesh as an advertised gateway (needs root/CAP_NET_ADMIN)
+       --verbose              per-connection + UDP counter diagnostics ([diag] lines)
+
+     Container form is env-driven (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT (7443), IDNET_DATA_DIR
+     (/data), IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST,
+     IDNET_WEB_TOKEN, IDNET_DNS_PORT, IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
+
+     Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
+    any member gets internet with `idnet up --full-tunnel`. Full tunnel needs an advertised gateway in the mesh.
+    """;
+
+// This is the SERVER binary: with no arguments it just serves (env-driven — the container form). The bare flags
+// form below is the normal invocation; "serve" stays as an alias. -h/--help and -v/--version are the other entries.
+if (args.Length == 0) return Serve(args);
+var serveArgs = args[0] == "serve" ? args[1..] : args;
+
+switch (args[0])
+{
+    case "serve":
+    case "--tcp":
+    case "--udp":
+    case "--psk-hex":
+    case "--psk-file":
+    case "--data":
+    case "--networks":
+    case "--web":
+    case "--dns":
+    case "--exit-node":
+    case "--verbose": return Serve(serveArgs);
+    case "-h":
+    case "--help": Console.WriteLine(Usage); return 0;
+    case "-v":
+    case "--version": Console.WriteLine($"idnet-server v{AppVersion.Current}"); return 0;
+    default:
+        if (args[0].StartsWith('-') && args[0].Length > 1) { Console.Error.WriteLine($"unknown option '{args[0]}'\n"); Console.Error.WriteLine(Usage); return 2; }
+        Console.Error.WriteLine($"unknown command '{args[0]}' (clients are added through the web ui, not the CLI)\n");
+        Console.Error.WriteLine(Usage); return 2;
+}
+
+// ---- serve -------------------------------------------------------------------------
+int Serve(string[] a)
+{
+    // Flags win; the container form is env-driven (IDNET_* — see the CLI spec in SERVER_CLIENT_SPLIT_PLAN.md).
+    int tcp = GetInt(a, "--tcp", EnvInt("IDNET_TCP_PORT", 7443));
+    int udp = GetInt(a, "--udp", EnvInt("IDNET_UDP_PORT", 7443));
+    bool exitNode = HasFlag(a, "--exit-node") || IsTruthyEnv("IDNET_EXIT_NODE");
+    var gwKeyPath = GetVal(a, "--gateway-key") ?? Environment.GetEnvironmentVariable("IDNET_GATEWAY_KEY") ?? "/var/lib/idnet/server-gateway-key.json";
+    // The shared PSK serves LEGACY default-network clients and the built-in exit node, and is the default network's
+    // authorization + stealth key. New clients are admitted by their node key (minted in the web UI), so a fresh
+    // server (container) can run without a PSK — a private one is minted for the default network.
+    byte[] psk;
+    try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")) ?? MintPrivatePsk(); }
+    catch (Exception ex) { Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; }
+
+    // Data directory: networks.json + clients.json live here (plan SPLIT). --data / IDNET_DATA_DIR, default ./data.
+    var dataDir = GetVal(a, "--data") ?? Environment.GetEnvironmentVariable("IDNET_DATA_DIR") ?? "./data";
+    try { Directory.CreateDirectory(dataDir); }
+    catch (Exception ex) { Console.Error.WriteLine($"cannot create data directory '{dataDir}': {ex.Message}\n"); return 2; }
+    var clientsPath = Path.Combine(dataDir, "clients.json");
+
+    // Hosted networks: the store is always present now (the web UI needs a real INetworkAdmin); without an existing
+    // file it is the legacy single-mesh deployment — the PSK IS the default network — and the file appears on the
+    // first web-UI mutation. --networks keeps a legacy explicit path; the file's "default" row (if present) wins
+    // over --psk for that network only.
+    NetworkStore store;
+    IReadOnlyList<HostedNetwork> networks;
+    try
+    {
+        var networksPath = GetVal(a, "--networks") ?? Path.Combine(dataDir, "networks.json");
+        store = new NetworkStore(networksPath, psk, tcp, udp);
+        networks = store.Snapshot();
+    }
+    catch (Exception ex) { Console.Error.WriteLine($"networks store: {ex.Message}\n" + Usage); return 2; }
+
+    // Configured clients (plan SPLIT T1/T6, revised): created ONLY through the web UI. A client's identity is its
+    // node key (a server-generated X25519 pair); its authorization + stealth key is the shared NETWORK PSK, resolved
+    // from the networks store and stamped into the generated config.
+    var clients = new ClientStore(clientsPath, tcp, udp, id => store.Snapshot().First(n => n.Id == id).Psk);
+
+    // Embedded DNS (plan T7): bare --dns = the standard port 53 (needs root); --dns-port / IDNET_DNS_PORT pick any port. Off otherwise.
+    var dnsPort = GetInt(a, "--dns-port", -1);
+    if (dnsPort < 0) dnsPort = EnvInt("IDNET_DNS_PORT", -1);
+    if (dnsPort < 0) dnsPort = HasFlag(a, "--dns") ? 53 : 0;
+
+    using var cts = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
+    // Exit-node mode: the server also joins its own mesh as an advertised gateway (own identity + TUN), so members can
+    // route ALL traffic through this host with `up --full-tunnel` — no separate gateway process needed. Needs root/CAP_NET_ADMIN.
+    LinuxTun? gwTun = null; MeshNode? gwNode = null; DnsServer? dns = null;
+    IdNet.Server.Web.WebServer? web = null;
+    if (exitNode)
+        try { gwTun = new LinuxTun("idnetgw%d"); }
+        catch (Exception ex) { Console.Error.WriteLine($"--exit-node needs a TUN device: {ex.Message}\n(run as root or grant CAP_NET_ADMIN, or drop --exit-node)"); return 1; }
+
+    var verbose = HasFlag(args, "--verbose") || IsTruthyEnv("IDNET_VERBOSE"); // per-connection + UDP counter diagnostics for debugging reachability/NAT issues
+    // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
+    // pubkey matches, MAC verifies against the network PSK. Stealth is per-network (the shared PSK), so no per-client
+    // boxes to maintain. Revoking one evicts its live session (R7); the next (re)register is refused as revoked.
+    var server = new CoordinationServer(networks, tcp, udp,
+        diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null,
+        clientLookup: clients.FindByNodeId);
+    bool multiNet = networks.Count > 1;
+    server.PresenceChanged += p =>
+    {
+        var net = multiNet && !string.IsNullOrEmpty(p.NetworkId) ? p.NetworkId + "/" : ""; // label joins by network once there is more than one
+        Console.WriteLine(p.Joined ? $"[mesh] + {net}{Lbl(p)} joined  ({p.OverlayIp}){(string.IsNullOrEmpty(p.Version) ? "" : $" v{p.Version}")}" : $"[mesh] - {net}{Lbl(p)} left");
+    };
+    server.RegistrationRefused += r => Console.WriteLine(
+        $"[mesh] ! refused from {r.RemoteAddress} node={Short(r.NodeIdHex)} host='{Name(r.Hostname, r.NodeIdHex)}' net='{r.NetworkId}': {r.Reason}");
+    clients.ClientRevoked += e =>
+    {
+        server.EvictMember(e.NetworkId, e.NodeIdHex); // drop the live session (R7); the next (re)register is refused as revoked
+        Console.WriteLine($"[mesh] ! client {e.ClientId} ({e.NodeIdHex[..Math.Min(8, e.NodeIdHex.Length)]}) revoked — live session evicted");
+    };
+
+    try
+    {
+        server.Start();
+        Console.WriteLine($"idnet-server v{AppVersion.Current} listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
+        foreach (var n in networks)
+            Console.WriteLine($"network    : '{n.Id}' — {n.Name}  subnet={n.Subnet}");
+        Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json — clients are managed in the web ui)");
+        // Echo the key actually in use: every "membership MAC mismatch" rejection means client ≠ this value, so printing it
+        // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
+        // (Other networks' PSKs live in the networks file only — not printed.)
+        Console.WriteLine($"psk in use : {server.PskHex}   (network 'default')");
+
+        if (dnsPort > 0)
+        {
+            try
+            {
+                dns = new DnsServer(server, dnsPort, verbose ? m => Console.WriteLine($"[diag] {m}") : null);
+                dns.Start();
+                Console.WriteLine($"dns       : udp :{dns.Port}  zone '{DnsServer.Zone}.'   resolve as <name>.<network>.idnet  (foreign names -> REFUSED)");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"--dns: cannot bind UDP :{dnsPort} ({ex.Message}) — port 53 needs root; retry with --dns-port");
+                return 1;
+            }
+        }
+
+        if (exitNode)
+        {
+            var gwKp = KeyPair.LoadOrCreate(gwKeyPath);
+            // Loopback endpoints: the embedded gateway talks to its own server; remote members reach it through relay.
+            var opt = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, tcp), new IPEndPoint(IPAddress.Loopback, udp), AdvertiseGateway: true);
+            gwNode = new MeshNode(gwKp, psk, gwTun!, opt);
+            _ = Task.Run(() => gwNode.StartAsync(cts.Token), cts.Token);
+
+            var ip = WaitForOverlayIpAsync(gwNode, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            if (ip is null) { Console.Error.WriteLine("--exit-node: gateway failed to register with the server"); return 3; }
+            ConfigureInterface(gwTun!.Name, ip, gwNode.OverlaySubnet); // mesh route back into the TUN so return traffic gets encrypted again
+
+            try { SetupExitNodeNat(); } catch (Exception ex) { Console.Error.WriteLine($"warning: NAT/forwarding setup incomplete: {ex.Message}"); }
+            Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}/16), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for 100.64.0.0/16 enabled.");
+        }
+
+        // Web control plane: static UI + REST + SSE over the registry contracts, bound to localhost by default.
+        // The server itself is the live INetworkRegistry; the admin side is the data-dir stores (networks.json +
+        // clients.json) — clients are added and revoked ONLY here (plan SPLIT).
+        // --web [PORT] wins; else the container env IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787).
+        int? webPort = GetPortFlag(a, "--web");
+        if (webPort is null && IsTruthyEnv("IDNET_WEB")) webPort = EnvInt("IDNET_WEB_PORT", 8787);
+        if (webPort is int wp)
+        {
+            try
+            {
+                var webHost = GetVal(a, "--web-host") ?? Environment.GetEnvironmentVariable("IDNET_WEB_HOST") ?? "127.0.0.1";
+                _ = IPAddress.Parse(webHost); // fail loud here, not inside Kestrel
+                var token = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN")
+                    ?? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients));
+                web.Start();
+                Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
+                Console.WriteLine("            (add/revoke clients here; the config's 'server host' defaults to the request's Host header — set it explicitly when using a tunnel)");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"--web: cannot start the web ui: {ex.Message}");
+                return 1;
+            }
+        }
+
+        Console.WriteLine("Ctrl+C to stop.");
+        try { Task.Delay(Timeout.Infinite, cts.Token).Wait(cts.Token); } catch (Exception e) when (e is AggregateException or OperationCanceledException) { }
+    }
+    finally
+    {
+        web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        dns?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        gwNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // closes the gateway's control socket -> server observes departure
+        gwTun?.Dispose();
+        server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+    return 0;
+}
+
+// ---- shared helpers ----------------------------------------------------------------
+static string Short(string nodeIdHex) => nodeIdHex.Length >= 8 ? nodeIdHex[..8] : nodeIdHex;
+
+// Display label: prefer the device hostname, fall back to a short node id when unknown.
+static string Name(string? hostname, string nodeIdHex) => !string.IsNullOrEmpty(hostname) ? hostname : Short(nodeIdHex);
+static string Lbl(MeshPresence p) => Name(p.Name, p.NodeIdHex);
+
+static async Task<IPAddress?> WaitForOverlayIpAsync(MeshNode node, TimeSpan timeout)
+{
+    var deadline = DateTime.UtcNow + timeout;
+    while (DateTime.UtcNow < deadline)
+    {
+        if (node.OverlayIp is not null) return node.OverlayIp;
+        await Task.Delay(100);
+    }
+    return null;
+}
+
+/// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from the
+/// server's Registered reply (per-network CIDR); the legacy default is 100.64.0.0/16. TUN is layer-3, so one route
+/// for the whole subnet — no ARP.</summary>
+static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16")
+{
+    Run("ip", $"addr add {ip}/{Prefix(subnet)} dev {iface}");
+    Run("ip", $"link set {iface} up mtu 1400");
+    Run("ip", $"route replace {subnet} dev {iface}");
+}
+
+/// <summary>Prefix length of a CIDR ("100.64.0.0/16" → 16); tolerant of a bare address (defaults to 16, the legacy mesh).</summary>
+static int Prefix(string subnetCidr)
+{
+    var slash = subnetCidr.IndexOf('/');
+    if (slash >= 0 && slash + 1 < subnetCidr.Length && int.TryParse(subnetCidr[(slash + 1)..], out var p))
+        return p;
+    return 16;
+}
+
+static void Run(string file, string arguments)
+{
+    var psi = new ProcessStartInfo(file, arguments) { RedirectStandardError = true, UseShellExecute = false };
+    using var p = Process.Start(psi)!;
+    string err = p.StandardError.ReadToEnd();
+    p.WaitForExit();
+    if (p.ExitCode != 0) throw new Exception($"`{file} {arguments}` failed: {err.Trim()}");
+}
+
+/// <summary>The legacy default-network PSK (shared clients + exit node). Returns null when none is supplied — the
+/// caller then mints a private one (a fresh server whose clients all come from the web UI needs no shared secret).
+/// A supplied-but-bad value still throws (an operator error that must fail loud, not silently regenerate).</summary>
+static byte[]? LoadPsk(string? hexArg, string? fileArg)
+{
+    var hex = hexArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_HEX");
+    if (!string.IsNullOrEmpty(hex)) return Convert.FromHexString(hex.Trim());
+    var path = fileArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_FILE");
+    if (path is not null) return File.ReadAllBytes(path); // raw bytes are the PSK
+    return null;
+}
+
+static byte[] MintPrivatePsk()
+{
+    Console.Error.WriteLine("note: no PSK supplied — minted a private one for the legacy 'default' network. New clients join by their node key (from the web ui); legacy default-network clients would need this value.");
+    return System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+}
+
+static string? GetVal(string[] a, string flag) { for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) return a[i + 1]; return null; }
+static int GetInt(string[] a, string flag, int def) => int.TryParse(GetVal(a, flag), out var v) ? v : def;
+// Container env fallbacks (the container form is env-driven; flags always win over env).
+static int EnvInt(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : def;
+static bool IsTruthyEnv(string name) => Environment.GetEnvironmentVariable(name) is string s && s is "1" or "true" or "yes" or "on";
+// Optional port flag: absent = null; bare `--web` (or a non-numeric value) = the 8787 default.
+static int? GetPortFlag(string[] a, string flag, int def = 8787)
+{
+    for (int i = 0; i < a.Length; i++)
+        if (a[i] == flag)
+            return i + 1 < a.Length && int.TryParse(a[i + 1], out var p) && p is >= 0 and <= 65535 ? p : def;
+    return null;
+}
+static bool HasFlag(string[] a, string f) { foreach (var x in a) if (x == f) return true; return false; }
+
+// ---- exit node (the server as internet egress) --------------------------------------
+static int RunQuiet2(string file, string arguments)
+{
+    try { var psi = new ProcessStartInfo(file, arguments) { RedirectStandardError = true, UseShellExecute = false }; using var p = Process.Start(psi)!; p.StandardError.ReadToEnd(); p.WaitForExit(); return p.ExitCode; } catch { return -1; }
+}
+
+/// <summary>Turns this host into an internet egress for mesh traffic: forwarding on + idempotent MASQUERADE/FORWARD.
+/// Uses the same custom chains as install-service.sh (--exit-node), so both paths converge instead of stacking rules.</summary>
+static void SetupExitNodeNat()
+{
+    RunQuiet2("sysctl", "-w net.ipv4.ip_forward=1"); // persisted across reboots by install-service.sh; this covers manual runs
+    RunQuiet2("iptables", "-t nat -N IDNET");
+    RunQuiet2("iptables", "-t nat -F IDNET");
+    RunQuiet2("iptables", "-t nat -A IDNET -s 100.64.0.0/16 -j MASQUERADE");
+    if (RunQuiet2("iptables", "-t nat -C POSTROUTING -g IDNET") != 0) RunQuiet2("iptables", "-t nat -A POSTROUTING -g IDNET"); // jump once, idempotently
+    RunQuiet2("iptables", "-N IDFWD");
+    RunQuiet2("iptables", "-F IDFWD");
+    RunQuiet2("iptables", "-A IDFWD -s 100.64.0.0/16 -j ACCEPT");
+    RunQuiet2("iptables", "-A IDFWD -d 100.64.0.0/16 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT");
+    if (RunQuiet2("iptables", "-C FORWARD -g IDFWD") != 0) RunQuiet2("iptables", "-A FORWARD -g IDFWD");
+}
+

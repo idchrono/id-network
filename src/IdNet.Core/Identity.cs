@@ -15,6 +15,10 @@ public sealed record KeyPair(byte[] Private, byte[] Public)
         return new KeyPair(priv, Crypto.PublicKeyFromPrivate(priv));
     }
 
+    /// <summary>Build a keypair from a private key: new-format client configs carry the server-generated private key
+    /// (nodeKeyHex) and the public half is derived, so the config stays one field.</summary>
+    public static KeyPair FromPrivate(byte[] privateKey) => new(privateKey, Crypto.PublicKeyFromPrivate(privateKey));
+
     private sealed record Persisted(string PrivateHex, string PublicHex);
 
     public void Save(string path)

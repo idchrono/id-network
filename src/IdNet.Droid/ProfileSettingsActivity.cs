@@ -94,7 +94,8 @@ public sealed class ProfileSettingsActivity : Activity
     }
 
     /// <summary>Opens the system document picker (visual file browser) to choose a server-generated config JSON
-    /// (idnet gen-config — embeds the PSK). Kills manual hex-key retyping that caused most "MAC mismatch" failures.</summary>
+    /// (the web UI's "Add device" — embeds the node key + network PSK). Kills manual hex-key retyping that caused
+    /// most "MAC mismatch" failures.</summary>
     private void ImportConfig()
     {
         var pick = new Intent(Intent.ActionOpenDocument)!; // SAF: no storage permission needed, user picks explicitly
@@ -112,10 +113,16 @@ public sealed class ProfileSettingsActivity : Activity
             using var stream = ContentResolver!.OpenInputStream(uri)!; // SAF content:// grant lives only for this read
             var cfg = ClientConfig.Parse(new System.IO.StreamReader(stream).ReadToEnd());
             var name = ProfileStore.UniqueName(_profiles, string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Server : cfg.Name!);
-            _profiles.Add(new Profile { Name = name, Host = cfg.Server, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort, PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth, Dns = cfg.Dns?.ToList() ?? [] });
+            _profiles.Add(new Profile
+            {
+                Name = name, Host = cfg.Server, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort,
+                PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth, Dns = cfg.Dns?.ToList() ?? [],
+                // Per-client identity (plan SPLIT T8): carried verbatim from the config; empty in legacy configs.
+                NodeKeyHex = cfg.NodeKeyHex ?? "", ClientId = cfg.ClientId ?? "", Network = cfg.Network ?? "", DeviceName = cfg.Name ?? "",
+            });
             ProfileStore.Save(this, _profiles, _active);
             Refresh();
-            AppLog.Add($"imported config for {cfg.Server} (stealth={cfg.Stealth})");
+            AppLog.Add($"imported config for {cfg.Server} (stealth={cfg.Stealth}, per-client={cfg.NodeKeyHex is not null}, network={cfg.Network ?? "default"})");
         }
         catch (Exception ex) // unreadable or malformed file — report, never crash the picker flow
         {

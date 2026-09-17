@@ -57,7 +57,7 @@ control Register JSON (exact bytes, discriminator first):
 control Ping JSON: {"t":"ping"}
 ```
 
-## Obfuscation ("stealth", anti-DPI) — optional, per-client
+## Obfuscation ("stealth", anti-DPI) — optional, per-network
 
 Enabled by the client (`up --stealth`, Android checkbox); the server auto-detects and needs no flag. Keys derive from the mesh PSK: `SHA256(label || psk)` with labels `idnet-stealth-tcp-c2s-v1` / `-s2c-` (control, direction-separated) and `idnet-stealth-udp-v1`.
 

@@ -1,0 +1,58 @@
+# idnet-server — the SERVER role only (coordination + relay + web UI + optional DNS / exit node).
+#   plain server  → runs non-root, no TUN, no privileges; data in the /data volume (networks.json, clients.json).
+#   exit-node     → the compose `exit` profile overrides to root + NET_ADMIN + /dev/net/tun at RUNTIME; the
+#                   iproute2/iptables/procps below are only needed for that variant (harmless otherwise).
+# Clients are added/revoked in the embedded web UI; each gets a server-minted node key (its per-client identity) and
+# the record in clients.json (plan SPLIT). No shared PSK is required — one is minted privately for the default network
+# when none is supplied.
+# Build:  docker build -f Dockerfile.server -t idnet-server .   (or ./scripts/container.sh build --server)
+
+ARG DOTNET_VERSION=10.0
+
+FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_VERSION} AS build
+WORKDIR /src
+
+# restore first — only the server project (+ its Core reference) is needed for this image
+COPY Directory.Build.props ./
+COPY src/IdNet.Core/IdNet.Core.csproj src/IdNet.Core/
+COPY src/IdNet.Server/IdNet.Server.csproj src/IdNet.Server/
+RUN dotnet restore src/IdNet.Server/IdNet.Server.csproj --nologo
+
+COPY src/ src/
+
+# Version stamping mirrors scripts/build.sh: exact YYYY.MM.DD.HHMMSS in InformationalVersion, no .pdb.
+ARG BUILD_VERSION=container
+RUN dotnet publish src/IdNet.Server/IdNet.Server.csproj -c Release -o /app/publish --no-self-contained --nologo \
+      -p:InformationalVersion="$BUILD_VERSION" \
+      -p:IncludeSourceRevisionInInformationalVersion=false \
+      -p:DebugType=none
+
+# aspnet (not plain runtime): the server embeds the ASP.NET Core web UI (Microsoft.AspNetCore.App framework ref).
+FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET_VERSION}
+# iproute2/iptables/procps — only used by `--exit-node` (embedded gateway TUN + NAT/forwarding); harmless otherwise.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends iproute2 iptables procps \
+ && rm -rf /var/lib/apt/lists/*
+
+# Non-root by default (R9): the plain server binds 7443/8787 (>1024) and writes /data — no host privileges implied.
+# The .NET runtime image ships an unprivileged `app` user (uid 1654); the exit-node compose profile overrides to root.
+RUN mkdir -p /data && chown -R app:app /data
+
+WORKDIR /app
+COPY --from=build --chown=app:app /app/publish ./
+USER app
+
+# Container defaults (flags/env still win — see `idnet-server --help`): data in /data, web UI on, bound to all
+# interfaces so the published port (compose maps it to the host's loopback) reaches it.
+ENV IDNET_DATA_DIR=/data \
+    IDNET_WEB=1 \
+    IDNET_WEB_HOST=0.0.0.0
+VOLUME /data
+EXPOSE 7443/tcp 7443/udp 8787/tcp
+
+# Liveness: the control TCP port accepts connections once the server is up (bash /dev/tcp probe, no extra tooling).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/7443' || exit 1
+
+ENTRYPOINT ["/app/idnet-server"]
+CMD []

@@ -4,8 +4,9 @@ Honest assessment of what idnet currently protects and what it does **not**. Rea
 
 ## Trust model (as implemented)
 
-- **The per-network PSK** is the root secret of its network. Anyone who knows it can join that network as a full member; anyone without it cannot register (`Membership.VerifyMac` rejects them). Networks on one server don't share secrets.
-- **Nodes trust their own long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](./crypto-and-handshake.md)).
+- **The per-network PSK** is the root authorization + stealth secret of its network. Anyone who knows it can MAC a join into that network; anyone without it cannot register (`Membership.VerifyMac` rejects them). Networks on one server don't share secrets.
+- **Per-device identity (web-UI clients).** Devices added through the web UI are bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the server admits them only while the record is unrevoked and the pubkey matches. This gives **per-device revocation** (see [server.md](./server.md)). Legacy devices instead generate their own keypair locally and join the default network purely on the shared PSK.
+- **Nodes trust their long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](./crypto-and-handshake.md)).
 - **The server is trusted for coordination but not for confidentiality** — it only ever handles ciphertext and metadata. It can, however, see *who talks to whom* and control directory/endpoint data (see below).
 
 ## What the data plane does protect
@@ -19,8 +20,9 @@ Between two nodes that completed a handshake:
 ## Known limitations & attack surface (MVP)
 
 ### Membership / access control
-- **Shared PSK per network, no per-device identity.** There are no device certificates and no ACLs: every member of a network can reach every other member of that network. Compromise of a network's PSK = full membership of that network; there is no way to revoke one device without rotating the PSK for everyone in it. *Path forward:* Ed25519 device certs signed by a network CA + per-peer access rules in the directory.
-- **No revocation / allowlist** — registration succeeds for any correct MAC, so you cannot pin which devices may join beyond holding the secret. (The web UI's "remove device" only deletes the stored lease/name; the keypair can rejoin any time — that is device *forgetting*, not revocation.)
+- **Web-UI clients: per-device identity + revocation.** Each device added in the UI is bound to a server-minted node key; "Revoke" marks the record revoked, evicts the live session, and refuses further (re)registration — the leaked/lost config stops working **without** touching any other device or rotating the network PSK. The node key's private half never leaves the one-time config, and the record stores only the fingerprint.
+- **The network PSK is still the root secret — and legacy joins have no per-device gate.** Anyone holding a network's PSK can still MAC a join: on the `default` network unrecorded keypairs are admitted (legacy compatibility), and on created networks a holder can only be refused *if* they don't have a record — a determined PSK-holder cannot mint a record (that needs the web admin token). Compromise of a network's PSK therefore still means anyone can impersonate *recorded* device ids is blocked (pubkey must match the minted key), but the PSK remains the authorization root and there is no way to stop a *new* legacy device joining `default`. *Path forward:* Ed25519 device certs signed by a network CA + per-peer access rules in the directory, and eventually dropping the unrecorded legacy path.
+- **No ACLs between members.** Every member of a network can reach every other member of that network; revocation removes a device, it does not scope what the remaining devices may talk to.
 
 ### Endpoint discovery can be poisoned
 A node's public endpoint is whatever UDP source address the server observed (`WhoAmI` or a relayed frame). An attacker on-path could try to spoof it and steer traffic (downgrade direct→relay, or DoS a peer by poisoning its recorded address). *Not implemented mitigations:* signed echo verification of endpoints, or pinning endpoints through the authenticated control channel.
@@ -34,7 +36,7 @@ A node's public endpoint is whatever UDP source address the server observed (`Wh
 `PunchRequest`/`PunchHint` provide simultaneous-open signaling and relay covers failures, but there's no full ICE / port-prediction — symmetric-NAT pairs typically fall back to relay (slower, server sees traffic volume). `Ping`/`Pong` keepalive and direct-path confirmation are now dispatched in the agent: idle session-ready peers get an encrypted empty-`Data` probe (proves path *and* keys), a handshake-in-flight peer gets plaintext Pings; stale sessions (no authenticated reply for 3× the keepalive interval while sending) are torn down and re-handshaked.
 
 ### Server is a single point of failure & metadata sink
-- Network definitions (IDs, PSKs, subnets, leases) persist in `networks.json`; **live membership is still in-memory** — a restart forces every node to re-register and re-handshake, and overlay IPs are re-leased from the persisted lease map (stable across restarts only while the lease is fresh).
+- Network definitions (IDs, PSKs, subnets) persist in `networks.json` and client records (node key fingerprints, revocation) in `clients.json`; **live membership is still in-memory** — a restart forces every node to re-register and re-handshake, but recorded clients reconnect with the same config and are admitted from the persisted record.
 - The server (and anyone watching it) sees connection timing and which members exchange traffic — standard VPN-metadata caveat for any relay/coordination design.
 
 ### Data-plane DoS surface
@@ -46,8 +48,8 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
 
 ### Web management UI
 
-- The UI/API is plain HTTP guarded by a **single bearer token**, bound to 127.0.0.1 by default. If you expose it beyond localhost (`--web-host`, reverse proxy), anyone who obtains the token can read device names + overlay IPs, remove devices and mint join configs (which contain the network PSK — i.e. full join capability). There is no rate limiting, no audit log, no session or revocation.
-- Prefer access over an SSH local-forward / VPN; pin the token (`--web-token` / `IDNET_WEB_TOKEN`) and treat it like a credential. Rotation = restart with a new value.
+- The UI/API is plain HTTP guarded by a **single bearer token**, bound to 127.0.0.1 by default. If you expose it beyond localhost (`--web-host`, reverse proxy), anyone who obtains the token can read device names + overlay IPs, revoke devices, and mint new client configs — each of which carries a **fresh private node key** plus the network PSK, i.e. full join capability for as many devices as the attacker mints. There is no rate limiting, no audit log, no per-admin sessions.
+- Prefer access over an SSH local-forward / VPN; pin the token (`--web-token` / `IDNET_WEB_TOKEN`) and treat it like a credential. Rotation = restart with a new value. Revoking a minted device is the remediation for a leaked *config*; rotating the token is the remediation for a leaked *admin code*.
 
 ### DNS by name
 
@@ -60,4 +62,4 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
 - The **data plane itself is not partitioned by network** — it authenticates by static key, not by membership. Two nodes from different networks could still complete a direct handshake if they learned each other's public keys and endpoints out of band (e.g. via a shared exit node or VPS). Multi-network is therefore *management and routing* isolation (who is listed, who may join, what the server forwards), not a cryptographic boundary between groups that distrust each other's endpoints. For that, run separate servers.
 
 ## Roadmap to close these gaps
-Per-device certs + ACLs · endpoint verification via control channel · bind handshake transcript into transport keys / first-frame AAD · full ICE hole-punching with port prediction · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · config file + systemd service · rate limiting on the server's UDP/DNS surface · web UI hardening (HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.
+Per-device **certs** + ACLs (per-device node keys + revocation for web-UI clients already exist — the remaining gap is signed certs, member-to-member ACLs, and gating the legacy unrecorded path) · endpoint verification via control channel · bind handshake transcript into transport keys / first-frame AAD · full ICE hole-punching with port prediction · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · rate limiting on the server's UDP/DNS surface · web UI hardening (HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Join an idnet mesh from a Linux host: create/load this node's keypair and bring up the TUN interface.
-# Needs privileges to create the TUN device (root or CAP_NET_ADMIN).
+# Join an idnet mesh from a Linux host (LEGACY shared-PSK flow): create/load this node's keypair
+# and bring up the TUN interface. Needs privileges to create the TUN device (root or CAP_NET_ADMIN).
 #
 #   ./scripts/join-mesh.sh --server HOST [--tcp-port PORT] [--udp-port PORT] [--key PATH] [-h|--help]
 #
-# The network PSK MUST match the server's. Provide it via env IDNET_PSK_HEX, or copy the
-# server host's idnet-psk.hex next to this repo (the script reads ./idnet-psk.hex). It is NOT
-# auto-generated here — a fresh secret would not match the mesh.
+# The network PSK MUST match the server's default network. Provide it via env IDNET_PSK_HEX, or
+# copy the server host's idnet-psk.hex next to this repo (the script reads ./idnet-psk.hex). It is
+# NOT auto-generated here — a fresh secret would not match the mesh.
+#
+# NEW clients (plan SPLIT): generate a per-client config in the server's web UI ("Add device") and
+# run `idnet up --config <file>` instead — no PSK/key distribution, no local keypair needed.
 
 set -euo pipefail
 
@@ -51,12 +54,12 @@ if [[ "$(id -u)" == "0" ]]; then SUDO=""; elif command -v sudo >/dev/null; then 
   echo "error: need root or sudo to create the TUN device." >&2; exit 1; fi
 
 cd "$REPO_ROOT"
-echo "== building idnet (cli) =="
-"$DOTNET" build src/IdNet.Cli -c Release --nologo -v quiet
+echo "== building idnet (client) =="
+"$DOTNET" build src/IdNet.Client -c Release --nologo -v quiet
 
 # Create/load the keypair as the CURRENT user so it lives in $HOME and stays user-owned.
-echo "== ensuring this node's identity (keypair) =="
-"$DOTNET" run --project src/IdNet.Cli -c Release --no-build -- init || true
+echo "== ensuring this node's identity (keypair, legacy) =="
+"$DOTNET" run --project src/IdNet.Client -c Release --no-build -- init || true
 
 cat <<EOF
 
@@ -70,5 +73,5 @@ EOF
 # Bring up with elevated privileges; pass PSK + absolute dotnet path through sudo's env,
 # and point --key at the user-owned keypair so root doesn't create one under /root.
 $SUDO env IDNET_PSK_HEX="$PSK_HEX" "$DOTNET" run \
-    --project src/IdNet.Cli -c Release --no-build -- \
+    --project src/IdNet.Client -c Release --no-build -- \
     up --server "$SERVER" --tcp-port "$TCP_PORT" --udp-port "$UDP_PORT" --key "$KEY_PATH"

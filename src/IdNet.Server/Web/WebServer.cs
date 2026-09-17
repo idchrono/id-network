@@ -11,16 +11,19 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-namespace IdNet.Cli.Web;
+namespace IdNet.Server.Web;
 
-/// <summary>Options for the embedded web control plane (plan T3). Plain HTTP bound to the given host — 127.0.0.1
-/// by default; exposing it elsewhere is an explicit operator choice (--web-host) and the token then matters.</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin);
+/// <summary>Options for the embedded web control plane. Plain HTTP bound to the given host — 127.0.0.1
+/// by default; exposing it elsewhere is an explicit operator choice (--web-host) and the token then matters.
+/// <see cref="Clients"/> is the clients.json admin (plan SPLIT) — "Add device" / "Revoke" live here, not in the
+/// CLI; <see cref="Admin"/> is the networks.json admin.</summary>
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients);
 
-/// <summary>Minimal ASP.NET Core control plane embedded in <c>serve</c> (plan T3/T4): static UI + REST + SSE, coded
-/// exclusively against the T0 contracts (INetworkRegistry / INetworkAdmin), so T1/T2 can swap the live multi-network
-/// implementation in without touching this file. Static files are embedded resources — the single-binary deploy stays
-/// intact. Wire shapes: knowledge-base/web-api-contract.md.</summary>
+/// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
+/// T6): static UI + REST + SSE, coded exclusively against the management contracts (INetworkRegistry /
+/// INetworkAdmin / IClientAdmin), so the live server and the data-dir stores can be swapped in without touching
+/// this file. Static files are embedded resources — the single-binary deploy stays intact. Wire shapes:
+/// knowledge-base/web-api-contract.md.</summary>
 public sealed class WebServer : IAsyncDisposable
 {
     private readonly WebApplication _app;
@@ -54,7 +57,7 @@ public sealed class WebServer : IAsyncDisposable
     };
 
     private sealed record NameBody(string? Name);
-    private sealed record InviteBody(string? DeviceName, bool Stealth, string? ServerHost);
+    private sealed record ClientBody(string? Name, bool Stealth, string[]? Dns, string? ServerHost);
 
     private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -80,8 +83,7 @@ public sealed class WebServer : IAsyncDisposable
 
     private void MapApi(WebOptions o)
     {
-        // ---- networks (reads: INetworkRegistry; writes: INetworkAdmin — 501 when the admin is the transitional
-        //      SingleNetworkRegistry bridge, i.e. a single-PSK serve without --networks) ----
+        // ---- networks (reads: INetworkRegistry; writes: INetworkAdmin — the data-dir networks.json store) ----
         _app.MapGet("/api/networks", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, new { networks = o.Registry.GetNetworks() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
@@ -125,7 +127,7 @@ public sealed class WebServer : IAsyncDisposable
             catch (NotSupportedException e) { return Err(ctx, e.Message, StatusCodes.Status501NotImplemented); }
         });
 
-        // ---- devices + invites ------------------------------------------------------------
+        // ---- devices (live) + clients (configured, plan SPLIT T6) ---------------------------
         _app.MapGet("/api/networks/{id}/devices", (HttpContext ctx, string id) =>
         {
             if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
@@ -133,20 +135,50 @@ public sealed class WebServer : IAsyncDisposable
             return Ok(ctx, new { devices = o.Registry.GetDevices(id) });
         });
 
-        _app.MapPost("/api/networks/{id}/invite", async (HttpContext ctx, string id) =>
+        // "Add device": mints the client's node keypair (its identity) server-side, stores the record, and returns the
+        // one-time client config (201), stamped with the network's shared PSK. The config is credential material —
+        // the UI offers copy/download/QR, never logs it.
+        _app.MapPost("/api/networks/{id}/clients", async (HttpContext ctx, string id) =>
         {
             if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
-            var body = await ctx.Request.ReadFromJsonAsync<InviteBody>(Json);
-            var name = body?.DeviceName?.Trim() ?? "";
+            var body = await ctx.Request.ReadFromJsonAsync<ClientBody>(Json);
+            var name = body?.Name?.Trim() ?? "";
             if (!NetworkInfo.IsSafeLabel(name))
-                return Err(ctx, "'deviceName' must be a DNS-safe label: a-z, 0-9 and '-' (1..32 chars, no leading/trailing '-')", StatusCodes.Status400BadRequest);
+                return Err(ctx, "'name' must be a DNS-safe label: a-z, 0-9 and '-' (1..32 chars, no leading/trailing '-')", StatusCodes.Status400BadRequest);
             // The UI may be reached through a tunnel where the Host header is a loopback; the request body wins in that case.
             var serverHost = string.IsNullOrWhiteSpace(body?.ServerHost) ? ctx.Request.Host.Host : body!.ServerHost!.Trim();
-            try { return Ok(ctx, o.Admin.CreateDeviceConfig(id, name, body!.Stealth, serverHost)); }
-            catch (NotSupportedException e) { return Err(ctx, e.Message, StatusCodes.Status501NotImplemented); }
+            try { return Ok(ctx, o.Clients.CreateClient(id, name, body!.Stealth, body.Dns, serverHost), StatusCodes.Status201Created); }
             catch (KeyNotFoundException e) { return Err(ctx, e.Message, StatusCodes.Status404NotFound); }
-            catch (ArgumentException e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+            catch (ArgumentException e) { return Err(ctx, e.Message, e.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase) ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest); }
+        });
+
+        // Configured clients merged with live presence (joined by nodeIdHex): the UI's clients table.
+        _app.MapGet("/api/networks/{id}/clients", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            var live = o.Registry.GetDevices(id).Where(d => !string.IsNullOrEmpty(d.NodeIdHex)).ToDictionary(d => d.NodeIdHex);
+            var clients = o.Clients.GetClients(id).Select(r =>
+            {
+                live.TryGetValue(r.NodeIdHex, out var d);
+                return new ClientStatus(r.ClientId, r.Name, r.NetworkId,
+                    Online: d?.Online ?? false,
+                    OverlayIp: d?.OverlayIp,
+                    LastSeenUtc: d?.LastSeenUtc,
+                    CreatedAtUtc: r.CreatedAtUtc,
+                    Revoked: r.Revoked,
+                    ClientVersion: d?.ClientVersion ?? "");
+            }).ToArray();
+            return Ok(ctx, new { clients });
+        });
+
+        // Revoke: the store marks the record (persisted) and the server-side wiring evicts the live session.
+        _app.MapDelete("/api/networks/{id}/clients/{clientId}", (HttpContext ctx, string id, string clientId) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            return o.Clients.RevokeClient(id, clientId) ? Results.NoContent() : Err(ctx, $"unknown client '{clientId}'", StatusCodes.Status404NotFound);
         });
 
         // ---- SSE presence stream (bridges INetworkRegistry.PresenceChanged) ---------------
@@ -193,7 +225,7 @@ public sealed class WebServer : IAsyncDisposable
     }
 }
 
-/// <summary>The UI files embedded in the binary (<c>IdNet.Cli.Web.static.*</c>), served from memory through a
+/// <summary>The UI files embedded in the binary (<c>IdNet.Server.Web.static.*</c>), served from memory through a
 /// catch-all route. A small stand-in for UseStaticFiles: the file set is flat and fixed, and Kestrel's kernel
 /// sendfile wants a physical path — so the body is a plain copy. The whole UI is a few dozen KB.</summary>
 internal sealed class EmbeddedUi
@@ -206,7 +238,7 @@ internal sealed class EmbeddedUi
 
     public static EmbeddedUi Load(Assembly assembly)
     {
-        const string prefix = "IdNet.Cli.Web.static.";
+        const string prefix = "IdNet.Server.Web.static.";
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in assembly.GetManifestResourceNames())
         {

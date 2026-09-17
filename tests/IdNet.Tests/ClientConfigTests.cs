@@ -18,6 +18,25 @@ public class ClientConfigTests
     }
 
     [Fact]
+    public void Per_Client_Node_Key_Round_Trips_And_Rebuilds_Identity()
+    {
+        // The Android import (plan SPLIT T8) does exactly this: ClientConfig.Parse -> NodeKeyHex -> KeyPair.FromPrivate.
+        // The rebuilt key must reproduce the same node id + public key, or the server's per-client record won't match.
+        var kp = KeyPair.Generate();
+        var cfg = new ClientConfig
+        {
+            Server = "vps.example", PskHex = Convert.ToHexString(new byte[] { 1, 2, 3 }).ToLowerInvariant(),
+            Stealth = true, Name = "alice-phone", Network = "work", ClientId = "c-abc123",
+            NodeKeyHex = Convert.ToHexString(kp.Private).ToLowerInvariant(),
+        };
+        var back = ClientConfig.Parse(cfg.ToJson());
+        Assert.Equal(Convert.ToHexString(kp.Private).ToLowerInvariant(), back.NodeKeyHex!);
+        var rebuilt = KeyPair.FromPrivate(Convert.FromHexString(back.NodeKeyHex!));
+        Assert.Equal(Identity.Display(kp.Id), Identity.Display(rebuilt.Id));      // same node id -> record lookup matches
+        Assert.Equal(kp.Public.ToHex(), rebuilt.Public.ToHex());                 // same pubkey -> register MAC verifies
+    }
+
+    [Fact]
     public void Defaults_Applied_When_Omitted_And_Unknown_Fields_Ignored() // older clients must read newer server output
     {
         var back = ClientConfig.Parse("""{"server":"h","pskHex":"aa","futureField":42}""");
