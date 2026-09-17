@@ -24,6 +24,10 @@ scp artifacts/idnet-server vps:/usr/local/bin/idnet-server && ssh vps 'chmod +x 
 scp artifacts/idnet      user@client:~/bin/idnet            # then chmod +x there
 ```
 
+For the **server** there is a one-command remote installer that does steps 1–2 over SSH — backend auto-detected on
+the target (docker/podman, else systemd), PSK uploaded via ssh stdin when present:
+`scripts/deploy-server.sh [options] <user@host>` (see `--help`; `--remove` uninstalls).
+
 ## 2. Start the server (on the VPS)
 
 Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`). The server needs **no shared

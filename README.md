@@ -154,8 +154,8 @@ to the next nameserver — there is no upstream forwarding.
 
 ## Helper scripts (recommended)
 
-`scripts/build.sh`, `run-server.sh`, `join-mesh.sh`, `container.sh` and `install-service.sh` wrap the binaries with
-build + secret handling:
+`scripts/build.sh`, `run-server.sh`, `join-mesh.sh`, `container.sh`, `install-service.sh` and `deploy-server.sh`
+wrap the binaries with build + secret handling:
 
 ```bash
 # Build standalone, dependency-free binaries (self-contained single-file .NET runtime bundled). Linux only.
@@ -176,6 +176,17 @@ the binary and writes/enables a unit (add `-n/--dry-run` to preview; re-running 
 sudo ./scripts/install-service.sh server                       # idnet-server.service (VPS)
 sudo ./scripts/install-service.sh client --server vps.example.com   # idnet-node.service (legacy mesh member)
 # sudo ./scripts/install-service.sh <role> --remove            # stop/disable/remove the unit
+```
+
+To install the server **on a remote VPS from your machine** in one step, `deploy-server.sh` does the whole trip over
+SSH: it picks the backend on the target (a container engine, else systemd), syncs what's needed (source for a remote
+image build, or the locally built binary), uploads a PSK via ssh stdin when you have one (the server itself needs
+none — clients are added in its web UI) and starts it:
+
+```bash
+./scripts/deploy-server.sh vps                          # ssh alias or user@host; backend auto-detected
+./scripts/deploy-server.sh vps --engine docker --exit-node --firewall
+./scripts/deploy-server.sh vps --remove                 # uninstall (--purge-data to delete the PSK/state too)
 ```
 
 The published binaries need **no .NET install** on the target; run them directly, e.g. `artifacts/idnet-server --web` or

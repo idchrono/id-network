@@ -50,8 +50,9 @@ require_psk() { # $1 = serve|join ; leaves absolute $PSK_FILE ready for the bind
   PSK_FILE="$(realpath "$PSK_FILE")"
 }
 
-compose_up() { # $@ = extra compose args ; runs detached with one profile active
-  IDNET_PSK_HOST_FILE="${PSK_FILE}" IDNET_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" up -d "$@"
+compose_up() { # $@ = top-level compose args (profiles) ; runs detached with one profile active
+  # (--profile must come BEFORE the subcommand on compose v2: `up --profile X` is an unknown flag)
+  IDNET_PSK_HOST_FILE="$PSK_FILE" IDNET_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" "$@" up -d
 }
 
 build_image() { # $1 = dockerfile, $2 = image name ; $BUILD_VERSION already set
