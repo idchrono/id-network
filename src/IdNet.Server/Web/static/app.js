@@ -338,6 +338,7 @@ $("#add-device").onclick = () => {
     });
     showConfig(cfg);
     loadClients(net.networkId); // the new row appears behind the config dialog
+    return () => {}; // keep the modal open — it now shows the one-time config (runAction closes on undefined)
   });
   modal(card);
 };

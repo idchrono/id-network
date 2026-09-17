@@ -11,3 +11,6 @@ idnet-psk*.hex
 
 # build output (standalone binaries)
 artifacts/
+
+# server data dir (clients.json, networks.json — per-device keys + PSKs)
+data/
