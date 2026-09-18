@@ -13,12 +13,12 @@ and revoked) and a DNS-by-name zone (`<name>.<network>.idnet`).
 
 | File | What's inside |
 |---|---|
-| [architecture.md](./architecture.md) | System overview, the two binaries, components, the two planes (control/data), threading model, end-to-end packet flow |
+| [architecture.md](./architecture.md) | System overview, server + client binaries, components, the two planes (control/data), threading model, end-to-end packet flow |
 | [crypto-and-handshake.md](./crypto-and-handshake.md) | Primitives and the XK-like authenticated key exchange: message bytes, key schedule, transport frames, replay protection |
 | [wire-protocol.md](./wire-protocol.md) | UDP data-plane envelope + types; TCP control-plane framing + JSON messages; membership MAC (network PSK) + per-client record check |
 | [server.md](./server.md) | Coordination server: registry, IP allocation, registration (per-client record + legacy), whoami/relay/punch-hints, per-network stealth, lifecycle |
-| [node-agent.md](./node-agent.md) | Node agent: TUN device, session establishment, path selection & relay fallback, CLI + env vars |
-| [deploy-run.md](./deploy-run.md) | Operational guide: run the server (no PSK needed), add clients in the web UI, join with `idnet up --config`; legacy shared-PSK flow |
+| [node-agent.md](./node-agent.md) | Node agent: TUN device, session establishment, path selection & relay fallback, the `idnet-desktop` client around it |
+| [deploy-run.md](./deploy-run.md) | Operational guide: run the server (no PSK needed), add clients in the web UI, join with `idnet-desktop --config`; legacy shared-PSK flow |
 | [containerization.md](./containerization.md) | Running in Docker/Podman: the two images (`idnet-server` non-root + `/data`, `idnet` client), compose profiles (`server`/`exit`/`node`), TUN-in-container semantics, podman caveats |
 | [android-client.md](./android-client.md) | Android client: architecture, web-UI config import (primary flow), legacy manual PSK |
 | [desktop-client.md](./desktop-client.md) | Linux desktop client `idnet-desktop`: one process = profiles + local web UI + tray, or a headless service from `--config FILE`; local REST/SSE API contract |
@@ -35,8 +35,7 @@ src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Contro
                      NetConfig.cs   # shared TUN interface setup + full-tunnel policy routing (CLI + desktop)
 src/IdNet.Server/   Program.cs   # -> idnet-server: serve (env-driven, no-args) + embedded web UI + DNS + exit node. Linux.
 src/IdNet.Server/Web/  WebServer.cs static/   # embedded web UI (Kestrel) + static SPA, token-gated
-src/IdNet.Client/   Program.cs   # -> idnet: `up` (--config FILE or legacy --key + PSK) | `init` (legacy) | `cleanup-routing`
-src/IdNet.Desktop/  Program.cs   # -> idnet-desktop: profiles + local web UI + tray, or headless service from --config FILE
+src/IdNet.Desktop/  Program.cs   # -> idnet-desktop (the Linux client): profiles + local web UI + tray, or headless service from --config FILE
 src/IdNet.Desktop/  DesktopApp.cs Engine.cs ProfileStore.cs Tray.cs AppLog.cs
 src/IdNet.Desktop/Web/  ClientWebServer.cs static/   # local token-gated web UI (Kestrel) + static SPA
 src/IdNet.Mac/      Program.cs   # -> idnet-mac: profiles + local web UI, or headless launchd service from --config FILE
@@ -62,7 +61,7 @@ idnet-server --web
 # add a device in http://127.0.0.1:8787/  ->  copy the generated config to the device
 
 # node (Linux, needs CAP_NET_ADMIN):
-sudo idnet up --config office-phone.json
+sudo idnet-desktop --config office-phone.json --web off
 ```
 
 See [node-agent.md](./node-agent.md), [server.md](./server.md) and [deploy-run.md](./deploy-run.md) for full details.

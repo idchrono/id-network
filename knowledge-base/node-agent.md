@@ -1,6 +1,6 @@
 # Node agent (`MeshNode`)
 
-Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; driven by the **`idnet` client** binary's `up`/`init` commands in `src/IdNet.Client/Program.cs` (and, on Android, by the `VpnService` — see [android-client.md](./android-client.md)).
+Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; on Linux driven by the **`idnet-desktop`** client's `Engine` (`src/IdNet.Desktop/Engine.cs`, headless via `--config FILE`), on macOS by `IdNet.Mac`, and on Android by the `VpnService` (see [android-client.md](./android-client.md)).
 
 ## Lifecycle (`StartAsync`)
 
@@ -54,29 +54,33 @@ For each outbound frame, in priority order:
 
 The receiving code is identical regardless of path — relay transparency lives entirely in routing, not new message types (see [wire-protocol.md](./wire-protocol.md)).
 
-## CLI (`idnet up` / `idnet init`)
+## Client (`idnet-desktop`)
 
-The **`idnet`** client binary (separate from the server's `idnet-server`):
+The Linux **`idnet-desktop`** client binary (separate from the server's `idnet-server`); on first connect the
+`Engine` runs the exact lifecycle below:
 
 ```bash
 # primary — a web-UI-generated config file (carries the node key + network PSK + server/ports):
-sudo idnet up --config office-phone.json [--verbose]
+sudo idnet-desktop --config office-phone.json --web off
 
-# legacy — local keypair + shared default-network PSK:
-idnet init                                   # create/load ~/.config/idnet/key.json; print node id + pubkey
-IDNET_PSK_HEX=… idnet up --server vps.example.com [--tcp-port 7443] [--udp-port 7443] [--key path] [--verbose]
+# legacy — local keypair + shared default-network PSK: a config with just server+ports+pskHex (no nodeKeyHex)
+sudo ./scripts/join-mesh.sh --server vps.example.com   # or write the config and run idnet-desktop --config FILE
 
-idnet cleanup-routing                        # remove full-tunnel ip rules/table left behind (crash recovery)
+idnet-desktop cleanup-routing                          # remove full-tunnel ip rules/table left behind (crash recovery)
 ```
 
 With `--config`, identity comes from the config's `nodeKeyHex` (the server-minted key) and the PSK from `pskHex` (the
-network's) — nothing else to distribute. Explicit flags (`--server`, `--tcp-port`, …) override config values; `--network`
-selects the hosted network (default: the config's, or `default`). A legacy config (no `nodeKeyHex`) uses the local
-keypair + a shared PSK from `--psk-hex`/`--psk-file` or `IDNET_PSK_HEX`/`IDNET_PSK_FILE`.
+network's) — nothing else to distribute; the network is the config's (or `default`). A legacy config (no `nodeKeyHex`)
+uses the local keypair at `~/.config/idnet/key.json` (created on first connect) + the shared PSK from the config —
+that is also how the desktop web UI's hand-made profiles work.
 
-`--verbose` (stderr) turns on data-plane diagnostics mirroring the server's: every received frame (`udp: recv <type> from <node> @ <endpoint>`), every send with the chosen path (`via direct / candidate / relay <endpoint>`), handshake establishment and failures, and TUN drops for unknown overlay IPs. This is the first thing to look at when a member "connects" but traffic doesn't flow — the endpoint each node learned for the other is visible line by line.
+The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal): connect/disconnect,
+mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and `[diag]` data-plane diagnostics
+mirroring the server's — every send with the chosen path (`via direct / candidate / relay <endpoint>`), handshake
+establishment and failures, TUN drops. This is the first thing to look at when a member "connects" but traffic doesn't
+flow — the endpoint each node learned for the other is visible line by line.
 
-`up`: resolve the server to IPv4, create `LinuxTun("idnet%d")`, build a `MeshNode`, start it in the background, wait for the assigned overlay IP (≤10 s), then wire up the kernel:
+Connect: resolve the server to IPv4, create `LinuxTun("idnet%d")`, build a `MeshNode`, start it in the background, wait for the assigned overlay IP (≤15 s), then wire up the kernel:
 
 ```bash
 ip addr add <overlay>/16 dev idnetN
@@ -86,7 +90,7 @@ ip route replace 100.64.0.0/16 dev idnetN      # one aggregate route; TUN is lay
 
 Ctrl+C leaves the mesh (disposes node + closes the fd). Running without privileges fails fast with a clear "need root/CAP_NET_ADMIN" message when TUN creation is refused.
 
-**Overlay-IP reassignment.** The server allocates overlay IPs from an in-memory counter, so a server restart hands out *different* addresses on (re)registration (a quick eviction+rejoin without a server restart instead gets the same IP back from the short lease). A long-lived `up` process therefore watches `MeshNode.OverlayIp`: when a (re)registration assigns a new one, the CLI re-runs the `ip addr add … / route replace …` wiring for it. The old address is left on the interface — harmless, and peers whose directory is not yet updated keep reaching the node on it. Without this, a node would silently keep only its pre-restart IP after the server comes back and become unreachable to the mesh under its new address.
+**Overlay-IP reassignment.** The server allocates overlay IPs from an in-memory counter, so a server restart hands out *different* addresses on (re)registration (a quick eviction+rejoin without a server restart instead gets the same IP back from the short lease). A long-lived client process therefore watches `MeshNode.OverlayIp`: when a (re)registration assigns a new one, the client re-runs the `ip addr add … / route replace …` wiring for it. The old address is left on the interface — harmless, and peers whose directory is not yet updated keep reaching the node on it. Without this, a node would silently keep only its pre-restart IP after the server comes back and become unreachable to the mesh under its new address.
 
 ## Presence notifications (`PeerPresenceChanged`) & roster
 
@@ -94,17 +98,17 @@ The agent raises `event Action<MeshPresence>` for peers as seen through the dire
 - **Joined=true** on first sight of a peer id (a `PeerJoined` whose id isn't already in `_peers`). Later `PeerJoined`s for a known id are endpoint refreshes and stay silent. Peers learned from the initial `Registered.Peers` snapshot predate this node, so they don't announce either.
 - **Joined=false** on `PeerLeft`, which now also removes the peer from `_peers`/`_ipToNode`.
 
-Each `MeshPresence` carries the peer's device hostname as `Name`. The CLI's `up` command subscribes and prints `[mesh] + <name> joined (<ip>)` / `[mesh] - <name> left`, falling back to a short node id when unnamed. Right after joining it also calls `GetPeers()` (a snapshot of `(NodeIdHex, Name, OverlayIp)`) to print the **full list of already-connected devices** by name — sourced from the server's `Registered.Peers`. Closing a node (`DisposeAsync`) closes its control socket so the server observes the departure and broadcasts `PeerLeft` to everyone else.
+Each `MeshPresence` carries the peer's device hostname as `Name`. The desktop client subscribes and logs `[mesh] + <name> joined (<ip>)` / `[mesh] - <name> left` (web UI log panel + stderr), falling back to a short node id when unnamed. Right after joining it also calls `GetPeers()` (a snapshot of `(NodeIdHex, Name, OverlayIp)`) to print the **full list of already-connected devices** by name — sourced from the server's `Registered.Peers`. Closing a node (`DisposeAsync`) closes its control socket so the server observes the departure and broadcasts `PeerLeft` to everyone else.
 
 ## Exit node & full tunnel
 
-A member started with `--as-gateway` sets `Register.Gateway=true`; the server stores it on the `Member`, carries it in every directory entry (`PeerEntry.Gateway`), and `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`).
+The gateway advertises itself with `Register.Gateway=true`; the server stores it on the `Member`, carries it in every directory entry (`PeerEntry.Gateway`), and `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`).
 
 The simplest exit is **the server itself**: `idnet-server --exit-node` runs an embedded gateway node inside the coordination process — its own keypair (`--gateway-key`, default `/var/lib/idnet/server-gateway-key.json`) and TUN (`idnetgw%d`), registered over loopback with `AdvertiseGateway=true`. Remote members reach it through relay: `SendFrameAsync` never direct-sends to loopback endpoints (they would blackhole a remote sender; relaying reaches the embedded gateway fine). At startup the server enables forwarding + MASQUERADE for `100.64.0.0/16` using the same idempotent chains as `install-service.sh server --exit-node`.
 
 When a member runs with `--full-tunnel`, its `Options.FullTunnel=true` changes two things:
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
-- **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP) and data-plane (UDP) sockets, so the kernel can steer them around the TUN. The CLI sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet cleanup-routing`) removes those rules without touching the main routing table.
+- **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP) and data-plane (UDP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-desktop cleanup-routing`) removes those rules without touching the main routing table.
 
 Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext; DNS is not force-tunneled. Experimental — validated in-process, not against every NAT/firewall combination.
 

@@ -103,5 +103,5 @@ root LaunchDaemon, only if distributing past the App Store.
   gateway (no NAT/forwarding) — that is the Linux node agent / server's job.
 - No per-app split tunnel (like the Linux desktop client — full-tunnel or split, no allowlist).
 - No menu-bar status item; management is the web UI.
-- The OS resolver is not rewritten (same as `idnet up`); profile DNS servers are registered with `MeshNode` and
-  ride through the tunnel to the exit node.
+- The OS resolver is not rewritten (same as the Linux `idnet-desktop` client); profile DNS servers are registered
+  with `MeshNode` and ride through the tunnel to the exit node.

@@ -66,7 +66,7 @@ cat <<EOF
   control TCP :$TCP_PORT   data UDP :$UDP_PORT   (open BOTH in your firewall)
 
 add a client: open the web ui (address + admin code printed below), "Add device",
-  copy the generated config to the device and run there:  idnet up --config <file>
+  copy the generated config to the device and run there:  idnet-desktop --config <file>
 legacy clients (shared PSK, default network only):
   ./scripts/join-mesh.sh --server <this-host-public-ip-or-dns> --tcp-port $TCP_PORT --udp-port $UDP_PORT
   # and copy this host's idnet-psk.hex to that machine, or export the same IDNET_PSK_HEX

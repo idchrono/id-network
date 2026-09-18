@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the standalone idnet binaries for Linux: idnet-server (coordination + relay + web UI),
-# idnet (the CLI client) and idnet-desktop (the web-UI/tray desktop client, also a headless service).
+# Build the standalone idnet binaries for Linux: idnet-server (coordination + relay + web UI)
+# and idnet-desktop (the Linux client: web-UI/tray desktop app, also a headless service).
 # Output is self-contained single-file — no .NET install needed on target.
 # The build version (YYYY.MM.DD.HHMMSS) is stamped inside each binary via InformationalVersion,
 # not in the file name. Additionally builds the Android client APK when its toolchain is
@@ -11,8 +11,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-$(command -v dotnet || true)}"
 SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"   # -> idnet-server (coordination + relay + web UI)
-CLIENT_PROJ="src/IdNet.Client/IdNet.Client.csproj"   # -> idnet (the CLI mesh client)
-DESKTOP_PROJ="src/IdNet.Desktop/IdNet.Desktop.csproj"   # -> idnet-desktop (web UI + tray; also a headless service)
+DESKTOP_PROJ="src/IdNet.Desktop/IdNet.Desktop.csproj"   # -> idnet-desktop (the Linux client: web UI + tray; also a headless service)
 MAC_PROJ="src/IdNet.Mac/IdNet.Mac.csproj"             # -> idnet-mac (macOS client: utun + web UI; also a headless launchd service)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
 CONFIG="Release"
@@ -28,8 +27,7 @@ usage() {
   cat <<'USAGE'
 Build self-contained idnet binaries into ./artifacts/:
   idnet-server        — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
-  idnet               — mesh client (Linux; `idnet up --config FILE`)
-  idnet-desktop       — desktop client: local web UI + tray, or a headless service (`idnet-desktop --help`)
+  idnet-desktop       — the Linux mesh client: local web UI + tray, or a headless service (`idnet-desktop --help`)
   idnet-mac-arm64 / idnet-mac-x64 — macOS client: local web UI, or a headless launchd service (utun; `idnet-mac --help`)
 Also builds the Android APK (artifacts/idnet-android.apk) when an android toolchain is detected;
 use --android to make it mandatory, --no-android to skip even if available.
@@ -45,7 +43,7 @@ Usage: scripts/build.sh [options]
   --version V             Pin the version string instead of using the current date.
   -h, --help              Show this help.
 
-Output files: ./artifacts/idnet-server, ./artifacts/idnet  (version is stamped inside via
+Output files: ./artifacts/idnet-server, ./artifacts/idnet-desktop  (version is stamped inside via
 InformationalVersion; precedence --version > $BUILD_VERSION env > $(date +%Y.%m.%d.%H%M%S))
 USAGE
 }
@@ -79,7 +77,7 @@ if [[ -z "$RID" ]]; then
   esac
 fi
 
-# Artifacts are named by each project's AssemblyName (idnet-server, idnet). The build version is still
+# Artifacts are named by each project's AssemblyName (idnet-server, idnet-desktop). The build version is still
 # stamped inside the binary via InformationalVersion; it just isn't part of the file name.
 
 extra=()
@@ -121,7 +119,6 @@ publish_mac() { # $1 = RID -> $OUT/mac/$rid/idnet-mac (per-arch subdir; both arc
 }
 
 publish_one "$SERVER_PROJ" idnet-server
-publish_one "$CLIENT_PROJ" idnet
 publish_one "$DESKTOP_PROJ" idnet-desktop
 
 # ---- macOS client (cross-compiles from any host; no extra toolchain needed) -------------
@@ -133,7 +130,6 @@ fi
 echo "done."
 if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binaries (no .NET required on target):"; else echo "portable binaries (.NET runtime required on target):"; fi
 echo "  $OUT/idnet-server"
-echo "  $OUT/idnet"
 echo "  $OUT/idnet-desktop"
 [[ "$MACOS" == on ]] && { echo "  $OUT/mac/osx-arm64/idnet-mac   (macOS Apple Silicon)"; echo "  $OUT/mac/osx-x64/idnet-mac     (macOS Intel)"; }
 
@@ -179,4 +175,4 @@ if [[ "$build_apk" == true ]]; then
   echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-android.apk"
 fi
 
-echo "run:   $OUT/idnet-server --help | $OUT/idnet up --config FILE | $OUT/idnet-desktop ..."
+echo "run:   $OUT/idnet-server --help | $OUT/idnet-desktop --config FILE ..."

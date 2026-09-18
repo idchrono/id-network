@@ -2,8 +2,8 @@
 # Two images, selected by profile:
 #   docker compose --profile server      up -d    # coordination + relay server + web UI (VPS)   [Dockerfile.server]
 #   docker compose --profile exit        up -d    # same + acts as internet exit gateway (host net, root)
-#   IDNET_SERVER=vps.example.com \
-#   docker compose --profile node        up -d    # join the mesh (LEGACY shared-PSK flow); TUN in this netns  [Dockerfile]
+#   docker compose --profile node        up -d    # join the mesh from a config file (web-UI config, or a legacy
+#                                                 #   PSK config written by scripts/container.sh join); TUN in this netns  [Dockerfile]
 # Recommended entry point: ./scripts/container.sh (engine auto-detect + PSK handling).
 # Full guide: knowledge-base/containerization.md
 #
@@ -69,18 +69,18 @@ services:
     init: true
     restart: unless-stopped
 
-  # Mesh node (LEGACY shared-PSK flow): local keypair + the server's default-network PSK. New clients instead use a
-  # per-client config from the server's web UI (`idnet up --config FILE`) — see the host docs. TUN lives in this
-  # container's netns; sibling containers join by sharing it: network_mode: "service:node".
+  # Mesh node: the desktop client running headless from a config file — the server web UI's one-time config for new
+  # clients, or a generated legacy config (server + ports + the default network's PSK, no node key → local keypair)
+  # written by `scripts/container.sh join`. TUN lives in this container's netns; sibling containers join by sharing
+  # it: network_mode: "service:node".
   node:
     profiles: ["node"]
     image: idnet:${IDNET_IMAGE_TAG:-latest}
     build: *client-build
-    command: ["up", "--server", "${IDNET_SERVER:-none}", "--tcp-port", "${IDNET_NODE_TCP_PORT:-7443}", "--udp-port", "${IDNET_NODE_UDP_PORT:-7443}", "--key", "/data/key.json"]
-    environment: *psk-env
+    command: ["--config", "/etc/idnet/node.json", "--web", "off"]
     volumes:
-      - ${IDNET_PSK_HOST_FILE:-./idnet-psk.hex}:/etc/idnet/psk.hex:ro,z
-      - idnet-node-data:/data      # persists this node's identity keypair across restarts
+      - ${IDNET_NODE_CONFIG:-./idnet-node.json}:/etc/idnet/node.json:ro,z   # credential: keep it secret
+      - idnet-node-data:/root/.config/idnet  # local keypair (legacy) + profiles persist across restarts
     devices:
       - /dev/net/tun
     cap_add:

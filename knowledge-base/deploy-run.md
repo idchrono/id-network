@@ -1,18 +1,18 @@
 # Run the mesh from standalone artifacts
 
 How to start the server, add clients, and join nodes using the **self-contained binaries** produced by
-[`scripts/build.sh`](../scripts/build.sh) (`artifacts/idnet-server` and `artifacts/idnet`). They bundle the .NET
+[`scripts/build.sh`](../scripts/build.sh) (`artifacts/idnet-server` and `artifacts/idnet-desktop`). They bundle the .NET
 runtime, so target hosts need no dependencies installed. There are now **two binaries** — the server and the client —
 and clients are added through the server's **web UI** rather than by distributing a shared secret. Linux only.
 
 > **TL;DR flow:** build → run `idnet-server` on the VPS (no PSK needed) → open the web UI → **Add device** → copy the
-> generated config to the device → `idnet up --config FILE`. The legacy shared-PSK flow is kept at the bottom for old
-> deployments.
+> generated config to the device → `idnet-desktop --config FILE`. The legacy shared-PSK flow is kept at the bottom for
+> old deployments.
 
 ## 0. Build once (any dev machine)
 
 ```bash
-./scripts/build.sh            # -> artifacts/idnet-server + artifacts/idnet   (version stamped inside)
+./scripts/build.sh            # -> artifacts/idnet-server + artifacts/idnet-desktop   (version stamped inside)
 # also artifacts/idnet-android.apk when an android toolchain is present (--android / --no-android)
 # version is YYYY.MM.DD.HHMMSS; pin with --version V or $BUILD_VERSION if you want reproducible builds.
 ```
@@ -21,7 +21,7 @@ and clients are added through the server's **web UI** rather than by distributin
 
 ```bash
 scp artifacts/idnet-server vps:/usr/local/bin/idnet-server && ssh vps 'chmod +x /usr/local/bin/idnet-server'
-scp artifacts/idnet      user@client:~/bin/idnet            # then chmod +x there
+scp artifacts/idnet-desktop user@client:~/bin/              # then chmod +x there
 ```
 
 For the **server** there is a one-command remote installer that does steps 1–2 over SSH — no container: it builds the
@@ -59,14 +59,14 @@ Needs **root or CAP_NET_ADMIN** — the agent creates the TUN interface and edit
 The config file carries the key + PSK, so nothing else is needed:
 
 ```bash
-sudo idnet up --config ~/office-phone.json
+sudo idnet-desktop --config ~/office-phone.json --web off
 # log shows, e.g.: mesh up: idnet0 = 100.64.x.y/16
 ```
 
 To avoid `sudo` entirely, grant just what's needed once per binary:
 
 ```bash
-sudo setcap cap_net_admin+ep ~/bin/idnet        # then run it unprivileged
+sudo setcap cap_net_admin+ep ~/bin/idnet-desktop  # then run it unprivileged
 ```
 
 ## 5. Verify the mesh
@@ -95,7 +95,7 @@ device's next (re)registration (`client revoked`). The config file stops working
   `--psk-hex`/`--psk-file` value (or a minted one).
 - Each created network gets its own PSK, its own device list, and its own `/24` in `100.65.0.0/16` (first is
   `100.65.1.0/24`).
-- A client joins the network named in its config (or `--network <id>`). Isolation is enforced server-side (directory,
+- A client joins the network named in its config. Isolation is enforced server-side (directory,
   join/leave broadcasts, punch hints and relay are per-network; a keypair is rejected on its second network). See
   [security-and-limitations.md](./security-and-limitations.md) for what is *not* partitioned.
 
@@ -108,8 +108,8 @@ device's next (re)registration (`client revoked`). The config file stops working
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
   collision in one network resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
   plain name is stable per device across restarts (re-claim, like IP leases).
-- Client setup: point the system resolver at the VPS (`resolv.conf` / NetworkManager), or for a full-tunnel member pass
-  `up --dns <vps-ip>` so `idnet.` queries traverse the mesh to an exit node.
+- Client setup: point the system resolver at the VPS (`resolv.conf` / NetworkManager), or for a full-tunnel member add
+  the VPS to the client config's `dns` array so `idnet.` queries traverse the mesh to an exit node.
 
 ## Legacy flow (shared PSK + local keypair)
 
@@ -125,14 +125,14 @@ PSK=$(openssl rand -hex 32); echo "$PSK"     # keep this safe / distribute out-o
 # server: pin the default network's PSK
 idnet-server --tcp 7443 --udp 7443 --psk-hex "$PSK" --web
 
-# each legacy member (Linux, root/CAP_NET_ADMIN):
-idnet init                                  # create this host's keypair (~/.config/idnet/key.json)
-sudo env IDNET_PSK_HEX="$PSK" idnet up --server <vps-ip-or-dns>
+# each legacy member (Linux, root/CAP_NET_ADMIN) — a config with just server + ports + pskHex (no nodeKeyHex):
+sudo env IDNET_PSK_HEX="$PSK" ./scripts/join-mesh.sh --server <vps-ip-or-dns>
 ```
 
-Both roles accept the secret via `--psk-hex`/`--psk-file`, or env `IDNET_PSK_HEX`/`IDNET_PSK_FILE`. Legacy configs
-(no `nodeKeyHex`) use the local keypair + shared PSK; new web-UI configs use the minted `nodeKeyHex` + network PSK.
-`idnet init` prints a note that it is legacy.
+Or write the config by hand and run `idnet-desktop --config FILE` — the keypair is created locally on first connect
+(`~/.config/idnet/key.json`). The server accepts the secret via `--psk-hex`/`--psk-file` or env
+`IDNET_PSK_HEX`/`IDNET_PSK_FILE`. Legacy configs (no `nodeKeyHex`) use the local keypair + shared PSK; new web-UI
+configs use the minted `nodeKeyHex` + network PSK.
 
 ## Notes & troubleshooting
 
@@ -156,10 +156,9 @@ It installs the binary to `/usr/local/bin/`, writes and enables a unit under `/e
 Re-running updates the service; `-n/--dry-run` previews everything without touching the system or requiring root.
 
 ```bash
-sudo ./scripts/install-service.sh server                          # -> idnet-server.service (VPS)
-sudo ./scripts/install-service.sh client --server vps.example.com # -> idnet-node.service  (legacy member)
-sudo ./scripts/install-service.sh client --config /var/lib/idnet/office-phone.json --server vps.example.com  # web-UI client
-# sudo ./scripts/install-service.sh <role> --remove               # stop/disable/remove the unit (--purge-data also deletes data)
+sudo ./scripts/install-service.sh server                       # -> idnet-server.service (VPS)
+sudo ./scripts/install-service.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-desktop.service (the mesh client)
+# sudo ./scripts/install-service.sh <role> --remove             # stop/disable/remove the unit (--purge-data also deletes data)
 ```
 
 Notes:
@@ -167,11 +166,10 @@ Notes:
   (networks.json, clients.json) lives in `/var/lib/idnet/`, and a default-network PSK is generated at
   `/etc/idnet/psk.hex` on first install if none is given. Open TCP/UDP 7443 in the firewall; the admin code is printed
   to the journal on start (`journalctl -u idnet-server | grep 'admin code'`) unless you pass `--web-token`.
-- **Client** defaults to running as root because it creates a TUN device and edits routes (`CAP_NET_ADMIN`); the unit
-  documents how to switch to an unprivileged user with `AmbientCapabilities=CAP_NET_ADMIN`. It also drops
-  `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. With `--config` the unit uses the config's node
-  key + network PSK and needs no `/etc/idnet/psk.hex`; a legacy client must have the PSK present (never auto-generated
-  on the client side).
+- **Desktop** defaults to running as root because it creates a TUN device and edits routes (`CAP_NET_ADMIN`). It also
+  drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. With `--config` the unit uses the config's
+  node key + network PSK and needs no `/etc/idnet/psk.hex`; a legacy node's config carries the shared PSK instead
+  (never auto-generated on the client side).
 - Both units set `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path.
 
 ### Exit gateway & full tunnel via services
@@ -179,10 +177,11 @@ Notes:
 ```bash
 # egress host (e.g. the VPS): advertise as exit + enable forwarding/NAT automatically
 sudo ./scripts/install-service.sh server --exit-node
-# a member that sends ALL its traffic through that exit; unit adds ExecStopPost=idnet cleanup-routing
-sudo ./scripts/install-service.sh client --server vps.example.com --full-tunnel
+# a member that sends ALL its traffic through that exit; unit adds ExecStopPost=idnet-desktop cleanup-routing
+sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json --full-tunnel
 ```
 
-`--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) and installs idempotent MASQUERADE/FORWARD rules
-for `100.64.0.0/16` in the unit's `ExecStartPre`. The exit node sees tunneled plaintext — only run it on hosts you
-trust. See [node-agent.md](./node-agent.md#exit-node--full-tunnel) for how routing and loop-avoidance work.
+`--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the server itself
+installs idempotent MASQUERADE/FORWARD rules for `100.64.0.0/16` at startup. The exit node sees tunneled plaintext —
+only run it on hosts you trust. See [node-agent.md](./node-agent.md#exit-node--full-tunnel) for how routing and
+loop-avoidance work.

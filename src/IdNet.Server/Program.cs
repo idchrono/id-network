@@ -6,7 +6,8 @@ using IdNet.Core;
 // idnet-server — the coordination + relay server (Linux, VPS). Clients are managed ONLY through the embedded web
 // UI (plan SPLIT): "Add device" mints a per-client node keypair (the device's identity), stores the record in
 // clients.json and hands the operator the one-time client config (node key + the network's shared PSK). The client
-// binary is separate (src/IdNet.Client → `idnet`).
+// binaries are separate: `idnet-desktop` (src/IdNet.Desktop — the Linux client, also a headless service),
+// Android (src/IdNet.Droid) and macOS (src/IdNet.Mac).
 
 const string Usage = """
     idnet-server — lightweight self-hosted mesh VPN, server side (Linux)
@@ -31,8 +32,9 @@ const string Usage = """
      (/data), IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST,
      IDNET_WEB_TOKEN, IDNET_DNS_PORT, IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
 
-     Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
-    any member gets internet with `idnet up --full-tunnel`. Full tunnel needs an advertised gateway in the mesh.
+      Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
+     any member gets internet with `idnet-desktop --config FILE --full-tunnel`. Full tunnel needs an advertised
+     gateway in the mesh.
     """;
 
 // This is the SERVER binary: with no arguments it just serves (env-driven — the container form). The bare flags

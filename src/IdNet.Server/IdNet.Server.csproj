@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- Server role only (plan SPLIT T4): coordination + relay + web UI + DNS + exit node. The client is
-         src/IdNet.Client (a separate `idnet` binary); this one is `idnet-server`. -->
+    <!-- Server role only (plan SPLIT T4): coordination + relay + web UI + DNS + exit node. The Linux client is
+          src/IdNet.Desktop (a separate `idnet-desktop` binary); this one is `idnet-server`. -->
     <AssemblyName>idnet-server</AssemblyName>
     <RootNamespace>IdNet.Server</RootNamespace>
   </PropertyGroup>

@@ -157,7 +157,7 @@ public class IntegrationTests
         finally { await joiner.DisposeAsync(); } // idempotent; guarantees the socket is closed if an assert threw early
     }
 
-    /// <summary>A node that registers with --as-gateway is advertised through the server so other members can see it as an exit (full-tunnel target).</summary>
+    /// <summary>A node that registers with AdvertiseGateway=true (e.g. the server's embedded exit node) is advertised through the server so other members can see it as an exit (full-tunnel target).</summary>
     [Fact]
     public async Task Gateway_Advertisement_Propagates_Through_Server()
     {

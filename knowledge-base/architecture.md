@@ -2,12 +2,12 @@
 
 ## Big picture
 
-idnet ships as **two Linux binaries** (plus an Android client) built from a shared core:
+idnet ships as a Linux server + client pair (plus macOS and Android clients) built from a shared core:
 
 - **Coordination server** (`src/IdNet.Server` → `idnet-server`; engine `src/IdNet.Core/CoordinationServer.cs`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) helps nodes discover their own public endpoint and each other's endpoints, (d) relays encrypted frames when a direct path can't be used, and (e) hosts the embedded web admin UI (networks + per-device clients) and optional DNS. Clients are minted in that UI: each gets a server-generated X25519 node key and a record in `clients.json` (`ClientStore`), which is what registration and revocation key off.
-- **Node agent** (`src/IdNet.Client` → `idnet`; engine `src/IdNet.Core/MeshNode.cs`, run via `idnet up`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and decides per peer whether to send directly or via the relay. It takes its identity + credentials from a web-UI-generated config file (`--config`: node key + network PSK) or, in the legacy flow, a local keypair + shared PSK.
+- **Node agent** (engine `src/IdNet.Core/MeshNode.cs`; on Linux the `idnet-desktop` binary's `Engine`, headless via `--config FILE`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and decides per peer whether to send directly or via the relay. It takes its identity + credentials from a web-UI-generated config file (`--config`: node key + network PSK) or, in the legacy flow, a local keypair + shared PSK.
 
-The Android client (`src/IdNet.Droid`) reuses `MeshNode` unchanged inside a `VpnService`; see [android-client.md](./android-client.md).
+The macOS client (`src/IdNet.Mac`) and the Android client (`src/IdNet.Droid`) reuse `MeshNode` unchanged (utun / `VpnService` respectively); see [macos-client.md](./macos-client.md) and [android-client.md](./android-client.md).
 
 ```
         ┌────────────┐   control (TCP/JSON)    ┌───────────────────┐

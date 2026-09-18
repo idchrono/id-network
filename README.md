@@ -18,7 +18,7 @@ Written in C# / .NET 10 for Linux nodes (plus Android and desktop clients).
 
 - **Identity.** Each node has a long-term X25519 static keypair. Its `NodeId` is the first 16 bytes of SHA-256(pubkey).
   For devices added through the web UI the keypair is **minted by the server** ("Add device") and handed over once in
-  the generated config (`nodeKeyHex`); legacy devices generate their own locally (`idnet init`).
+  the generated config (`nodeKeyHex`); legacy devices use a keypair generated locally on first connect.
 - **Control plane** (node ↔ server): length-prefixed JSON over TCP — registration, peer directory updates, hole-punch hints.
   Joining requires the **network's PSK**: the node MACs its identity with it (`Membership`), so only key-holders can enter
   and each join is bound to one identity. For web-UI devices the server additionally checks the record (not revoked,
@@ -33,11 +33,11 @@ Written in C# / .NET 10 for Linux nodes (plus Android and desktop clients).
 |---|---|
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
 | `src/IdNet.Server` | **the server** binary `idnet-server` — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, optional DNS + exit node. Runs standalone or as a container. |
-| `src/IdNet.Client` | **the client** binary `idnet` — `up` (join the mesh, create TUN, from a web-UI config file or legacy PSK/key), `init` (legacy), `cleanup-routing`. Linux only. |
-| `src/IdNet.Desktop`| **the desktop client** binary `idnet-desktop` — one process: profiles + embedded local web UI (token-guarded, 127.0.0.1) + optional tray icon; the same binary runs headless as a service from a single `--config FILE`. Linux only. |
+| `src/IdNet.Desktop`| **the Linux client** binary `idnet-desktop` — one process: profiles + embedded local web UI (token-guarded, 127.0.0.1) + optional tray icon; the same binary runs headless as a service from a single `--config FILE` (the web-UI one-time config, or a legacy config with just server+ports+PSK → local keypair). |
+| `src/IdNet.Mac`    | macOS client: utun TUN + local web UI, also a headless launchd service. |
 | `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
 
-Two container images: `Dockerfile` (client `idnet`) and `Dockerfile.server` (server `idnet-server`, non-root, `/data` volume).
+Two container images: `Dockerfile` (client `idnet`, contains `idnet-desktop`) and `Dockerfile.server` (server `idnet-server`, non-root, `/data` volume).
 
 ## Build & test
 
@@ -82,20 +82,21 @@ private channel and never log it. "Revoke" later disables that exact device and 
 Primary flow — with the config file from the web UI (it carries the key + PSK, so nothing else to distribute):
 
 ```bash
-sudo idnet up --config office-phone.json
+sudo idnet-desktop --config office-phone.json --web off
 # then just use normal IPs, e.g. ping another member's 100.64.x.y address.
 ```
 
-`up` registers with the server, gets an overlay IP, and runs `ip addr add … dev idnetN`, `ip link set … up`,
+The client registers with the server, gets an overlay IP, and runs `ip addr add … dev idnetN`, `ip link set … up`,
 `ip route replace 100.64.0.0/16`. Ctrl+C leaves the mesh.
 
-Legacy flow — a local keypair + the shared default-network PSK (old deployments keep working):
+Legacy flow — a local keypair + the shared default-network PSK (old deployments keep working): a config with just
+server + ports + the PSK (no `nodeKeyHex`) does the job — the keypair is created locally on first join:
 
 ```bash
-idnet init                                        # create this host's keypair
-export IDNET_PSK_FILE=/etc/idnet-psk.hex          # same secret as the server's default network
-sudo idnet up --server vps.example.com
+sudo ./scripts/join-mesh.sh --server vps.example.com   # resolves the PSK, writes a one-off config, runs idnet-desktop
 ```
+
+Or write that config by hand (same shape, no `nodeKeyHex`) and run `idnet-desktop --config FILE`.
 
 Each member is labelled by its **device name** (config `name`, or hostname for legacy). On join the client prints every already-connected device, and joins/leaves are announced live on the server and all clients:
 
@@ -110,7 +111,7 @@ connected devices (2):
 
 ## Run — desktop client (Linux desktop or headless service)
 
-**`idnet-desktop`** is the same engine as `idnet up` wrapped in one process with a local web UI and (on a desktop
+**`idnet-desktop`** is the Linux mesh client in one process: profiles, a local web UI and (on a desktop
 session) a tray icon. It speaks the same web-UI config files as everything else:
 
 ```bash
@@ -183,7 +184,7 @@ wrap the binaries with build + secret handling:
 
 ```bash
 # Build standalone, dependency-free binaries (self-contained single-file .NET runtime bundled). Linux only.
-./scripts/build.sh                       # -> artifacts/idnet-server + artifacts/idnet + artifacts/idnet-desktop  (+ artifacts/idnet-android.apk if toolchain present)
+./scripts/build.sh                       # -> artifacts/idnet-server + artifacts/idnet-desktop  (+ artifacts/idnet-android.apk if toolchain present)
 # pin the version with --version V or $BUILD_VERSION.
 
 # on the VPS — builds, runs the server in the foreground (web UI on):
@@ -198,8 +199,7 @@ the binary and writes/enables a unit (add `-n/--dry-run` to preview; re-running 
 
 ```bash
 sudo ./scripts/install-service.sh server                       # idnet-server.service (VPS)
-sudo ./scripts/install-service.sh client --server vps.example.com   # idnet-node.service (legacy mesh member)
-sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json   # idnet-desktop.service (headless desktop client)
+sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json   # idnet-desktop.service (the mesh client, headless)
 # sudo ./scripts/install-service.sh <role> --remove            # stop/disable/remove the unit
 ```
 
@@ -215,7 +215,7 @@ web UI) and starts it:
 ```
 
 The published binaries need **no .NET install** on the target; run them directly, e.g. `artifacts/idnet-server --web` or
-`artifacts/idnet up --config FILE`. A web-UI client carries its own key + PSK in the config, so nothing else is
+`artifacts/idnet-desktop --config FILE`. A web-UI client carries its own key + PSK in the config, so nothing else is
 distributed. All scripts accept `-h`.
 
 For step-by-step deployment (build → server → web UI → config → join → verify), see
@@ -229,17 +229,17 @@ else podman):
 ```bash
 ./scripts/container.sh build                # -> idnet-server:latest + idnet:latest  (--server/--client for one)
 ./scripts/container.sh serve --tcp 7443 --udp 7443     # VPS server (web UI on host loopback); --exit-node for the gateway
-./scripts/container.sh join --server vps.example.com   # LEGACY shared-PSK node; TUN lives inside the container
+./scripts/container.sh join --server vps.example.com   # LEGACY shared-PSK node (writes a config file); TUN in the container
 ```
 
 | profile | image | what it does | privileges |
 |---|---|---|---|
 | `server` | `idnet-server` | coordination + relay + web UI; data in the `/data` volume | none — non-root, publishes TCP/UDP 7443 + web on 127.0.0.1 |
 | `exit`   | `idnet-server` | server **and** internet exit gateway | host network, `NET_ADMIN`, `/dev/net/tun`, `ip_forward=1` |
-| `node`   | `idnet`        | legacy shared-PSK mesh node, TUN in the container's netns | `NET_ADMIN`, `/dev/net/tun` |
+| `node`   | `idnet`        | mesh node = `idnet-desktop` headless from a config file (legacy PSK flow), TUN in the container's netns | `NET_ADMIN`, `/dev/net/tun` |
 
-New clients are **not** `node` containers: you add them in the server's web UI and run `idnet up --config FILE` on the
-device (host or its own container). The web UI is published to the **host's loopback only** — reach it there or tunnel in.
+New clients are **not** `node` containers: you add them in the server's web UI and run `idnet-desktop --config FILE` on
+the device (host or its own container). The web UI is published to the **host's loopback only** — reach it there or tunnel in.
 Image details, the co-located-server pitfall and podman caveats: [knowledge-base/containerization.md](./knowledge-base/containerization.md).
 
 ## Exit node & full tunnel
@@ -251,13 +251,12 @@ The simplest setup makes **the server itself** the internet exit — one process
 sudo idnet-server --tcp 7443 --udp 7443 --exit-node
 
 # any member: send everything through it (needs root/CAP_NET_ADMIN)
-sudo idnet up --config office-phone.json --full-tunnel
+sudo idnet-desktop --config office-phone.json --full-tunnel
 ```
 
-Alternatively a separate member can offer egress with `up --as-gateway` on any host that forwards+NATs.
 How it works & caveats:
-- The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, an embedded gateway node (own identity + TUN) registers with its own server and reaches remote members through relay — forwarding + MASQUERADE are enabled automatically at startup (`install-service.sh server --exit-node` also persists them). A separate `up --as-gateway` host must forward + NAT itself.
-- Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet cleanup-routing`.
+- The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, an embedded gateway node (own identity + TUN) registers with its own server and reaches remote members through relay — forwarding + MASQUERADE are enabled automatically at startup (`install-service.sh server --exit-node` also persists them).
+- Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet-desktop cleanup-routing`.
 - The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS: `--dns IP` (or the `dns` array in a client config / Android profile) routes those resolvers through the tunnel to the exit node — on Android both split and full tunnel; on Linux you still resolve via the local system resolver unless you route it yourself. Experimental: validated at the app layer, not against every NAT/firewall setup.
 
 ## Security notes & current limitations (MVP)

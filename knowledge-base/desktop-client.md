@@ -87,5 +87,4 @@ the `tun` module load at boot. The UI token is printed to the journal:
 - Tray via `libappindicator3` only (GNOME/KDE ship it as `libayatana-appindicator3`); no DBus menu, no system-tray
   fallback. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
 - DNS resolvers listed in a profile are registered with `MeshNode` (they go through the tunnel to an exit node);
-  the OS resolver is not rewritten on Linux (same as `idnet up` — Android's `VpnService` is the only client that
-  hijacks DNS).
+  the OS resolver is not rewritten on Linux (Android's `VpnService` is the only client that hijacks DNS).

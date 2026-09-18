@@ -1,9 +1,10 @@
 # Containerization (Docker / Podman)
 
-idnet ships **two images** — `Dockerfile` (the client `idnet`) and `Dockerfile.server` (the server `idnet-server`) —
-plus a `compose.yaml`, so the server and (legacy) mesh nodes can run in containers with **either Docker or Podman**
-(same compose file). The wrapper `scripts/container.sh` auto-detects the engine. The server needs **no shared secret**:
-clients are added in its web UI; the legacy `node` profile and the exit gateway still use a shared PSK.
+idnet ships **two images** — `Dockerfile` (the client `idnet`, contains `idnet-desktop`) and
+`Dockerfile.server` (the server `idnet-server`) — plus a `compose.yaml`, so the server and mesh nodes can run in
+containers with **either Docker or Podman** (same compose file). The wrapper `scripts/container.sh` auto-detects the
+engine. The server needs **no shared secret**: clients are added in its web UI; the legacy `node` profile (its config
+file carries the shared PSK) and the exit gateway still use a shared PSK.
 
 ## Images
 
@@ -18,13 +19,14 @@ web UI):
 - `iproute2`/`iptables`/`procps` are installed only for the `--exit-node` variant (embedded gateway TUN + NAT); harmless
   otherwise.
 
-**`idnet`** (`Dockerfile`, from `mcr.microsoft.com/dotnet/runtime`): the client binary; runs as **root inside the
-container** because TUN creation and `ip` calls need `CAP_NET_ADMIN`, which is granted per-container (compose), so no
-host privileges are implied. `iproute2` (+ `iptables`/`procps` for `up --as-gateway`).
+**`idnet`** (`Dockerfile`, from `mcr.microsoft.com/dotnet/runtime`): the `idnet-desktop` binary run headless from a
+config file; runs as **root inside the container** because TUN creation and `ip` calls need `CAP_NET_ADMIN`, which is
+granted per-container (compose), so no host privileges are implied. `iproute2` for TUN addressing/routes.
 
-The PSK is **never baked into an image**: `.dockerignore` excludes `idnet-psk*.hex`/`*.psk`, and compose bind-mounts it
-read-only at `/etc/idnet/psk.hex` (`IDNET_PSK_FILE` points there) for the legacy profiles only. The version stamp
-(`YYYY.MM.DD.HHMMSS`) is passed via `--build-arg BUILD_VERSION`, same convention as `scripts/build.sh`.
+Secrets are **never baked into an image**: `.dockerignore` excludes `idnet-psk*.hex`/`*.psk`. The exit profile
+bind-mounts the shared PSK read-only at `/etc/idnet/psk.hex`; the `node` profile bind-mounts its config file (which
+carries the PSK for legacy nodes) at `/etc/idnet/node.json`. The version stamp (`YYYY.MM.DD.HHMMSS`) is passed via
+`--build-arg BUILD_VERSION`, same convention as `scripts/build.sh`.
 
 ## Quick start — wrapper script
 
@@ -34,7 +36,7 @@ read-only at `/etc/idnet/psk.hex` (`IDNET_PSK_FILE` points there) for the legacy
 ./scripts/container.sh serve --tcp 7443 --udp 7443            # add --exit-node for the gateway variant
 #   admin code: ./scripts/container.sh logs  — then add clients in the web UI (http://127.0.0.1:8787)
 # legacy mesh member (shared-PSK flow): copy idnet-psk.hex here first (or export IDNET_PSK_HEX); never auto-generated on join
-./scripts/container.sh join --server vps.example.com
+./scripts/container.sh join --server vps.example.com   # writes ./idnet-node.json (server + ports + PSK), then starts the node profile
 ./scripts/container.sh logs        # ps / down also available
 ```
 
@@ -43,10 +45,11 @@ Engine selection: `$CONTAINER_ENGINE`, else `docker`, else `podman`. Compose inv
 legacy `join` do (`IDNET_PSK_HEX` is honored; for the exit gateway it is materialized into the PSK file for the
 bind-mount).
 
-Both roles accept `--verbose` for diagnostics (append `--verbose` to a raw `docker run`/compose command): `serve` logs
-per-connection and UDP counter lines (`udp: rx=… relayed=… dropped=…`), `up` logs every data-plane frame with the
-endpoint it was learned on. That output is the primary tool for debugging "the node connects but traffic doesn't flow" —
-see the co-location pitfall below.
+The server accepts `--verbose` for diagnostics (append it to a raw `docker run`/compose command): it logs
+per-connection and UDP counter lines (`udp: rx=… relayed=… dropped=…`). The client logs the same kind of `[diag]`
+data-plane lines (every frame with the endpoint it was learned on) to its ring buffer — visible in the container's
+stderr and in its web UI log panel. That output is the primary tool for debugging "the node connects but traffic
+doesn't flow" — see the co-location pitfall below.
 
 ## Compose profiles
 
@@ -56,21 +59,22 @@ Two images, three roles selected by profile:
 |---|---|---|---|
 | `server` | `idnet-server` | coordination + relay + web UI; data in the `/data` volume | none — non-root; publishes TCP/UDP 7443 and the web port **on the host's loopback only** |
 | `exit`   | `idnet-server` | server **and** internet exit gateway (`--exit-node`) | host network, `NET_ADMIN`, `/dev/net/tun`, `net.ipv4.ip_forward=1`; legacy default-network PSK mounted |
-| `node`   | `idnet`        | **legacy** shared-PSK mesh node, TUN in the container's netns | `NET_ADMIN`, `/dev/net/tun` |
+| `node`   | `idnet`        | mesh node = `idnet-desktop` headless from a config file (**legacy** shared-PSK flow when the config has no node key), TUN in the container's netns | `NET_ADMIN`, `/dev/net/tun` |
 
 ```bash
 docker compose --profile server up -d                       # or: podman-compose …
-IDNET_SERVER=vps.example.com docker compose --profile node up -d
+# node profile: the config file (web-UI config, or a legacy server+ports+pskHex one) must exist on the host first:
+IDNET_NODE_CONFIG=./idnet-node.json docker compose --profile node up -d
 ```
 
 Compose variables (all optional except as noted): `IDNET_IMAGE_TAG`, `IDNET_TCP_PORT`/`IDNET_UDP_PORT` (server
 publishing), `IDNET_WEB_PORT` (default 8787, host-side), `IDNET_WEB_TOKEN` (else a code is generated and printed to the
-logs), `IDNET_SERVER` (**required** for the `node` profile), `IDNET_NODE_TCP_PORT`/`IDNET_NODE_UDP_PORT`,
-`IDNET_PSK_HOST_FILE` (host PSK path, default `./idnet-psk.hex`; legacy profiles only).
+logs), `IDNET_NODE_CONFIG` (host path of the node's config file, default `./idnet-node.json`; `node` profile),
+`IDNET_PSK_HOST_FILE` (host PSK path, default `./idnet-psk.hex`; exit profile only).
 
-New clients are **not** a profile: add them in the server's web UI and run `idnet up --config FILE` on the device —
+New clients are **not** a profile: add them in the server's web UI and run `idnet-desktop --config FILE` on the device —
 either on the host, or in your own container (build `idnet`, mount the config, `--device /dev/net/tun --cap-add
-NET_ADMIN`). The `node` profile remains only for the legacy shared-PSK flow.
+NET_ADMIN`). The `node` profile is the containerized form of the same thing.
 
 ## How TUN-in-a-container behaves
 
@@ -111,14 +115,15 @@ docker NAT:
 The fix is addressing, not firewalling:
 
 ```bash
-# same compose project — all services share the project network; "server" is a DNS name:
-IDNET_SERVER=server docker compose --profile node up -d        # note: container port 7443, not the host-published one
+# same compose project — all services share the project network; "server" is a DNS name.
+# The node's config file points at it ("server": "server", container port 7443 — not the host-published one):
+IDNET_NODE_CONFIG=./idnet-node.json docker compose --profile node up -d
 
 # or with raw docker, on a shared user-defined network, by the server container's IP:
 docker network create idnet
 docker run -d --network idnet … idnet-server
 docker run -d --network idnet --device /dev/net/tun --cap-add NET_ADMIN … \
-    idnet up --server <server-container-ip> --tcp-port 7443 --udp-port 7443
+    idnet-desktop --config node.json --web off        # node.json's "server" = the server container's IP
 ```
 
 A node reaching the server container directly is L2-delivered on the bridge with no host in the path, so the server
@@ -146,7 +151,7 @@ or export `IDNET_PSK_HEX`). Notes:
 | data | where | how it survives |
 |---|---|---|
 | server data (networks.json, clients.json) | named volume `idnet-data` → `/data` | container recreate/update keeps networks **and** the client records (their configs stay valid) |
-| node identity keypair (legacy `node` profile) | named volume `idnet-node-data` → `/data/key.json` | container recreate/update keeps mesh identity (and its overlay IP lease history) |
+| node identity keypair + profiles (`node` profile) | named volume `idnet-node-data` → `/root/.config/idnet` | container recreate/update keeps mesh identity (and its overlay IP lease history) |
 | gateway identity keypair | named volume `idnet-gateway-data` → `/data/gateway-key.json` | same, for the exit profile |
 | legacy network PSK | `./idnet-psk.hex` (host) → `/etc/idnet/psk.hex:ro,z` | host file; the `z` label relabels for SELinux so podman works too |
 

@@ -4,7 +4,8 @@
 #
 #   ./scripts/container.sh build  [--tag TAG] [--server|--client]    build image(s) (default: both)
 #   ./scripts/container.sh serve  [--tcp P] [--udp P] [--exit-node]  run the coordination server (+ web UI)
-#   ./scripts/container.sh join   --server HOST [--tcp-port P] [--udp-port P] [--psk-file F]   join the mesh (legacy)
+#   ./scripts/container.sh join   --server HOST [--tcp-port P] [--udp-port P] [--psk-file F]   join the mesh
+#                                                                        (legacy; writes a config file for the node container)
 #   ./scripts/container.sh logs   [service]                         follow container logs
 #   ./scripts/container.sh ps                                       list idnet containers
 #   ./scripts/container.sh down                                     stop everything
@@ -89,8 +90,8 @@ cmd_serve() {
   control TCP :$tcp   data UDP :$udp   (open BOTH in your firewall; exit-node uses the host network)
 $( [[ "$profile" == exit ]] \
    && echo "  (exit gateway on the legacy default network — PSK from ${PSK_FILE})" \
-   || echo "add a client: open the web ui at http://127.0.0.1:${IDNET_WEB_PORT:-8787} (admin code: ./scripts/container.sh logs),"
-   echo "  choose 'Add device', copy the generated config to the device, then run:  idnet up --config <file>" )
+    || echo "add a client: open the web ui at http://127.0.0.1:${IDNET_WEB_PORT:-8787} (admin code: ./scripts/container.sh logs),"
+    echo "  choose 'Add device', copy the generated config to the device, then run:  idnet-desktop --config <file>" )
 logs:  ./scripts/container.sh logs
 EOF
 }
@@ -103,7 +104,18 @@ cmd_join() {
   done
   [[ -n "$server" ]] || { echo "error: --server <host> is required" >&2; usage; exit 2; }
   require_psk join
-  export IDNET_SERVER="$server" IDNET_NODE_TCP_PORT="$tcp" IDNET_NODE_UDP_PORT="$udp"
+  local node_config="${IDNET_NODE_CONFIG:-$REPO_ROOT/idnet-node.json}"
+  echo "writing the node's config (server + ports + PSK, no node key → local keypair) to $node_config" >&2
+  umask 077
+  cat > "$node_config" <<EOF
+{
+  "server": "$server",
+  "tcpPort": $tcp,
+  "udpPort": $udp,
+  "pskHex": "$(tr -d '[:space:]' < "$PSK_FILE")"
+}
+EOF
+  export IDNET_NODE_CONFIG="$node_config"
   compose_up --profile node
   echo "== joined $server via $ENGINE (TUN lives inside the container) — logs: ./scripts/container.sh logs =="
 }
