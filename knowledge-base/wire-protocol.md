@@ -67,13 +67,28 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
-| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?`, `ClientVersion?`, `Network?` (network id; absent = legacy `default`), `AuthMac` (hex HMAC — see below) |
-| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`) |
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?`, `ClientVersion?`, `Platform?` (`"android"` \| `"darwin"` \| `"linux"` \| `"windows"` — client build platform, for update offers), `Network?` (network id; absent = legacy `default`), `AuthMac` (hex HMAC — see below) |
+| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `LatestUpdate?` (`UpdateOffer` — a newer client build for this node's platform is on the server) |
 | `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
 | `punch-req` | `PunchRequest` | node → server | `ToNodeIdHex` — "I want to reach this peer" |
 | `punch-hint` | `PunchHint` | server → target node | `FromNodeIdHex`, `Endpoints[]` (requester's observed addresses) |
+| `upd-req` | `UpdateRequest` | node → server | `UpdateId` — "stream me this artifact"; the channel is already authenticated by registration, no extra credential |
+| `upd-data` | `UpdateData` | server → node | `UpdateId`, `Offset` (contiguous from 0), `Data` (base64; 128 KiB of bytes → ~175 KiB of JSON, under the 1 MiB frame cap) |
+| `upd-end` | `UpdateEnd` | server → node | `UpdateId`, `Size`, `Sha256` (lowercase hex over the whole artifact) — the node verifies both over the reassembled bytes before trusting the file |
+| `upd-err` | `UpdateError` | server → node | `UpdateId`, `Reason` — unknown id (deleted between offer and request, or never existed); no data/end follows |
+
+### `UpdateOffer` (in `Registered.LatestUpdate`)
+```jsonc
+{ "updateId": "u-1a2b3c", "platform": "android", "version": "2026.09.18.120000",
+  "size": 48230412, "sha256": "…", "uploadedAtUtc": "2026-09-18T11:00:00Z" }
+```
+Metadata only — the bytes travel on demand via `upd-req`. Present only when the node reported **both** `Platform`
+and `ClientVersion` in `register` AND the server's `UpdateStore` holds a build for that platform that is strictly
+newer (`AppVersion.Compare`) than the client's version — so old clients (either field absent) and up-to-date clients
+never see the field, and a server holding an older build never offers a downgrade. The client re-checks the same
+comparison locally before surfacing an update button (defense against a mis-stamped upload).
 
 ### `PeerEntry` (directory record)
 ```jsonc

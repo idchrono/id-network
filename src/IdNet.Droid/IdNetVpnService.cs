@@ -17,6 +17,7 @@ namespace IdNet.Droid;
 public sealed class IdNetVpnService : VpnService
 {
     public const string ActionStop = "network.idnet.app.STOP";
+    public const string ActionDownloadUpdate = "network.idnet.app.DOWNLOAD_UPDATE";
 
     /// <summary>Set by MainActivity before starting us; consumed once per session. (Prefs/a config file can replace it later.)</summary>
     public static volatile ConnectionConfig? PendingConfig;
@@ -25,6 +26,18 @@ public sealed class IdNetVpnService : VpnService
     public static volatile bool TunnelUp;
     public static volatile string? ConnectedIp; // shown next to the status while up
     public static event Action? StateChanged;  // fires off the UI thread — subscribers must marshal
+
+    // Live update state for the UI: the server offers a newer build at (re)registration (in-band, so it exists
+    // only while the tunnel is up); the APK downloads over the same control channel and lands in UpdateFile,
+    // ready to install even after a disconnect. All statics are read/written on service threads — the activity
+    // marshals via UpdateStateChanged.
+    public static volatile Core.UpdateOffer? UpdateOffer;
+    public static volatile string? UpdateFile;     // verified APK on disk (null until a download completes)
+    public static volatile string? UpdateVersion;  // version the UpdateFile carries (kept after the offer clears, so the install row can label it)
+    public static volatile string? UpdateStatus;   // null | "downloading N%" | "ready" | "error: ..."
+    public static event Action? UpdateStateChanged;
+
+    private static void FireUpdate() => UpdateStateChanged?.Invoke();
 
     private static void SetState(bool up, string? ip = null)
     {
@@ -66,6 +79,15 @@ public sealed class IdNetVpnService : VpnService
             StopSelf();
             return StartCommandResult.NotSticky;
         }
+        if (intent?.Action == ActionDownloadUpdate)
+        {
+            // The update request rides the LIVE tunnel: it must not fall into the "restart the connection" path
+            // below (PendingConfig would silently tear the session down mid-download).
+            AppLog.Add("update download requested from the app");
+            _ = Task.Run(DownloadUpdateCore);
+            return StartCommandResult.NotSticky;
+        }
+
         var cfg = PendingConfig; // null only when the system restarted us after a process kill (no in-memory handoff)
 
         if (_cts is not null) // an attempt/supervisor from a previous press (or network switch) is still running —
@@ -108,6 +130,7 @@ public sealed class IdNetVpnService : VpnService
             // protect() must run before connect(): a socket already routed through our own tunnel can't be moved out of it.
             var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
+            _node.UpdateAvailable += OnServerUpdateOffer; // the server offers a newer build at (re)registration
 
             AppLog.Add("registering with coordination server…");
             await _node.StartAsync(_cts.Token).ConfigureAwait(false); // registers while the DeferredTun buffers everything
@@ -153,6 +176,51 @@ public sealed class IdNetVpnService : VpnService
             AppLog.Add($"FAILED: {ex}"); // full type + stack into the in-app log, not just the notification shade
             await TeardownAsync().ConfigureAwait(false); // never leave half-state behind
             PostNotification($"idnet: failed — {msg}");
+        }
+    }
+
+    /// <summary>The server's Registered reply carried a newer build for this platform. Re-offered on every
+    /// (re)registration until this app catches up, so a stale offer from a reconnect simply refreshes the state.</summary>
+    private void OnServerUpdateOffer(Core.UpdateOffer o)
+    {
+        UpdateOffer = o;
+        if (UpdateStatus is null || UpdateStatus.StartsWith("error")) { UpdateStatus = null; UpdateFile = null; } // a fresh offer supersedes a failed/stale one
+        AppLog.Add($"update: server offers v{o.Version} (this app is v{AppVersion.Current}) — {o.Size} B, sha256 {o.Sha256[..Math.Min(12, o.Sha256.Length)]}…");
+        FireUpdate();
+        PostNotification($"idnet: update v{o.Version} available — press Update in the app");
+    }
+
+    /// <summary>Downloads the offered APK over the control channel (the tunnel must be up — the offer exists only
+    /// because of it), verifying the SHA-256 the server announced. The verified file is installable afterwards
+    /// even offline; a failed download deletes its partial and reports the error into UpdateStatus.</summary>
+    private async Task DownloadUpdateCore()
+    {
+        var node = _node; var offer = UpdateOffer; var cts = _cts;
+        if (node is null || cts is null) { AppLog.Add("update: not connected — nothing to download through"); return; }
+        if (offer is null) { AppLog.Add("update: no offer from the server yet"); return; }
+        if (UpdateStatus is { } s && s.StartsWith("downloading")) { AppLog.Add("update: download already in progress"); return; }
+
+        var dir = GetExternalFilesDir(null)?.Path ?? FilesDir!.Path!; // app-private; no storage permission needed
+        var dest = Path.Combine(dir, "idnet-update.apk");
+        UpdateStatus = "downloading 0%"; FireUpdate();
+        AppLog.Add($"update: downloading v{offer.Version} ({offer.Size} B) over the control channel");
+        try
+        {
+            await node.DownloadUpdateAsync(offer, dest, pct =>
+            {
+                // progress fires per 128 KiB chunk — only surface integer-percent changes
+                if (UpdateStatus != $"downloading {pct}%") { UpdateStatus = $"downloading {pct}%"; FireUpdate(); }
+            }, cts.Token).ConfigureAwait(false);
+            UpdateFile = dest; UpdateVersion = offer.Version; UpdateStatus = "ready"; FireUpdate();
+            AppLog.Add($"update: v{offer.Version} downloaded and verified — {dest} (press Install in the app)");
+            PostNotification($"idnet: update v{offer.Version} ready — press Install in the app");
+        }
+        catch (Exception ex)
+        {
+            if (File.Exists(dest)) try { File.Delete(dest); } catch { /* best effort */ }
+            UpdateStatus = $"error: {ex.Message}"; FireUpdate();
+            AppLog.Add($"update: FAILED — {ex}");
+            PostNotification($"idnet: update failed — {ex.Message}");
         }
     }
 
@@ -206,7 +274,7 @@ public sealed class IdNetVpnService : VpnService
             var cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
             var net = cm?.ActiveNetwork;
             if (net is null) return "none";
-            var caps = cm!.GetNetworkCapabilities(net);
+            var caps = cm!.GetNetworkCapabilities(net)!;
             var kind = caps switch
             {
                 _ when caps.HasTransport(global::Android.Net.TransportType.Wifi) => "wifi",
@@ -232,12 +300,18 @@ public sealed class IdNetVpnService : VpnService
             var swTd = System.Diagnostics.Stopwatch.StartNew(); // each step timed: a hung dispose/close shows up as one huge slice
             await _cts.CancelAsync().ConfigureAwait(false); // supervisor closes the control socket -> server observes PeerLeft
 
-            try { await _node!.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); } // closes control TCP -> server sees PeerLeft
-            AppLog.Add($"teardown: mesh node closed in {swTd.ElapsedMilliseconds} ms");
+            var node = _node; // local capture: field null-state is invalidated by the event unsubscribe below
+            if (node is not null)
+            {
+                try { node.UpdateAvailable -= OnServerUpdateOffer; } catch { /* never subscribed */ }
+                try { await node.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); } // closes control TCP -> server sees PeerLeft
+                AppLog.Add($"teardown: mesh node closed in {swTd.ElapsedMilliseconds} ms");
+            }
             _deferred?.Dispose(); // owns AndroidTun once attached: closes streams + fd, unblocking its reader
 
             if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { /* best effort */ }
             _cts = null; _node = null;
+            UpdateOffer = null; // the offer lives with the connection; a verified UpdateFile (if any) survives for offline install
             AppLog.Add($"teardown complete in {swTd.ElapsedMilliseconds} ms");
         }
         finally { _tdGate.Release(); }

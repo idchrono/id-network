@@ -31,6 +31,29 @@ Multiple named profiles live as one JSON array in SharedPreferences; a spinner s
 
 The imported profile's node key is **not editable** in the profile editor (it is the per-client identity the server minted); the PSK field is shown as "from imported config". Legacy profiles (manual `Host` + `PSK` + a locally generated key) still work against the default network — the keypair is generated in the app on first connect if none exists.
 
+## In-band self-update (plan SELF-UPDATE)
+
+The server can push a newer APK to a connected phone without any extra port: the admin uploads the build to the
+server's web UI (client updates section), and every phone that reports `platform: android` in `register` and a
+`clientVersion` older than the uploaded build gets a `latestUpdate` offer in its `registered` reply. Tapping **Update**
+in the app sends `upd-req` down the already-authenticated control channel and receives the APK as `upd-data` chunks
+(128 KiB each, base64, under the 1 MiB frame cap) until `upd-end`; the app verifies `size` + `sha256` over the
+reassembled bytes before trusting anything (a failed download deletes the partial file).
+
+- The APK lands in the app's external files dir (`idnet-update.apk`); a verified file stays on disk after a disconnect
+  and can be installed offline.
+- **Install** hands the file to the system package installer as a `content://` URI via `IdnetUpdateProvider` — a
+  minimal in-house `ContentProvider` (the project stays AndroidX-free) that serves exactly that one file. `file://`
+  URIs are rejected by Android 7+, and the installer needs a URI with granted read permission.
+- The manifest carries `REQUEST_INSTALL_PACKAGES`; on Android 11+ the package installer shows its own
+  "install apps from this source" consent screen when the per-app permission is missing (the .NET binding does not
+  expose `Settings.CanInstallPackages`, and no AndroidX is added for it).
+- **Signature check still applies**: an update only installs if it is signed with the SAME key as the installed APK —
+  a differently-signed build fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (uninstall + install needed instead).
+- The offer is re-sent on every (re)registration until the client catches up; the app re-checks
+  `AppVersion.Compare(offer, current) > 0` locally, so dev builds (`"dev"` sorts above any numeric stamp) never
+  auto-suggest an update, and a mis-stamped older upload can't trigger one.
+
 ## Build & usage
 
 Toolchain, commands and current limits: see [`src/IdNet.Droid/README.md`](../src/IdNet.Droid/README.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Core changes it relies on (`ProtectSocket`, `DeferredTun`, `ForceReconnect`) are covered by integration tests in the main suite.

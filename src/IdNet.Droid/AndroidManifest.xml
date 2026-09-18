@@ -10,6 +10,8 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <!-- Ongoing-connection notification needs runtime consent on Android 13+. -->
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Installing the self-downloaded update APK over the running app (user confirms in the system dialog). -->
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
   <application android:label="idnet" android:allowBackup="false">
     <!-- MainActivity is declared via [Activity(MainLauncher=true)]; IdNetVpnService via its [Service]/[IntentFilter] attributes. -->

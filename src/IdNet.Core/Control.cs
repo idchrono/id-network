@@ -17,6 +17,10 @@ namespace IdNet.Core;
 [JsonDerivedType(typeof(ControlPing), "ping")]
 [JsonDerivedType(typeof(ControlPong), "pong")]
 [JsonDerivedType(typeof(RegisterRejected), "rejected")]
+[JsonDerivedType(typeof(UpdateRequest), "upd-req")]
+[JsonDerivedType(typeof(UpdateData), "upd-data")]
+[JsonDerivedType(typeof(UpdateEnd), "upd-end")]
+[JsonDerivedType(typeof(UpdateError), "upd-err")]
 public abstract record ControlMessage;
 
 /// <summary>Node -> server: control-channel liveness probe. Intermediate NATs drop idle TCP flows in ~30-60 s,
@@ -47,6 +51,8 @@ public sealed record Register : ControlMessage
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
     public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics; old clients omit it
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Platform { get; init; }               // client build platform for update offers: "android" | "darwin" | "linux" | "windows"; old clients omit it (no offer then)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Network { get; init; }                // target network id; null/absent = legacy default network (old clients)
     public required string AuthMac { get; init; }        // HMAC-SHA256(psk, canonical) hex — see Membership
 }
@@ -59,6 +65,54 @@ public sealed record Registered : ControlMessage
     public string? ServerVersion { get; init; }          // server build stamp so clients can log/report it
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Subnet { get; init; }                 // overlay subnet CIDR of the joined network (e.g. "100.65.2.0/24"); old clients ignore it and assume 100.64.0.0/16
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public UpdateOffer? LatestUpdate { get; init; }      // a newer client build for this node's platform is on the server (null = up to date / unknown platform); bytes travel via UpdateRequest/UpdateData
+}
+
+/// <summary>A client-update artifact offered at registration — metadata only (the file itself streams on demand
+/// through <see cref="UpdateRequest"/>). Omitted on the wire when absent, so old clients never see the field.</summary>
+public sealed record UpdateOffer
+{
+    public required string UpdateId { get; init; }       // the id to pass to UpdateRequest
+    public required string Platform { get; init; }       // what the artifact is for ("android" | "darwin" | "linux" | "windows")
+    public required string Version { get; init; }        // the build stamp the artifact carries
+    public long Size { get; init; }                      // artifact size in bytes (progress denominator)
+    public required string Sha256 { get; init; }         // lowercase hex over the whole artifact — the node verifies it after download
+    public DateTime UploadedAtUtc { get; init; }
+}
+
+/// <summary>Node -> server: stream me artifact <see cref="UpdateId"/> (offered in Registered, or re-requested).
+/// The control channel is already authenticated by the registration, so no separate transport or credential is
+/// needed; the server answers with UpdateData frames followed by exactly one UpdateEnd (or one UpdateError).</summary>
+public sealed record UpdateRequest : ControlMessage
+{
+    public required string UpdateId { get; init; }
+}
+
+/// <summary>Server -> node: one artifact chunk (base64; 128 KiB of bytes -> ~175 KiB of JSON, well under the
+/// 1 MiB control-frame limit). Offsets are contiguous starting at 0.</summary>
+public sealed record UpdateData : ControlMessage
+{
+    public required string UpdateId { get; init; }
+    public long Offset { get; init; }
+    public required string Data { get; init; }           // base64
+}
+
+/// <summary>Server -> node: the artifact stream is complete. The node verifies <see cref="Sha256"/> over the
+/// reassembled bytes (and that <see cref="Size"/> matches what it received) before trusting the file.</summary>
+public sealed record UpdateEnd : ControlMessage
+{
+    public required string UpdateId { get; init; }
+    public long Size { get; init; }
+    public required string Sha256 { get; init; }
+}
+
+/// <summary>Server -> node: the requested artifact is unknown or was deleted between the offer and the request.
+/// No UpdateData/UpdateEnd follows.</summary>
+public sealed record UpdateError : ControlMessage
+{
+    public required string UpdateId { get; init; }
+    public required string Reason { get; init; }
 }
 
 /// <summary>A single mesh member as seen in the directory (server broadcasts these on join/leave/update).</summary>

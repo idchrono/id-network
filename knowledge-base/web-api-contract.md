@@ -116,6 +116,36 @@ Marks the record revoked and evicts the live session (the server closes the cont
 `PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
 (re)registration is refused with `client revoked`.
 
+### GET /api/updates — uploaded client-update artifacts (IUpdateAdmin.List)
+
+```json
+{ "updates": [ {
+    "id": "u-1a2b3c",
+    "platform": "android",
+    "version": "2026.09.18.120000",
+    "fileName": "idnet.apk",
+    "size": 48230412,
+    "sha256": "…",
+    "uploadedAtUtc": "2026-09-18T11:00:00Z"
+} ] }
+```
+
+### POST /api/updates — upload an artifact (IUpdateAdmin.Add)
+
+`multipart/form-data` with fields `platform` (`android` | `darwin` | `linux` | `windows`), `version` (the build
+stamp the artifact carries — clients compare against it) and `file` (the artifact). Size + SHA-256 are computed
+server-side while copying (512 MB hard cap). Response `201`: `{ "update": { …same shape as the list row… } }`.
+`400` on a bad platform/version, an empty file, a non-multipart body or a duplicate `(platform, version)`
+(delete it first).
+
+### DELETE /api/updates/{id} — remove an artifact (IUpdateAdmin.Remove)
+
+Deletes the manifest row and the file. Unknown id → `404`. Response `204` empty.
+
+Client updates are distributed to the mesh **in-band** (see [wire-protocol.md](./wire-protocol.md) — the
+`registered.latestUpdate` offer and the `upd-*` frames over the control channel); these endpoints only manage the
+server-side store. The store is server-global, not per-network: one build per platform serves every network.
+
 ### GET /api/events — presence stream (SSE)
 
 Bridges `INetworkRegistry.PresenceChanged`. One event type now, extensible later:
@@ -137,6 +167,7 @@ enough for a toast meanwhile).
 | GET /api/networks, GET …/{id}, GET …/{id}/devices | `INetworkRegistry` |
 | POST/PATCH/DELETE /api/networks… | `INetworkAdmin` (T2 storage) |
 | POST /api/networks/{id}/clients, GET …/clients, DELETE …/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) |
+| GET/POST /api/updates, DELETE /api/updates/{id} | `IUpdateAdmin` (updates.json store, `UpdateStore`) |
 | GET /api/events | `INetworkRegistry.PresenceChanged` |
 
 ## DNS note (track C) — implemented (T6/T7)

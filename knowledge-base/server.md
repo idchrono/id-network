@@ -55,6 +55,21 @@ A re-registering member (same `nodeIdHex`) keeps its previously assigned IP (`Ad
 
 On TCP disconnect (`HandleControlAsync` finally), the member is removed and `PeerLeft` is broadcast. **Revoke** (web UI) marks the record revoked, evicts the live session the same way (`EvictMember`), and makes the next (re)registration hit step 2's revoked branch — the config stops working.
 
+## Client-update distribution (in-band)
+
+`idnet-server` wires an `UpdateStore` (`<data>/updates.json` manifest + `<data>/updates/` artifact files) into the
+`CoordinationServer` (constructor's `updates` parameter; a server built without one simply never offers). The web UI's
+**client updates** section manages it (`GET/POST /api/updates`, `DELETE /api/updates/{id}` — see
+[web-api-contract.md](./web-api-contract.md)); one build per platform is server-global, not per-network.
+
+On registration, a node that reports **both** `Platform` and `ClientVersion` gets `Registered.LatestUpdate` set when
+the store holds a build for that platform strictly newer (`AppVersion.Compare`) than the reported version — so old
+clients and up-to-date clients never see the field. The artifact itself is pulled on demand: the node sends
+`UpdateRequest{UpdateId}` and the server streams the file back as `UpdateData` chunks (128 KiB, base64) over the
+same authenticated control connection until `UpdateEnd{Size, Sha256}` (unknown id → `UpdateError`). No extra ports,
+no separate credential — the channel is already PSK-authenticated, and the client re-verifies size + hash before
+trusting the bytes. See [wire-protocol.md](./wire-protocol.md).
+
 ## UDP loop: whoami + relay
 
 ```csharp

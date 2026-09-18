@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO;
 using System.Net;
 using IdNet.Core;
 
@@ -53,6 +55,22 @@ public sealed class Engine
     public string? ServerVersion => _session?.Node.ServerVersion;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
 
+    // ---- self-update state --------------------------------------------------------------
+    // The offer and the verified file are ENGINE-level state, not session state: a downloaded, hash-verified
+    // binary stays installable after the tunnel drops (installing it needs no mesh). The offer itself is
+    // refreshed on every (re)registration by the server.
+
+    private UpdateOffer? _updateOffer;
+    private string? _updateFile;
+    private string? _updateVersion;
+    private string _updateStatus = "";
+    private CancellationTokenSource? _downloadCts;
+
+    public UpdateOffer? UpdateOffer => _updateOffer;
+    public string? UpdateFile => _updateFile;
+    public string? UpdateVersion => _updateVersion;
+    public string UpdateStatus => _updateStatus;
+
     public IReadOnlyList<MeshPeer> Peers
     {
         get { var s = _session; return s is null ? [] : s.Node.GetPeers(); }
@@ -96,11 +114,16 @@ public sealed class Engine
                 DnsServers: dns.Length > 0 ? dns : null,
                 NetworkId: p.NetworkId, Name: p.DeviceName));
             node.PeerPresenceChanged += ForwardPresence;
+            node.UpdateAvailable += OnNodeUpdateOffer; // server offers a newer build for our platform (in-band)
 
             Session? session = null;
             lock (_gate)
             {
-                if (_session is not null) node.PeerPresenceChanged -= ForwardPresence; // lost a race: tear down below
+                if (_session is not null)
+                {
+                    node.PeerPresenceChanged -= ForwardPresence; // lost a race: tear down below
+                    node.UpdateAvailable -= OnNodeUpdateOffer;
+                }
                 else { session = new Session { Tun = tun, Node = node, Cts = cts, Params = p }; _session = session; }
             }
             if (session is null)
@@ -148,6 +171,133 @@ public sealed class Engine
         if (session is null) return;
         session.Cts.Cancel();
         _ = Task.Run(async () => await TeardownAsync(session, "stopped", logFinal: false));
+    }
+
+    /// <summary>Starts downloading the offered artifact IN-BAND (UpdateRequest over the control channel — the
+    /// artifact travels through the tunnel's own encrypted stream, no extra ports). The server already filtered
+    /// the offer to our platform; exactly one download at a time. The verified file lands in the temp dir and
+    /// stays after a disconnect — <see cref="ApplyUpdate"/> installs it whenever. Returns an error message or null.</summary>
+    public string? RequestUpdateDownload()
+    {
+        Session? s;
+        lock (_gate) { s = _session; }
+        if (s is null) { SetUpdateStatus("error: connect to the mesh first"); return "connect to the mesh first"; }
+        var offer = s.Node.PendingUpdate;
+        if (offer is null) { SetUpdateStatus("error: the server offers no newer build"); return "the server offers no newer build"; }
+        if (_downloadCts is not null) return "an update download is already in progress";
+
+        var cts = new CancellationTokenSource();
+        _downloadCts = cts;
+        SetUpdateStatus("downloading 0%…");
+        AppLog.Add($"update: downloading v{offer.Version} ({offer.Size / 1024 / 1024} MB, sha256 {offer.Sha256[..Math.Min(12, offer.Sha256.Length)]}…) over the control channel");
+        _ = Task.Run(async () =>
+        {
+            int lastPct = -1; // progress arrives per chunk from the control thread — surface it only when the integer percent moves
+            try
+            {
+                var dest = Path.Combine(Path.GetTempPath(), $"idnet-update-{offer.Version}.bin");
+                var path = await s.Node.DownloadUpdateAsync(offer, dest,
+                    pct => { if (pct != lastPct) { lastPct = pct; SetUpdateStatus($"downloading {pct}%…"); } }, cts.Token);
+                _updateFile = path;
+                _updateVersion = offer.Version;
+                AppLog.Add($"update: v{offer.Version} verified (size + sha256) — saved to {path}");
+                SetUpdateStatus("download complete — apply to install");
+            }
+            catch (OperationCanceledException) { SetUpdateStatus("download cancelled"); }
+            catch (Exception ex)
+            {
+                AppLog.Add($"update: download failed: {ex.Message}");
+                SetUpdateStatus($"error: {ex.Message}");
+            }
+            finally { if (ReferenceEquals(_downloadCts, cts)) _downloadCts = null; }
+        });
+        return null;
+    }
+
+    /// <summary>Replaces the running binary with the verified update file and restarts the process:
+    /// copy to <c>&lt;binary&gt;.new</c> (same directory — same filesystem, so the rename is atomic) → rename over
+    /// the live path (the running inode stays alive) → restore the exec bit → restart via systemd when a unit
+    /// governs us (scripts/install-service.sh), plain re-exec otherwise. The TUN device dies with the old process;
+    /// the new one starts idle (connect again after the restart). Returns an error message or null when restarting.</summary>
+    public string? ApplyUpdate()
+    {
+        var file = _updateFile;
+        if (file is null || !File.Exists(file)) { SetUpdateStatus("error: no downloaded update — download it first"); return "no downloaded update — download it first"; }
+        var target = Environment.ProcessPath;
+        if (target is null) { SetUpdateStatus("error: cannot resolve the running binary path"); return "cannot resolve the running binary path"; }
+        try
+        {
+            var tmp = target + ".new";
+            File.Copy(file, tmp, overwrite: true);
+            File.Move(tmp, target, overwrite: true);
+            File.SetUnixFileMode(target, File.GetUnixFileMode(target) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+            AppLog.Add($"update: replaced {target} with v{(_updateVersion ?? "?")} — restarting");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Add($"update: replace failed: {ex.Message}");
+            SetUpdateStatus($"error: replace failed: {ex.Message}");
+            return $"replace failed: {ex.Message}";
+        }
+        _ = Task.Run(() => RestartProcess(target));
+        SetUpdateStatus("restarting…");
+        return null;
+    }
+
+    private static void RestartProcess(string target)
+    {
+        try
+        {
+            var unit = SystemdUnit();
+            if (unit is not null)
+            {
+                // A unit governs this process: ask systemd for a clean restart, then exit below so it can happen.
+                Process.Start(new ProcessStartInfo("systemctl", $"restart {unit}") { UseShellExecute = false });
+                AppLog.Add($"update: requested 'systemctl restart {unit}'");
+            }
+            else
+            {
+                var psi = new ProcessStartInfo { FileName = target, UseShellExecute = false };
+                foreach (var a in Environment.GetCommandLineArgs()[1..]) psi.ArgumentList.Add(a);
+                Process.Start(psi);
+                AppLog.Add("update: re-exec started");
+            }
+        }
+        catch (Exception ex) { AppLog.Add($"update: restart failed: {ex.Message} — start the client manually"); }
+        Task.Delay(TimeSpan.FromMilliseconds(300)).Wait(); // head start for the new process + log flush
+        Environment.Exit(0);
+    }
+
+    /// <summary>The systemd unit governing this process, parsed from /proc/self/cgroup (both the v1
+    /// "…:/system.slice/idnet-desktop.service" and the v2 "0::/system.slice/…" shapes) — null when not under a unit.</summary>
+    private static string? SystemdUnit()
+    {
+        try
+        {
+            foreach (var line in File.ReadLines("/proc/self/cgroup"))
+            {
+                var path = line.Contains('/') ? line[(line.LastIndexOf('/') + 1)..] : "";
+                if (path.EndsWith(".service", StringComparison.Ordinal)) return path;
+            }
+        }
+        catch { /* /proc not readable (non-Linux or sandboxed) — plain re-exec applies */ }
+        return null;
+    }
+
+    /// <summary>Fires when the server's registration response carries an offer newer than our build stamp
+    /// (MeshNode re-checks the comparison, so a server holding an OLDER build never offers).</summary>
+    private void OnNodeUpdateOffer(UpdateOffer offer)
+    {
+        _updateOffer = offer;
+        _updateVersion = offer.Version;
+        AppLog.Add($"update: server offers v{offer.Version} ({offer.Size / 1024 / 1024} MB) for {MeshNode.PlatformName()}");
+        SetUpdateStatus("update available");
+    }
+
+    private void SetUpdateStatus(string status)
+    {
+        _updateStatus = status;
+        FireStateChanged(); // update state rides the same StateChanged/SSE channel as the tunnel state
     }
 
     private void ForwardPresence(MeshPresence p)
@@ -248,10 +398,12 @@ public sealed class Engine
         s.TornDown = true;
         bool wasFullTunnel = s.Params.FullTunnel;
         lock (_gate) if (ReferenceEquals(_session, s)) _session = null;
+        _downloadCts?.Cancel(); // the control link is going away — an in-flight download can only die with it
         try
         {
             s.Cts.Cancel();
             if (wasFullTunnel) NetConfig.TeardownFullTunnel();
+            try { s.Node.UpdateAvailable -= OnNodeUpdateOffer; } catch { /* never subscribed */ }
             await s.Node.DisposeAsync();
         }
         catch (Exception e) { AppLog.Add($"teardown: {e.Message}"); }
