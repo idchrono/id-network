@@ -35,13 +35,22 @@ public static class Wire
         return buf;
     }
 
-    public readonly record struct Parsed(UdpType Type, byte[] SrcId, byte[] DstId, ReadOnlyMemory<byte> Body);
+    public readonly record struct Parsed(UdpType Type, byte[] SrcId, byte[] DstId, ReadOnlyMemory<byte> Body, bool Sealed);
 
     /// <summary>Dual-mode parse: plain envelope first (constant magic), then a stealth box if one is configured. Receivers
     /// always accept both — every member holds the PSK and can open boxes — so mixed stealth/plain meshes interoperate and
-    /// the relay forwards datagrams verbatim without re-encoding.</summary>
+    /// the relay forwards datagrams verbatim without re-encoding. <see cref="Parsed.Sealed"/> tells the caller how the frame
+    /// arrived so replies can mirror the peer's mode (a stealth-off peer holds no box and could never open a sealed reply).</summary>
     public static bool TryParseAny(ReadOnlySpan<byte> data, StealthBox? box, out Parsed parsed)
-        => TryParse(data, out parsed) || (box is not null && box.TryOpen(data, out var inner) && TryParse(inner, out parsed));
+    {
+        if (TryParse(data, out parsed)) return true;
+        if (box is not null && box.TryOpen(data, out var inner) && TryParse(inner, out var open))
+        {
+            parsed = open with { Sealed = true };
+            return true;
+        }
+        return false;
+    }
 
     /// <summary>Parse and validate a datagram. Returns false on bad magic/length (junk / other protocol).</summary>
     public static bool TryParse(ReadOnlySpan<byte> data, out Parsed parsed)
@@ -52,7 +61,7 @@ public static class Wire
 
         var type = (UdpType)data[4];
         // Body is copied out so callers can reuse the receive buffer.
-        parsed = new Parsed(type, data.Slice(5, 16).ToArray(), data.Slice(21, 16).ToArray(), data[HeaderLen..].ToArray());
+        parsed = new Parsed(type, data.Slice(5, 16).ToArray(), data.Slice(21, 16).ToArray(), data[HeaderLen..].ToArray(), false);
         return true;
     }
 

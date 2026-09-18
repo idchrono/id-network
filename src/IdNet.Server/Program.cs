@@ -171,7 +171,9 @@ int Serve(string[] a)
         {
             var gwKp = KeyPair.LoadOrCreate(gwKeyPath);
             // Loopback endpoints: the embedded gateway talks to its own server; remote members reach it through relay.
-            var opt = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, tcp), new IPEndPoint(IPAddress.Loopback, udp), AdvertiseGateway: true);
+            // Stealth on: the gateway must hold the network PSK box to open members' sealed frames — a stealth client's
+            // HsInit/Ping arrive sealed, and with no box the receive loop drops them all (handshake never completes, no egress).
+            var opt = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, tcp), new IPEndPoint(IPAddress.Loopback, udp), AdvertiseGateway: true, Stealth: true);
             gwNode = new MeshNode(gwKp, psk, gwTun!, opt);
             _ = Task.Run(() => gwNode.StartAsync(cts.Token), cts.Token);
 

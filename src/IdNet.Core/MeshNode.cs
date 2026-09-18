@@ -125,6 +125,8 @@ public sealed class MeshNode : IAsyncDisposable
         public readonly Queue<byte[]> OutQueue = new();  // IP packets buffered until the session is ready (bounded: drop-oldest)
 
         public IPEndPoint? DirectEp;                  // endpoint confirmed directly reachable (via Pong/Data)
+        public volatile bool LastRxViaRelay;          // the last frame FROM this peer arrived via server relay — until a direct frame is seen, our replies must ride the relay too (the peer's NAT pinhole, if any, points at the relay server, not at us)
+        public bool? LastRxSealed;                    // null = never heard from this peer; true/false = how its last frame arrived. Replies mirror the peer's mode: a stealth-off peer holds no box and could never open a sealed frame
         public DateTime LastHandshakeAttemptUtc;      // gates re-initiation of a stalled handshake
         public DateTime LastEncryptedRxUtc = DateTime.UtcNow;  // last frame that AUTHENTICATED from this peer — the staleness clock
         public DateTime LastDataTxUtc;                // last Data frame we sent it ("we're talking, they answer nothing" detector)
@@ -255,11 +257,19 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Send a data-plane frame to a peer: directly if we have a confirmed endpoint (and not forced relay),
     /// otherwise via the server which forwards it verbatim. Loopback endpoints are never direct targets — they belong
     /// to members living on the server host itself (e.g. an embedded exit gateway) and would blackhole remote senders;
-    /// relaying through the server reaches them fine.</summary>
+    /// relaying through the server reaches them fine.
+    /// Reply-path rule: when the peer last reached us VIA RELAY (LastRxViaRelay) and we hold no confirmed direct
+    /// endpoint, the candidate-send is skipped — the peer's NAT pinhole (symmetric NAT) points at the relay server,
+    /// not at us, so a direct send would be silently dropped and e.g. an HsReply could never arrive. The relay copy
+    /// comes back from the server socket the peer already talks to, so it gets through; once any frame arrives
+    /// directly from the peer (Pong/Data) the path upgrades to direct/candidate as before.</summary>
     private async Task SendFrameAsync(UdpType type, string dstNodeIdHex, byte[] body, Peer? peer, CancellationToken ct)
     {
         var datagram = Wire.Encode(type, _kp.Id, Identity.FromDisplay(dstNodeIdHex), body);
-        if (_udpBox is not null) datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
+        // Seal unless the peer has shown it can't open sealed frames: a stealth-off peer holds no box, so a sealed frame
+        // to it would be silently dropped on the far side (and its handshake would never complete). Unknown peer (first
+        // frame) -> seal: that is what a stealth member asked for, and any PSK-holding peer can open it.
+        if (_udpBox is not null && (peer?.LastRxSealed ?? true)) datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
 
         if (type == UdpType.Data && peer is not null) peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector
 
@@ -268,7 +278,7 @@ public sealed class MeshNode : IAsyncDisposable
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
             Diag?.Invoke($"udp: send {type} to {dstNodeIdHex} via direct {peer.DirectEp}");
         }
-        else if (!_opt.ForceRelay && FirstRoutableEndpoint(peer) is { } ep)
+        else if (!_opt.ForceRelay && peer is not null && !peer.LastRxViaRelay && FirstRoutableEndpoint(peer) is { } ep)
         {
             await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false); // try first known candidate directly
             Diag?.Invoke($"udp: send {type} to {dstNodeIdHex} via candidate {ep}");
@@ -305,12 +315,19 @@ public sealed class MeshNode : IAsyncDisposable
             if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol / foreign traffic
             Interlocked.Increment(ref _udpRx);
             Diag?.Invoke($"udp: recv {env.Type} from {Identity.Display(env.SrcId)} @ {r.RemoteEndPoint}");
+            // Reply-path hint: remember how this peer reached us (relay vs direct) so our next frame to it follows
+            // the same path until a direct one is confirmed — see SendFrameAsync.
+            if (env.SrcId.Length == 16 && _peers.TryGetValue(Identity.Display(env.SrcId), out var known))
+            {
+                known.LastRxViaRelay = r.RemoteEndPoint.Equals(_opt.ServerUdp);
+                known.LastRxSealed = env.Sealed;
+            }
 
             try // a single malformed or forged packet must never kill the receive loop
             {
                 switch (env.Type)
                 {
-                    case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint).ConfigureAwait(false); break;
+                    case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint, env.Sealed).ConfigureAwait(false); break;
                     case UdpType.HsReply: await OnHandshakeReply(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
                     case UdpType.Data: await OnData(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint).ConfigureAwait(false); break;
                     case UdpType.Ping: await OnPing(env.SrcId, r.RemoteEndPoint).ConfigureAwait(false); break;
@@ -321,7 +338,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
     }
 
-    private async Task OnHandshakeInit(byte[] srcId, byte[] m1, IPEndPoint from)
+    private async Task OnHandshakeInit(byte[] srcId, byte[] m1, IPEndPoint from, bool sealedRx)
     {
         var (done, msg2) = Handshake.Respond(m1.ToArray(), _kp.Private); // throws if forged -> ignore silently upstream? guard:
         var peer = GetOrCreatePeer(srcId, done.PeerStaticPub);
@@ -331,6 +348,7 @@ public sealed class MeshNode : IAsyncDisposable
             peer.Send = new CipherState(done.SendKey!);
             peer.Recv = new CipherState(done.RecvKey!);
             peer.LastEncryptedRxUtc = DateTime.UtcNow; // a fresh handshake is proof of life — restarts the staleness clock
+            peer.LastRxSealed = sealedRx; // mirror the initiator's mode in our HsReply (a stealth-off initiator can't open a sealed one)
             if (!from.Equals(_opt.ServerUdp)) peer.DirectEp = from; // came directly -> that endpoint works
         }
 

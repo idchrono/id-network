@@ -410,6 +410,62 @@ public class IntegrationTests
     }
 
     [Fact]
+    public async Task Full_Tunnel_Stealth_Client_Reach_Stealth_Gateway_Via_Relay()
+    {
+        // Mirrors `serve --exit-node` + a stealth client (the production regression): the gateway must hold the network
+        // PSK box or the client's sealed HsInit/Ping are dropped in its receive loop and the handshake never completes.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        server.Start();
+
+        var (tunGw, obsGw) = LoopbackTun.CreatePair();
+        await using var gateway = new MeshNode(KeyPair.Generate(), Psk, tunGw,
+            new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), AdvertiseGateway: true, Stealth: true));
+
+        var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = obsGw.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+        await gateway.StartAsync(cts.Token);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = new MeshNode(KeyPair.Generate(), Psk, tunC,
+            new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), FullTunnel: true, Stealth: true));
+        await client.StartAsync(cts.Token);
+        Assert.True(client.HasGateway);
+
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "stealth-egress-via-exit"));
+        var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
+        Assert.Equal("stealth-egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
+
+    [Fact]
+    public async Task Full_Tunnel_Plain_Client_Reach_Stealth_Gateway_Via_Relay()
+    {
+        // Mixed modes: a stealth-off client sends plain; the stealth-capable gateway must mirror plain (the client holds
+        // no box and could never open a sealed HsReply).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        server.Start();
+
+        var (tunGw, obsGw) = LoopbackTun.CreatePair();
+        await using var gateway = new MeshNode(KeyPair.Generate(), Psk, tunGw,
+            new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), AdvertiseGateway: true, Stealth: true));
+
+        var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = obsGw.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+        await gateway.StartAsync(cts.Token);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = new MeshNode(KeyPair.Generate(), Psk, tunC,
+            new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), FullTunnel: true));
+        await client.StartAsync(cts.Token);
+        Assert.True(client.HasGateway);
+
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "plain-egress-via-exit"));
+        var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
+        Assert.Equal("plain-egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
+
+    [Fact]
     public async Task Deferred_Tun_Buffers_Until_Attach_Then_Forwards()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
