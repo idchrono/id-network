@@ -15,6 +15,10 @@ public sealed class StealthBox : IDisposable
     public static byte[] DeriveKey(byte[] psk, string label) => SHA256.HashData(Encoding.UTF8.GetBytes(label).Concat(psk).ToArray());
 
     private readonly ChaCha20Poly1305 _cipher; // key lives for the process lifetime alongside the PSK itself
+    private readonly object _gate = new(); // one EVP context: Encrypt/Decrypt must not run concurrently —
+                                           // .NET's OpenSSL-backed ChaCha20Poly1305 is not thread-safe, and racing
+                                           // two ops on it corrupts the cipher state (observed: SIGSEGV in EVP_EncryptUpdate
+                                           // once the UDP send path and the receive loop shared this box under load)
 
     public StealthBox(byte[] key32) => _cipher = new ChaCha20Poly1305(key32);
 
@@ -33,7 +37,7 @@ public sealed class StealthBox : IDisposable
         var ct = new byte[pt.Length];
         var tag = new byte[16];
         var noAd = Array.Empty<byte>();
-        _cipher.Encrypt(nonce, pt, ct, tag, noAd); // matches Crypto.Seal's overload: (nonce, plaintext, ciphertext, tag, associatedData)
+        lock (_gate) _cipher.Encrypt(nonce, pt, ct, tag, noAd); // matches Crypto.Seal's overload: (nonce, plaintext, ciphertext, tag, associatedData)
 
         var box = new byte[NonceLen + ct.Length + 16];
         nonce.CopyTo(box, 0);
@@ -52,7 +56,7 @@ public sealed class StealthBox : IDisposable
             int ctLen = packet.Length - NonceLen - 16;
             var pt = new byte[ctLen];
             var noAd = Array.Empty<byte>();
-            _cipher.Decrypt(packet[..NonceLen].ToArray(), packet.Slice(NonceLen, ctLen).ToArray(), packet[^16..].ToArray(), pt, noAd); // (nonce, ciphertext, tag, plaintext, associatedData) — same as Crypto.Open
+            lock (_gate) _cipher.Decrypt(packet[..NonceLen].ToArray(), packet.Slice(NonceLen, ctLen).ToArray(), packet[^16..].ToArray(), pt, noAd); // (nonce, ciphertext, tag, plaintext, associatedData) — same as Crypto.Open
             int padLen = pt[0];
             if (pt.Length < 1 + padLen) return false; // truncated — not our box
             payload = pt[1..^padLen];

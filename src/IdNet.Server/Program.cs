@@ -287,7 +287,15 @@ static byte[]? LoadPsk(string? hexArg, string? fileArg)
     var hex = hexArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_HEX");
     if (!string.IsNullOrEmpty(hex)) return Convert.FromHexString(hex.Trim());
     var path = fileArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_FILE");
-    if (path is not null) return File.ReadAllBytes(path); // raw bytes are the PSK
+    if (path is not null)
+    {
+        // PSK files are ASCII hex everywhere in this repo (every script writes `openssl rand -hex 32`):
+        // hex-decode so --psk-file/IDNET_PSK_FILE yields the SAME bytes as --psk-hex and a client config's pskHex.
+        // (Reading the raw file bytes used to make the container exit flow's server PSK differ from every client's.)
+        var text = File.ReadAllText(path).Trim();
+        try { return Convert.FromHexString(text); }
+        catch (FormatException) { throw new ArgumentException($"PSK file '{path}' is not a valid hex string (expected ASCII hex, e.g. `openssl rand -hex 32`)"); }
+    }
     return null;
 }
 
