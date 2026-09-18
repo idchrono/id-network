@@ -13,6 +13,7 @@ DOTNET="${DOTNET:-$(command -v dotnet || true)}"
 SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"   # -> idnet-server (coordination + relay + web UI)
 CLIENT_PROJ="src/IdNet.Client/IdNet.Client.csproj"   # -> idnet (the CLI mesh client)
 DESKTOP_PROJ="src/IdNet.Desktop/IdNet.Desktop.csproj"   # -> idnet-desktop (web UI + tray; also a headless service)
+MAC_PROJ="src/IdNet.Mac/IdNet.Mac.csproj"             # -> idnet-mac (macOS client: utun + web UI; also a headless launchd service)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
 CONFIG="Release"
 OUT="$REPO_ROOT/artifacts"
@@ -21,13 +22,15 @@ SELF_CONTAINED=true        # default: fully standalone binary
 TRIM=false                 # optional size reduction (see caveat)
 RID="${RUNTIME_ID:-}"      # target platform; auto-detected when empty
 ANDROID=auto               # auto | on | off
+MACOS=on                   # on | off — cross-compile the macOS client (both osx arches); needs no special toolchain
 
 usage() {
   cat <<'USAGE'
 Build self-contained idnet binaries into ./artifacts/:
-  idnet-server    — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
-  idnet           — mesh client (Linux; `idnet up --config FILE`)
-  idnet-desktop   — desktop client: local web UI + tray, or a headless service (`idnet-desktop --help`)
+  idnet-server        — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
+  idnet               — mesh client (Linux; `idnet up --config FILE`)
+  idnet-desktop       — desktop client: local web UI + tray, or a headless service (`idnet-desktop --help`)
+  idnet-mac-arm64 / idnet-mac-x64 — macOS client: local web UI, or a headless launchd service (utun; `idnet-mac --help`)
 Also builds the Android APK (artifacts/idnet-android.apk) when an android toolchain is detected;
 use --android to make it mandatory, --no-android to skip even if available.
 
@@ -37,6 +40,7 @@ Usage: scripts/build.sh [options]
   --trim                  IL-trim to shrink the binaries (CAUTION: verify at runtime; JSON/crypto may need testing).
   --android               Also build the Android APK and fail if its toolchain is missing.
   --no-android            Skip the Android APK even when a toolchain exists.
+  --no-macos              Skip the macOS client (idnet-mac-arm64 / idnet-mac-x64); built by default.
   --out DIR               Output directory (default ./artifacts).
   --version V             Pin the version string instead of using the current date.
   -h, --help              Show this help.
@@ -51,9 +55,10 @@ while [[ $# -gt 0 ]]; do
     --framework-dependent) SELF_CONTAINED=false; shift ;;
     -r|--runtime)          RID="$2"; shift 2 ;;
     --trim)                TRIM=true; shift ;;
-    --android)             ANDROID=on; shift ;;
-    --no-android)          ANDROID=off; shift ;;
-    --out)                 OUT="$2"; shift 2 ;;
+    --android)           ANDROID=on; shift ;;
+    --no-android)        ANDROID=off; shift ;;
+    --no-macos)          MACOS=off; shift ;;
+    --out)               OUT="$2"; shift 2 ;;
     --version)             VERSION="$2"; shift 2 ;;
     -h|--help)             usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage; exit 2 ;;
@@ -98,15 +103,39 @@ publish_one() { # $1 = project, $2 = expected output name
     "${extra[@]}"
 }
 
+publish_mac() { # $1 = RID -> $OUT/mac/$rid/idnet-mac (per-arch subdir; both arches coexist without a name clash)
+  local rid="$1"
+  local mextra=()
+  if [[ "$SELF_CONTAINED" == true ]]; then
+    mextra+=(--self-contained -r "$rid" -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true)
+    [[ "$TRIM" == true ]] && mextra+=(-p:PublishTrimmed=true)
+  else
+    mextra+=(--no-self-contained -r "$rid")
+  fi
+  echo "==> publishing $MAC_PROJ -> ${OUT}/mac/${rid}/idnet-mac (v${VERSION})"
+  "$DOTNET" publish "$MAC_PROJ" -c "$CONFIG" -o "${OUT}/mac/${rid}" --nologo \
+    -p:InformationalVersion="$VERSION" \
+    -p:IncludeSourceRevisionInInformationalVersion=false \
+    -p:DebugType=none \
+    "${mextra[@]}"
+}
+
 publish_one "$SERVER_PROJ" idnet-server
 publish_one "$CLIENT_PROJ" idnet
 publish_one "$DESKTOP_PROJ" idnet-desktop
+
+# ---- macOS client (cross-compiles from any host; no extra toolchain needed) -------------
+if [[ "$MACOS" == on ]]; then
+  publish_mac "osx-arm64"
+  publish_mac "osx-x64"
+fi
 
 echo "done."
 if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binaries (no .NET required on target):"; else echo "portable binaries (.NET runtime required on target):"; fi
 echo "  $OUT/idnet-server"
 echo "  $OUT/idnet"
 echo "  $OUT/idnet-desktop"
+[[ "$MACOS" == on ]] && { echo "  $OUT/mac/osx-arm64/idnet-mac   (macOS Apple Silicon)"; echo "  $OUT/mac/osx-x64/idnet-mac     (macOS Intel)"; }
 
 # ---- Android APK ---------------------------------------------------------------------
 # Needs: `dotnet workload install android`, JDK 17, an SDK root containing platforms/android-*.

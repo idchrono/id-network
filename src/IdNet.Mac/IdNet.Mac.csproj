@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- macOS client (idnet-mac): the IdNet.Desktop analogue for Darwin. Reuses IdNet.Core unchanged and
+         swaps the platform glue: a utun TUN (com.apple.net.utun_control control socket) + ifconfig/route routing.
+         Single self-contained binary; the same binary doubles as a headless launchd service: pass a web-UI config
+         file as an argument and it joins straight from it — nothing else to set up. -->
+    <AssemblyName>idnet-mac</AssemblyName>
+    <RootNamespace>IdNet.Mac</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Local web control plane: minimal ASP.NET Core embedded in the same binary (same pattern as IdNet.Server). -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\IdNet.Core\IdNet.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The UI ships inside the binary (single-file deploy stays intact; no web/ folder next to the exe). -->
+    <EmbeddedResource Include="Web\static\**\*" />
+  </ItemGroup>
+</Project>

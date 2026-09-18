@@ -22,9 +22,10 @@ public static class NetConfig
 {
     /// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from
     /// the server's Registered reply (per-network CIDR); the legacy default is 100.64.0.0/16. TUN is layer-3, so one
-    /// route for the whole subnet — no ARP.</summary>
+    /// route for the whole subnet — no ARP. Dispatches to <see cref="MacNetConfig"/> on macOS (ifconfig/route).</summary>
     public static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16")
     {
+        if (OperatingSystem.IsMacOS()) { MacNetConfig.ConfigureInterface(iface, ip, subnet); return; }
         RunIpc($"addr add {ip}/{Prefix(subnet)} dev {iface}");
         RunIpc($"link set {iface} up mtu 1400");
         RunIpc($"route replace {subnet} dev {iface}");
@@ -42,9 +43,16 @@ public static class NetConfig
     /// <summary>Full tunnel: route ALL non-idnet traffic out through an advertised exit gateway via policy routing.
     /// Installs a default route in <see cref="Rt.Table"/> via the TUN plus an fwmark rule so idnet's own
     /// control/data-plane traffic (stamped by <see cref="MeshNode.SocketMark"/>) escapes to the real gateway
-    /// instead of looping. Idempotent — clears any rules left by a previous run first.</summary>
-    public static void SetupFullTunnel(string iface)
+    /// instead of looping. Idempotent — clears any rules left by a previous run first. On macOS (no fwmark) the
+    /// resolved <paramref name="serverIp"/> is required so the server can be carved back out of the tunnel.</summary>
+    public static void SetupFullTunnel(string iface, IPAddress? serverIp = null)
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            if (serverIp is null) throw new Exception("full tunnel on macOS needs the resolved server IP (for the loop-avoidance escape route)");
+            MacNetConfig.SetupFullTunnel(iface, serverIp);
+            return;
+        }
         TeardownFullTunnel(); // so 'add' is idempotent after a crashed run
         RunIpc($"route replace 100.64.0.0/16 dev {iface} table {Rt.Table}");
         RunIpc($"route replace default dev {iface} table {Rt.Table}");
@@ -52,14 +60,16 @@ public static class NetConfig
         RunIpc($"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");
     }
 
-    public static void TeardownFullTunnel()
+    public static void TeardownFullTunnel(IPAddress? serverIp = null)
     {
+        if (OperatingSystem.IsMacOS()) { MacNetConfig.TeardownFullTunnel(serverIp); return; }
         RunIpcQuiet($"rule del priority {Rt.PrioMarked}");
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}");
         RunIpcQuiet($"route flush table {Rt.Table}");
     }
 
-    /// <summary>Crash recovery: remove full-tunnel rules/table left behind (also used as systemd ExecStopPost).</summary>
+    /// <summary>Crash recovery: remove full-tunnel rules/table left behind (also used as systemd ExecStopPost /
+    /// launchd recovery). No server IP is known here, so on macOS this flushes the /1 defaults only.</summary>
     public static void CleanupRouting() => TeardownFullTunnel();
 
     /// <summary>Wait for the server to hand out an overlay IP (registration success); null on timeout.</summary>

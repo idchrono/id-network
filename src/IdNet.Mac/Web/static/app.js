@@ -1,0 +1,310 @@
+// idnet client web control — vanilla JS, no build step (same conventions as the server admin UI).
+// Talks to the local REST/SSE surface; the token comes from ?token= (the tray link) or localStorage.
+"use strict";
+
+const state = {
+  token: new URLSearchParams(location.search).get("token") || localStorage.getItem("idnet.client.token") || null,
+  profiles: [],
+  activeId: null,
+  st: { state: "idle", status: "idle", peers: [] },
+};
+
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ---- api --------------------------------------------------------------------------------
+function api(path, opts = {}) {
+  opts.headers = Object.assign({ "Content-Type": "application/json" }, opts.headers);
+  if (state.token) opts.headers.Authorization = "Bearer " + state.token;
+  return fetch(path, opts).then(async (res) => {
+    if (res.status === 401) { showGate("token rejected — enter a valid token"); throw new Error("unauthorized"); }
+    const data = res.status === 204 ? null : await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((data && data.error) || res.statusText);
+    return data;
+  });
+}
+
+// ---- SSE --------------------------------------------------------------------------------
+let es = null;
+function connectSse() {
+  if (es) es.close();
+  es = new EventSource("/api/events?token=" + encodeURIComponent(state.token));
+  es.addEventListener("state", (e) => { state.st = JSON.parse(e.data); renderConnection(); renderPeers(); renderHeader(); });
+  es.addEventListener("presence", () => { // peers list changed — pull the fresh state
+    api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); }).catch(() => {});
+  });
+  es.addEventListener("log", (e) => appendLog(JSON.parse(e.data).line));
+  es.onopen = () => setConn(true);
+  es.onerror = () => setConn(false);
+}
+
+function setConn(ok) {
+  const el = $("#conn");
+  el.textContent = ok ? "live" : "reconnecting…";
+  el.className = "conn " + (ok ? "ok" : "bad");
+}
+
+// ---- render -----------------------------------------------------------------------------
+function renderHeader() {
+  $("#ver").textContent = "v" + (state.st.appVersion || "?") + (state.st.serverVersion ? " · server v" + state.st.serverVersion : "");
+}
+
+function selectedProfile() {
+  return state.profiles.find((p) => p.id === state.activeId) || state.profiles[0];
+}
+
+function renderProfiles() {
+  const sel = $("#profile-select");
+  const prev = state.activeId || (state.profiles[0] && state.profiles[0].id);
+  sel.innerHTML = state.profiles
+    .map((p) => `<option value="${p.id}"${p.id === prev ? " selected" : ""}>${esc(p.name)}</option>`)
+    .join("");
+  state.activeId = prev;
+
+  $("#profiles tbody").innerHTML = state.profiles
+    .map(
+      (p) => `<tr${p.id === state.activeId ? ' class="active-prof"' : ""}>
+        <td class="name">${esc(p.name)}</td>
+        <td class="mono">${esc(p.host)}:${esc(p.tcpPort)}</td>
+        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${p.stealth ? '<span class="badge">stealth</span> ' : ""}${(p.dns || []).length ? '<span class="badge">dns ' + p.dns.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
+        <td>${p.nodeKeyHex ? '<span class="badge key">device key</span>' : '<span class="badge">legacy</span>'}</td>
+        <td class="row-actions">
+          <button data-edit="${p.id}">edit</button>
+          <button data-del="${p.id}" class="danger">delete</button>
+        </td>
+      </tr>`
+    )
+    .join("");
+  syncFtToggle();
+}
+
+function syncFtToggle() {
+  const p = selectedProfile();
+  const box = $("#ft-toggle");
+  box.checked = !!(p && p.fullTunnel);
+}
+
+function renderConnection() {
+  const s = state.st;
+  const p = selectedProfile();
+  const up = s.state === "connected";
+  const busy = s.state === "connecting";
+
+  const btn = $("#toggle");
+  btn.textContent = up ? "Disconnect" : busy ? "Connecting…" : "Connect";
+  btn.classList.toggle("active", up || busy);
+  btn.disabled = busy && !up;
+
+  if (p) {
+    $("#summary").textContent =
+      `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
+      (s.fullTunnel || (p.fullTunnel && !up) ? " · full tunnel" : "") +
+      (p.stealth ? " · anti-DPI" : "") +
+      ((p.dns || []).length ? ` · dns ${p.dns.length}` : "") +
+      (s.overlayIp ? ` · ${s.overlayIp}/${(s.subnet || "").split("/")[1] || 16}` : "");
+  }
+
+  const st = $("#status");
+  st.textContent = s.status || (up ? "connected" : "idle");
+  st.className = "status " + (up ? "ok" : String(s.status).startsWith("error") ? "err" : "");
+}
+
+function renderPeers() {
+  const peers = state.st.peers || [];
+  $("#peers-empty").style.display = peers.length ? "none" : "";
+  $("#peers tbody").innerHTML = peers
+    .map(
+      (p) => `<tr>
+        <td class="name">${esc(p.name || p.nodeId?.slice(0, 8))}</td>
+        <td class="mono">${esc(p.overlayIp || "—")}</td>
+        <td>${p.gateway ? '<span class="badge key">exit</span>' : ""}</td>
+        <td class="dim mono">${p.version ? "v" + esc(p.version) : ""}</td>
+      </tr>`
+    )
+    .join("");
+}
+
+// ---- log --------------------------------------------------------------------------------
+function appendLog(line) {
+  const el = $("#log");
+  el.textContent += (el.textContent ? "\n" : "") + line;
+  while (el.childNodes.length && el.textContent.split("\n").length > 400) el.textContent = el.textContent.split("\n").slice(-400).join("\n");
+  el.scrollTop = el.scrollHeight;
+}
+
+// ---- toasts / modal -----------------------------------------------------------------------
+function toast(msg, isErr) {
+  const t = document.createElement("div");
+  t.className = "toast" + (isErr ? " err" : "");
+  t.textContent = msg;
+  $("#toasts").appendChild(t);
+  setTimeout(() => t.remove(), 4200);
+}
+
+function showModal(html) {
+  $("#modal-card").innerHTML = html;
+  $("#modal").classList.remove("hidden");
+}
+function closeModal() { $("#modal").classList.add("hidden"); }
+$("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
+
+// ---- actions ------------------------------------------------------------------------------
+async function refreshProfiles() {
+  const data = await api("/api/profiles");
+  state.profiles = data.profiles || [];
+  state.activeId = data.activeId;
+  renderProfiles();
+  renderConnection();
+}
+
+function openProfileModal(existing) {
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, stealth: false, dns: [] };
+  showModal(`
+    <h2>${existing ? "Edit profile" : "New profile"}</h2>
+    <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
+    <div class="field"><label>server host <span class="dim">(IPv4 or DNS name)</span></label><input id="f-host" value="${esc(p.host)}"></div>
+    <div class="field" style="display:flex;gap:10px">
+      <div style="flex:1"><label>tcp port</label><input id="f-tcp" type="number" value="${p.tcpPort}"></div>
+      <div style="flex:1"><label>udp port</label><input id="f-udp" type="number" value="${p.udpPort}"></div>
+    </div>
+    <div class="field"><label>network PSK <span class="dim">(hex — from the server or an imported config)</span></label>
+      <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
+    <div class="field"><label>dns <span class="dim">(comma-separated IPv4, routed through the tunnel)</span></label>
+      <input id="f-dns" value="${esc((p.dns || []).join(", "))}"></div>
+    <label class="check inline"><input id="f-ft" type="checkbox" class="check"${p.fullTunnel ? " checked" : ""}> full tunnel</label>
+    <label class="check inline"><input id="f-st" type="checkbox" class="check"${p.stealth ? " checked" : ""}> stealth (anti-DPI)</label>
+    <div class="btns">
+      <button id="m-save" class="primary">save</button>
+      <button id="m-cancel" class="ghost">cancel</button>
+      <p id="m-error" class="error"></p>
+    </div>`);
+  $("#m-cancel").onclick = closeModal;
+  $("#m-save").onclick = async () => {
+    const body = {
+      name: $("#f-name").value.trim(),
+      host: $("#f-host").value.trim(),
+      tcpPort: parseInt($("#f-tcp").value, 10),
+      udpPort: parseInt($("#f-udp").value, 10),
+      pskHex: existing && existing.nodeKeyHex ? existing.pskHex : $("#f-psk").value.trim(),
+      fullTunnel: $("#f-ft").checked,
+      stealth: $("#f-st").checked,
+      dns: $("#f-dns").value.split(",").map((s) => s.trim()).filter(Boolean),
+    };
+    try {
+      const saved = existing
+        ? (await api("/api/profiles/" + existing.id, { method: "PUT", body: JSON.stringify(body) })).profile
+        : (await api("/api/profiles", { method: "POST", body: JSON.stringify(body) })).profile;
+      closeModal();
+      await refreshProfiles();
+      if (existing && saved.id === existing.id) state.activeId = saved.id;
+      toast("profile “" + saved.name + "” saved");
+    } catch (e) { $("#m-error").textContent = e.message; }
+  };
+}
+
+function openImportModal() {
+  showModal(`
+    <h2>Import config</h2>
+    <p class="dim">Paste the one-time config JSON from the server's web UI (Add device → copy), or pick the downloaded file.</p>
+    <textarea id="i-json" placeholder='{"server": "…", "pskHex": "…", "nodeKeyHex": "…"}'></textarea>
+    <div class="field"><input id="i-file" type="file" accept=".json,application/json"></div>
+    <div class="btns">
+      <button id="i-ok" class="primary">import</button>
+      <button id="i-cancel" class="ghost">cancel</button>
+      <p id="i-error" class="error"></p>
+    </div>`);
+  $("#i-cancel").onclick = closeModal;
+  $("#i-file").onchange = async () => {
+    const f = $("#i-file").files[0];
+    if (f) $("#i-json").value = await f.text();
+  };
+  $("#i-ok").onclick = async () => {
+    const text = $("#i-json").value.trim();
+    if (!text) { $("#i-error").textContent = "paste the config JSON first"; return; }
+    try {
+      // the body IS the config JSON (the credential) — no wrapper
+      const { profile } = await api("/api/import", { method: "POST", body: text });
+      closeModal();
+      await refreshProfiles();
+      state.activeId = profile.id;
+      renderProfiles();
+      toast("imported “" + profile.name + "” — select it and press Connect");
+    } catch (e) { $("#i-error").textContent = e.message; }
+  };
+}
+
+async function doConnect() {
+  const p = selectedProfile();
+  if (!p) return;
+  try {
+    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: p.id, fullTunnel: $("#ft-toggle").checked }) });
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---- token gate ---------------------------------------------------------------------------
+function showGate(err) {
+  $("#gate").classList.remove("hidden");
+  $("#app").classList.add("hidden");
+  if (err) $("#gate-error").textContent = err;
+  setTimeout(() => $("#token-input").focus(), 0);
+}
+
+async function enter(token) {
+  state.token = token;
+  localStorage.setItem("idnet.client.token", token);
+  history.replaceState(null, "", location.pathname);
+  try {
+    state.st = await api("/api/state");
+    await refreshProfiles();
+    $("#gate").classList.add("hidden");
+    $("#app").classList.remove("hidden");
+    renderConnection(); renderPeers(); renderHeader();
+    api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
+    connectSse();
+  } catch (e) {
+    localStorage.removeItem("idnet.client.token");
+    state.token = null;
+    showGate(e.message || "cannot reach the client");
+  }
+}
+
+// ---- wire up --------------------------------------------------------------------------------
+$("#gate-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const t = $("#token-input").value.trim();
+  if (!t) return;
+  $("#gate-error").textContent = "";
+  enter(t);
+});
+
+$("#logout").onclick = () => {
+  localStorage.removeItem("idnet.client.token");
+  state.token = null;
+  if (es) { es.close(); es = null; }
+  showGate();
+};
+
+$("#toggle").onclick = () => {
+  if (state.st.state === "connected") api("/api/disconnect", { method: "POST" }).catch((e) => toast(e.message, true));
+  else doConnect();
+};
+
+$("#profile-select").onchange = (e) => { state.activeId = e.target.value; renderProfiles(); renderConnection(); };
+$("#ft-toggle").onchange = () => renderConnection();
+
+$("#profiles").addEventListener("click", (e) => {
+  const id = e.target.dataset.edit || e.target.dataset.del;
+  if (!id) return;
+  const p = state.profiles.find((x) => x.id === id);
+  if (e.target.dataset.edit) openProfileModal(p);
+  else if (p && confirm("delete profile “" + p.name + "”?"))
+    api("/api/profiles/" + id, { method: "DELETE" })
+      .then(() => { toast("profile deleted"); return refreshProfiles(); })
+      .catch((err) => toast(err.message, true));
+});
+
+$("#new-profile").onclick = () => openProfileModal(null);
+$("#import-cfg").onclick = () => openImportModal();
+
+if (state.token) enter(state.token);
+else showGate();

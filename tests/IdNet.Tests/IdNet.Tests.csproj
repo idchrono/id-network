@@ -24,6 +24,8 @@
     <ProjectReference Include="..\..\src\IdNet.Server\IdNet.Server.csproj" />
     <!-- DesktopWebApiTests / DesktopProfileTests exercise the idnet-desktop web UI and profile store. -->
     <ProjectReference Include="..\..\src\IdNet.Desktop\IdNet.Desktop.csproj" />
+    <!-- MacAppTests exercise the idnet-mac app layer (config import + graceful connect degradation). -->
+    <ProjectReference Include="..\..\src\IdNet.Mac\IdNet.Mac.csproj" />
   </ItemGroup>
 
 </Project>

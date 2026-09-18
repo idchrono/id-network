@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>idnet — client</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="gate" class="gate hidden">
+  <form id="gate-form" class="card">
+    <h1>idnet <span class="dim">client</span></h1>
+    <p class="dim">Enter the token printed by <code>idnet-mac</code> (it is also in the menu-bar / launchd log).</p>
+    <input id="token-input" type="password" placeholder="token" autocomplete="off" autofocus>
+    <button type="submit" class="primary">Connect</button>
+    <p id="gate-error" class="error"></p>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <h1>idnet <span class="dim">client</span></h1>
+    <div class="header-right">
+      <span id="conn" class="conn"></span>
+      <span id="ver" class="dim"></span>
+      <button id="logout" class="ghost" title="forget the token and sign in again">change token</button>
+    </div>
+  </header>
+
+  <main class="single">
+    <section class="card-block">
+      <h2>Connection</h2>
+      <div class="conn-row">
+        <select id="profile-select" title="profile"></select>
+        <button id="toggle" class="primary big">Connect</button>
+      </div>
+      <label class="checkline"><input id="ft-toggle" type="checkbox" class="check"> full tunnel <span class="dim">(route everything through the mesh's exit node)</span></label>
+      <p id="summary" class="dim mono"></p>
+      <p id="status" class="status"></p>
+    </section>
+
+    <section class="card-block">
+      <div class="net-head">
+        <h2>Profiles</h2>
+        <span class="spacer"></span>
+        <button id="import-cfg" class="ghost">import config</button>
+        <button id="new-profile" class="primary">+ new profile</button>
+      </div>
+      <table id="profiles">
+        <thead>
+          <tr><th>name</th><th>server</th><th>flags</th><th>identity</th><th></th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p class="dim hint">“import config” takes the one-time JSON the server's web UI generates (Add device) — it carries the device key + network PSK, so nothing else to distribute.</p>
+    </section>
+
+    <section class="card-block">
+      <h2>Devices</h2>
+      <table id="peers">
+        <thead>
+          <tr><th>name</th><th>overlay ip</th><th>role</th><th>version</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p id="peers-empty" class="dim">no other devices connected yet.</p>
+    </section>
+
+    <section class="card-block">
+      <h2>Log</h2>
+      <pre id="log" class="log"></pre>
+    </section>
+  </main>
+
+  <div id="toasts"></div>
+</div>
+
+<div id="modal" class="modal-backdrop hidden">
+  <div id="modal-card" class="card"></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
