@@ -1,0 +1,208 @@
+using IdNet.Core;
+
+namespace IdNet.Mac;
+
+/// <summary>The macOS client's orchestrator: owns the profile store and the tunnel <see cref="Engine"/>, and is the
+/// single surface the web API (and tests) drive. Profile edits are persisted immediately (0600 file — the imported
+/// one-time configs carry the device's private key); connect requests resolve a profile into engine params.</summary>
+public sealed class MacApp
+{
+    private readonly object _gate = new();
+    private readonly string _profilesPath;
+    private List<Profile> _profiles;
+    private string? _activeId;
+
+    public Engine Engine { get; }
+
+    public MacApp(string? profilesPath = null, string? keyPath = null)
+    {
+        Engine = new Engine(keyPath);
+        _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
+        (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
+        Engine.StateChanged += () => StateChanged?.Invoke();
+        Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
+    }
+
+    /// <summary>Raised on every tunnel state/status transition (marshalled from the engine's threads).</summary>
+    public event Action? StateChanged;
+
+    /// <summary>Peers joining/leaving the mesh.</summary>
+    public event Action<MeshPresence>? PresenceChanged;
+
+    /// <summary>The /api/state payload: everything the UI shows on the main card.</summary>
+    public object GetState()
+    {
+        var e = Engine;
+        return new
+        {
+            state = e.State.ToString().ToLowerInvariant(),
+            status = e.Status,
+            profile = e.ProfileLabel,
+            fullTunnel = e.FullTunnel,
+            stealth = e.Stealth,
+            overlayIp = e.OverlayIp?.ToString(),
+            subnet = e.Subnet,
+            serverVersion = e.ServerVersion,
+            nodeId = e.NodeIdHex.Length > 0 ? e.NodeIdHex : null,
+            appVersion = AppVersion.Current,
+            peers = e.Peers.Select(p => new
+            {
+                nodeId = p.NodeIdHex,
+                name = p.Name,
+                overlayIp = p.OverlayIp,
+                p.Gateway,
+                p.Version,
+            }),
+        };
+    }
+
+    public object GetProfiles()
+    {
+        lock (_gate) return new { profiles = _profiles.ToList(), activeId = _activeId };
+    }
+
+    /// <summary>Create or update a profile (by <see cref="Profile.Id"/>). Identity fields (node key, client id,
+    /// network, device name) are import-only — a hand edit keeps the stored identity. Returns the stored profile.</summary>
+    public Profile UpsertProfile(Profile p)
+    {
+        lock (_gate)
+        {
+            var existing = _profiles.FirstOrDefault(x => x.Id == p.Id);
+            Profile result;
+            if (existing is null)
+            {
+                p = p with { Name = ProfileStore.UniqueName(_profiles, p.Name) };
+                _profiles.Add(p);
+                result = p;
+            }
+            else
+            {
+                p = p with
+                {
+                    Name = ProfileStore.UniqueName(_profiles.Where(x => x.Id != p.Id), p.Name),
+                    NodeKeyHex = existing.NodeKeyHex,
+                    ClientId = existing.ClientId,
+                    Network = existing.Network,
+                    DeviceName = existing.DeviceName,
+                };
+                _profiles[_profiles.IndexOf(existing)] = p;
+                result = p;
+            }
+            if (_activeId is null || !_profiles.Any(x => x.Id == _activeId)) _activeId = result.Id;
+            ProfileStore.Save(_profiles, _activeId, _profilesPath);
+            return result;
+        }
+    }
+
+    public bool DeleteProfile(string id)
+    {
+        lock (_gate)
+        {
+            var i = _profiles.FindIndex(x => x.Id == id);
+            if (i < 0) return false;
+            if (Engine.State != TunnelState.Idle && _profiles[i].Id == _activeId && Engine.ProfileLabel == _profiles[i].Name)
+                throw new InvalidOperationException("this profile is in use by the live tunnel — disconnect first");
+            var name = _profiles[i].Name;
+            _profiles.RemoveAt(i);
+            if (_profiles.Count == 0) _profiles.Add(new Profile());
+            if (_activeId == id) _activeId = _profiles[0].Id;
+            ProfileStore.Save(_profiles, _activeId, _profilesPath);
+            AppLog.Add($"profile '{name}' deleted");
+            return true;
+        }
+    }
+
+    /// <summary>Import a server-generated one-time config (the web UI's "Add device" JSON). Re-importing the same
+    /// device (same client id or same node key) updates the existing profile in place. The imported profile becomes
+    /// the active one — that is the profile the user just got.</summary>
+    public Profile ImportConfig(string configJson)
+    {
+        var cfg = ClientConfig.Parse(configJson); // validates keys/ports/network — human-readable errors
+        var imported = ProfileStore.FromClientConfig(cfg);
+        Profile result;
+        lock (_gate)
+        {
+            var existing = !string.IsNullOrEmpty(cfg.ClientId)
+                ? _profiles.FirstOrDefault(x => x.ClientId == cfg.ClientId)
+                : _profiles.FirstOrDefault(x => !string.IsNullOrEmpty(cfg.NodeKeyHex) && x.NodeKeyHex == cfg.NodeKeyHex);
+            if (existing is not null)
+            {
+                var idx = _profiles.IndexOf(existing); // capture BEFORE the 'with' — records compare by value, the copy no longer matches
+                existing = existing with
+                {
+                    Name = ProfileStore.UniqueName(_profiles.Where(x => x.Id != existing.Id), imported.Name),
+                    Host = imported.Host, TcpPort = imported.TcpPort, UdpPort = imported.UdpPort, PskHex = imported.PskHex,
+                    Stealth = imported.Stealth, Dns = imported.Dns, NodeKeyHex = imported.NodeKeyHex,
+                    ClientId = imported.ClientId, Network = imported.Network, DeviceName = imported.DeviceName,
+                };
+                _profiles[idx] = existing;
+                result = existing;
+            }
+            else
+            {
+                imported = imported with { Name = ProfileStore.UniqueName(_profiles, imported.Name) };
+                _profiles.Add(imported);
+                result = imported;
+            }
+            _activeId = result.Id;
+            ProfileStore.Save(_profiles, _activeId, _profilesPath);
+        }
+        var netLabel = string.IsNullOrEmpty(cfg.Network) ? "default" : cfg.Network;
+        AppLog.Add($"imported config '{result.Name}' (server {cfg.Server}, network '{netLabel}')");
+        return result;
+    }
+
+    /// <summary>Connect using the active (or given) profile. <paramref name="fullTunnelOverride"/> is the UI's
+    /// quick-toggle; absent = the profile's stored value. Returns an error message or null when connecting.</summary>
+    public string? RequestConnect(string? profileId, bool? fullTunnelOverride = null)
+    {
+        Profile? p;
+        lock (_gate)
+        {
+            p = profileId is null || profileId.Length == 0
+                ? _profiles.FirstOrDefault(x => x.Id == _activeId)
+                : _profiles.FirstOrDefault(x => x.Id == profileId);
+        }
+        if (p is null)
+            return profileId is null || profileId.Length == 0 ? "no profile available" : $"unknown profile '{profileId}'";
+        return RequestConnect(p, fullTunnelOverride);
+    }
+
+    public string? RequestConnect(Profile p, bool? fullTunnelOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(p.Host))
+            return $"profile '{p.Name}' has no server host — edit it first";
+        if (string.IsNullOrWhiteSpace(p.PskHex))
+            return $"profile '{p.Name}': PSK is empty — import a web-UI config or edit the profile";
+        byte[] psk;
+        try { psk = Convert.FromHexString(p.PskHex.Trim()); }
+        catch (FormatException) { return $"profile '{p.Name}': PSK is not valid hex — edit the profile"; }
+
+        var err = Engine.Connect(new ConnectParams(
+            p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
+            p.NodeKeyHex, string.IsNullOrEmpty(p.Network) ? null : p.Network,
+            string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
+            fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns));
+        if (err is null)
+        {
+            lock (_gate)
+            {
+                if (!ReferenceEquals(_activeId, p.Id))
+                {
+                    _activeId = p.Id;
+                    ProfileStore.Save(_profiles, _activeId, _profilesPath);
+                }
+            }
+        }
+        return err;
+    }
+
+    public void RequestDisconnect() =>
+        Task.Run(async () =>
+        {
+            try { await Engine.DisconnectAsync(); }
+            catch (Exception e) { AppLog.Add($"disconnect: {e.Message}"); }
+        });
+
+    public string? GetActiveProfileId() { lock (_gate) return _activeId; }
+}

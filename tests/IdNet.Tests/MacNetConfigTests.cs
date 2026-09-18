@@ -1,0 +1,66 @@
+using System.Net;
+using IdNet.Core;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>The macOS routing command construction (ifconfig/route) — verified off-macOS by asserting the exact
+/// command strings, since the real ifconfig/route are Darwin-only. The full-tunnel design here is the /1 default
+/// split plus a per-server escape route (macOS has no fwmark/SO_MARK for loop-avoidance).</summary>
+public class MacNetConfigTests
+{
+    [Theory]
+    [InlineData(0, "0.0.0.0")]
+    [InlineData(1, "128.0.0.0")]
+    [InlineData(8, "255.0.0.0")]
+    [InlineData(16, "255.255.0.0")]
+    [InlineData(24, "255.255.255.0")]
+    [InlineData(32, "255.255.255.255")]
+    public void Netmask_Maps_Prefix_To_DottedQuad(int prefix, string expected) =>
+        Assert.Equal(expected, MacNetConfig.Netmask(prefix));
+
+    [Fact]
+    public void ConfigureInterface_Address_Mtu_Up_SubnetRoute()
+    {
+        var cmds = MacNetConfig.ConfigureCommands("utun7", IPAddress.Parse("100.64.3.4"), "100.64.0.0/16");
+        Assert.Equal(4, cmds.Count);
+        Assert.Equal(("ifconfig", "utun7 inet 100.64.3.4 255.255.0.0"), cmds[0]);
+        Assert.Equal(("ifconfig", "utun7 mtu 1400"), cmds[1]);
+        Assert.Equal(("ifconfig", "utun7 up"), cmds[2]);
+        Assert.Equal(("route", "add -net 100.64.0.0/16 utun7"), cmds[3]);
+    }
+
+    [Fact]
+    public void FullTunnel_Is_The_1_Split_Plus_A_Server_Escape_Route()
+    {
+        var cmds = MacNetConfig.FullTunnelCommands("utun7", IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"));
+        Assert.Equal(3, cmds.Count);
+        Assert.Equal(("route", "add -net 0.0.0.0/1 utun7"), cmds[0]);
+        Assert.Equal(("route", "add -net 128.0.0.0/1 utun7"), cmds[1]);
+        Assert.Equal(("route", "add -host 203.0.113.10 192.168.1.1"), cmds[2]);
+    }
+
+    [Fact]
+    public void FullTunnel_Without_A_Gateway_Skips_The_Escape_Route()
+    {
+        var cmds = MacNetConfig.FullTunnelCommands("utun7", IPAddress.Parse("203.0.113.10"), gw: null);
+        Assert.Equal(2, cmds.Count);
+    }
+
+    [Fact]
+    public void Teardown_With_Server_Removes_The_Escape_Route_Too()
+    {
+        var cmds = MacNetConfig.TeardownCommands(IPAddress.Parse("203.0.113.10"));
+        Assert.Equal(3, cmds.Count);
+        Assert.Equal(("route", "delete -host 203.0.113.10"), cmds[0]);
+        Assert.Equal(("route", "delete -net 0.0.0.0/1"), cmds[1]);
+        Assert.Equal(("route", "delete -net 128.0.0.0/1"), cmds[2]);
+    }
+
+    [Fact]
+    public void Teardown_Without_Server_Only_Flushes_The_1_Defaults()
+    {
+        var cmds = MacNetConfig.TeardownCommands(null);
+        Assert.Equal(2, cmds.Count);
+    }
+}
