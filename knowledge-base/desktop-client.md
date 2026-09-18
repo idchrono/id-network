@@ -1,0 +1,91 @@
+# Linux desktop client (`idnet-desktop`) — architecture
+
+The `IdNet.Droid` analogue for Linux: one self-contained binary (**`idnet-desktop`**, `src/IdNet.Desktop`) that
+reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `LinuxTun`) and wraps it in one process
+with three front doors:
+
+1. **Profiles + embedded local web UI** (Kestrel, the same token-gated pattern as the server's admin UI) — the
+   primary way to manage the client: import a web-UI one-time config, switch profiles, connect/disconnect, watch
+   devices and logs.
+2. **Optional tray icon** (`libappindicator3` via P/Invoke) — open web UI / connect-toggle / quit; icon state
+   mirrors the tunnel state. Skipped automatically when there is no `DISPLAY`/`WAYLAND_DISPLAY` (headless).
+3. **Service mode** — `idnet-desktop --config FILE` imports the config and connects immediately; the same binary
+   then runs unattended as a systemd service with nothing else to configure.
+
+No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
+exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →
+`ip addr/route` on the TUN → optional full-tunnel policy routing → overlay-IP reassignment watch (a server restart
+resets its allocator; the interface is reconfigured when the IP changes) → teardown on stop (full-tunnel rules
+removed, TUN closed). The TUN/routing helpers were factored out of the CLI into **`IdNet.Core/NetConfig.cs`** so
+`idnet` and `idnet-desktop` share one implementation (table 200, `fwmark` 99, priority 100).
+
+## Configuration storage (`ProfileStore`)
+
+Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`** (`{"profiles":[…],"active":"<id>"}`)
+created **0600** — a profile is credential material (it carries the device's private key + network PSK). Missing or
+corrupt file → reseeded with one empty profile, so the UI always has something to select (the Droid behaviour).
+
+A `Profile` is field-for-field the Android client's (minus the Android-only per-app allowlist, which has no Linux
+equivalent) plus a stable `Id` the API addresses it by:
+
+- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `FullTunnel`, `Stealth`, `Dns[]`.
+- **Identity (import-only)**: `NodeKeyHex` (the server-minted private key), `ClientId` (revocation target in the
+  server's `clients.json`), `Network` (hosted network id; empty = legacy default network), `DeviceName` (the DNS
+  label). A hand edit — profile `PUT` or the web form — **cannot change these**: `UpsertProfile` overwrites them
+  with the stored values, so editing a profile can never change *who* the device is. Empty = legacy profile (a
+  local keypair generated on this machine at `~/.config/idnet/key.json` + a shared network PSK).
+
+**Import** (`POST /api/import`, body = the "Add device" JSON verbatim) parses via `ClientConfig.Parse` (same
+validation as the CLI), copies everything, and makes the imported profile the active one. Re-importing the same
+device — matched by `ClientId` when present, else by `NodeKeyHex` — **updates the existing profile in place**
+(same `Id`), so a re-issued config for a device never accumulates duplicates. New names get `-2`, `-3`… suffixes on
+collision. Deleting a profile that the live tunnel is using is refused (disconnect first).
+
+## The local web API (token-gated)
+
+Embedded Kestrel, **127.0.0.1:8788** by default (`--web [PORT]`, `--web off`, `--web-host HOST`, `--web-token CODE`
+— default token is random, printed to stdout/journal at start: `web ui : http://127.0.0.1:8788/?token=…`). Same
+contract style as the server UI: Bearer token on `Authorization`, with a **`?token=` query fallback** because
+`EventSource` cannot set headers (the SSE stream uses it). Null JSON properties are omitted.
+
+| endpoint | what it does |
+|---|---|
+| `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
+| `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
+| `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
+| `GET /api/profiles` | `{profiles:[…], activeId}` |
+| `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it) |
+| `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
+| `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
+| `GET /api/events` | SSE: initial `state` snapshot, then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line; 15 s `: ping` keepalive |
+
+Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
+route (no traversal) so the single-file publish stays intact; the UI auto-consumes `?token=` from the tray's
+`xdg-open` link.
+
+## Service mode (headless)
+
+```
+idnet-desktop --config /etc/idnet/office.json [--full-tunnel] [--stealth] [--web off] [--no-tray]
+```
+
+`--config` (a bare positional path works too) is the whole setup: it imports the profile, connects, and on a
+failed initial connect **stays up** — the web UI can fix the profile (bad PSK/host) and retry without restarting
+the service. Without a display the tray simply doesn't start. `cleanup-routing` subcommand = crash recovery for
+leftover full-tunnel rules (also wired as the systemd `ExecStopPost`).
+
+`scripts/install-service.sh desktop --config FILE` installs it: unit `idnet-desktop.service`, `User=root` (TUN +
+routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the binary is the unprivileged alternative for
+interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful teardown), `ExecStopPost` cleanup-routing, and
+the `tun` module load at boot. The UI token is printed to the journal:
+`journalctl -u idnet-desktop | grep 'web ui'`.
+
+## MVP limits
+
+- One tunnel at a time (one `Engine`); multiple networks = multiple profiles, not concurrent sessions.
+- No per-app split tunnel (Android's allowed-apps list has no Linux equivalent here — full-tunnel or not).
+- Tray via `libappindicator3` only (GNOME/KDE ship it as `libayatana-appindicator3`); no DBus menu, no system-tray
+  fallback. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
+- DNS resolvers listed in a profile are registered with `MeshNode` (they go through the tunnel to an exit node);
+  the OS resolver is not rewritten on Linux (same as `idnet up` — Android's `VpnService` is the only client that
+  hijacks DNS).

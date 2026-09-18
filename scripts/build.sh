@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build the standalone idnet binaries for Linux: idnet-server (coordination + relay + web UI)
-# and idnet (the client). Output is self-contained single-file — no .NET install needed on target.
+# Build the standalone idnet binaries for Linux: idnet-server (coordination + relay + web UI),
+# idnet (the CLI client) and idnet-desktop (the web-UI/tray desktop client, also a headless service).
+# Output is self-contained single-file — no .NET install needed on target.
 # The build version (YYYY.MM.DD.HHMMSS) is stamped inside each binary via InformationalVersion,
 # not in the file name. Additionally builds the Android client APK when its toolchain is
 # present (--android to require it).
@@ -10,7 +11,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-$(command -v dotnet || true)}"
 SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"   # -> idnet-server (coordination + relay + web UI)
-CLIENT_PROJ="src/IdNet.Client/IdNet.Client.csproj"   # -> idnet (the mesh client)
+CLIENT_PROJ="src/IdNet.Client/IdNet.Client.csproj"   # -> idnet (the CLI mesh client)
+DESKTOP_PROJ="src/IdNet.Desktop/IdNet.Desktop.csproj"   # -> idnet-desktop (web UI + tray; also a headless service)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
 CONFIG="Release"
 OUT="$REPO_ROOT/artifacts"
@@ -23,8 +25,9 @@ ANDROID=auto               # auto | on | off
 usage() {
   cat <<'USAGE'
 Build self-contained idnet binaries into ./artifacts/:
-  idnet-server — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
-  idnet        — mesh client (Linux; `idnet up --config FILE`)
+  idnet-server    — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
+  idnet           — mesh client (Linux; `idnet up --config FILE`)
+  idnet-desktop   — desktop client: local web UI + tray, or a headless service (`idnet-desktop --help`)
 Also builds the Android APK (artifacts/idnet-android.apk) when an android toolchain is detected;
 use --android to make it mandatory, --no-android to skip even if available.
 
@@ -97,11 +100,13 @@ publish_one() { # $1 = project, $2 = expected output name
 
 publish_one "$SERVER_PROJ" idnet-server
 publish_one "$CLIENT_PROJ" idnet
+publish_one "$DESKTOP_PROJ" idnet-desktop
 
 echo "done."
 if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binaries (no .NET required on target):"; else echo "portable binaries (.NET runtime required on target):"; fi
 echo "  $OUT/idnet-server"
 echo "  $OUT/idnet"
+echo "  $OUT/idnet-desktop"
 
 # ---- Android APK ---------------------------------------------------------------------
 # Needs: `dotnet workload install android`, JDK 17, an SDK root containing platforms/android-*.
@@ -145,4 +150,4 @@ if [[ "$build_apk" == true ]]; then
   echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-android.apk"
 fi
 
-echo "run:   $OUT/idnet-server --help | $OUT/idnet up --config FILE ..."
+echo "run:   $OUT/idnet-server --help | $OUT/idnet up --config FILE | $OUT/idnet-desktop ..."

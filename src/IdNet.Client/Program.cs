@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Core;
@@ -105,18 +104,18 @@ async Task<int> UpAsync(string[] a)
 
     using (tun)
     {
-        var opt = new MeshNode.Options(ResolveEp(server, tcpPort), ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth, Diag: diag, DnsServers: dns.Length > 0 ? dns : null, NetworkId: networkId, Name: cfg?.Name);
+        var opt = new MeshNode.Options(NetConfig.ResolveEp(server, tcpPort), NetConfig.ResolveEp(server, udpPort), AdvertiseGateway: asGateway, FullTunnel: fullTunnel, Stealth: stealth, Diag: diag, DnsServers: dns.Length > 0 ? dns : null, NetworkId: networkId, Name: cfg?.Name);
         await using var node = new MeshNode(kp, psk, tun, opt);
         node.PeerPresenceChanged += p => Console.WriteLine(
             p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp})" : $"[mesh] - {Lbl(p)} left");
         Console.WriteLine($"idnet v{AppVersion.Current} connecting to {server} (control :{tcpPort}, data udp :{udpPort}) as {Identity.Display(kp.Id)}{(string.IsNullOrEmpty(networkId) ? "" : $" on network '{networkId}'")}{(cfg?.ClientId is null ? "" : $" [{cfg.ClientId}]")}…");
         _ = Task.Run(() => node.StartAsync(cts.Token), cts.Token);
 
-        var ip = await WaitForOverlayIpAsync(node, TimeSpan.FromSeconds(10));
+        var ip = await NetConfig.WaitForOverlayIpAsync(node, TimeSpan.FromSeconds(10));
         if (ip is null) { Console.Error.WriteLine("timed out waiting for an overlay IP from the server (check the config's PSK/client id against the server's web ui — revoked or unknown clients are refused)"); return 3; }
 
-        ConfigureInterface(tun.Name, ip, node.OverlaySubnet);
-        Console.WriteLine($"mesh up: {tun.Name} = {ip}/{Prefix(node.OverlaySubnet)}  (server v{node.ServerVersion ?? "?"}). Ctrl+C to leave.");
+        NetConfig.ConfigureInterface(tun.Name, ip, node.OverlaySubnet);
+        Console.WriteLine($"mesh up: {tun.Name} = {ip}/{NetConfig.Prefix(node.OverlaySubnet)}  (server v{node.ServerVersion ?? "?"}). Ctrl+C to leave.");
 
         // Show every device already connected (by name) so the joiner sees who is on the mesh right now.
         var peers = node.GetPeers();
@@ -129,8 +128,8 @@ async Task<int> UpAsync(string[] a)
         // Full tunnel: route ALL non-idnet traffic out through an advertised exit gateway via policy routing.
         if (fullTunnel)
         {
-            try { SetupFullTunnel(tun.Name); }
-            catch (Exception ex) { Console.Error.WriteLine($"could not enable full tunnel: {ex.Message}"); TeardownFullTunnel(); return 4; }
+            try { NetConfig.SetupFullTunnel(tun.Name); }
+            catch (Exception ex) { Console.Error.WriteLine($"could not enable full tunnel: {ex.Message}"); NetConfig.TeardownFullTunnel(); return 4; }
             Console.WriteLine(node.HasGateway ? "full-tunnel ON: default route via exit gateway." : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins.");
         }
 
@@ -145,13 +144,13 @@ async Task<int> UpAsync(string[] a)
                 try { await Task.Delay(TimeSpan.FromSeconds(5), cts.Token); } catch (OperationCanceledException) { break; }
                 var cur = node.OverlayIp;
                 if (cur is null || cur.Equals(configuredIp)) continue;
-                try { ConfigureInterface(tun.Name, cur, node.OverlaySubnet); configuredIp = cur; Console.WriteLine($"overlay IP reassigned: {tun.Name} = {cur}/{Prefix(node.OverlaySubnet)}"); }
+                try { NetConfig.ConfigureInterface(tun.Name, cur, node.OverlaySubnet); configuredIp = cur; Console.WriteLine($"overlay IP reassigned: {tun.Name} = {cur}/{NetConfig.Prefix(node.OverlaySubnet)}"); }
                 catch (Exception e) { Console.Error.WriteLine($"could not apply new overlay IP {cur}: {e.Message}"); }
             }
         }, cts.Token);
 
         try { await Task.Delay(Timeout.Infinite, cts.Token); } catch (OperationCanceledException) { }
-        finally { if (fullTunnel) TeardownFullTunnel(); } // graceful stop; hard kills are cleaned by `idnet cleanup-routing` / systemd ExecStopPost
+        finally { if (fullTunnel) NetConfig.TeardownFullTunnel(); } // graceful stop; hard kills are cleaned by `idnet cleanup-routing` / systemd ExecStopPost
     }
     return 0;
 }
@@ -162,50 +161,6 @@ static string Short(string nodeIdHex) => nodeIdHex.Length >= 8 ? nodeIdHex[..8] 
 // Display label: prefer the device hostname, fall back to a short node id when unknown.
 static string Name(string? hostname, string nodeIdHex) => !string.IsNullOrEmpty(hostname) ? hostname : Short(nodeIdHex);
 static string Lbl(MeshPresence p) => Name(p.Name, p.NodeIdHex);
-
-static async Task<IPAddress?> WaitForOverlayIpAsync(MeshNode node, TimeSpan timeout)
-{
-    var deadline = DateTime.UtcNow + timeout;
-    while (DateTime.UtcNow < deadline)
-    {
-        if (node.OverlayIp is not null) return node.OverlayIp;
-        await Task.Delay(100);
-    }
-    return null;
-}
-
-/// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from
-/// the server's Registered reply (per-network CIDR); the legacy default is 100.64.0.0/16. TUN is layer-3, so one
-/// route for the whole subnet — no ARP.</summary>
-static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16")
-{
-    Run("ip", $"addr add {ip}/{Prefix(subnet)} dev {iface}");
-    Run("ip", $"link set {iface} up mtu 1400");
-    Run("ip", $"route replace {subnet} dev {iface}");
-}
-
-/// <summary>Prefix length of a CIDR ("100.64.0.0/16" → 16); tolerant of a bare address (defaults to 16, the legacy mesh).</summary>
-static int Prefix(string subnetCidr)
-{
-    var slash = subnetCidr.IndexOf('/');
-    if (slash >= 0 && slash + 1 < subnetCidr.Length && int.TryParse(subnetCidr[(slash + 1)..], out var p))
-        return p;
-    return 16;
-}
-
-static void Run(string file, string arguments)
-{
-    var psi = new ProcessStartInfo(file, arguments) { RedirectStandardError = true, UseShellExecute = false };
-    using var p = Process.Start(psi)!;
-    string err = p.StandardError.ReadToEnd();
-    p.WaitForExit();
-    if (p.ExitCode != 0) throw new Exception($"`{file} {arguments}` failed: {err.Trim()}");
-}
-
-static IPEndPoint ResolveEp(string host, int port) =>
-    Dns.GetHostAddresses(host).FirstOrDefault(x => x.AddressFamily == AddressFamily.InterNetwork) is IPAddress ip
-        ? new IPEndPoint(ip, port)
-        : throw new Exception($"cannot resolve '{host}' to an IPv4 address");
 
 static byte[] LoadPsk(string? hexArg, string? fileArg, string? fallbackHex = null) // fallback: PSK embedded in a --config file (lowest precedence after env vars)
 {
@@ -224,32 +179,8 @@ static string? KeyPathArg(string[] a) => GetVal(a, "--key");
 
 static string DefaultKeyPath() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "key.json");
 
-// ---- full-tunnel policy routing ----------------------------------------------------
+// ---- full-tunnel policy routing (implementation lives in IdNet.Core.NetConfig, shared with the desktop app) ----
 static bool HasFlag(string[] a, string f) { foreach (var x in a) if (x == f) return true; return false; }
 
-static void RunQuiet(string arguments) // best-effort ip command that never throws (teardown / cleanup)
-{
-    try { var psi = new ProcessStartInfo("ip", arguments) { RedirectStandardError = true, UseShellExecute = false }; using var p = Process.Start(psi)!; p.StandardError.ReadToEnd(); p.WaitForExit(); } catch { /* ignore */ }
-}
-
-static void SetupFullTunnel(string iface)
-{
-    TeardownFullTunnel(); // clear any rules left by a previous run so 'add' is idempotent
-    Run("ip", $"route replace 100.64.0.0/16 dev {iface} table {Rt.Table}");
-    Run("ip", $"route replace default dev {iface} table {Rt.Table}");
-    Run("ip", $"rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main"); // idnet's own traffic -> real WAN (loop avoidance)
-    Run("ip", $"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");                                    // all other traffic  -> tunnel default via exit node
-}
-
-static void TeardownFullTunnel()
-{
-    RunQuiet($"rule del priority {Rt.PrioMarked}");
-    RunQuiet($"rule del priority {Rt.PrioTunnel}");
-    RunQuiet($"route flush table {Rt.Table}");
-}
-
 // Standalone recovery: removes full-tunnel rules/table left behind by a crash (also used as systemd ExecStopPost).
-static int CleanupRouting() { TeardownFullTunnel(); Console.WriteLine("full-tunnel routing rules removed."); return 0; }
-
-/// <summary>Policy-routing constants shared by setup/teardown. idnet's own SO_MARK'd sockets use the main table; all other traffic uses Rt.Table (default via TUN).</summary>
-sealed class Rt { public const int Table = 200, PrioMarked = 99, PrioTunnel = 100; }
+static int CleanupRouting() { NetConfig.CleanupRouting(); Console.WriteLine("full-tunnel routing rules removed."); return 0; }

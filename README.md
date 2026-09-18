@@ -3,7 +3,7 @@
 A minimal, dependency-light overlay network that joins several devices into one (or several) private
 IPv4 mesh(es) (`100.64.0.0/16` per network), with end-to-end encryption and NAT traversal via a small
 self-hosted coordination + relay server, plus an embedded web admin UI and a DNS-by-name zone.
-Written in C# / .NET 10 for Linux nodes (plus an Android client).
+Written in C# / .NET 10 for Linux nodes (plus Android and desktop clients).
 
 ```
    laptop ─┐                                   ┌─ home-server
@@ -34,6 +34,7 @@ Written in C# / .NET 10 for Linux nodes (plus an Android client).
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
 | `src/IdNet.Server` | **the server** binary `idnet-server` — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, optional DNS + exit node. Runs standalone or as a container. |
 | `src/IdNet.Client` | **the client** binary `idnet` — `up` (join the mesh, create TUN, from a web-UI config file or legacy PSK/key), `init` (legacy), `cleanup-routing`. Linux only. |
+| `src/IdNet.Desktop`| **the desktop client** binary `idnet-desktop` — one process: profiles + embedded local web UI (token-guarded, 127.0.0.1) + optional tray icon; the same binary runs headless as a service from a single `--config FILE`. Linux only. |
 | `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
 
 Two container images: `Dockerfile` (client `idnet`) and `Dockerfile.server` (server `idnet-server`, non-root, `/data` volume).
@@ -107,6 +108,29 @@ connected devices (2):
 [mesh] + carol-phone joined  (100.64.0.4)     # later — on every member's console too
 ```
 
+## Run — desktop client (Linux desktop or headless service)
+
+**`idnet-desktop`** is the same engine as `idnet up` wrapped in one process with a local web UI and (on a desktop
+session) a tray icon. It speaks the same web-UI config files as everything else:
+
+```bash
+# interactive: no arguments -> empty profile list; add profiles from a web-UI config file, pick one, Connect
+idnet-desktop
+# web ui : http://127.0.0.1:8788/?token=<printed at startup>
+
+# or straight from a config (what a service does):
+idnet-desktop --config office.json        # imports the profile AND auto-connects; --full-tunnel works too
+
+# headless: no DISPLAY/WAYLAND_DISPLAY -> the tray is skipped automatically; --no-tray forces it off
+```
+
+The web UI (bound to **127.0.0.1**, token printed at startup — `--web-token` to pin, `--web off` to disable,
+`--web-host` to expose) has: connection card (profile + full-tunnel switch + connect/disconnect), profile manager
+(import a web-UI config, rename, delete — identity fields come from the config only), live device list, log tail.
+Profiles live in `~/.config/idnet/profiles.json` (mode 600) — a profile is a credential (node key + network PSK).
+Needs root or `CAP_NET_ADMIN` (`setcap cap_net_admin+ep artifacts/idnet-desktop`); as a systemd service, root.
+Details: [knowledge-base/desktop-client.md](./knowledge-base/desktop-client.md).
+
 ## Multiple networks on one server
 
 One server can host **several independent meshes** — each with its own PSK, device list and overlay subnet. The
@@ -159,7 +183,7 @@ wrap the binaries with build + secret handling:
 
 ```bash
 # Build standalone, dependency-free binaries (self-contained single-file .NET runtime bundled). Linux only.
-./scripts/build.sh                       # -> artifacts/idnet-server + artifacts/idnet  (+ artifacts/idnet-android.apk if toolchain present)
+./scripts/build.sh                       # -> artifacts/idnet-server + artifacts/idnet + artifacts/idnet-desktop  (+ artifacts/idnet-android.apk if toolchain present)
 # pin the version with --version V or $BUILD_VERSION.
 
 # on the VPS — builds, runs the server in the foreground (web UI on):
@@ -169,12 +193,13 @@ wrap the binaries with build + secret handling:
 ./scripts/join-mesh.sh --server vps.example.com            # uses sudo for the TUN device
 ```
 
-To run either role as a **systemd service** on Debian/Ubuntu instead of in the foreground, `install-service.sh` installs
+To run any role as a **systemd service** on Debian/Ubuntu instead of in the foreground, `install-service.sh` installs
 the binary and writes/enables a unit (add `-n/--dry-run` to preview; re-running updates in place):
 
 ```bash
 sudo ./scripts/install-service.sh server                       # idnet-server.service (VPS)
 sudo ./scripts/install-service.sh client --server vps.example.com   # idnet-node.service (legacy mesh member)
+sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json   # idnet-desktop.service (headless desktop client)
 # sudo ./scripts/install-service.sh <role> --remove            # stop/disable/remove the unit
 ```
 

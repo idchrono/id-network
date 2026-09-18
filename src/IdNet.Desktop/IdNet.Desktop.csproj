@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Desktop client (idnet-desktop): the IdNet.Droid analogue for Linux: profiles, one-time config
+         import, connect/disconnect and a local web UI (like the server's admin UI) plus an optional tray icon.
+         The same binary doubles as a headless service: 'idnet-desktop' with a config file argument joins
+         straight from a web-UI config (no profiles needed), the tray skips itself without a display. -->
+    <AssemblyName>idnet-desktop</AssemblyName>
+    <RootNamespace>IdNet.Desktop</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Local web control plane: minimal ASP.NET Core embedded in the same binary (same pattern as IdNet.Server). -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\IdNet.Core\IdNet.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The UI ships inside the binary (single-file deploy stays intact; no web/ folder next to the exe). -->
+    <EmbeddedResource Include="Web\static\**\*" />
+  </ItemGroup>
+</Project>

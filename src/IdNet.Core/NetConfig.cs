@@ -1,0 +1,105 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+
+namespace IdNet.Core;
+
+/// <summary>Policy-routing constants shared by full-tunnel setup/teardown. idnet's own SO_MARK'd sockets use the
+/// main table; all other traffic uses <see cref="Table"/> (default via TUN). Used by <see cref="SetupFullTunnel"/>
+/// and by clients' crash-recovery (<c>cleanup-routing</c>).</summary>
+public static class Rt
+{
+    public const int Table = 200;
+    public const int PrioMarked = 99;   // fwmark rule: idnet's own traffic -> main table (loop avoidance)
+    public const int PrioTunnel = 100;  // all other traffic -> tunnel table
+}
+
+/// <summary>Kernel-networking glue shared by the Linux client and the desktop app: address the TUN, route the
+/// overlay subnet through it, and install/tear down full-tunnel policy routing. Requires CAP_NET_ADMIN
+/// (root, or the binary carries cap_net_admin). All <c>ip</c> invocations run through one helper so both
+/// binaries fail the same way with the same actionable errors.</summary>
+public static class NetConfig
+{
+    /// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from
+    /// the server's Registered reply (per-network CIDR); the legacy default is 100.64.0.0/16. TUN is layer-3, so one
+    /// route for the whole subnet — no ARP.</summary>
+    public static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16")
+    {
+        RunIpc($"addr add {ip}/{Prefix(subnet)} dev {iface}");
+        RunIpc($"link set {iface} up mtu 1400");
+        RunIpc($"route replace {subnet} dev {iface}");
+    }
+
+    /// <summary>Prefix length of a CIDR ("100.64.0.0/16" → 16); tolerant of a bare address (defaults to 16, the legacy mesh).</summary>
+    public static int Prefix(string subnetCidr)
+    {
+        var slash = subnetCidr.IndexOf('/');
+        if (slash >= 0 && slash + 1 < subnetCidr.Length && int.TryParse(subnetCidr[(slash + 1)..], out var p))
+            return p;
+        return 16;
+    }
+
+    /// <summary>Full tunnel: route ALL non-idnet traffic out through an advertised exit gateway via policy routing.
+    /// Installs a default route in <see cref="Rt.Table"/> via the TUN plus an fwmark rule so idnet's own
+    /// control/data-plane traffic (stamped by <see cref="MeshNode.SocketMark"/>) escapes to the real gateway
+    /// instead of looping. Idempotent — clears any rules left by a previous run first.</summary>
+    public static void SetupFullTunnel(string iface)
+    {
+        TeardownFullTunnel(); // so 'add' is idempotent after a crashed run
+        RunIpc($"route replace 100.64.0.0/16 dev {iface} table {Rt.Table}");
+        RunIpc($"route replace default dev {iface} table {Rt.Table}");
+        RunIpc($"rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main");
+        RunIpc($"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");
+    }
+
+    public static void TeardownFullTunnel()
+    {
+        RunIpcQuiet($"rule del priority {Rt.PrioMarked}");
+        RunIpcQuiet($"rule del priority {Rt.PrioTunnel}");
+        RunIpcQuiet($"route flush table {Rt.Table}");
+    }
+
+    /// <summary>Crash recovery: remove full-tunnel rules/table left behind (also used as systemd ExecStopPost).</summary>
+    public static void CleanupRouting() => TeardownFullTunnel();
+
+    /// <summary>Wait for the server to hand out an overlay IP (registration success); null on timeout.</summary>
+    public static async Task<IPAddress?> WaitForOverlayIpAsync(MeshNode node, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (node.OverlayIp is not null) return node.OverlayIp;
+            await Task.Delay(100);
+        }
+        return null;
+    }
+
+    /// <summary>Resolve a server host to an IPv4 endpoint (literal addresses pass through; the mesh is IPv4-only).</summary>
+    public static IPEndPoint ResolveEp(string host, int port) =>
+        Dns.GetHostAddresses(host).FirstOrDefault(x => x.AddressFamily == AddressFamily.InterNetwork) is IPAddress ip
+            ? new IPEndPoint(ip, port)
+            : throw new Exception($"cannot resolve '{host}' to an IPv4 address");
+
+    /// <summary>Run an <c>ip</c> command, throwing with its stderr when it fails.</summary>
+    public static void RunIpc(string arguments)
+    {
+        var psi = new ProcessStartInfo("ip", arguments) { RedirectStandardError = true, UseShellExecute = false };
+        using var p = Process.Start(psi)!;
+        string err = p.StandardError.ReadToEnd();
+        p.WaitForExit();
+        if (p.ExitCode != 0) throw new Exception($"`ip {arguments}` failed: {err.Trim()}");
+    }
+
+    /// <summary>Best-effort <c>ip</c> command that never throws (teardown / cleanup paths).</summary>
+    public static void RunIpcQuiet(string arguments)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("ip", arguments) { RedirectStandardError = true, UseShellExecute = false };
+            using var p = Process.Start(psi)!;
+            p.StandardError.ReadToEnd();
+            p.WaitForExit();
+        }
+        catch { /* ignore */ }
+    }
+}

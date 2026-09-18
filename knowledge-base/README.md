@@ -21,6 +21,7 @@ and revoked) and a DNS-by-name zone (`<name>.<network>.idnet`).
 | [deploy-run.md](./deploy-run.md) | Operational guide: run the server (no PSK needed), add clients in the web UI, join with `idnet up --config`; legacy shared-PSK flow |
 | [containerization.md](./containerization.md) | Running in Docker/Podman: the two images (`idnet-server` non-root + `/data`, `idnet` client), compose profiles (`server`/`exit`/`node`), TUN-in-container semantics, podman caveats |
 | [android-client.md](./android-client.md) | Android client: architecture, web-UI config import (primary flow), legacy manual PSK |
+| [desktop-client.md](./desktop-client.md) | Linux desktop client `idnet-desktop`: one process = profiles + local web UI + tray, or a headless service from `--config FILE`; local REST/SSE API contract |
 | [security-and-limitations.md](./security-and-limitations.md) | Trust model, per-device node key + revocation, what is and isn't protected, known limitations, roadmap |
 | [web-api-contract.md](./web-api-contract.md) | Web management API contract — REST/SSE JSON shapes (implemented in the server's `--web`), client add/list/revoke, DNS-by-name semantics |
 | [PROTOCOL.md](./PROTOCOL.md) | Short byte-level protocol reference (golden-vector pinned) |
@@ -29,14 +30,18 @@ and revoked) and a DNS-by-name zone (`<name>.<network>.idnet`).
 
 ```
 src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Control.cs Tun.cs Registry.cs ClientConfig.cs
-                    NetworkStore.cs ClientStore.cs DnsServer.cs CoordinationServer.cs MeshNode.cs
+                     NetworkStore.cs ClientStore.cs DnsServer.cs CoordinationServer.cs MeshNode.cs
+                     NetConfig.cs   # shared TUN interface setup + full-tunnel policy routing (CLI + desktop)
 src/IdNet.Server/   Program.cs   # -> idnet-server: serve (env-driven, no-args) + embedded web UI + DNS + exit node. Linux.
 src/IdNet.Server/Web/  WebServer.cs static/   # embedded web UI (Kestrel) + static SPA, token-gated
 src/IdNet.Client/   Program.cs   # -> idnet: `up` (--config FILE or legacy --key + PSK) | `init` (legacy) | `cleanup-routing`
+src/IdNet.Desktop/  Program.cs   # -> idnet-desktop: profiles + local web UI + tray, or headless service from --config FILE
+src/IdNet.Desktop/  DesktopApp.cs Engine.cs ProfileStore.cs Tray.cs AppLog.cs
+src/IdNet.Desktop/Web/  ClientWebServer.cs static/   # local token-gated web UI (Kestrel) + static SPA
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegrationTests.cs RegistryContractTests.cs
-                    NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
-                    DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
-                    LiveRegistryTests.cs ControlClient.cs (shared test helper)
+                     NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
+                     DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
+                     LiveRegistryTests.cs DesktopWebApiTests.cs DesktopProfileTests.cs ControlClient.cs (shared test helper)
 Dockerfile              # -> idnet (client) image
 Dockerfile.server       # -> idnet-server image (non-root, /data, healthcheck)
 compose.yaml scripts/container.sh   # container profiles (server|exit|node), docker or podman. Linux only.
