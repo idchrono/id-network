@@ -18,12 +18,15 @@ public sealed class CipherState(byte[] key)
 
     public byte[] Seal(ReadOnlySpan<byte> plaintext)
     {
+        // Seal is called from several send paths at once (TUN data, keepalive probes, queue flush): reserve the
+        // counter atomically so two frames can never get the same counter — with a fixed key a repeated
+        // ChaCha20-Poly1305 counter is a repeated nonce, which breaks AEAD security for the whole session.
+        var counter = unchecked(Interlocked.Increment(ref _sendCounter) - 1);
         var frame = new byte[8 + plaintext.Length + Crypto.TagLen];
-        BinaryPrimitives.WriteUInt64BigEndian(frame.AsSpan(0, 8), _sendCounter);
+        BinaryPrimitives.WriteUInt64BigEndian(frame.AsSpan(0, 8), counter);
         // AAD binds the counter so frames cannot be reordered or replayed without breaking the tag.
-        var sealed_ = Crypto.Seal(_key, _sendCounter, frame.AsSpan(0, 8), plaintext);
+        var sealed_ = Crypto.Seal(_key, counter, frame.AsSpan(0, 8), plaintext);
         Buffer.BlockCopy(sealed_, 0, frame, 8, sealed_.Length);
-        unchecked { _sendCounter++; }
         return frame;
     }
 

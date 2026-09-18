@@ -23,7 +23,8 @@ RUN dotnet publish src/IdNet.Desktop/IdNet.Desktop.csproj -c Release -o /app/pub
       -p:IncludeSourceRevisionInInformationalVersion=false \
       -p:DebugType=none
 
-FROM mcr.microsoft.com/dotnet/runtime:${DOTNET_VERSION}
+# aspnet (not plain runtime): the desktop client embeds its local web UI (Microsoft.AspNetCore.App framework ref).
+FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET_VERSION}
 # iproute2 — the client shells out to `ip` for TUN addressing/routes.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends iproute2 \
