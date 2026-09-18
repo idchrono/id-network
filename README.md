@@ -204,13 +204,13 @@ sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json   # id
 ```
 
 To install the server **on a remote VPS from your machine** in one step, `deploy-server.sh` does the whole trip over
-SSH: it picks the backend on the target (a container engine, else systemd), syncs what's needed (source for a remote
-image build, or the locally built binary), uploads a PSK via ssh stdin when you have one (the server itself needs
-none — clients are added in its web UI) and starts it:
+SSH — no container involved: it builds the standalone binary, syncs it (and the installer) to the target, installs a
+systemd unit, uploads a PSK via ssh stdin when you have one (the server itself needs none — clients are added in its
+web UI) and starts it:
 
 ```bash
-./scripts/deploy-server.sh vps                          # ssh alias or user@host; backend auto-detected
-./scripts/deploy-server.sh vps --engine docker --exit-node --firewall
+./scripts/deploy-server.sh vps                          # ssh alias or user@host
+./scripts/deploy-server.sh vps --exit-node --firewall
 ./scripts/deploy-server.sh vps --remove                 # uninstall (--purge-data to delete the PSK/state too)
 ```
 
