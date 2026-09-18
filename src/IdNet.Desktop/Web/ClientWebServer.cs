@@ -100,6 +100,21 @@ public sealed class ClientWebServer : IAsyncDisposable
             return Ok(ctx, new { ok = true }, StatusCodes.Status202Accepted);
         });
 
+        // ---- self-update (the artifact arrives IN-BAND over the tunnel's control channel — no extra ports) ----
+        _app.MapPost("/api/update", (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var err = o.App.RequestUpdateDownload();
+            return err is null ? Ok(ctx, new { ok = true }, StatusCodes.Status202Accepted) : Err(ctx, err, StatusCodes.Status409Conflict);
+        });
+
+        _app.MapPost("/api/update/apply", (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var err = o.App.RequestUpdateApply();
+            return err is null ? Ok(ctx, new { ok = true, restarting = true }, StatusCodes.Status202Accepted) : Err(ctx, err, StatusCodes.Status409Conflict);
+        });
+
         // ---- profiles --------------------------------------------------------------------
         _app.MapGet("/api/profiles", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, o.App.GetProfiles()) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));

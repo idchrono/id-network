@@ -16,8 +16,9 @@ namespace IdNet.Server.Web;
 /// <summary>Options for the embedded web control plane. Plain HTTP bound to the given host — 127.0.0.1
 /// by default; exposing it elsewhere is an explicit operator choice (--web-host) and the token then matters.
 /// <see cref="Clients"/> is the clients.json admin (plan SPLIT) — "Add device" / "Revoke" live here, not in the
-/// CLI; <see cref="Admin"/> is the networks.json admin.</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients);
+/// CLI; <see cref="Admin"/> is the networks.json admin; <see cref="Updates"/> is the updates.json admin
+/// (client-update artifacts — null only in tests that don't wire the store).</summary>
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE, coded exclusively against the management contracts (INetworkRegistry /
@@ -32,7 +33,11 @@ public sealed class WebServer : IAsyncDisposable
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.ClearProviders(); // the CLI owns the console; no Kestrel noise interleaving [diag] lines
-        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Parse(o.Host), o.Port));
+        builder.WebHost.ConfigureKestrel(k =>
+        {
+            k.Listen(IPAddress.Parse(o.Host), o.Port);
+            k.Limits.MaxRequestBodySize = UpdateStore.MaxArtifactBytes; // the admin uploads whole client builds (APK/binary), not JSON
+        });
         _app = builder.Build();
 
         MapApi(o);
@@ -179,6 +184,40 @@ public sealed class WebServer : IAsyncDisposable
             if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
             return o.Clients.RevokeClient(id, clientId) ? Results.NoContent() : Err(ctx, $"unknown client '{clientId}'", StatusCodes.Status404NotFound);
+        });
+
+        // ---- client updates (server-global artifact store; distributed to clients in-band) ----
+        _app.MapGet("/api/updates", (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Updates is not { } u) return Err(ctx, "update store not wired", StatusCodes.Status404NotFound);
+            return Ok(ctx, new { updates = u.List() });
+        });
+
+        // Upload an artifact (multipart: platform, version, file). The version must be the build stamp the
+        // artifact carries — it is what clients compare against, so a wrong stamp offers wrong updates.
+        _app.MapPost("/api/updates", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Updates is not { } u) return Err(ctx, "update store not wired", StatusCodes.Status404NotFound);
+            if (!ctx.Request.HasFormContentType) return Err(ctx, "multipart/form-data with a 'file' field is required", StatusCodes.Status400BadRequest);
+            var form = await ctx.Request.ReadFormAsync(new Microsoft.AspNetCore.Http.Features.FormOptions { MultipartBodyLengthLimit = UpdateStore.MaxArtifactBytes, ValueLengthLimit = 64 * 1024 });
+            var file = form.Files.GetFile("file");
+            if (file is null || file.Length == 0) return Err(ctx, "'file' (the artifact) is required", StatusCodes.Status400BadRequest);
+            try
+            {
+                using var s = file.OpenReadStream();
+                return Ok(ctx, new { update = u.Add(form["platform"].ToString(), form["version"].ToString(), file.FileName, s) }, StatusCodes.Status201Created);
+            }
+            catch (ArgumentException e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+            catch (Exception e) { return Err(ctx, $"upload failed: {e.Message}", StatusCodes.Status500InternalServerError); }
+        });
+
+        _app.MapDelete("/api/updates/{id}", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Updates is not { } u) return Err(ctx, "update store not wired", StatusCodes.Status404NotFound);
+            return u.Remove(id) ? Results.NoContent() : Err(ctx, $"unknown update '{id}'", StatusCodes.Status404NotFound);
         });
 
         // ---- SSE presence stream (bridges INetworkRegistry.PresenceChanged) ---------------

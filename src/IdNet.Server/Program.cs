@@ -103,6 +103,11 @@ int Serve(string[] a)
     // from the networks store and stamped into the generated config.
     var clients = new ClientStore(clientsPath, tcp, udp, id => store.Snapshot().First(n => n.Id == id).Psk);
 
+    // Client-update artifacts: uploads live in <data>/updates/ + updates.json (managed in the web ui). At
+    // registration a node that reports a platform + version is offered the latest newer build for its platform,
+    // and the bytes stream over the already-authenticated control channel (no extra port, works with stealth).
+    var updates = new UpdateStore(dataDir);
+
     // Embedded DNS (plan T7): bare --dns = the standard port 53 (needs root); --dns-port / IDNET_DNS_PORT pick any port. Off otherwise.
     var dnsPort = GetInt(a, "--dns-port", -1);
     if (dnsPort < 0) dnsPort = EnvInt("IDNET_DNS_PORT", -1);
@@ -125,7 +130,8 @@ int Serve(string[] a)
     // boxes to maintain. Revoking one evicts its live session (R7); the next (re)register is refused as revoked.
     var server = new CoordinationServer(networks, tcp, udp,
         diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null,
-        clientLookup: clients.FindByNodeId);
+        clientLookup: clients.FindByNodeId,
+        updates: updates);
     bool multiNet = networks.Count > 1;
     server.PresenceChanged += p =>
     {
@@ -146,7 +152,7 @@ int Serve(string[] a)
         Console.WriteLine($"idnet-server v{AppVersion.Current} listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
         foreach (var n in networks)
             Console.WriteLine($"network    : '{n.Id}' — {n.Name}  subnet={n.Subnet}");
-        Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json — clients are managed in the web ui)");
+        Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json, updates.json — clients and update artifacts are managed in the web ui)");
         // Echo the key actually in use: every "membership MAC mismatch" rejection means client ≠ this value, so printing it
         // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
         // (Other networks' PSKs live in the networks file only — not printed.)
@@ -199,10 +205,10 @@ int Serve(string[] a)
                 _ = IPAddress.Parse(webHost); // fail loud here, not inside Kestrel
                 var token = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN")
                     ?? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients));
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, updates));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
-                Console.WriteLine("            (add/revoke clients here; the config's 'server host' defaults to the request's Host header — set it explicitly when using a tunnel)");
+                Console.WriteLine("            (add/revoke clients, upload client updates here; the config's 'server host' defaults to the request's Host header — set it explicitly when using a tunnel)");
             }
             catch (Exception ex)
             {

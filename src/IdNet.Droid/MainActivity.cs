@@ -26,6 +26,9 @@ public sealed class MainActivity : Activity
 
     private Button _toggleBtn = null!, _settingsBtn = null!;
     private TextView _summary = null!, _status = null!;
+    private LinearLayout _updateRow = null!;
+    private TextView _updateText = null!;
+    private Button _updateBtn = null!;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -61,11 +64,24 @@ public sealed class MainActivity : Activity
         var stLp = Lp(LinearLayout.LayoutParams.MatchParent); stLp.TopMargin = 24;
         form.AddView(_status, stLp);
 
+        // Update row: appears when the server offers a newer build (in-band, while the tunnel is up) or a
+        // verified APK is already on disk. Hidden otherwise — no clutter for up-to-date phones.
+        _updateRow = new LinearLayout(this) { Orientation = Orientation.Horizontal, Visibility = ViewStates.Gone };
+        _updateRow.SetGravity(Android.Views.GravityFlags.CenterVertical);
+        _updateText = new TextView(this) { TextSize = 14f };
+        _updateBtn = new Button(this);
+        _updateBtn.Click += (_, _) => OnUpdateButton();
+        _updateRow.AddView(_updateText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WrapContent, 1f)); // weight 1: text takes the slack
+        _updateRow.AddView(_updateBtn, Lp(LinearLayout.LayoutParams.WrapContent));
+        var updLp = Lp(LinearLayout.LayoutParams.MatchParent); updLp.TopMargin = 16;
+        form.AddView(_updateRow, updLp);
+
         // Version line sits below the controls (it overlapped them at the top); same stamp as the server binary.
         var verLine = new TextView(this) { TextSize = 12f }; verLine.Text = $"idnet v{AppVersion.Current}";
         form.AddView(verLine, Lp(LinearLayout.LayoutParams.MatchParent));
 
         IdNetVpnService.StateChanged += OnTunnelState; // flip the button the moment the tunnel really goes up/down
+        IdNetVpnService.UpdateStateChanged += OnUpdateState; // download progress / offer changes come off service threads
         AppLog.Add("app opened");
 
         // The ongoing-connection notification needs runtime consent on Android 13+.
@@ -85,6 +101,7 @@ public sealed class MainActivity : Activity
     protected override void OnDestroy()
     {
         IdNetVpnService.StateChanged -= OnTunnelState;
+        IdNetVpnService.UpdateStateChanged -= OnUpdateState;
         base.OnDestroy();
     }
 
@@ -109,10 +126,10 @@ public sealed class MainActivity : Activity
     }
 
     private void OnTunnelState() => RunOnUiThread(UpdateUi); // service fires from worker threads
+    private void OnUpdateState() => RunOnUiThread(UpdateUi); // same — update state changes arrive from service threads
 
-    private bool? _lastShown; // last rendered tunnel state — lets us print "disconnected" exactly once on the falling edge
-
-    /// <summary>Single source of truth for the visible state: button label + status line, derived from TunnelUp.</summary>
+    /// <summary>Update row: offer (download it) / in-flight progress / verified file (install it) / failure (retry).
+    /// A verified file stays actionable after a disconnect — installing it needs no tunnel.</summary>
     private void UpdateUi()
     {
         var up = IdNetVpnService.TunnelUp;
@@ -121,13 +138,73 @@ public sealed class MainActivity : Activity
         var p = _active < _profiles.Count ? _profiles[_active] : null;
         if (p is not null)
             _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.Stealth ? " · 🛡 anti-DPI" : "")}{(p.FullTunnel ? " · full tunnel" : "")}{(p.Dns.Count > 0 ? $" · dns {p.Dns.Count}" : "")}" +
-                            $" · apps {(p.Apps.Count == 0 ? "ALL" : p.Apps.Count.ToString())}";
+                             $" · apps {(p.Apps.Count == 0 ? "ALL" : p.Apps.Count.ToString())}";
 
         if (up) _status.Text = $"connected — {IdNetVpnService.ConnectedIp}"; // green comes with the button; keep text plain
         else if (_lastShown is true || WasConnecting) { _status.Text = "disconnected"; WasConnecting = false; } // falling edge only: never clobbers validation errors shown while idle
         _lastShown = up;
+
+        var offer = IdNetVpnService.UpdateOffer;
+        var ready = IdNetVpnService.UpdateFile;
+        var status = IdNetVpnService.UpdateStatus;
+        // A verified APK on disk is installable even offline (the offer lives with the connection, the file doesn't).
+        if (ready is not null && File.Exists(ready))
+        {
+            _updateRow.Visibility = ViewStates.Visible;
+            _updateText.Text = offer is null ? $"v{AppVersion.Current} → v{IdNetVpnService.UpdateVersion ?? "?"} downloaded — install to apply" : $"v{AppVersion.Current} → v{offer.Version} downloaded — install to apply";
+            _updateBtn.Text = "Install";
+            _updateBtn.Enabled = true;
+            return;
+        }
+        if (offer is null) { _updateRow.Visibility = ViewStates.Gone; return; }
+        _updateRow.Visibility = ViewStates.Visible;
+        if (status is not null && status.StartsWith("downloading"))
+        {
+            _updateText.Text = $"downloading v{offer.Version}… {status} of {(offer.Size / 1024 / 1024)} MB";
+            _updateBtn.Text = "…";
+            _updateBtn.Enabled = false;
+        }
+        else if (status is not null && status.StartsWith("error"))
+        {
+            _updateText.Text = $"update failed: {status}";
+            _updateBtn.Text = "retry";
+            _updateBtn.Enabled = true;
+        }
+        else
+        {
+            _updateText.Text = $"update available: v{AppVersion.Current} → v{offer.Version} ({(offer.Size / 1024 / 1024)} MB)";
+            _updateBtn.Text = "Update";
+            _updateBtn.Enabled = true;
+        }
     }
 
+    private void OnUpdateButton()
+    {
+        var ready = IdNetVpnService.UpdateFile;
+        if (ready is not null && File.Exists(ready)) { InstallUpdate(ready); return; }
+        if (IdNetVpnService.UpdateOffer is null) return; // row is visible only with an offer or a file
+        AppLog.Add("update: download requested");
+        StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionDownloadUpdate));
+    }
+
+    /// <summary>Hands the verified APK to the system installer via the in-house content provider. On Android 11+
+    /// the package installer shows its own "install apps from this source" consent screen when the per-app
+    /// permission is not granted yet, so no pre-check is needed (the binding doesn't expose
+    /// Settings.CanInstallPackages at all — and this project stays AndroidX-free).</summary>
+    private void InstallUpdate(string apkPath)
+    {
+        IdnetUpdateProvider.File = apkPath;
+        // The path segment must match the APK's file name — the provider resolves URIs by it (and rejects anything else).
+        var uri = Android.Net.Uri.Parse($"content://{IdnetUpdateProvider.Authority}/{System.IO.Path.GetFileName(apkPath)}")!;
+        var intent = new Intent(Intent.ActionView)
+            .SetDataAndType(uri, "application/vnd.android.package-archive")
+            .AddFlags(ActivityFlags.NewTask | ActivityFlags.GrantReadUriPermission);
+        AppLog.Add("update: launching system installer");
+        try { StartActivity(intent); }
+        catch (Exception ex) { Fail($"installer launch failed: {ex.Message}"); }
+    }
+
+    private bool? _lastShown; // last rendered tunnel state — lets us print "disconnected" exactly once on the falling edge
     private bool WasConnecting; // suppresses our own "connecting…" line once the tunnel actually drops, without clobbering errors
 
     private void Connect()

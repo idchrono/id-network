@@ -29,7 +29,7 @@ let es = null;
 function connectSse() {
   if (es) es.close();
   es = new EventSource("/api/events?token=" + encodeURIComponent(state.token));
-  es.addEventListener("state", (e) => { state.st = JSON.parse(e.data); renderConnection(); renderPeers(); renderHeader(); });
+  es.addEventListener("state", (e) => { state.st = JSON.parse(e.data); renderConnection(); renderUpdate(); renderPeers(); renderHeader(); });
   es.addEventListener("presence", () => { // peers list changed — pull the fresh state
     api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); }).catch(() => {});
   });
@@ -107,6 +107,34 @@ function renderConnection() {
   const st = $("#status");
   st.textContent = s.status || (up ? "connected" : "idle");
   st.className = "status " + (up ? "ok" : String(s.status).startsWith("error") ? "err" : "");
+}
+
+// Self-update row: offer (download it, in-band) / progress / verified file (install = binary replace + restart).
+// A verified file stays actionable after a disconnect — applying it needs no tunnel.
+function renderUpdate() {
+  const row = $("#update-row");
+  const u = state.st.update;
+  const btn = $("#update-btn");
+  const txt = $("#update-text");
+  if (!u || (!u.offered && !u.fileReady)) { row.classList.add("hidden"); return; }
+  row.classList.remove("hidden");
+  if (u.fileReady) {
+    txt.textContent = `v${u.version || "?"} downloaded — install to apply (restarts the client)`;
+    btn.textContent = "Install";
+    btn.disabled = false;
+  } else if (u.status && u.status.startsWith("downloading")) {
+    txt.textContent = u.status + " (over the tunnel)";
+    btn.textContent = "…";
+    btn.disabled = true;
+  } else if (u.status && u.status.startsWith("error")) {
+    txt.textContent = u.status;
+    btn.textContent = "retry";
+    btn.disabled = false;
+  } else if (u.offered) {
+    txt.textContent = `update available: v${state.st.appVersion || "?"} → v${u.offered.version} (${Math.max(1, Math.round(u.offered.size / 1048576))} MB)`;
+    btn.textContent = "Update";
+    btn.disabled = false;
+  } else { row.classList.add("hidden"); return; }
 }
 
 function renderPeers() {
@@ -258,7 +286,7 @@ async function enter(token) {
     await refreshProfiles();
     $("#gate").classList.add("hidden");
     $("#app").classList.remove("hidden");
-    renderConnection(); renderPeers(); renderHeader();
+    renderConnection(); renderUpdate(); renderPeers(); renderHeader();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
     connectSse();
   } catch (e) {
@@ -287,6 +315,20 @@ $("#logout").onclick = () => {
 $("#toggle").onclick = () => {
   if (state.st.state === "connected") api("/api/disconnect", { method: "POST" }).catch((e) => toast(e.message, true));
   else doConnect();
+};
+
+$("#update-btn").onclick = async () => {
+  const u = state.st.update;
+  if (!u) return;
+  try {
+    if (u.fileReady) {
+      if (!confirm("Install the update now? The client binary is replaced and the process restarts.")) return;
+      await api("/api/update/apply", { method: "POST" });
+      toast("installing — the client will restart…");
+    } else {
+      await api("/api/update", { method: "POST" }); // progress arrives over SSE (state events)
+    }
+  } catch (e) { toast(e.message, true); }
 };
 
 $("#profile-select").onchange = (e) => { state.activeId = e.target.value; renderProfiles(); renderConnection(); };
