@@ -167,7 +167,9 @@ fi
 
 # ---- install path ------------------------------------------------------------------
 resolve_binary
-[[ "$ROLE" == desktop && -z "$CLIENT_CONFIG" ]] && { echo "error: 'desktop' role requires --config FILE from the server's web UI (it carries the device key + network PSK — nothing else to configure)." >&2; usage; exit 2; }
+if [[ "$ROLE" == desktop && -z "$CLIENT_CONFIG" && "$WEB_PORT" == off ]]; then
+  echo "error: 'desktop' role requires --config FILE (or enable web UI to upload one later)." >&2; usage; exit 2
+fi
 
 echo "== installing idnet ($ROLE) =="
 run mkdir -p "$PREFIX"
@@ -227,7 +229,8 @@ FT_POST=""   # full tunnel: remove policy-routing rules on stop/crash (belt-and-
 $FULL_TUNNEL_CLIENT && FT_POST="ExecStopPost=${INSTALLED_BIN} cleanup-routing"
 
 # Desktop role flags: the config file is the whole setup (key + PSK inside), plus the local web UI.
-DESKTOP_FLAGS="--config ${CLIENT_CONFIG}"
+DESKTOP_FLAGS=""
+[[ -n "$CLIENT_CONFIG" ]] && DESKTOP_FLAGS="--config ${CLIENT_CONFIG}"
 $FULL_TUNNEL_CLIENT && DESKTOP_FLAGS+=" --full-tunnel"
 $EXIT_NODE && DESKTOP_FLAGS+=" --exit-node"
 if [[ "$WEB_PORT" != off ]]; then
@@ -235,6 +238,7 @@ if [[ "$WEB_PORT" != off ]]; then
   [[ -n "$WEB_HOST" ]] && DESKTOP_FLAGS+=" --web-host ${WEB_HOST}"
   [[ -n "$WEB_TOKEN" ]] && DESKTOP_FLAGS+=" --web-token ${WEB_TOKEN}"
 fi
+DESKTOP_FLAGS="${DESKTOP_FLAGS# }"
 
 if [[ "$ROLE" == server ]]; then
   read -r -d '' UNIT_CONTENT <<EOF || true
