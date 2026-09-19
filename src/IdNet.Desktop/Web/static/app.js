@@ -214,7 +214,7 @@ async function refreshProfiles() {
 }
 
 function openProfileModal(existing) {
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, stealth: false, dns: [], localSubnets: ["192.168.1.1/32"] };
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, stealth: false, dns: [], localSubnets: ["192.168.1.0/24"] };
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>

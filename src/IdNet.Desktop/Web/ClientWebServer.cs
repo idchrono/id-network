@@ -139,7 +139,7 @@ public sealed class ClientWebServer : IAsyncDisposable
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
                     LocalSubnets = b.LocalSubnets is not null
                         ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]
-                        : ["192.168.1.1/32"],
+                        : ["192.168.1.0/24"],
                 };
                 return Ok(ctx, new { profile = o.App.UpsertProfile(p) }, StatusCodes.Status201Created);
             }
@@ -169,7 +169,7 @@ public sealed class ClientWebServer : IAsyncDisposable
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
                     LocalSubnets = b.LocalSubnets is not null
                         ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]
-                        : ["192.168.1.1/32"],
+                        : ["192.168.1.0/24"],
                 };
                 return o.App.UpsertProfile(p) is { } up ? Ok(ctx, new { profile = up }) : Err(ctx, $"unknown profile '{id}'", StatusCodes.Status404NotFound);
             }
