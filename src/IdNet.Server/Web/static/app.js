@@ -125,6 +125,26 @@ function relTime(iso) {
   return new Date(iso).toLocaleDateString();
 }
 
+function formatBytes(b) {
+  if (b == null || b === 0) return "—";
+  if (b < 1024) return b + " B";
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
+  if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + " MB";
+  return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+}
+
+function renderExitTraffic(traffic) {
+  if (!traffic || Object.keys(traffic).length === 0) return el("td", "dim", "—");
+  const parts = [];
+  for (const [exitId, stats] of Object.entries(traffic)) {
+    const shortId = exitId.length > 8 ? exitId.slice(0, 8) : exitId;
+    const exitClient = state.clients.find((c) => c.nodeIdHex === exitId);
+    const label = exitClient ? exitClient.name : shortId;
+    parts.push(`${label}: ↑${formatBytes(stats.txBytes)} ↓${formatBytes(stats.rxBytes)}`);
+  }
+  return el("td", "mono dim", parts.join("; "));
+}
+
 function renderClients() {
   renderNetHead();
   const tb = $("#clients tbody");
@@ -159,6 +179,7 @@ function renderClients() {
       el("td", "mono", c.overlayIp || "—"),
       el("td", "mono dim", c.clientVersion || "—"),
       el("td", "dim", relTime(c.lastSeenUtc)),
+      renderExitTraffic(c.exitTraffic),
       el("td", "dim", c.createdAtUtc ? new Date(c.createdAtUtc).toLocaleDateString() : "—"),
       actions,
     );

@@ -167,6 +167,7 @@ public sealed class WebServer : IAsyncDisposable
             var clients = o.Clients.GetClients(id).Select(r =>
             {
                 live.TryGetValue(r.NodeIdHex, out var d);
+                var exitTraffic = (o.Registry as ITrafficRegistry)?.GetExitTrafficForClient(id, r.NodeIdHex) ?? new Dictionary<string, ExitTrafficStats>();
                 return new ClientStatus(r.ClientId, r.Name, r.NetworkId,
                     Online: d?.Online ?? false,
                     OverlayIp: d?.OverlayIp,
@@ -174,7 +175,8 @@ public sealed class WebServer : IAsyncDisposable
                     CreatedAtUtc: r.CreatedAtUtc,
                     Revoked: r.Revoked,
                     ClientVersion: d?.ClientVersion ?? "",
-                    Gateway: d?.Gateway ?? false);
+                    Gateway: d?.Gateway ?? false,
+                    ExitTraffic: exitTraffic.Count > 0 ? exitTraffic : null);
             }).ToArray();
             return Ok(ctx, new { clients });
         });
