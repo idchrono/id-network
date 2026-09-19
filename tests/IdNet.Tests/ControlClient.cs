@@ -148,31 +148,36 @@ internal sealed class MeshServerFixture : IAsyncDisposable
     /// <param name="updates">Client-update artifacts to serve (null = no update service).</param>
     /// <param name="tcpPort">Control port (0 = ephemeral).</param>
     /// <param name="udpPort">Data port (0 = ephemeral).</param>
+    /// <param name="serverDiag">Optional verbose sink (the server's per-connection lines, incl. the plain/stealth
+    /// control-mode sniff decision) — null in most tests.</param>
     public static MeshServerFixture Create(
         byte[]? defaultPsk = null,
         string[]? extraNetworks = null,
         TimeSpan? presenceTimeout = null,
         IUpdateSource? updates = null,
         int tcpPort = 0,
-        int udpPort = 0)
+        int udpPort = 0,
+        Action<string>? serverDiag = null)
     {
         var networks = new NetworkStore(null, defaultPsk ?? ControlClient.PskDefault);
         foreach (var n in extraNetworks ?? []) networks.Create(n);
         var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
-        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates);
+        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates, serverDiag);
     }
 
     /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
     /// survive (the production case: clients.json on disk).</summary>
     public static MeshServerFixture Create(
         NetworkStore networks, ClientStore clients,
-        int tcpPort = 0, int udpPort = 0, TimeSpan? presenceTimeout = null, IUpdateSource? updates = null)
-        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates);
+        int tcpPort = 0, int udpPort = 0, TimeSpan? presenceTimeout = null, IUpdateSource? updates = null,
+        Action<string>? serverDiag = null)
+        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates, serverDiag);
 
     private static MeshServerFixture Build(
-        NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout, IUpdateSource? updates)
+        NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout, IUpdateSource? updates,
+        Action<string>? serverDiag = null)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, presenceTimeout, updates: updates);
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, presenceTimeout, diag: serverDiag, updates: updates);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NetworkId, e.NodeIdHex); // production wiring: drop the live session
         return new MeshServerFixture(networks, clients, server);
