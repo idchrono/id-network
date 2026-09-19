@@ -129,8 +129,9 @@ function renderClients() {
   renderNetHead();
   const tb = $("#clients tbody");
   tb.replaceChildren();
-  $("#clients-empty").classList.toggle("hidden", state.clients.length > 0);
-  for (const c of state.clients) {
+  const visible = state.clients.filter((c) => !c.revoked);
+  $("#clients-empty").classList.toggle("hidden", visible.length > 0);
+  for (const c of visible) {
     const tr = document.createElement("tr");
     if (c.revoked) tr.className = "revoked";
     const status = el("td");
