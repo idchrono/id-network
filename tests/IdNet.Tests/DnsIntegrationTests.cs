@@ -5,23 +5,23 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>DNS-by-name end to end (plan T7): a real two-network CoordinationServer behind the embedded DnsServer,
-/// with raw control clients as members. Covers the full naming chain — registered hostname → sanitized directory
-/// name (collision suffix included) → DNS answer — and the zone's isolation rules.</summary>
+/// with raw control clients as members (each holding a minted per-client record). Covers the full naming chain —
+/// registered hostname → sanitized directory name (collision suffix included) → DNS answer — and the zone's isolation rules.</summary>
 public class DnsIntegrationTests
 {
     [Fact]
     public async Task Dns_Resolves_Members_By_Sanitized_Name_Across_Networks()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var server = ControlClient.TwoNetServer(out var store);
-        var dns = new DnsServer(server, 0);
+        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]);
+        var dns = new DnsServer(fx.Server, 0);
         dns.Start();
         await using var _dns = dns;
 
-        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(server, ControlClient.PskDefault, null, "Alice Laptop", cts.Token);
+        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, null, "Alice Laptop", cts.Token);
         using (connA)
         {
-            var (connB, regB, rejB, _) = await ControlClient.RegisterAsync(server, ControlClient.WorkPsk(store), "work", "Bob-PC", cts.Token);
+            var (connB, regB, rejB, _) = await ControlClient.RegisterAsync(fx, "work", "Bob-PC", cts.Token);
             using (connB)
             {
                 Assert.NotNull(regA);
@@ -39,8 +39,8 @@ public class DnsIntegrationTests
                 Assert.Equal(DnsWire.RcodeNxDomain, ControlClient.DnsQuery(dns, "alice-laptop.work.idnet").Rcode);
 
                 // The management plane shows the same (sanitized) labels the DNS zone answers.
-                Assert.Equal("alice-laptop", server.GetDevices("default").Single().Name);
-                Assert.Equal("bob-pc", server.GetDevices("work").Single().Name);
+                Assert.Equal("alice-laptop", fx.Server.GetDevices("default").Single().Name);
+                Assert.Equal("bob-pc", fx.Server.GetDevices("work").Single().Name);
             }
         }
     }
@@ -49,15 +49,17 @@ public class DnsIntegrationTests
     public async Task Collision_Suffix_Keeps_Both_Names_Resolvable()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var server = ControlClient.TwoNetServer(out _);
-        var dns = new DnsServer(server, 0);
+        await using var fx = MeshServerFixture.Create();
+        var dns = new DnsServer(fx.Server, 0);
         dns.Start();
         await using var _dns = dns;
 
-        var (conn1, reg1, _, kp1) = await ControlClient.RegisterAsync(server, ControlClient.PskDefault, null, "dual", cts.Token);
+        // Two DISTINCT per-client records that happen to register under the same display hostname: the directory name
+        // (derived from the hostname, not the record) collides, so the later joiner gets the node-id suffix.
+        var (conn1, reg1, _, kp1) = await ControlClient.RegisterAsync(fx, null, "dual", cts.Token);
         using (conn1)
         {
-            var (conn2, reg2, _, kp2) = await ControlClient.RegisterAsync(server, ControlClient.PskDefault, null, "dual", cts.Token);
+            var (conn2, reg2, _, kp2) = await ControlClient.RegisterAsync(fx, null, "dual", cts.Token);
             using (conn2)
             {
                 Assert.NotNull(reg1);
@@ -71,7 +73,7 @@ public class DnsIntegrationTests
                 Assert.Equal(IPAddress.Parse(second.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, suffixName + ".default.idnet").Answers).A);
 
                 // The device list carries both effective names (what the operator types is what resolves).
-                var names = server.GetDevices("default").Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
+                var names = fx.Server.GetDevices("default").Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
                 Assert.Equal(new HashSet<string>([("dual"), suffixName], StringComparer.Ordinal), names);
             }
         }
@@ -81,12 +83,12 @@ public class DnsIntegrationTests
     public async Task Offline_Member_Stops_Resolving()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var server = ControlClient.TwoNetServer(out _);
-        var dns = new DnsServer(server, 0);
+        await using var fx = MeshServerFixture.Create();
+        var dns = new DnsServer(fx.Server, 0);
         dns.Start();
         await using var _dns = dns;
 
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(server, ControlClient.PskDefault, null, "carol", cts.Token);
+        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(fx, null, "carol", cts.Token);
         Assert.NotNull(reg);
         Assert.Equal(DnsWire.RcodeNoError, ControlClient.DnsQuery(dns, "carol.default.idnet").Rcode);
 

@@ -67,7 +67,7 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
-| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?`, `ClientVersion?`, `Platform?` (`"android"` \| `"darwin"` \| `"linux"` \| `"windows"` — client build platform, for update offers), `Network?` (network id; absent = legacy `default`), `AuthMac` (hex HMAC — see below) |
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?`, `ClientVersion?`, `Platform?` (`"android"` \| `"darwin"` \| `"linux"` \| `"windows"` — client build platform, for update offers), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below) |
 | `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `LatestUpdate?` (`UpdateOffer` — a newer client build for this node's platform is on the server), `Routing?` (`RoutingPolicy` — the network's exit-routing policy; absent = unset, first advertised exit carries everything) |
 | `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
@@ -121,18 +121,20 @@ Decision per destination (client-side, in `MeshNode.PickExitPeer`): rule match o
 session fails over down that chain from the next packet.
 
 ### Membership authentication (`Membership`)
-Joining is gated by a shared network **PSK**. A node proves it by MAC-ing its identity, and the server verifies in constant time:
+Joining is gated by a shared network **PSK** AND a **per-client record**. A node proves its network membership by MAC-ing
+its identity, and the server verifies in constant time:
 
 ```
-AuthMac = HMAC-SHA256( psk , "{nodeIdHex}|{pubKeyHex}" )                     // legacy default network
-AuthMac = HMAC-SHA256( psk , "{networkId}|{nodeIdHex}|{pubKeyHex}" )         // named networks
+AuthMac = HMAC-SHA256( psk , "{networkId}|{nodeIdHex}|{pubKeyHex}" )
 ```
 (hex-encoded on the wire.) `psk` is always the **network's** PSK — the same value every client of that network carries
-in its config. The network-bound variant mixes the network id into the MAC input, so a PSK reused/stolen for one network
-cannot forge a join into another. This binds each join to a specific keypair in a specific network (you can't register
-someone else's id without the network PSK) and keeps the MAC check stateless.
+in its config. The network id is mixed into the MAC input, so a PSK reused/stolen for one network cannot forge a join
+into another. This binds each join to a specific keypair in a specific network (you can't register someone else's id
+without the network PSK) and keeps the MAC check stateless. The unbound legacy form
+(`HMAC(psk, "{nodeIdHex}|{pubKeyHex}")` for the `default` network) is **removed**.
 
-On top of the MAC, a server wired to a `ClientStore` (all current deployments with a web UI) applies the **per-client
-record** check: the record looked up by `(network, nodeIdHex)` must not be revoked, and its stored `pubKeyHex` must
-match — that is what gives per-device revocation (see [server.md](./server.md) and [security-and-limitations.md](./security-and-limitations.md)).
+On top of the MAC, the server applies the **per-client record** check: the record looked up by `(network, nodeIdHex)`
+must exist, be not revoked, and have its stored `pubKeyHex` match — that is what gives per-device revocation. The record
+is required on **every** network, the `default` network included (an unrecorded keypair is refused everywhere — the
+removed legacy path). See [server.md](./server.md) and [security-and-limitations.md](./security-and-limitations.md).
 The MAC itself remains PSK-based, not per-device-certificate based.

@@ -215,6 +215,8 @@ public sealed class MainActivity : Activity
         if (!IPAddress.TryParse(p.Host, out var ip)) { Fail($"profile '{p.Name}' has no valid IPv4 server host — fix it in ⚙ Settings → Edit"); return; }
         byte[] psk;
         try { psk = Convert.FromHexString(p.PskHex); } catch (FormatException) { Fail($"profile '{p.Name}' PSK is not hex — fix it in ⚙ Settings → Edit"); return; }
+        if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network))
+        { Fail($"profile '{p.Name}': missing node key or network — import a fresh config in ⚙ Settings"); return; }
 
         // Profile DNS servers travel through the tunnel; with none configured we keep the old default (1.1.1.1 without
         // extra routes = plain network path — nothing breaks, but queries don't get the mesh's privacy).

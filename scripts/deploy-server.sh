@@ -6,9 +6,10 @@
 #   scripts/deploy-server.sh [options] <user@host>     # or an ssh-config alias, e.g. `vps`
 #
 # The target must run systemd. The server needs NO shared secret — clients are added in its web
-# UI. A PSK is only uploaded when you have one (--psk-file or ./idnet-psk.hex): legacy shared-PSK
-# clients and the exit gateway still use it; otherwise the target keeps/generates its own. When
-# uploaded, the secret travels over ssh stdin — never in argv, process lists or logs.
+# UI (each gets a server-minted node key). A PSK is only uploaded when you have one (--psk-file or
+# ./idnet-psk.hex): it is the default network's PSK, used by the built-in exit gateway; otherwise
+# the target keeps/generates its own. When uploaded, the secret travels over ssh stdin — never in
+# argv, process lists or logs.
 # sudo is used on the target only when the ssh user is not root (the ssh user must then be a
 # passwordless sudoer).
 
@@ -39,10 +40,10 @@ No container involved: the standalone binary is built here, rsynced to the targe
 a systemd service via scripts/install-service.sh (no .NET needed on the target; systemd required).
 
 Options:
-  --exit-node       run the server as the internet exit gateway too (uses the legacy shared PSK)
+  --exit-node       run the server as the internet exit gateway too (registers into the default network)
   --tcp PORT        control TCP port (default 7443)
   --udp PORT        data UDP port (default 7443)
-  --psk-file PATH   local PSK file to install for legacy shared-PSK clients / the exit gateway
+  --psk-file PATH   local PSK file to install as the default network's PSK (built-in exit gateway)
                     (default: ./idnet-psk.hex if present; otherwise the target keeps or generates its own)
   --web-token CODE  admin code for the web UI (default: generated on the target, printed to the
                     journal once). Sent over ssh stdin — never in argv, process lists or logs.
@@ -261,8 +262,8 @@ cat <<EOF
            ssh -L 8787:127.0.0.1:8787 $TARGET   ($ADMIN_NOTE)
 EOF
 if [[ -n "$PSK_SOURCE" ]]; then
-  echo "  PSK    : installed at $REMOTE_PSK on the target (legacy shared-PSK clients / exit gateway)."
+  echo "  PSK    : installed at $REMOTE_PSK on the target (default network + built-in exit gateway)."
 else
-  echo "  PSK    : managed on the target at /etc/idnet/psk.hex (generated if absent; legacy clients / exit gateway)."
+  echo "  PSK    : managed on the target at /etc/idnet/psk.hex (generated if absent; default network + exit gateway)."
 fi
 echo "  ports  : open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)')."

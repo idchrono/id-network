@@ -23,8 +23,9 @@ public class ProtocolVectorsTests
         Assert.Equal("2397429a87d7d9ba0bbcf46f399ec017", nodeIdHex);
 
         var psk = Encoding.UTF8.GetBytes("test-mesh-psk-0123456789abcdef");
-        Assert.Equal("573f8ae4b137c7b87696930fc38d5cc90d243343dbb9a1da01cfcf46e3c871dd",
-            Convert.ToHexString(Membership.ComputeMac(psk, nodeIdHex, PubAHex)).ToLowerInvariant());
+        // The network-bound form is the ONLY MAC the server accepts: HMAC(psk, "<networkId>|<nodeIdHex>|<pubKeyHex>").
+        Assert.Equal("3eb36f2d3874ad5691ef8a313a8fc44f0ec5767f7016f41ea22d0b7f10cd3f0d",
+            Convert.ToHexString(Membership.ComputeMacForNetwork(psk, "default", nodeIdHex, PubAHex)).ToLowerInvariant());
     }
 
     [Fact]
@@ -67,9 +68,10 @@ public class ProtocolVectorsTests
         ControlMessage reg = new Register
         {
             NodeIdHex = "2397429a87d7d9ba0bbcf46f399ec017", PubKeyHex = PubAHex, Hostname = "phone", Gateway = true,
-            AuthMac = "573f8ae4b137c7b87696930fc38d5cc90d243343dbb9a1da01cfcf46e3c871dd",
+            Network = "default",
+            AuthMac = "3eb36f2d3874ad5691ef8a313a8fc44f0ec5767f7016f41ea22d0b7f10cd3f0d",
         };
-        Assert.Equal("""{"t":"register","NodeIdHex":"2397429a87d7d9ba0bbcf46f399ec017","PubKeyHex":"7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522","Hostname":"phone","Gateway":true,"AuthMac":"573f8ae4b137c7b87696930fc38d5cc90d243343dbb9a1da01cfcf46e3c871dd"}""",
+        Assert.Equal("""{"t":"register","NodeIdHex":"2397429a87d7d9ba0bbcf46f399ec017","PubKeyHex":"7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522","Hostname":"phone","Gateway":true,"Network":"default","AuthMac":"3eb36f2d3874ad5691ef8a313a8fc44f0ec5767f7016f41ea22d0b7f10cd3f0d"}""",
             Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(reg, ControlFraming.Json)));
 
         Assert.Equal("""{"t":"ping"}""", // serialized as the base type — discriminator first, nulls omitted

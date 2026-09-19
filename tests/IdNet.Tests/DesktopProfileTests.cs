@@ -11,7 +11,7 @@ public class DesktopProfileTests
 {
     private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N") + ".json");
 
-    private static ClientConfig Cfg(string name = "office-pc", string? clientId = "c-1", string? nodeKey = null) => new()
+    private static ClientConfig Cfg(string name = "office-pc", string clientId = "c-1", string? nodeKey = null) => new()
     {
         Server = "192.0.2.50",
         TcpPort = 7443,

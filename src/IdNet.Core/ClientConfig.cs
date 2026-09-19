@@ -16,34 +16,36 @@ public sealed record ClientConfig
     [JsonPropertyName("stealth")] public bool Stealth { get; init; }                    // anti-DPI obfuscation on by default when the server build supports it
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [JsonPropertyName("name")] public string? Name { get; init; } // optional profile hint (also the device's DNS label)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [JsonPropertyName("dns")] public IReadOnlyList<string>? Dns { get; init; } // resolvers to reach THROUGH the tunnel (via the exit node); omit for provider-default (leaky but safe)
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [JsonPropertyName("network")] public string? Network { get; init; } // target hosted network (multi-network servers); absent = legacy default network
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [JsonPropertyName("clientId")] public string? ClientId { get; init; } // stable id from the server's clients store; absent in legacy configs
-    /// <summary>The client's X25519 PRIVATE key (server-generated), 32 bytes lowercase hex. Present in new-format
-    /// configs: the client uses it as its identity instead of a local keypair (<c>init</c>/<c>key.json</c>). Absent =
-    /// legacy: the client keeps using its locally generated key.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [JsonPropertyName("nodeKeyHex")] public string? NodeKeyHex { get; init; }
+    [JsonPropertyName("network")] public required string Network { get; init; } // target hosted network — the client registers into it (legacy configs without a network are rejected by Parse)
+    [JsonPropertyName("clientId")] public required string ClientId { get; init; } // stable id from the server's clients store (the revocation target)
+    /// <summary>The client's X25519 PRIVATE key (server-generated), 32 bytes lowercase hex. The client's identity —
+    /// the server's per-client record matches it (node id = fingerprint of the public half). Configs without it are
+    /// the removed legacy form (local keypair + shared PSK only) and are rejected by <see cref="Parse"/>.</summary>
+    [JsonPropertyName("nodeKeyHex")] public required string NodeKeyHex { get; init; }
 
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
 
     /// <summary>Compact single-line JSON — easy to paste into the Android import dialog or a QR code.</summary>
     public string ToJson(bool pretty = false) => JsonSerializer.Serialize(this, pretty ? Pretty : (JsonSerializerOptions?)null);
 
-    /// <summary>Parses config text; throws JsonException/ArgumentException with a human-readable reason on bad input.
-    /// Unknown fields are ignored so newer servers stay readable by older clients.</summary>
+    /// <summary>Parses config text; throws ArgumentException/JsonException with a human-readable reason on bad input.
+    /// The per-client fields (nodeKeyHex, clientId, network) are REQUIRED — a config without them is the removed
+    /// legacy form (local keypair + shared PSK) and is refused here with a pointer at the web ui. Unknown fields are
+    /// ignored so newer servers stay readable by older clients.</summary>
     public static ClientConfig Parse(string json)
     {
-        var cfg = JsonSerializer.Deserialize<ClientConfig>(json) ?? throw new ArgumentException("empty client config");
+        ClientConfig? cfg;
+        try { cfg = JsonSerializer.Deserialize<ClientConfig>(json); }
+        catch (JsonException ex) { throw new ArgumentException($"client config is invalid: {ex.Message.Trim()} — configs without nodeKeyHex/clientId/network are the removed legacy form; re-generate the config in the server's web ui", ex); }
+        if (cfg is null) throw new ArgumentException("client config is empty");
         if (string.IsNullOrWhiteSpace(cfg.Server)) throw new ArgumentException("client config: server is required");
         Convert.FromHexString(cfg.PskHex); // fail fast with FormatException on garbage keys, not at connect time
-        if (cfg.NodeKeyHex is not null)
-        {
-            var key = Convert.FromHexString(cfg.NodeKeyHex);
-            if (key.Length != 32) throw new ArgumentException("client config: nodeKeyHex must be a 32-byte X25519 secret key");
-        }
+        var key = Convert.FromHexString(cfg.NodeKeyHex); // fail fast on garbage keys, not at connect time
+        if (key.Length != 32) throw new ArgumentException("client config: nodeKeyHex must be a 32-byte X25519 secret key");
         if (cfg.Dns is not null) foreach (var d in cfg.Dns)
             if (!System.Net.IPAddress.TryParse(d, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
                 throw new ArgumentException($"client config: dns entry '{d}' is not an IPv4 address");
-        if (!string.IsNullOrEmpty(cfg.Network) && !NetworkInfo.IsSafeLabel(cfg.Network))
+        if (!NetworkInfo.IsSafeLabel(cfg.Network))
             throw new ArgumentException($"client config: network '{cfg.Network}' is not a valid network id");
         return cfg;
     }

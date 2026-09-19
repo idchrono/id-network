@@ -11,46 +11,43 @@ internal static class ControlClient
     public static readonly byte[] PskDefault = System.Text.Encoding.UTF8.GetBytes("default-net-psk-0123456789abcdef");
     public static readonly byte[] PskWork = System.Text.Encoding.UTF8.GetBytes("work-net-psk-fedcba9876543210");
 
-    /// <summary>A server hosting the legacy default network (100.64.0.0/16) plus a fresh "work" network
-    /// (100.65.1.0/24, own random PSK) — the standard two-network fixture.</summary>
-    public static CoordinationServer TwoNetServer(out NetworkStore store)
-    {
-        store = new NetworkStore(null, PskDefault);
-        store.Create("work");
-        var server = new CoordinationServer(store.Snapshot(), tcpPort: 0, udpPort: 0);
-        server.Start();
-        return server;
-    }
-
     public static byte[] WorkPsk(NetworkStore store) => store.Snapshot().First(n => n.Id == "work").Psk;
 
-    /// <summary>Dials the control port and sends a Register (optionally for a named network, with the matching MAC
-    /// form); returns the connection, the reply and the identity that registered. <paramref name="platform"/> /
-    /// <paramref name="clientVersion"/> emulate a new client build (the update-offer path); omit both to emulate
-    /// an old client that predates those fields.</summary>
-    public static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej, KeyPair Kp)> RegisterAsync(
-        CoordinationServer server, byte[] psk, string? network, string hostname, CancellationToken ct, bool legacyMacForm = false,
-        string? platform = null, string? clientVersion = null)
+    /// <summary>Dials the control port and sends a Register with an EXPLICIT identity (no record minting) — for tests
+    /// that need a keypair the server has NOT been told about (unknown client, key mismatch, unknown network). The MAC
+    /// defaults to the network-bound form for (psk, network); pass <paramref name="authMac"/> to forge a specific one
+    /// (a legacy unbound MAC, the wrong network's PSK, ...). When <paramref name="network"/> is null the frame is a
+    /// legacy register and the server refuses it before the MAC is ever checked, so any MAC value is fine there.</summary>
+    public static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej)> RawRegisterAsync(
+        CoordinationServer server, string nodeIdHex, string pubKeyHex, byte[] psk, string? network, string hostname, CancellationToken ct,
+        string? platform = null, string? clientVersion = null, string? authMac = null)
     {
         var conn = new TcpClient();
         await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), ct);
         var stream = conn.GetStream();
 
-        var kp = KeyPair.Generate();
-        var nodeId = Identity.Display(kp.Id);
-        var pub = kp.Public.ToHex();
-        // The MAC form must match the Network field: absent field = legacy form, named network = network-bound form.
-        var mac = legacyMacForm
-            ? Membership.ComputeMac(psk, nodeId, pub).ToHex()
-            : (network is null ? Membership.ComputeMac(psk, nodeId, pub) : Membership.ComputeMacForNetwork(psk, network, nodeId, pub)).ToHex();
-
+        var mac = authMac ?? Membership.ComputeMacForNetwork(psk, network ?? NetworkInfo.DefaultNetworkId, nodeIdHex, pubKeyHex).ToHex();
         await ControlFraming.WriteAsync(stream, new Register
         {
-            NodeIdHex = nodeId, PubKeyHex = pub, Hostname = hostname, Network = network, AuthMac = mac,
+            NodeIdHex = nodeIdHex, PubKeyHex = pubKeyHex, Hostname = hostname, Network = network, AuthMac = mac,
             Platform = platform, ClientVersion = clientVersion,
         }, ct);
         var reply = await ControlFraming.ReadAsync(stream, ct);
-        return (conn, reply as Registered, reply as RegisterRejected, kp);
+        return (conn, reply as Registered, reply as RegisterRejected);
+    }
+
+    /// <summary>Dials the control port and registers a freshly MINTED per-client node in <paramref name="network"/>
+    /// (the record is created first, so the server admits it); returns the connection, the reply and the identity that
+    /// registered. <paramref name="platform"/> / <paramref name="clientVersion"/> emulate a new client build (the
+    /// update-offer path); omit both to emulate an old client that predates those fields.</summary>
+    public static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej, KeyPair Kp)> RegisterAsync(
+        MeshServerFixture fx, string? network, string hostname, CancellationToken ct,
+        string? platform = null, string? clientVersion = null, string? name = null)
+    {
+        var (cfg, kp) = fx.Mint(network, name);
+        var (conn, reg, rej) = await RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(),
+            Convert.FromHexString(cfg.PskHex), cfg.Network, hostname, ct, platform, clientVersion);
+        return (conn, reg, rej, kp);
     }
 
     /// <summary>Sends UpdateRequest on an open control connection and drains the reply stream: all UpdateData
@@ -125,4 +122,96 @@ internal static class ControlClient
             await Task.Delay(20, ct);
         }
     }
+}
+
+/// <summary>A full server stack for integration tests: a NetworkStore (the default network + any extra named
+/// networks) + a ClientStore wired to the networks' PSKs + a started CoordinationServer, exactly as production
+/// (clientLookup + evict-on-revoke). Every registration is per-client — the Node()/RegisterAsync()/Mint() helpers
+/// create the record first, so no shared-PSK-only (legacy) joins exist. Ephemeral ports (0) keep parallel runs from
+/// colliding. Dispose the fixture to stop the server.</summary>
+internal sealed class MeshServerFixture : IAsyncDisposable
+{
+    private int _mint;
+
+    public NetworkStore Networks { get; }
+    public ClientStore Clients { get; }
+    public CoordinationServer Server { get; }
+
+    private MeshServerFixture(NetworkStore networks, ClientStore clients, CoordinationServer server)
+    {
+        Networks = networks; Clients = clients; Server = server;
+    }
+
+    /// <param name="defaultPsk">PSK of the implicit default network (its authorization + stealth key).</param>
+    /// <param name="extraNetworks">Extra named networks to host (each gets its own random PSK + a 100.65.x.0/24).</param>
+    /// <param name="presenceTimeout">Shorten the presence reaper (null = the 45 s default).</param>
+    /// <param name="updates">Client-update artifacts to serve (null = no update service).</param>
+    /// <param name="tcpPort">Control port (0 = ephemeral).</param>
+    /// <param name="udpPort">Data port (0 = ephemeral).</param>
+    public static MeshServerFixture Create(
+        byte[]? defaultPsk = null,
+        string[]? extraNetworks = null,
+        TimeSpan? presenceTimeout = null,
+        IUpdateSource? updates = null,
+        int tcpPort = 0,
+        int udpPort = 0)
+    {
+        var networks = new NetworkStore(null, defaultPsk ?? ControlClient.PskDefault);
+        foreach (var n in extraNetworks ?? []) networks.Create(n);
+        var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
+        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates);
+    }
+
+    /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
+    /// survive (the production case: clients.json on disk).</summary>
+    public static MeshServerFixture Create(
+        NetworkStore networks, ClientStore clients,
+        int tcpPort = 0, int udpPort = 0, TimeSpan? presenceTimeout = null, IUpdateSource? updates = null)
+        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates);
+
+    private static MeshServerFixture Build(
+        NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout, IUpdateSource? updates)
+    {
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, presenceTimeout, updates: updates);
+        server.Start();
+        clients.ClientRevoked += e => server.EvictMember(e.NetworkId, e.NodeIdHex); // production wiring: drop the live session
+        return new MeshServerFixture(networks, clients, server);
+    }
+
+    public byte[] PskOf(string networkId) => Networks.Snapshot().First(n => n.Id == networkId).Psk;
+
+    /// <summary>A unique, DNS-safe device name (safe label: a-z 0-9 '-', hyphen only mid-string).</summary>
+    private string UniqueName()
+    {
+        var n = Interlocked.Increment(ref _mint);
+        return "n" + n.ToString("x") + "-" + Guid.NewGuid().ToString("n")[..6];
+    }
+
+    /// <summary>Mint a per-client record in <paramref name="networkId"/> (a unique name unless given) and return the
+    /// one-time config plus the keypair it implies (what the client agent holds: the node key + the network PSK).</summary>
+    public (ClientConfig Cfg, KeyPair Kp) Mint(string? networkId = null, string? name = null)
+    {
+        networkId ??= NetworkInfo.DefaultNetworkId;
+        name ??= UniqueName();
+        var cfg = Clients.CreateClient(networkId, name, stealth: false, dns: null, serverHost: "127.0.0.1");
+        return (cfg, KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)));
+    }
+
+    /// <summary>Mint a record and build a MeshNode ready for StartAsync on <paramref name="tun"/>, dialing the
+    /// server's ephemeral ports. <paramref name="with"/> tweaks the Options via a record with-expression
+    /// (ForceRelay, AdvertiseGateway, DnsServers, KeepaliveInterval, ...).</summary>
+    public MeshNode Node(ITun tun, string? networkId = null, string? name = null,
+        Func<MeshNode.Options, MeshNode.Options>? with = null)
+    {
+        var (cfg, kp) = Mint(networkId, name);
+        var baseOpts = new MeshNode.Options(
+            ServerControlTcp: new IPEndPoint(IPAddress.Loopback, Server.TcpPort),
+            ServerUdp: new IPEndPoint(IPAddress.Loopback, Server.UdpPort),
+            NetworkId: cfg.Network,
+            Name: cfg.Name);
+        var opts = with?.Invoke(baseOpts) ?? baseOpts;
+        return new MeshNode(kp, Convert.FromHexString(cfg.PskHex), tun, opts);
+    }
+
+    public ValueTask DisposeAsync() => Server.DisposeAsync();
 }

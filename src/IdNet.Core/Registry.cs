@@ -8,11 +8,11 @@ namespace IdNet.Core;
 // pinned in knowledge-base/web-api-contract.md — change both together or not at all.
 
 /// <summary>One hosted network: stable id + display name + overlay subnet (CIDR, e.g. "100.64.1.0/24").
-/// The legacy single-PSK deployment maps to the implicit network with <see cref="DefaultNetworkId"/>.</summary>
+/// Single-network deployments map onto the implicit network with <see cref="DefaultNetworkId"/>.</summary>
 public sealed record NetworkInfo(string NetworkId, string Name, string Subnet)
 {
-    /// <summary>Id of the implicit network every pre-multi-network client belongs to (a Register frame without a
-    /// Network field lands here). Never deletable.</summary>
+    /// <summary>Id of the implicit base network: single-network deployments live on it, and the built-in exit node
+    /// (serve --exit-node) registers into it. Never deletable.</summary>
     public const string DefaultNetworkId = "default";
 
     /// <summary>DNS-safe label check: lowercase a-z / 0-9 / '-', starts and ends alphanumeric, length 1..32.
@@ -86,14 +86,7 @@ public interface INetworkAdmin
     /// <see cref="NetworkInfo.DefaultNetworkId"/>. Live members of a deleted network are disconnected by T1 wiring.</summary>
     bool Delete(string networkId);
 
-    /// <summary>Legacy shared-PSK "add device": builds a ClientConfig carrying this network's PSK (no per-client node
-    /// key is minted — that is <see cref="IClientAdmin.CreateClient"/>). Kept for pre-split default-network
-    /// deployments and tests. <paramref name="stealth"/> toggles anti-DPI obfuscation in the config;
-    /// <paramref name="serverHost"/> = address clients dial (null → implementation default, e.g. the Host header of
-    /// the web request). The returned config contains a secret — never log it.</summary>
-    ClientConfig CreateDeviceConfig(string networkId, string deviceName, bool stealth = false, string? serverHost = null);
-
-    /// <summary>The network's stored exit-routing policy (null = unset / legacy first-advertised-exit routing;
+    /// <summary>The network's stored exit-routing policy (null = unset / first-advertised-exit routing;
     /// null also for an unknown network — callers 404 via INetworkRegistry.FindNetwork first).</summary>
     RoutingPolicy? GetRouting(string networkId);
 

@@ -110,19 +110,13 @@ public sealed class IdNetVpnService : VpnService
             AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} stealth={cfg.Stealth} apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} app v{AppVersion.Current} network: {DescribeNetwork()}");
             PostNotification("idnet: connecting…");
 
-            // Per-client identity (plan SPLIT T8): a config carrying a node key IS the device — use it verbatim so the
-            // server's per-client record (nodeId + PSK) matches. Legacy profiles keep the local on-phone keypair.
+            // Per-client identity (plan SPLIT T8): the config's node key IS the device — the server's per-client
+            // record (nodeId + PSK) must match it. No local keypair fallback: re-import a fresh config.
             KeyPair kp;
-            if (string.IsNullOrEmpty(cfg.NodeKeyHex))
-            {
-                var keyPath = Path.Combine(FilesDir!.Path!, "key.json"); // app-private storage; same JSON format as the CLI's --key file
-                kp = KeyPair.LoadOrCreate(keyPath);
-            }
-            else
-            {
-                kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
-                AppLog.Add($"using imported per-client key (network: {(cfg.NetworkId.Length > 0 ? cfg.NetworkId : "default")})");
-            }
+            var priv = Convert.FromHexString(cfg.NodeKeyHex);
+            if (priv.Length != 32) throw new FormatException("node key is not a 32-byte X25519 private key");
+            kp = KeyPair.FromPrivate(priv);
+            AppLog.Add($"using imported per-client key (network: {cfg.NetworkId})");
 
             _cts = new CancellationTokenSource();
             _deferred = new DeferredTun("idnet");
@@ -347,8 +341,9 @@ public sealed class IdNetVpnService : VpnService
     }
 }
 
-/// <summary>One connection attempt's settings. The UI builds this and hands it over via PendingConfig + start intent.</summary>
-public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<System.Net.IPAddress> DnsServers, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = "", string NetworkId = "", string Name = "");
+/// <summary>One connection attempt's settings. The UI builds this and hands it over via PendingConfig + start intent.
+/// NodeKeyHex/NetworkId are the per-client identity — always present (the UI refuses to connect without them).</summary>
+public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<System.Net.IPAddress> DnsServers, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "");
 
 /// <summary>Bridges ConnectivityManager callbacks to a lambda; kept as a field so we can unregister cleanly.</summary>
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback

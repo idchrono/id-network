@@ -2,8 +2,8 @@
 # Two images, selected by profile:
 #   docker compose --profile server      up -d    # coordination + relay server + web UI (VPS)   [Dockerfile.server]
 #   docker compose --profile exit        up -d    # same + acts as internet exit gateway (host net, root)
-#   docker compose --profile node        up -d    # join the mesh from a config file (web-UI config, or a legacy
-#                                                 #   PSK config written by scripts/container.sh join); TUN in this netns  [Dockerfile]
+#   docker compose --profile node        up -d    # join the mesh from a config file (the server web UI's one-time
+#                                                 #   config for a device — node key + network PSK); TUN in this netns  [Dockerfile]
 # Recommended entry point: ./scripts/container.sh (engine auto-detect + PSK handling).
 # Full guide: knowledge-base/containerization.md
 #
@@ -20,7 +20,7 @@ x-client-build: &client-build
   context: .
   dockerfile: Dockerfile
 
-# Legacy shared-secret bind-mount (client `node` profile + exit gateway only). Never baked into an image.
+# Default-network PSK bind-mount (exit gateway only — it registers into that network). Never baked into an image.
 x-psk-env: &psk-env
   IDNET_PSK_FILE: /etc/idnet/psk.hex
 
@@ -46,7 +46,7 @@ services:
 
   # Server that is ALSO the internet exit gateway (embedded TUN + iptables MASQUERADE), so members can
   # `up --full-tunnel`. Needs root + NET_ADMIN + /dev/net/tun and the host network for NAT to cover real traffic.
-  # Uses the legacy default-network PSK (mount it or export IDNET_PSK_HEX) — unchanged by the per-client split.
+  # Registers into the default network with its PSK (mount it or export IDNET_PSK_HEX).
   exit-node-server:
     profiles: ["exit"]
     image: idnet-server:${IDNET_IMAGE_TAG:-latest}
@@ -69,10 +69,9 @@ services:
     init: true
     restart: unless-stopped
 
-  # Mesh node: the desktop client running headless from a config file — the server web UI's one-time config for new
-  # clients, or a generated legacy config (server + ports + the default network's PSK, no node key → local keypair)
-  # written by `scripts/container.sh join`. TUN lives in this container's netns; sibling containers join by sharing
-  # it: network_mode: "service:node".
+  # Mesh node: the desktop client running headless from a config file — the server web UI's one-time config for the
+  # device (node key + network PSK; there is no shared-PSK-only join). TUN lives in this container's netns; sibling
+  # containers join by sharing it: network_mode: "service:node".
   node:
     profiles: ["node"]
     image: idnet:${IDNET_IMAGE_TAG:-latest}
@@ -80,7 +79,7 @@ services:
     command: ["--config", "/etc/idnet/node.json", "--web", "off"]
     volumes:
       - ${IDNET_NODE_CONFIG:-./idnet-node.json}:/etc/idnet/node.json:ro,z   # credential: keep it secret
-      - idnet-node-data:/root/.config/idnet  # local keypair (legacy) + profiles persist across restarts
+      - idnet-node-data:/root/.config/idnet  # profiles persist across restarts
     devices:
       - /dev/net/tun
     cap_add:

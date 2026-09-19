@@ -16,10 +16,10 @@ const string Usage = """
                    [--data DIR] [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose] [--dns | --dns-port PORT]
                    [--web [PORT]] [--web-host HOST] [--web-token TOKEN]
 
-      --psk-hex/--psk-file   the "default" network's shared PSK (legacy: old clients + the built-in exit node);
-                             env IDNET_PSK_HEX / IDNET_PSK_FILE. Must match what legacy clients use.
+      --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
+                              (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
       --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
-      --networks PATH        legacy: networks.json at an explicit path (default <data>/networks.json)
+      --networks PATH        networks.json at an explicit path (default <data>/networks.json)
       --dns                  serve the embedded DNS zone 'idnet.' on UDP :53 (--dns-port PORT to pick another);
                              nodes then reach each other as <name>.<network>.idnet — REFUSED for foreign names
       --web [PORT]           embedded admin UI (default port 8787, binds 127.0.0.1). The admin code is printed on
@@ -73,9 +73,9 @@ int Serve(string[] a)
     int udp = GetInt(a, "--udp", EnvInt("IDNET_UDP_PORT", 7443));
     bool exitNode = HasFlag(a, "--exit-node") || IsTruthyEnv("IDNET_EXIT_NODE");
     var gwKeyPath = GetVal(a, "--gateway-key") ?? Environment.GetEnvironmentVariable("IDNET_GATEWAY_KEY") ?? "/var/lib/idnet/server-gateway-key.json";
-    // The shared PSK serves LEGACY default-network clients and the built-in exit node, and is the default network's
-    // authorization + stealth key. New clients are admitted by their node key (minted in the web UI), so a fresh
-    // server (container) can run without a PSK — a private one is minted for the default network.
+    // The shared PSK is the default network's authorization + stealth key: every client of that network proves
+    // itself with it (the MAC), including the built-in exit node. Clients are admitted by their node key (minted in
+    // the web UI), so a fresh server (container) can run without a PSK — a private one is minted for the default network.
     byte[] psk;
     try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")) ?? MintPrivatePsk(); }
     catch (Exception ex) { Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; }
@@ -86,10 +86,10 @@ int Serve(string[] a)
     catch (Exception ex) { Console.Error.WriteLine($"cannot create data directory '{dataDir}': {ex.Message}\n"); return 2; }
     var clientsPath = Path.Combine(dataDir, "clients.json");
 
-    // Hosted networks: the store is always present now (the web UI needs a real INetworkAdmin); without an existing
-    // file it is the legacy single-mesh deployment — the PSK IS the default network — and the file appears on the
-    // first web-UI mutation. --networks keeps a legacy explicit path; the file's "default" row (if present) wins
-    // over --psk for that network only.
+    // Hosted networks: the store is always present (the web UI needs a real INetworkAdmin); without an existing file
+    // it is a single-network deployment — the PSK IS the default network — and the file appears on the first web-UI
+    // mutation. --networks keeps an explicit path; the file's "default" row (if present) wins over --psk for that
+    // network only.
     NetworkStore store;
     IReadOnlyList<HostedNetwork> networks;
     try
@@ -187,10 +187,14 @@ int Serve(string[] a)
         if (exitNode)
         {
             var gwKp = KeyPair.LoadOrCreate(gwKeyPath);
+            // The exit node is a per-client device like any other: its (server-generated, persisted) gateway keypair is
+            // registered in clients.json idempotently, then it registers over the control channel like a web-UI client.
+            try { clients.EnsureClient(NetworkInfo.DefaultNetworkId, "exit-node", Identity.Display(gwKp.Id), gwKp.Public.ToHex()); }
+            catch (Exception ex) { Console.Error.WriteLine($"--exit-node: cannot register the gateway as a client: {ex.Message}\n"); return 3; }
             // Loopback endpoints: the embedded gateway talks to its own server; remote members reach it through relay.
             // Stealth on: the gateway must hold the network PSK box to open members' sealed frames — a stealth client's
             // HsInit/Ping arrive sealed, and with no box the receive loop drops them all (handshake never completes, no egress).
-            var opt = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, tcp), new IPEndPoint(IPAddress.Loopback, udp), AdvertiseGateway: true, Stealth: true);
+            var opt = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, tcp), new IPEndPoint(IPAddress.Loopback, udp), AdvertiseGateway: true, Stealth: true, NetworkId: NetworkInfo.DefaultNetworkId, Name: "exit-node");
             gwNode = new MeshNode(gwKp, psk, gwTun!, opt);
             _ = Task.Run(() => gwNode.StartAsync(cts.Token), cts.Token);
 
@@ -199,7 +203,7 @@ int Serve(string[] a)
             ConfigureInterface(gwTun!.Name, ip, gwNode.OverlaySubnet); // mesh route back into the TUN so return traffic gets encrypted again
 
             try { ExitNode.SetupNat(); } catch (Exception ex) { Console.Error.WriteLine($"warning: NAT/forwarding setup incomplete: {ex.Message}"); }
-            Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}/16), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for {ExitNode.OverlaySpace} enabled.");
+            Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}, subnet {gwNode.OverlaySubnet}), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for {ExitNode.OverlaySpace} enabled.");
         }
 
         // Web control plane: static UI + REST + SSE over the registry contracts, bound to localhost by default.
@@ -261,7 +265,7 @@ static async Task<IPAddress?> WaitForOverlayIpAsync(MeshNode node, TimeSpan time
 }
 
 /// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from the
-/// server's Registered reply (per-network CIDR); the legacy default is 100.64.0.0/16. TUN is layer-3, so one route
+/// server's Registered reply (per-network CIDR); the default network is 100.64.0.0/16. TUN is layer-3, so one route
 /// for the whole subnet — no ARP.</summary>
 static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16")
 {
@@ -270,7 +274,7 @@ static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.
     Run("ip", $"route replace {subnet} dev {iface}");
 }
 
-/// <summary>Prefix length of a CIDR ("100.64.0.0/16" → 16); tolerant of a bare address (defaults to 16, the legacy mesh).</summary>
+/// <summary>Prefix length of a CIDR ("100.64.0.0/16" → 16); tolerant of a bare address (defaults to 16, the default network).</summary>
 static int Prefix(string subnetCidr)
 {
     var slash = subnetCidr.IndexOf('/');
@@ -288,9 +292,9 @@ static void Run(string file, string arguments)
     if (p.ExitCode != 0) throw new Exception($"`{file} {arguments}` failed: {err.Trim()}");
 }
 
-/// <summary>The legacy default-network PSK (shared clients + exit node). Returns null when none is supplied — the
-/// caller then mints a private one (a fresh server whose clients all come from the web UI needs no shared secret).
-/// A supplied-but-bad value still throws (an operator error that must fail loud, not silently regenerate).</summary>
+/// <summary>The default network's shared PSK (authorization + stealth key for that network's clients). Returns null
+/// when none is supplied — the caller then mints a private one (a fresh server whose clients all come from the web UI
+/// needs no shared secret). A supplied-but-bad value still throws (an operator error that must fail loud, not silently regenerate).</summary>
 static byte[]? LoadPsk(string? hexArg, string? fileArg)
 {
     var hex = hexArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_HEX");
@@ -310,7 +314,7 @@ static byte[]? LoadPsk(string? hexArg, string? fileArg)
 
 static byte[] MintPrivatePsk()
 {
-    Console.Error.WriteLine("note: no PSK supplied — minted a private one for the legacy 'default' network. New clients join by their node key (from the web ui); legacy default-network clients would need this value.");
+    Console.Error.WriteLine("note: no PSK supplied — minted a private one for the 'default' network. Clients join with configs generated in the web ui (they carry this value).");
     return System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
 }
 

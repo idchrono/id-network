@@ -7,7 +7,8 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>End-to-end: two mesh agents + a coordination server, all in-process over real localhost UDP/TCP,
-/// exchanging an encrypted IP packet through loopback TUN devices. Covers both the direct path and forced relay.</summary>
+/// exchanging an encrypted IP packet through loopback TUN devices. Covers both the direct path and forced relay.
+/// Every node is a per-client device (web-UI-minted record + node key) — the removed legacy form is gone.</summary>
 public class IntegrationTests
 {
     private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("test-mesh-psk-0123456789abcdef"); // fixed test secret (any length)
@@ -35,20 +36,14 @@ public class IntegrationTests
     private static async Task RunDeliveryScenarioAsync(bool forceRelay)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
-        server.Start();
+        await using var fx = MeshServerFixture.Create(Psk);
 
         // Each node gets one end of a loopback TUN pair; the test holds the other end to inject/observe packets.
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
 
-        var opts = new MeshNode.Options(
-            ServerControlTcp: new IPEndPoint(IPAddress.Loopback, server.TcpPort),
-            ServerUdp: new IPEndPoint(IPAddress.Loopback, server.UdpPort),
-            ForceRelay: forceRelay);
-
-        await using var a = new MeshNode(KeyPair.Generate(), Psk, tunA, opts);
-        await using var b = new MeshNode(KeyPair.Generate(), Psk, tunB, opts);
+        await using var a = fx.Node(tunA);
+        await using var b = fx.Node(tunB, with: o => o with { ForceRelay = forceRelay });
 
         // B listens for whatever arrives on its TUN (i.e. the decrypted packet A sent).
         var gotB = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -74,15 +69,12 @@ public class IntegrationTests
     public async Task Split_Mode_Routes_Configured_Dns_To_Gateway()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
-        server.Start();
+        await using var fx = MeshServerFixture.Create(Psk);
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
-        await using var a = new MeshNode(KeyPair.Generate(), Psk, tunA,
-            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort)) { DnsServers = [IPAddress.Parse("8.8.8.8")] });
-        await using var b = new MeshNode(KeyPair.Generate(), Psk, tunB,
-            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), AdvertiseGateway: true));
+        await using var a = fx.Node(tunA, with: o => o with { DnsServers = [IPAddress.Parse("8.8.8.8")] });
+        await using var b = fx.Node(tunB, with: o => o with { AdvertiseGateway = true });
 
         System.Threading.Channels.Channel<byte[]> arrived = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
         _ = obsB.RunAsync((pkt, len, _) => { arrived.Writer.TryWrite(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
@@ -111,26 +103,22 @@ public class IntegrationTests
     public async Task Presence_Notifications_Fire_On_Join_And_Leave()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        await using var fx = MeshServerFixture.Create(Psk);
+        var server = fx.Server;
 
         var serverEvents = new List<(string id, bool joined)>();
         server.PresenceChanged += p => { lock (serverEvents) serverEvents.Add((p.NodeIdHex, p.Joined)); };
-        server.Start();
-
-        var opts = new MeshNode.Options(
-            ServerControlTcp: new IPEndPoint(IPAddress.Loopback, server.TcpPort),
-            ServerUdp: new IPEndPoint(IPAddress.Loopback, server.UdpPort));
 
         // Observer connects first so it is present when the joiner arrives.
         var (tunObs, _) = LoopbackTun.CreatePair();
-        await using var observer = new MeshNode(KeyPair.Generate(), Psk, tunObs, opts);
+        await using var observer = fx.Node(tunObs);
         var obsEvents = new List<(string id, bool joined)>();
         observer.PeerPresenceChanged += p => { lock (obsEvents) obsEvents.Add((p.NodeIdHex, p.Joined)); };
         await observer.StartAsync(cts.Token);
 
         // Joiner arrives while the observer is connected. Not `using` — we dispose it mid-test to trigger a leave.
         var (tunJoin, _) = LoopbackTun.CreatePair();
-        var joiner = new MeshNode(KeyPair.Generate(), Psk, tunJoin, opts);
+        var joiner = fx.Node(tunJoin);
         try
         {
             await joiner.StartAsync(cts.Token);
@@ -162,18 +150,15 @@ public class IntegrationTests
     public async Task Gateway_Advertisement_Propagates_Through_Server()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
-        server.Start();
-
-        MeshNode.Options Opts(bool gw) => new(ServerControlTcp: new IPEndPoint(IPAddress.Loopback, server.TcpPort), ServerUdp: new IPEndPoint(IPAddress.Loopback, server.UdpPort), AdvertiseGateway: gw);
+        await using var fx = MeshServerFixture.Create(Psk);
 
         var (tunGw, _) = LoopbackTun.CreatePair();
-        await using var gateway = new MeshNode(KeyPair.Generate(), Psk, tunGw, Opts(true));
+        await using var gateway = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
         await gateway.StartAsync(cts.Token);
 
         // A normal client learns the peer advertises exit and remembers it as a full-tunnel target.
         var (tunC, _) = LoopbackTun.CreatePair();
-        await using var client = new MeshNode(KeyPair.Generate(), Psk, tunC, Opts(false));
+        await using var client = fx.Node(tunC);
         await client.StartAsync(cts.Token);
 
         await WaitUntilAsync(() => client.GetPeers().Any(p => p.NodeIdHex == gateway.NodeIdHex && p.Gateway), 8_000);
@@ -184,52 +169,47 @@ public class IntegrationTests
     public async Task Control_Ping_Gets_Pong_And_Silent_Member_Is_Evicted()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0, presenceTimeout: TimeSpan.FromMilliseconds(400));
+        await using var fx = MeshServerFixture.Create(Psk, presenceTimeout: TimeSpan.FromMilliseconds(400));
+        var server = fx.Server;
 
         var presences = new List<MeshPresence>();
         server.PresenceChanged += p => { lock (presences) presences.Add(p); };
-        server.Start();
 
-        // Raw control client (no MeshNode): register with a valid MAC, then behave like the heartbeat expects.
-        using var conn = new TcpClient();
-        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), cts.Token);
+        // Raw control client (no MeshNode): a minted per-client record, then behave like the heartbeat expects.
+        var (cfg, kp) = fx.Mint();
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, Identity.Display(kp.Id), kp.Public.ToHex(), Psk, cfg.Network, "raw", cts.Token);
         var stream = conn.GetStream();
+        try
+        {
+            Assert.Null(rej);
+            Assert.NotNull(reg);
+            await WaitUntilAsync(() => Count(presences, p => p.Joined && p.NodeIdHex == kp.Id.ToHex()) == 1);
 
-        var kp = KeyPair.Generate();
-        var nodeIdHex = Identity.Display(kp.Id);
-        var mac = Membership.ComputeMac(Psk, nodeIdHex, kp.Public.ToHex()).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = nodeIdHex, PubKeyHex = kp.Public.ToHex(), Hostname = "raw", AuthMac = mac }, cts.Token);
+            // Liveness probe must be answered so the node can tell a live link from a blackholed one.
+            await ControlFraming.WriteAsync(stream, new ControlPing(), cts.Token);
+            Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(stream, cts.Token));
 
-        Assert.IsType<Registered>(await ControlFraming.ReadAsync(stream, cts.Token));
-        await WaitUntilAsync(() => Count(presences, p => p.Joined && p.NodeIdHex == nodeIdHex) == 1);
-
-        // Liveness probe must be answered so the node can tell a live link from a blackholed one.
-        await ControlFraming.WriteAsync(stream, new ControlPing(), cts.Token);
-        Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(stream, cts.Token));
-
-        // Then go silent: with no pings the reaper must evict us (authoritative presence despite half-open sockets).
-        await WaitUntilAsync(() => Count(presences, p => !p.Joined && p.NodeIdHex == nodeIdHex) == 1, 5_000);
+            // Then go silent: with no pings the reaper must evict us (authoritative presence despite half-open sockets).
+            await WaitUntilAsync(() => Count(presences, p => !p.Joined && p.NodeIdHex == kp.Id.ToHex()) == 1, 5_000);
+        }
+        finally { conn.Dispose(); }
     }
 
     [Fact]
     public async Task Stealth_Mode_End_To_End_And_Mixed_Mode()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0); // no flag needed — the server auto-detects per connection/datagram
-        server.Start();
+        await using var fx = MeshServerFixture.Create(Psk); // no flag needed — the server auto-detects per connection/datagram
 
         // Stealth client registers over an encrypted control channel; a raw probe of the first frame must show no JSON.
-        var kp = KeyPair.Generate();
-        await using var node = new MeshNode(kp, Psk, LoopbackTun.CreatePair().A,
-            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), Stealth: true));
+        await using var node = fx.Node(LoopbackTun.CreatePair().A, with: o => o with { Stealth = true });
         await node.StartAsync(cts.Token); // would throw if the sniffing server failed to open our sealed register
 
         var box = new StealthBox(StealthBox.DeriveKey(Psk, "idnet-stealth-udp-v1")); // same derivation the node uses for its own datagrams
-        Assert.True(box.TryOpen(box.Seal(Wire.Encode(UdpType.Ping, kp.Id, Identity.FromDisplay(node.NodeIdHex), []), 32), out _));
+        Assert.True(box.TryOpen(box.Seal(Wire.Encode(UdpType.Ping, Identity.FromDisplay(node.NodeIdHex), Identity.FromDisplay(node.NodeIdHex), []), 32), out _));
 
         // A plain client on the same server still works (mixed mode).
-        await using var plain = new MeshNode(KeyPair.Generate(), Psk, LoopbackTun.CreatePair().A,
-            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort)));
+        await using var plain = fx.Node(LoopbackTun.CreatePair().A);
         await plain.StartAsync(cts.Token);
 
         // Stealth node received plain WhoAmI traffic from the server loop fine (dual-parse) — both modes coexist.
@@ -240,24 +220,22 @@ public class IntegrationTests
     public async Task Wrong_Psk_Gets_Rejected_Instead_Of_Hanging()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        await using var fx = MeshServerFixture.Create(Psk);
+        var server = fx.Server;
         RegistrationRefused? refused = null;
         server.RegistrationRefused += r => refused = r;
-        server.Start();
 
-        // Raw client with a MAC computed from the WRONG key: must get RegisterRejected and see the socket close.
-        using var conn = new TcpClient();
-        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), cts.Token);
+        // Known client whose MAC was computed from the WRONG key: must get RegisterRejected and see the socket close.
+        var (cfg, kp) = fx.Mint();
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, Identity.Display(kp.Id), kp.Public.ToHex(), [0xAA], cfg.Network, "intruder", cts.Token);
         var stream = conn.GetStream();
-
-        var kp = KeyPair.Generate();
-        var wrongPsk = Membership.ComputeMac([0xAA], Identity.Display(kp.Id), kp.Public.ToHex()); // valid shape, wrong key
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "intruder", AuthMac = wrongPsk.ToHex() }, cts.Token);
-
-        var reply = await ControlFraming.ReadAsync(stream, cts.Token);
-        var rej = Assert.IsType<RegisterRejected>(reply);
-        Assert.Contains("PSK", rej.Reason);
-        Assert.Null(await ControlFraming.ReadAsync(stream, cts.Token)); // server closed the connection after rejecting
+        using (conn)
+        {
+            Assert.Null(reg);
+            Assert.NotNull(rej);
+            Assert.Contains("PSK", rej!.Reason);
+            Assert.Null(await ControlFraming.ReadAsync(stream, cts.Token)); // server closed the connection after rejecting
+        }
 
         await WaitUntilAsync(() => refused is not null); // operator-side visibility of the failed attempt
         Assert.StartsWith("127.0.0.1:", refused!.RemoteAddress);
@@ -265,7 +243,8 @@ public class IntegrationTests
         Assert.Equal("intruder", refused.Hostname);
 
         // And a MeshNode pointed at it must fail fast with that reason instead of hanging in StartAsync.
-        await using var node = new MeshNode(kp, [0xAA], LoopbackTun.CreatePair().A, new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort)));
+        await using var node = new MeshNode(kp, [0xAA], LoopbackTun.CreatePair().A,
+            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), NetworkId: cfg.Network, Name: cfg.Name));
         var ex = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.StartAsync(cts.Token));
         Assert.Contains("rejected", ex.Message);
     }
@@ -274,24 +253,21 @@ public class IntegrationTests
     public async Task Versions_Are_Exchanged_On_Register()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        await using var fx = MeshServerFixture.Create(Psk);
+        var server = fx.Server;
         MeshPresence? joined = null;
         server.PresenceChanged += p => { if (p.Joined) joined = p; };
-        server.Start();
 
         // Raw client declaring a version: the reply must carry the server's stamp and presence must keep the client's.
-        using var conn = new TcpClient();
-        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), cts.Token);
-        var stream = conn.GetStream();
-
-        var kp = KeyPair.Generate();
-        var mac = Membership.ComputeMac(Psk, Identity.Display(kp.Id), kp.Public.ToHex());
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "versioned", ClientVersion = "2099.1.2.3", AuthMac = mac.ToHex() }, cts.Token);
-
-        var reg = Assert.IsType<Registered>(await ControlFraming.ReadAsync(stream, cts.Token));
-        Assert.Equal(AppVersion.Current, reg.ServerVersion); // client learns the server build (old servers: null)
-        await WaitUntilAsync(() => joined is not null);
-        Assert.Equal("2099.1.2.3", joined!.Version);          // and the operator sees the client build
+        var (cfg, kp) = fx.Mint();
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, Identity.Display(kp.Id), kp.Public.ToHex(), Psk, cfg.Network, "versioned", cts.Token, clientVersion: "2099.1.2.3");
+        using (conn)
+        {
+            Assert.NotNull(reg);
+            Assert.Equal(AppVersion.Current, reg!.ServerVersion); // client learns the server build (old servers: null)
+            await WaitUntilAsync(() => joined is not null);
+            Assert.Equal("2099.1.2.3", joined!.Version);       // and the operator sees the client build
+        }
     }
 
     [Fact]
@@ -301,22 +277,27 @@ public class IntegrationTests
 
         // Ephemeral ports — fixed numbers collide with a live idnet instance and with parallel runs. The restarted
         // server must rebind identically (the node dials one address), so it reuses the exact ports learned from server1.
-        var server1 = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
-        server1.Start();
+        // One store across both servers: the minted record survives the restart (the production clients.json case).
+        var networks = new NetworkStore(null, Psk);
+        var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
+
+        var fx1 = MeshServerFixture.Create(networks, clients);
+        var server1 = fx1.Server;
         int TcpPort = server1.TcpPort, UdpPort = server1.UdpPort;
-        MeshNode.Options Opts() => new(new IPEndPoint(IPAddress.Loopback, TcpPort), new IPEndPoint(IPAddress.Loopback, UdpPort));
+
+        var (cfg, kp) = fx1.Mint();
+        MeshNode.Options Opts() => new(new IPEndPoint(IPAddress.Loopback, TcpPort), new IPEndPoint(IPAddress.Loopback, UdpPort), NetworkId: cfg.Network, Name: cfg.Name);
 
         var (tunA, _) = LoopbackTun.CreatePair();
-        await using var nodeA = new MeshNode(KeyPair.Generate(), Psk, tunA, Opts()); // must stay alive across the server restart
+        await using var nodeA = new MeshNode(kp, Psk, tunA, Opts()); // must stay alive across the server restart
         await nodeA.StartAsync(cts.Token);
 
-        await server1.DisposeAsync(); // EOF-closes nodeA's control socket -> supervisor reconnect path kicks in
+        await fx1.DisposeAsync(); // EOF-closes nodeA's control socket -> supervisor reconnect path kicks in
 
         var presences2 = new List<MeshPresence>();
-        await using (var server2 = new CoordinationServer(Psk, tcpPort: TcpPort, udpPort: UdpPort))
+        await using (var fx2 = MeshServerFixture.Create(networks, clients, tcpPort: TcpPort, udpPort: UdpPort))
         {
-            server2.PresenceChanged += p => { lock (presences2) presences2.Add(p); };
-            server2.Start();
+            fx2.Server.PresenceChanged += p => { lock (presences2) presences2.Add(p); };
 
             // The supervisor must notice the dead link and re-register against the fresh server with no manual intervention.
             await WaitUntilAsync(() => Count(presences2, p => p.Joined && p.NodeIdHex == nodeA.NodeIdHex) == 1, 8_000);
@@ -330,20 +311,18 @@ public class IntegrationTests
     public async Task Session_Recovers_After_Peer_Restart()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
-        server.Start();
+        await using var fx = MeshServerFixture.Create(Psk);
+        var server = fx.Server;
 
         // A gets a short keepalive so stale-session detection (3x) fires in ~2 s instead of the production minute.
         var diagsA = new List<string>();
-        MeshNode.Options Opts(TimeSpan? keepalive = null, Action<string>? diag = null) =>
-            new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort)) { KeepaliveInterval = keepalive, Diag = diag };
-
         var (tunA, obsA) = LoopbackTun.CreatePair();
-        await using var a = new MeshNode(KeyPair.Generate(), Psk, tunA, Opts(TimeSpan.FromMilliseconds(600), m => { lock (diagsA) diagsA.Add(m); }));
+        await using var a = fx.Node(tunA, with: o => o with { KeepaliveInterval = TimeSpan.FromMilliseconds(600), Diag = m => { lock (diagsA) diagsA.Add(m); } });
 
-        var kpB = KeyPair.Generate(); // same identity across the restart — only its session state is recreated
+        var (cfgB, kpB) = fx.Mint(); // same identity across the restart — only its session state is recreated
+        MeshNode.Options BOpts() => new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), NetworkId: cfgB.Network, Name: cfgB.Name);
         var (tunB1, obsB1) = LoopbackTun.CreatePair();
-        var b1 = new MeshNode(kpB, Psk, tunB1, Opts());
+        var b1 = new MeshNode(kpB, Psk, tunB1, BOpts());
 
         var first = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = obsB1.RunAsync((pkt, len, _) => { first.TrySetResult(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
@@ -358,7 +337,7 @@ public class IntegrationTests
         // Restart B while b1 is still registered: the server rebinds the member to the new connection, so no PeerLeft
         // reaches A — its cached session must be healed by stale-session detection alone.
         var (tunB2, obsB2) = LoopbackTun.CreatePair();
-        await using var b2 = new MeshNode(kpB, Psk, tunB2, Opts());
+        await using var b2 = new MeshNode(kpB, Psk, tunB2, BOpts());
         await b2.StartAsync(cts.Token);
 
         var recovered = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -383,21 +362,18 @@ public class IntegrationTests
     public async Task Full_Tunnel_Packets_Reach_Gateway_Via_Relay()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
-        server.Start();
-
-        MeshNode.Options Opts(bool gw, bool tunnel) => new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), AdvertiseGateway: gw, FullTunnel: tunnel);
+        await using var fx = MeshServerFixture.Create(Psk);
 
         // The gateway registers first so its advertisement is in the client's directory snapshot (like `serve --exit-node`).
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
-        await using var gateway = new MeshNode(KeyPair.Generate(), Psk, tunGw, Opts(gw: true, tunnel: false));
+        await using var gateway = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
 
         var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = obsGw.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
         await gateway.StartAsync(cts.Token);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
-        await using var client = new MeshNode(KeyPair.Generate(), Psk, tunC, Opts(gw: false, tunnel: true));
+        await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true });
         await client.StartAsync(cts.Token);
         Assert.True(client.HasGateway);
 
@@ -415,20 +391,17 @@ public class IntegrationTests
         // Mirrors `serve --exit-node` + a stealth client (the production regression): the gateway must hold the network
         // PSK box or the client's sealed HsInit/Ping are dropped in its receive loop and the handshake never completes.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
-        server.Start();
+        await using var fx = MeshServerFixture.Create(Psk);
 
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
-        await using var gateway = new MeshNode(KeyPair.Generate(), Psk, tunGw,
-            new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), AdvertiseGateway: true, Stealth: true));
+        await using var gateway = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, Stealth = true });
 
         var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = obsGw.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
         await gateway.StartAsync(cts.Token);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
-        await using var client = new MeshNode(KeyPair.Generate(), Psk, tunC,
-            new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), FullTunnel: true, Stealth: true));
+        await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true, Stealth = true });
         await client.StartAsync(cts.Token);
         Assert.True(client.HasGateway);
 
@@ -443,20 +416,17 @@ public class IntegrationTests
         // Mixed modes: a stealth-off client sends plain; the stealth-capable gateway must mirror plain (the client holds
         // no box and could never open a sealed HsReply).
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
-        server.Start();
+        await using var fx = MeshServerFixture.Create(Psk);
 
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
-        await using var gateway = new MeshNode(KeyPair.Generate(), Psk, tunGw,
-            new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), AdvertiseGateway: true, Stealth: true));
+        await using var gateway = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, Stealth = true });
 
         var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = obsGw.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
         await gateway.StartAsync(cts.Token);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
-        await using var client = new MeshNode(KeyPair.Generate(), Psk, tunC,
-            new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), FullTunnel: true));
+        await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true });
         await client.StartAsync(cts.Token);
         Assert.True(client.HasGateway);
 
@@ -496,15 +466,16 @@ public class IntegrationTests
     public async Task ProtectSocket_Hook_Is_Called_For_Data_And_Control_Sockets()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
-        server.Start();
+        await using var fx = MeshServerFixture.Create(Psk);
+        var server = fx.Server;
 
         int protectedCount = 0; // Android would call VpnService.protect here (UDP data plane + TCP control)
+        var (cfg, kp) = fx.Mint();
         var opts = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort),
-            ProtectSocket: _ => { Interlocked.Increment(ref protectedCount); return true; });
+            ProtectSocket: _ => { Interlocked.Increment(ref protectedCount); return true; }, NetworkId: cfg.Network, Name: cfg.Name);
 
         var (tunA, _) = LoopbackTun.CreatePair();
-        await using var node = new MeshNode(KeyPair.Generate(), Psk, tunA, opts);
+        await using var node = new MeshNode(kp, Psk, tunA, opts);
 
         Assert.True(protectedCount >= 1); // the UDP socket is guarded at construction — before any traffic can flow
         await node.StartAsync(cts.Token);
@@ -515,15 +486,14 @@ public class IntegrationTests
     public async Task Force_Reconnect_Triggers_Immediate_Reregistration()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0);
+        await using var fx = MeshServerFixture.Create(Psk);
+        var server = fx.Server;
 
         var joins = new List<MeshPresence>();
         server.PresenceChanged += p => { lock (joins) if (p.Joined) joins.Add(p); }; // genuine joins only (re-registers of a live member don't re-fire it... but our socket close evicts first)
-        server.Start();
 
-        var opts = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort));
         var (tunA, _) = LoopbackTun.CreatePair();
-        await using var node = new MeshNode(KeyPair.Generate(), Psk, tunA, opts);
+        await using var node = fx.Node(tunA);
         await node.StartAsync(cts.Token);
 
         Assert.Equal(1, Count(joins, p => p.NodeIdHex == node.NodeIdHex)); // initial join

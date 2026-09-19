@@ -14,9 +14,9 @@ public sealed class MacApp
 
     public Engine Engine { get; }
 
-    public MacApp(string? profilesPath = null, string? keyPath = null)
+    public MacApp(string? profilesPath = null)
     {
-        Engine = new Engine(keyPath);
+        Engine = new Engine();
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         Engine.StateChanged += () => StateChanged?.Invoke();
@@ -122,9 +122,8 @@ public sealed class MacApp
         Profile result;
         lock (_gate)
         {
-            var existing = !string.IsNullOrEmpty(cfg.ClientId)
-                ? _profiles.FirstOrDefault(x => x.ClientId == cfg.ClientId)
-                : _profiles.FirstOrDefault(x => !string.IsNullOrEmpty(cfg.NodeKeyHex) && x.NodeKeyHex == cfg.NodeKeyHex);
+            var existing = _profiles.FirstOrDefault(x => x.ClientId == cfg.ClientId)
+                ?? _profiles.FirstOrDefault(x => x.NodeKeyHex == cfg.NodeKeyHex);
             if (existing is not null)
             {
                 var idx = _profiles.IndexOf(existing); // capture BEFORE the 'with' — records compare by value, the copy no longer matches
@@ -147,8 +146,7 @@ public sealed class MacApp
             _activeId = result.Id;
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
         }
-        var netLabel = string.IsNullOrEmpty(cfg.Network) ? "default" : cfg.Network;
-        AppLog.Add($"imported config '{result.Name}' (server {cfg.Server}, network '{netLabel}')");
+        AppLog.Add($"imported config '{result.Name}' (server {cfg.Server}, network '{cfg.Network}')");
         return result;
     }
 
@@ -177,10 +175,12 @@ public sealed class MacApp
         byte[] psk;
         try { psk = Convert.FromHexString(p.PskHex.Trim()); }
         catch (FormatException) { return $"profile '{p.Name}': PSK is not valid hex — edit the profile"; }
+        if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network))
+            return $"profile '{p.Name}': missing node key or network — import a fresh config from the server's web ui";
 
         var err = Engine.Connect(new ConnectParams(
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
-            p.NodeKeyHex, string.IsNullOrEmpty(p.Network) ? null : p.Network,
+            p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
             fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns));
         if (err is null)

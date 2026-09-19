@@ -9,8 +9,8 @@
 #   1) env IDNET_PSK_HEX            — explicit hex string, highest priority
 #   2) --psk-file / ./idnet-psk.hex — a file whose CONTENT is an ASCII-hex PSK
 #   3) auto-generated into ./idnet-psk.hex (chmod 600) on first run
-# The PSK serves LEGACY default-network clients and the built-in exit node, and is that network's authorization
-# + stealth key. New clients join by their node key (minted in the web UI) — no manual distribution.
+# The PSK is the default network's authorization + stealth key (the built-in exit node registers into that network).
+# Every client device is per-client: it joins by the node key minted for it in the web UI — no manual distribution.
 
 set -euo pipefail
 
@@ -67,9 +67,7 @@ cat <<EOF
 
 add a client: open the web ui (address + admin code printed below), "Add device",
   copy the generated config to the device and run there:  idnet-desktop --config <file>
-legacy clients (shared PSK, default network only):
-  ./scripts/join-mesh.sh --server <this-host-public-ip-or-dns> --tcp-port $TCP_PORT --udp-port $UDP_PORT
-  # and copy this host's idnet-psk.hex to that machine, or export the same IDNET_PSK_HEX
+(every device is per-client: its config carries the server-minted node key — there is no shared-PSK join)
 
 Ctrl+C to stop.
 EOF

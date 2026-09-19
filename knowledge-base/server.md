@@ -2,14 +2,18 @@
 
 Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI + embedded DNS. Source: `src/IdNet.Core/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
-> **Multi-network + per-client (current):** the server hosts several independent networks — `default` (legacy shared-PSK, `100.64.0.0/16`) plus created ones (own PSK, own `/24` in `100.65.0.0/16`), persisted via `NetworkStore` (`<data>/networks.json`). Every structure below is **per network** (`Net` holds its own `Members`, leases, and subnet cursor), and all of it — directory, broadcasts, punch hints, relay, whoami — is partitioned: a keypair joins one network per server, and cross-network relay is dropped.
+> **Multi-network + per-client (current):** the server hosts several independent networks — the implicit base network `default` (`100.64.0.0/16`, undeletable; the built-in exit node registers into it) plus created ones (own PSK, own `/24` in `100.65.0.0/16`), persisted via `NetworkStore` (`<data>/networks.json`). Every structure below is **per network** (`Net` holds its own `Members`, leases, and subnet cursor), and all of it — directory, broadcasts, punch hints, relay, whoami — is partitioned: a keypair joins one network per server, and cross-network relay is dropped.
 >
-> **Clients** are managed through the web UI (`--web`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Registration admits a recorded node only if the record is not revoked, the pubkey matches, and the MAC verifies against the **network's PSK** (the config the UI generated carries that PSK). There is no per-client secret — the node key is the identity, the network PSK is the shared authorization + stealth key (stealth stays **per-network**: one `StealthBox` per network). The legacy default network still admits unrecorded shared-PSK joins. See [wire-protocol.md](./wire-protocol.md) and [web-api-contract.md](./web-api-contract.md). The single-network walkthrough below describes the `default` network's shape — read it as "one `Net`".
+> **Clients** are managed through the web UI (`--web`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Registration admits a recorded node only if the record is not revoked, the pubkey matches, and the MAC verifies against the **network's PSK** (the config the UI generated carries that PSK). There is no per-client secret — the node key is the identity, the network PSK is the shared authorization + stealth key (stealth stays **per-network**: one `StealthBox` per network). **Every** network, `default` included, requires a record: an unrecorded keypair (or a register without a `Network` field — the removed legacy form) is refused everywhere. See [wire-protocol.md](./wire-protocol.md) and [web-api-contract.md](./web-api-contract.md). The single-network walkthrough below describes the `default` network's shape — read it as "one `Net`".
 
 ## Lifecycle & ports
 
 ```csharp
-var server = new CoordinationServer(psk, tcpPort /*0=ephemeral*/, udpPort);
+var store    = new NetworkStore(path /*null = in-memory*/, defaultPsk);
+var networks = store.Snapshot();
+var clients  = new ClientStore(clientsPath, tcpPort, udpPort,
+                               id => store.Snapshot().First(n => n.Id == id).Psk);
+var server   = new CoordinationServer(networks, tcpPort /*0=ephemeral*/, udpPort, clients.FindByNodeId);
 server.Start();                 // binds TCP listener + starts accept loop and UDP relay loop
 // ... server.TcpPort / server.UdpPort expose the actual bound ports ...
 await server.DisposeAsync();    // cancels loops, stops listeners
@@ -42,12 +46,11 @@ A re-registering member (same `nodeIdHex`) keeps its previously assigned IP (`Ad
 
 ## Registration flow
 
-1. Node sends `Register{NodeIdHex, PubKeyHex, Hostname, AuthMac, Network?}` over TCP (the control stream may be plain or stealth-box sealed under some network's key — the server sniffs the first frame and follows the client's mode).
-2. `netId = Network ?? "default"`. The server resolves membership:
-   - **Recorded client** (a `clientLookup(netId, NodeIdHex)` record exists — wired from `ClientStore.FindByNodeId`): admit only if the record is **not revoked** (`client revoked (c-…)`), the **pubkey matches** (`key mismatch for client c-…`), and the MAC verifies against the **network's PSK** (`VerifyMacForNetwork(net.Psk, …)`; the generated config carries exactly that PSK).
-   - **Unrecorded on `default`**: the legacy path — verify the MAC against the default network's shared PSK.
-   - **Unrecorded on any other network**: reject `unknown client for network '…' — add it via the web ui` (created networks are record-only).
-   - A server with **no `ClientStore` wired** (pre-split deployment) takes the legacy path for every network.
+1. Node sends `Register{NodeIdHex, PubKeyHex, Hostname, AuthMac, Network}` over TCP (the control stream may be plain or stealth-box sealed under some network's key — the server sniffs the first frame and follows the client's mode).
+2. `netId = Network` (REQUIRED — a register without it is refused: `registration without a network is not supported (legacy client) — import a fresh config from the server web ui`). The server resolves membership:
+   - **Unknown network**: reject `unknown network '…'`.
+   - **Recorded client** (a `clientLookup(netId, NodeIdHex)` record exists — wired from `ClientStore.FindByNodeId`): admit only if the record is **not revoked** (`client revoked (c-…)`), the **pubkey matches** (`key mismatch for client c-…`), and the MAC verifies against the **network's PSK** (`VerifyNetworkMac(net.Psk, …)`; the generated config carries exactly that PSK).
+   - **Unrecorded on ANY network** (the `default` network included): reject `unknown client for network '…' — add it via the web ui`. The legacy unrecorded shared-PSK path is removed.
    Any failure ⇒ a `RegisterRejected{Reason}` is sent and the connection closed (never a silent hang).
 3. Create-or-reuse the `Member`, bind its live `ControlConn`.
 4. Reply `Registered{AssignedIp, Peers[]}` — a snapshot of everyone *except* the newcomer.
@@ -102,5 +105,5 @@ The server raises `event Action<MeshPresence>` on genuine membership transitions
 
 ## Device naming & the initial roster
 
-A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`), or the OS hostname for legacy devices — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.<network>.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster.
+A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`) — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.<network>.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster.
 

@@ -11,7 +11,7 @@ public class MacAppTests
 {
     private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-mac-test-" + Guid.NewGuid().ToString("N") + ".json");
 
-    private static ClientConfig Cfg(string name = "mac-pc", string? clientId = "c-1") => new()
+    private static ClientConfig Cfg(string name = "mac-pc", string clientId = "c-1") => new()
     {
         Server = "192.0.2.50",
         TcpPort = 7443,
@@ -20,6 +20,7 @@ public class MacAppTests
         Stealth = true,
         Name = name,
         Dns = ["9.9.9.9"],
+        Network = "default",
         ClientId = clientId,
         NodeKeyHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
     };

@@ -37,13 +37,12 @@ public sealed class ProfileEditActivity : Activity
         _tcpPort = AddNumeric(form, "TCP port", p.TcpPort.ToString());
         _udpPort = AddNumeric(form, "UDP port", p.UdpPort.ToString());
 
-        // Per-client (imported) profiles carry their own key + PSK from the config — the PSK below is then just the
-        // imported value, not something to manage. Legacy/manual profiles still need it entered by hand, hence the
-        // "legacy/manual" wording (plan SPLIT T8: PSK moves to the advanced/legacy tier).
-        _pskHex = AddLabeled(form, string.IsNullOrEmpty(p.NodeKeyHex) ? "PSK (hex) — legacy/manual" : "PSK (hex) — from imported config", p.PskHex);
+        // Imported profiles carry their own key + PSK from the config — the PSK below is then just the imported
+        // value, not something to manage. A hand-made profile can't connect until a config is imported for it.
+        _pskHex = AddLabeled(form, p.NodeKeyHex.Length > 0 ? "PSK (hex) — from imported config" : "PSK (hex)", p.PskHex);
         if (p.NodeKeyHex.Length > 0)
         {
-            var note = new TextView(this) { Text = $"Per-client device {(p.ClientId.Length > 0 ? p.ClientId : "—")} · network {(p.Network.Length > 0 ? p.Network : "default")} — its key is fixed by the imported config and cannot be changed here.", TextSize = 11f };
+            var note = new TextView(this) { Text = $"Per-client device {(p.ClientId.Length > 0 ? p.ClientId : "—")} · network {p.Network} — its key is fixed by the imported config and cannot be changed here.", TextSize = 11f };
             form.AddView(note);
         }
         _dns = AddLabeled(form, "DNS via tunnel (IPv4, comma-separated; needs exit node)", string.Join(", ", p.Dns));

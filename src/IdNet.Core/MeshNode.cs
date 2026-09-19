@@ -21,7 +21,7 @@ public sealed class MeshNode : IAsyncDisposable
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
-        RoutingPolicy? Routing = null); // DnsServers: resolvers that must be reached THROUGH the tunnel (via the gateway) even in split mode; NetworkId: which hosted network to join (null = legacy default); Name: device name to register (from the config/invite — becomes the DNS label in the network), falling back to the OS hostname; KeepaliveInterval: idle-peer probe cadence (also scales stale-session detection to 3x); Routing: initial exit-routing policy (tests / offline) — the server's Registered/RoutingUpdated takes over once connected
+        RoutingPolicy? Routing = null); // DnsServers: resolvers that must be reached THROUGH the tunnel (via the gateway) even in split mode; NetworkId: which hosted network to join — REQUIRED (a node without a record + network is the removed legacy client); Name: device name to register (from the config/invite — becomes the DNS label in the network), falling back to the OS hostname; KeepaliveInterval: idle-peer probe cadence (also scales stale-session detection to 3x); Routing: initial exit-routing policy (tests / offline) — the server's Registered/RoutingUpdated takes over once connected
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -69,7 +69,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     public string NodeIdHex { get; }
     public IPAddress? OverlayIp { get; private set; }   // assigned by the server on registration
-    public string OverlaySubnet { get; private set; } = "100.64.0.0/16"; // the joined network's overlay CIDR (legacy default until the server says otherwise)
+    public string OverlaySubnet { get; private set; } = "100.64.0.0/16"; // the joined network's overlay CIDR (the default network's range until the server says otherwise)
 
     /// <summary>The coordination server's build stamp, learned from its Registered reply (null until registered).
     /// Lets clients log/report version parity with the server — a support requirement across phone/CLI builds.</summary>
@@ -119,6 +119,10 @@ public sealed class MeshNode : IAsyncDisposable
 
     public MeshNode(KeyPair kp, byte[] psk, ITun tun, Options opt)
     {
+        // A node joins a NAMED network with its web-UI-minted identity; the legacy form (no network, local keypair)
+        // is gone, so fail here instead of at the server with an opaque refusal.
+        if (string.IsNullOrEmpty(opt.NetworkId))
+            throw new ArgumentException("Options.NetworkId is required: import a per-client config from the server's web ui (legacy default-network joins without a record are no longer supported)");
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
         _routing = opt.Routing;
         _dnsRouter = new DomainRouter(diag: m => _opt.Diag?.Invoke(m));
@@ -211,7 +215,7 @@ public sealed class MeshNode : IAsyncDisposable
     private void ApplyRegistration(Registered reg)
     {
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
-        if (!string.IsNullOrEmpty(reg.Subnet)) OverlaySubnet = reg.Subnet; // older servers omit it: stay on the legacy /16
+        if (!string.IsNullOrEmpty(reg.Subnet)) OverlaySubnet = reg.Subnet; // a pre-multi-network server build omits it: stay on the default network's /16
         ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
         // A policy delivered by the server wins (old servers omit the field; an unset policy arrives as null —
         // the local Options seed, if any, then stands until a live RoutingUpdated says otherwise).
@@ -697,13 +701,10 @@ public sealed class MeshNode : IAsyncDisposable
         control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
 
         var stream = (Stream)new ControlCryptoStream(control.GetStream(), _psk, _opt.Stealth, diag: Diag); // seals every control frame when stealth is on; plain passthrough otherwise
-        // A named network is proven with a network-bound MAC; omitting it keeps the legacy form (default network, old servers).
-        var netId = string.IsNullOrEmpty(_opt.NetworkId) ? null : _opt.NetworkId;
-        var mac = (netId is null
-            ? Membership.ComputeMac(_psk, NodeIdHex, _kp.Public.ToHex())
-            : Membership.ComputeMacForNetwork(_psk, netId, NodeIdHex, _kp.Public.ToHex())).ToHex();
+        // The network-bound MAC mixes the target network id into the proof — the only form the server accepts.
+        var mac = Membership.ComputeMacForNetwork(_psk, _opt.NetworkId!, NodeIdHex, _kp.Public.ToHex()).ToHex();
         // Platform + version let the server offer a newer build for this exact client in the Registered reply.
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = string.IsNullOrWhiteSpace(_opt.Name) ? Dns.GetHostName() : _opt.Name!.Trim(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, Platform = PlatformName(), Network = netId, AuthMac = mac }, ct).ConfigureAwait(false);
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = string.IsNullOrWhiteSpace(_opt.Name) ? Dns.GetHostName() : _opt.Name!.Trim(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, Platform = PlatformName(), Network = _opt.NetworkId, AuthMac = mac }, ct).ConfigureAwait(false);
         Diag?.Invoke($"tcp: register sent (stealth={_opt.Stealth}), waiting for answer…");
 
         // A silent server (old build that never answers a rejected register, or a middlebox eating the reply) must not hang us.

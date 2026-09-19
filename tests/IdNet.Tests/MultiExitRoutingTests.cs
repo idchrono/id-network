@@ -72,13 +72,14 @@ public class MultiExitRoutingTests
         public static MeshNode.Options Opts(CoordinationServer server, string name, bool gateway, bool fullTunnel, Action<string>? diag = null) => new(
             ServerControlTcp: new IPEndPoint(IPAddress.Loopback, server.TcpPort),
             ServerUdp: new IPEndPoint(IPAddress.Loopback, server.UdpPort),
-            AdvertiseGateway: gateway, FullTunnel: fullTunnel, Name: name,
+            AdvertiseGateway: gateway, FullTunnel: fullTunnel, Name: name, NetworkId: NetworkInfo.DefaultNetworkId,
             Diag: diag is null ? null : m => diag($"[{name}] {m}"));
 
         public static async Task<Fixture> StartAsync(CancellationToken ct)
         {
             var store = new NetworkStore(null, ControlClient.PskDefault);
-            var server = new CoordinationServer(store.Snapshot(), tcpPort: 0, udpPort: 0);
+            var clients = new ClientStore(null, 7443, 7443, _ => ControlClient.PskDefault);
+            var server = new CoordinationServer(store.Snapshot(), tcpPort: 0, udpPort: 0, clients.FindByNodeId);
             server.Start();
 
             var diags = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -88,10 +89,16 @@ public class MultiExitRoutingTests
             var (tunRu, obsRu) = LoopbackTun.CreatePair();
             var (tunEu, obsEu) = LoopbackTun.CreatePair();
             var (tunC, obsC) = LoopbackTun.CreatePair();
+            // Every device is a per-client record: register each keypair before it joins (idempotent on restart).
             var ruKp = KeyPair.Generate();
+            var euKp = KeyPair.Generate();
+            var cKp = KeyPair.Generate();
+            clients.EnsureClient(NetworkInfo.DefaultNetworkId, "gw-ru", Identity.Display(ruKp.Id), ruKp.Public.ToHex());
+            clients.EnsureClient(NetworkInfo.DefaultNetworkId, "gw-eu", Identity.Display(euKp.Id), euKp.Public.ToHex());
+            clients.EnsureClient(NetworkInfo.DefaultNetworkId, "client", Identity.Display(cKp.Id), cKp.Public.ToHex());
             var ru = new MeshNode(ruKp, ControlClient.PskDefault, tunRu, Opts("gw-ru", true, false));
-            var eu = new MeshNode(KeyPair.Generate(), ControlClient.PskDefault, tunEu, Opts("gw-eu", true, false));
-            var client = new MeshNode(KeyPair.Generate(), ControlClient.PskDefault, tunC, Opts("client", false, true));
+            var eu = new MeshNode(euKp, ControlClient.PskDefault, tunEu, Opts("gw-eu", true, false));
+            var client = new MeshNode(cKp, ControlClient.PskDefault, tunC, Opts("client", false, true));
 
             var ruPackets = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
             var euPackets = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
@@ -219,18 +226,24 @@ public class MultiExitRoutingTests
         var ct = cts.Token;
         var store = new NetworkStore(null, ControlClient.PskDefault);
         store.SetRouting("default", new RoutingPolicy { DefaultExit = "gw-1" }); // persisted BEFORE the server starts
-        var server = new CoordinationServer(store.Snapshot(), tcpPort: 0, udpPort: 0);
+        var clients = new ClientStore(null, 7443, 7443, _ => ControlClient.PskDefault);
+        var server = new CoordinationServer(store.Snapshot(), tcpPort: 0, udpPort: 0, clients.FindByNodeId);
         server.Start();
 
         MeshNode.Options Opts(string name, bool gateway, bool fullTunnel) => new(
             ServerControlTcp: new IPEndPoint(IPAddress.Loopback, server.TcpPort),
             ServerUdp: new IPEndPoint(IPAddress.Loopback, server.UdpPort),
-            AdvertiseGateway: gateway, FullTunnel: fullTunnel, Name: name);
+            AdvertiseGateway: gateway, FullTunnel: fullTunnel, Name: name, NetworkId: NetworkInfo.DefaultNetworkId);
 
         var (tunG, obsG) = LoopbackTun.CreatePair();
         var (tunC, obsC) = LoopbackTun.CreatePair();
-        await using var gw = new MeshNode(KeyPair.Generate(), ControlClient.PskDefault, tunG, Opts("gw-1", true, false));
-        await using var client = new MeshNode(KeyPair.Generate(), ControlClient.PskDefault, tunC, Opts("client", false, true));
+        // Per-client records: every device is registered before it joins.
+        var gwKp = KeyPair.Generate();
+        var cKp = KeyPair.Generate();
+        clients.EnsureClient(NetworkInfo.DefaultNetworkId, "gw-1", Identity.Display(gwKp.Id), gwKp.Public.ToHex());
+        clients.EnsureClient(NetworkInfo.DefaultNetworkId, "client", Identity.Display(cKp.Id), cKp.Public.ToHex());
+        await using var gw = new MeshNode(gwKp, ControlClient.PskDefault, tunG, Opts("gw-1", true, false));
+        await using var client = new MeshNode(cKp, ControlClient.PskDefault, tunC, Opts("client", false, true));
 
         var chan = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
         _ = obsG.RunAsync((pkt, len, _) => { chan.Writer.TryWrite(pkt[..len]); return ValueTask.CompletedTask; }, ct);

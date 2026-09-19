@@ -21,7 +21,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public readonly OverlaySubnet Subnet = OverlaySubnet.Parse(info.Subnet); // validated at boot: a bad CIDR fails fast, not mid-allocation
         public readonly Dictionary<string, Member> Members = new();   // nodeIdHex -> member
         public readonly Dictionary<string, (string Ip, DateTime Utc)> Leases = new(); // short-lived IP leases for quick reconnects
-        public uint NextHost; // 1-based counter into the subnet (first joiner gets base+1, exactly like the legacy single-mesh server)
+        public uint NextHost; // 1-based counter into the subnet (first joiner gets base+1)
 
         /// <summary>The network's exit-routing policy (null = unset). Mutated by <see cref="UpdateRouting"/> under
         /// the gate; delivered in every Registered reply and broadcast live on change.</summary>
@@ -30,16 +30,16 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public NetworkInfo Info => new(Id, Name, Subnet.Cidr);
     }
 
-    private readonly Dictionary<string, Net> _nets = new(); // networkId -> partition; the default network is always present
+    private readonly Dictionary<string, Net> _nets = new(); // networkId -> partition; the default network is always present (the exit node lives there)
     private readonly List<StealthBox> _udpBoxes = new();    // one parse-only box per network (stealth datagrams carry no network id)
     private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
     private readonly Action<string>? _diag; // optional verbose sink (connection lifecycle, UDP counters) — null in tests
-    // Per-client registration (plan SPLIT T2, revised): (networkId, nodeIdHex) -> the web-UI-minted record, or null.
-    // null = pure-legacy server (shared network PSKs only). Wired by the host to ClientStore.FindByNodeId. Identity is
-    // the node key; the shared network PSK proves authorization and drives stealth — so no per-client stealth boxes.
-    private readonly Func<string, string, ClientEntry?>? _clientLookup;
+    // Per-client registration (plan SPLIT T2, revised): (networkId, nodeIdHex) -> the web-UI-minted record, or null
+    // when the node is unknown. Wired by the host to ClientStore.FindByNodeId. Identity is the node key; the shared
+    // network PSK proves authorization and drives stealth — so no per-client stealth boxes.
+    private readonly Func<string, string, ClientEntry?> _clientLookup;
     // Client-update artifacts (null = no update service): at registration a node that reports a platform + version
     // gets the latest NEWER artifact for that platform offered in Registered; the bytes then stream over the same
     // authenticated control channel (UpdateRequest -> UpdateData* -> UpdateEnd).
@@ -56,8 +56,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     public int TcpPort { get; private set; }
     public int UdpPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
 
-    /// <summary>PSK of the implicit default network, lowercase hex (legacy property: single-network deployments had
-    /// exactly one PSK; multi-network servers keep it as "the" PSK for tooling that predates networks).</summary>
+    /// <summary>PSK of the implicit default network, lowercase hex — that network's shared authorization/stealth key
+    /// (printed at startup so an operator can diff it against a client's config).</summary>
     public string PskHex => Convert.ToHexString(_nets[NetworkInfo.DefaultNetworkId].Psk).ToLowerInvariant();
 
     /// <summary>Flat snapshot of every member across all networks for the management plane (web UI, tests).
@@ -110,22 +110,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public readonly SemaphoreSlim SendGate = new(1, 1);
     }
 
-    /// <param name="psk">Legacy single-network form: the PSK becomes the implicit default network (pre-multi-network
-    /// deployments stay byte-identical: same subnet, same IP allocation order).</param>
-    public CoordinationServer(byte[] psk, int tcpPort, int udpPort, TimeSpan? presenceTimeout = null, Action<string>? diag = null)
-        : this([new HostedNetwork(NetworkInfo.DefaultNetworkId, "Default", psk, NetworkStore.DefaultSubnet)], tcpPort, udpPort, presenceTimeout, diag, null, null)
-    { }
-
     /// <param name="networks">Hosted networks (from a NetworkStore snapshot). The default network must be among them —
-    /// legacy clients that send no Network field have to land somewhere.</param>
+    /// the built-in exit node (serve --exit-node) registers into it.</param>
     /// <param name="clientLookup">Per-client records (web-UI "Add device"): (networkId, nodeIdHex) -> record or null.
-    /// When provided, a registering node with a record is admitted if the record is not revoked, its pubkey matches,
-    /// and the MAC verifies against the network PSK; nodes without a record fall back to the shared-PSK path on the
-    /// default network only. null = legacy (every network admits shared-PSK joins).</param>
+    /// Every registering node must have a record (not revoked, pubkey matches, MAC verifies against the network
+    /// PSK) — shared-PSK-only joins without a record are the removed legacy path and are refused on ALL networks.</param>
     /// <param name="updates">Client-update artifacts (the server's UpdateStore). When provided, a registering node
     /// that reports a platform + client version gets the latest newer artifact for its platform offered in
-    /// Registered, and may stream it over the control channel. null = no update service (old deployments).</param>
-    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Func<string, string, ClientEntry?>? clientLookup = null, IUpdateSource? updates = null)
+    /// Registered, and may stream it over the control channel. null = no update service.</param>
+    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, TimeSpan? presenceTimeout = null, Action<string>? diag = null, IUpdateSource? updates = null)
     {
         if (networks.Count == 0) throw new ArgumentException("at least one network is required");
         _diag = diag; // verbose per-connection / UDP diagnostics for the serve console
@@ -140,7 +133,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             _udpBoxes.Add(new StealthBox(StealthBox.DeriveKey(n.Psk, "idnet-stealth-udp-v1"))); // parse-only: sealed datagrams reveal no network id, so every box is tried
         }
         if (!_nets.ContainsKey(NetworkInfo.DefaultNetworkId))
-            throw new ArgumentException($"network '{NetworkInfo.DefaultNetworkId}' is required: legacy clients register without a network field");
+            throw new ArgumentException($"network '{NetworkInfo.DefaultNetworkId}' is required: the built-in exit node registers into it");
 
         _tcp = new TcpListener(IPAddress.Any, tcpPort);
         _udp = new UdpClient(udpPort); // binds immediately (ephemeral when 0)
@@ -241,8 +234,17 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     private async Task<(Member?, Net?)> OnRegister(Register reg, TcpClient client, Stream stream, CancellationToken ct)
     {
-        // Which partition is this join for? A missing field is the legacy default network — old clients never send it.
-        var netId = string.IsNullOrEmpty(reg.Network) ? NetworkInfo.DefaultNetworkId : reg.Network;
+        // Per-client only: the target network is REQUIRED (a register without it is a legacy client — refused, with
+        // an explicit reason so the operator sees WHY instead of a silent hang), and the node must hold a web-UI
+        // record: identity is its node key (nodeId = fingerprint of its public half), the record is not revoked, the
+        // pubkey matches, and the MAC verifies against the network PSK. Shared-PSK-only joins without a record are
+        // the removed legacy path — refused on every network, default included.
+        if (string.IsNullOrEmpty(reg.Network))
+        {
+            await RejectAsync(stream, client, reg, "registration without a network is not supported (legacy client) — import a fresh config from the server web ui", NetworkInfo.DefaultNetworkId);
+            return (null, null);
+        }
+        var netId = reg.Network;
         Net? net;
         lock (_gate) net = _nets.TryGetValue(netId, out var n) ? n : null;
         if (net is null)
@@ -251,37 +253,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             return (null, null);
         }
 
-        // Membership proof (plan SPLIT T2, revised): there is no per-client secret — a client's identity is its node
-        // key (nodeId = fingerprint of its public half), and the shared NETWORK PSK proves authorization. A node with a
-        // web-UI record is admitted if the record is not revoked, its pubkey matches, and the MAC verifies against the
-        // network PSK; a node without one falls back to the plain shared-PSK join — but only on the default network,
-        // since every other network is per-client (record) only. A silent null left rejected clients hanging on the
-        // response read forever (observed in the wild: "registering…" with no error) — answer, then close. A server
-        // without a ClientStore wired is a pre-split (legacy) deployment: every network admits shared-PSK joins.
         // null = admitted.
-        string? rejectReason = null;
-        if (_clientLookup is null)
-        {
-            rejectReason = VerifySharedMac(net, reg);
-        }
-        else
-        {
-            var rec = _clientLookup(netId, reg.NodeIdHex);
-            if (rec is not null)
-            {
-                if (rec.Revoked) rejectReason = $"client revoked ({rec.ClientId})";
-                else if (!string.Equals(rec.PubKeyHex, reg.PubKeyHex, StringComparison.Ordinal)) rejectReason = $"key mismatch for client {rec.ClientId}";
-                else rejectReason = VerifySharedMac(net, reg); // network PSK; the record's config carries it, so the MAC matches
-            }
-            else if (netId == NetworkInfo.DefaultNetworkId)
-            {
-                rejectReason = VerifySharedMac(net, reg); // unrecorded legacy node on the default network
-            }
-            else
-            {
-                rejectReason = $"unknown client for network '{netId}' — add it via the web ui";
-            }
-        }
+        string? rejectReason;
+        var rec = _clientLookup(netId, reg.NodeIdHex);
+        if (rec is null) rejectReason = $"unknown client for network '{netId}' — add it via the web ui";
+        else if (rec.Revoked) rejectReason = $"client revoked ({rec.ClientId})";
+        else if (!string.Equals(rec.PubKeyHex, reg.PubKeyHex, StringComparison.Ordinal)) rejectReason = $"key mismatch for client {rec.ClientId}";
+        else rejectReason = VerifyNetworkMac(net, reg); // network PSK; the record's config carries it, so the MAC matches
 
         if (rejectReason is null)
         {
@@ -340,18 +318,16 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         return (member, net);
     }
 
-    /// <summary>Shared-network-PSK membership proof (the pre-split form). Returns null when the MAC verifies, else the
-    /// refusal reason. The MAC form follows the Network field (absent = legacy form, named = network-bound), mirroring
-    /// exactly what the client computes, so a correctly-configured node always verifies.</summary>
-    private static string? VerifySharedMac(Net net, Register reg)
+    /// <summary>Network-bound membership proof: the MAC mixes the target network id into the input, so a correctly-
+    /// configured node (the record's config carries this network's PSK) always verifies, and a PSK from another
+    /// network — or a legacy unbound MAC — never does. Returns null when verified, else the refusal reason.</summary>
+    private static string? VerifyNetworkMac(Net net, Register reg)
     {
         try
         {
             var provided = Convert.FromHexString(reg.AuthMac);
-            var ok = string.IsNullOrEmpty(reg.Network)
-                ? Membership.VerifyMac(net.Psk, reg.NodeIdHex, reg.PubKeyHex, provided)            // legacy canonical form: default-network joins only
-                : Membership.VerifyMacForNetwork(net.Psk, reg.Network!, reg.NodeIdHex, reg.PubKeyHex, provided);
-            return ok ? null : "membership MAC mismatch (wrong PSK?)";
+            return Membership.VerifyMacForNetwork(net.Psk, reg.Network!, reg.NodeIdHex, reg.PubKeyHex, provided)
+                ? null : "membership MAC mismatch (wrong PSK?)";
         }
         catch (FormatException) { return "malformed AuthMac in register frame"; } // not valid hex — likely a foreign or corrupted client
     }

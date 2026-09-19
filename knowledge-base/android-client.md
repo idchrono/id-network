@@ -26,10 +26,10 @@ Multiple named profiles live as one JSON array in SharedPreferences; a spinner s
 ## Joining a mesh (web-UI config import — the primary flow)
 
 1. On the server's web UI, **Add device** (name, optional DNS/stealth) → the one-time config is shown with a **QR code** (or copy / file download).
-2. In the app, open **Profiles → Import** and point the system document picker at the config JSON file (transferred however you like — file share, email, download). The app parses it (`ClientConfig.Parse`) and creates a profile carrying `Host`/ports/PSK/stealth/DNS **plus the per-client identity** `NodeKeyHex`/`ClientId`/`Network`/`DeviceName` (empty in legacy configs).
+2. In the app, open **Profiles → Import** and point the system document picker at the config JSON file (transferred however you like — file share, email, download). The app parses it (`ClientConfig.Parse`) and creates a profile carrying `Host`/ports/PSK/stealth/DNS **plus the per-client identity** `NodeKeyHex`/`ClientId`/`Network`/`DeviceName`.
 3. Tap the profile to make it active, then **Connect** → accept the system VPN dialog. The app connects with the imported node key, so the server admits it from its `clients.json` record (and "Revoke" later disables exactly this device).
 
-The imported profile's node key is **not editable** in the profile editor (it is the per-client identity the server minted); the PSK field is shown as "from imported config". Legacy profiles (manual `Host` + `PSK` + a locally generated key) still work against the default network — the keypair is generated in the app on first connect if none exists.
+The imported profile's node key is **not editable** in the profile editor (it is the per-client identity the server minted); the PSK field is shown as "from imported config". There is no other join flow: a profile without an imported config (no node key / network) cannot connect — Connect refuses it with a hint to import a fresh config. (The removed legacy form — manual `Host` + `PSK` + a locally generated keypair — is no longer accepted by the server.)
 
 ## In-band self-update (plan SELF-UPDATE)
 
