@@ -148,6 +148,15 @@ int Serve(string[] a)
         Console.WriteLine($"[mesh] ! client {e.ClientId} ({e.NodeIdHex[..Math.Min(8, e.NodeIdHex.Length)]}) revoked — live session evicted");
     };
 
+    // Exit routing (per network, edited in the web UI): the store persists it, this wiring pushes the change to the
+    // live server, which broadcasts RoutingUpdated to that network's members — they re-route from the next packet.
+    store.RoutingChanged += (netId, policy) =>
+    {
+        server.UpdateRouting(netId, policy);
+        var what = policy is null ? "cleared" : DescribePolicy(policy);
+        Console.WriteLine($"[routing] network '{netId}': policy {what} — broadcast to connected members");
+    };
+
     try
     {
         server.Start();
@@ -189,8 +198,8 @@ int Serve(string[] a)
             if (ip is null) { Console.Error.WriteLine("--exit-node: gateway failed to register with the server"); return 3; }
             ConfigureInterface(gwTun!.Name, ip, gwNode.OverlaySubnet); // mesh route back into the TUN so return traffic gets encrypted again
 
-            try { SetupExitNodeNat(); } catch (Exception ex) { Console.Error.WriteLine($"warning: NAT/forwarding setup incomplete: {ex.Message}"); }
-            Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}/16), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for 100.64.0.0/16 enabled.");
+            try { ExitNode.SetupNat(); } catch (Exception ex) { Console.Error.WriteLine($"warning: NAT/forwarding setup incomplete: {ex.Message}"); }
+            Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}/16), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for {ExitNode.OverlaySpace} enabled.");
         }
 
         // Web control plane: static UI + REST + SSE over the registry contracts, bound to localhost by default.
@@ -320,25 +329,9 @@ static int? GetPortFlag(string[] a, string flag, int def = 8787)
 }
 static bool HasFlag(string[] a, string f) { foreach (var x in a) if (x == f) return true; return false; }
 
-// ---- exit node (the server as internet egress) --------------------------------------
-static int RunQuiet2(string file, string arguments)
+static string DescribePolicy(RoutingPolicy policy)
 {
-    try { var psi = new ProcessStartInfo(file, arguments) { RedirectStandardError = true, UseShellExecute = false }; using var p = Process.Start(psi)!; p.StandardError.ReadToEnd(); p.WaitForExit(); return p.ExitCode; } catch { return -1; }
-}
-
-/// <summary>Turns this host into an internet egress for mesh traffic: forwarding on + idempotent MASQUERADE/FORWARD.
-/// Uses the same custom chains as install-service.sh (--exit-node), so both paths converge instead of stacking rules.</summary>
-static void SetupExitNodeNat()
-{
-    RunQuiet2("sysctl", "-w net.ipv4.ip_forward=1"); // persisted across reboots by install-service.sh; this covers manual runs
-    RunQuiet2("iptables", "-t nat -N IDNET");
-    RunQuiet2("iptables", "-t nat -F IDNET");
-    RunQuiet2("iptables", "-t nat -A IDNET -s 100.64.0.0/16 -j MASQUERADE");
-    if (RunQuiet2("iptables", "-t nat -C POSTROUTING -g IDNET") != 0) RunQuiet2("iptables", "-t nat -A POSTROUTING -g IDNET"); // jump once, idempotently
-    RunQuiet2("iptables", "-N IDFWD");
-    RunQuiet2("iptables", "-F IDFWD");
-    RunQuiet2("iptables", "-A IDFWD -s 100.64.0.0/16 -j ACCEPT");
-    RunQuiet2("iptables", "-A IDFWD -d 100.64.0.0/16 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT");
-    if (RunQuiet2("iptables", "-C FORWARD -g IDFWD") != 0) RunQuiet2("iptables", "-A FORWARD -g IDFWD");
+    var def = policy.DefaultExit ?? "(first advertised)";
+    return $"default='{def}', {policy.Rules.Count} rule(s)";
 }
 

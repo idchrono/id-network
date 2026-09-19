@@ -23,6 +23,10 @@ public sealed class DesktopApp
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
     }
 
+    /// <summary>Run this device as an exit node for the mesh (advertise gateway + enable NAT/forwarding) —
+    /// set from the CLI's <c>--exit-node</c> flag; applies to every connection started for its lifetime.</summary>
+    public bool ExitNode { get; set; }
+
     /// <summary>Raised on every tunnel state/status transition (marshalled from the engine's threads).</summary>
     public event Action? StateChanged;
 
@@ -40,11 +44,25 @@ public sealed class DesktopApp
             profile = e.ProfileLabel,
             fullTunnel = e.FullTunnel,
             stealth = e.Stealth,
+            exitNode = e.ExitNode,
             overlayIp = e.OverlayIp?.ToString(),
             subnet = e.Subnet,
             serverVersion = e.ServerVersion,
             nodeId = e.NodeIdHex.Length > 0 ? e.NodeIdHex : null,
             appVersion = AppVersion.Current,
+            exits = e.Exits.Select(x => new
+            {
+                name = x.Name,
+                overlayIp = x.OverlayIp,
+                x.IsDefault,
+                x.SessionReady,
+                x.Usable,
+            }),
+            routing = e.RoutingPolicy is { } rp ? new
+            {
+                defaultExit = rp.DefaultExit,
+                rules = rp.Rules.Select(r => new { r.Kind, r.Match, r.Exit }),
+            } : null,
             update = new
             {
                 offered = e.UpdateOffer is { } o ? new { o.UpdateId, o.Version, o.Size, o.Sha256, o.UploadedAtUtc } : null,
@@ -189,7 +207,7 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, string.IsNullOrEmpty(p.Network) ? null : p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns));
+            fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns, ExitNode));
         if (err is null)
         {
             lock (_gate)

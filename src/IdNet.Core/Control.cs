@@ -21,7 +21,18 @@ namespace IdNet.Core;
 [JsonDerivedType(typeof(UpdateData), "upd-data")]
 [JsonDerivedType(typeof(UpdateEnd), "upd-end")]
 [JsonDerivedType(typeof(UpdateError), "upd-err")]
+[JsonDerivedType(typeof(RoutingUpdated), "routing")]
 public abstract record ControlMessage;
+
+/// <summary>Server -> node: the network's exit-routing policy changed — or was CLEARED (Routing absent/null).
+/// Full-tunnel clients re-route from the next packet on; no re-registration needed. A newer server may send
+/// message types an older build does not know — those are skipped as <see cref="ControlUnknown"/>, never fatal
+/// (an unknown type must not kill the control link into a reconnect storm).</summary>
+public sealed record RoutingUpdated : ControlMessage
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RoutingPolicy? Routing { get; init; }
+}
 
 /// <summary>Node -> server: control-channel liveness probe. Intermediate NATs drop idle TCP flows in ~30-60 s,
 /// which silently evicted quiet members (server saw the close and broadcast PeerLeft). One-way traffic already
@@ -67,6 +78,8 @@ public sealed record Registered : ControlMessage
     public string? Subnet { get; init; }                 // overlay subnet CIDR of the joined network (e.g. "100.65.2.0/24"); old clients ignore it and assume 100.64.0.0/16
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UpdateOffer? LatestUpdate { get; init; }      // a newer client build for this node's platform is on the server (null = up to date / unknown platform); bytes travel via UpdateRequest/UpdateData
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RoutingPolicy? Routing { get; init; }         // the network's exit-routing policy (null = unset — first advertised exit carries everything); live changes arrive as RoutingUpdated
 }
 
 /// <summary>A client-update artifact offered at registration — metadata only (the file itself streams on demand
@@ -134,6 +147,15 @@ public sealed record MeshPresence(string NodeIdHex, string Name, string? Overlay
 /// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.</summary>
 public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "");
 
+/// <summary>In-process view-model describing one advertised exit node (for client UIs): the display name, overlay
+/// IP, whether it is the routing default, and whether its session is live right now. NOT a wire message.</summary>
+public sealed record MeshExit(string Name, string? OverlayIp, bool IsDefault, bool SessionReady, bool Usable);
+
+/// <summary>A control frame whose message type this build does not know (a NEWER peer). Produced by
+/// <see cref="ControlFraming.ReadAsync"/> instead of throwing — skipped by both ends, so protocol evolution
+/// (new message types) never breaks a mixed-version mesh. Never serialized: it has no wire discriminator.</summary>
+public sealed record ControlUnknown(string Type) : ControlMessage;
+
 /// <summary>In-process view of a refused control connection (bad MAC or malformed frame), delivered by the server's event. NOT a wire message.</summary>
 public sealed record RegistrationRefused(string RemoteAddress, string NodeIdHex, string Hostname, string Reason, string NetworkId = "");
 
@@ -198,7 +220,33 @@ public static class ControlFraming
 
         var buf = new byte[len];
         if (!await ReadFull(s, buf, 0, len, ct).ConfigureAwait(false)) return null;
+        // Protocol evolution: a newer peer may send a message type this build predates. Unknown discriminators are
+        // skipped (ControlUnknown) instead of throwing — an unknown type must not kill the control link, or a
+        // mixed-version mesh would loop into reconnects every time the newer side broadcasts something new.
+        if (!TryGetKnownType(buf, out var type)) return new ControlUnknown(type);
         return JsonSerializer.Deserialize<ControlMessage>(buf, Json);
+    }
+
+    private static readonly HashSet<string> KnownTypes = new()
+    {
+        "register", "registered", "peer-joined", "peer-left", "punch-req", "punch-hint",
+        "ping", "pong", "rejected", "upd-req", "upd-data", "upd-end", "upd-err", "routing",
+    };
+
+    private static bool TryGetKnownType(ReadOnlySpan<byte> json, out string type)
+    {
+        type = "";
+        try
+        {
+            if (JsonSerializer.Deserialize<JsonElement>(json) is { ValueKind: JsonValueKind.Object } root
+                && root.TryGetProperty("t", out var t) && t.ValueKind == JsonValueKind.String && t.GetString() is { } name)
+            {
+                type = name;
+                return KnownTypes.Contains(name);
+            }
+        }
+        catch (JsonException) { /* malformed frame: surface as unknown, never fatal */ }
+        return false;
     }
 
     private static async Task<bool> ReadFull(Stream s, byte[] dst, int off, int count, CancellationToken ct)

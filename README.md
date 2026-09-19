@@ -259,6 +259,28 @@ How it works & caveats:
 - Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet-desktop cleanup-routing`.
 - The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS: `--dns IP` (or the `dns` array in a client config / Android profile) routes those resolvers through the tunnel to the exit node — on Android both split and full tunnel; on Linux you still resolve via the local system resolver unless you route it yourself. Experimental: validated at the app layer, not against every NAT/firewall setup.
 
+### Multiple exit nodes & routing by domain zone
+
+Run more than one exit — e.g. one on a Russian VPS, one on EU/US — and steer traffic per destination:
+
+```bash
+# second / third exit nodes: the same client, with --exit-node (each on its own VPS, root/CAP_NET_ADMIN)
+sudo idnet-desktop --config gw-ru.json --exit-node
+sudo idnet-desktop --config gw-eu.json --exit-node
+```
+
+Then, in the **server web UI** (per network, the "Exit routing" card) or `PUT /api/networks/{id}/routing`, set:
+
+- a **default exit** — where everything unmatched goes, and
+- ordered **rules** — `zone` (e.g. `ru`) or `domain` (e.g. `mail.example.com`) → an exit; **first match wins**.
+
+Example: zone `ru` → `gw-ru`, default `gw-eu`. Full-tunnel members then route each destination by the domain it
+resolves to: the client passively watches the DNS already riding the tunnel (it intercepts nothing), learns
+`IP → domain`, and picks the exit a rule assigned to that domain. If the chosen exit is down or missing, traffic
+fails over to the default (then to any live exit) from the very next packet. Policy edits are pushed live to
+connected devices — no reconnect. With no policy set, the first advertised exit carries everything (the legacy
+single-exit behavior). What the observer cannot see (DoH/DoT to :443) simply takes the default exit.
+
 ## Security notes & current limitations (MVP)
 
 - **Per-device identity + revocation (web-UI clients).** Devices added in the UI are bound to a server-minted node key;

@@ -191,6 +191,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal("100.64.1.2", row.GetProperty("overlayIp").GetString());
         Assert.False(row.GetProperty("revoked").GetBoolean());
         Assert.Equal("2026.09.16", row.GetProperty("clientVersion").GetString());
+        Assert.False(row.GetProperty("gateway").GetBoolean()); // not an exit node
         Assert.True(row.TryGetProperty("createdAtUtc", out _));
         Assert.True(row.TryGetProperty("lastSeenUtc", out _));
     }
@@ -233,6 +234,67 @@ public class WebApiTests : IAsyncLifetime
     {
         var res = await AuthAsync(HttpMethod.Delete, "/api/networks/" + NetworkInfo.DefaultNetworkId);
         Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+    }
+
+    // ---- exit routing ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Routing_Endpoint_Round_Trips_Clears_And_404s()
+    {
+        // unset -> the routing property is omitted (contract: null properties are omitted)
+        using (var res = await AuthAsync(HttpMethod.Get, "/api/networks/home-net/routing"))
+        {
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.False(doc.RootElement.TryGetProperty("routing", out _));
+        }
+
+        // set -> the stored policy comes back
+        var policy = new { defaultExit = "gw-eu", rules = new[] { new { kind = "zone", match = "ru", exit = "gw-ru" } } };
+        using (var res = await AuthAsync(HttpMethod.Put, "/api/networks/home-net/routing", policy))
+        {
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            var r = doc.RootElement.GetProperty("routing");
+            Assert.Equal("gw-eu", r.GetProperty("defaultExit").GetString());
+            Assert.Equal("ru", r.GetProperty("rules")[0].GetProperty("match").GetString());
+        }
+        using (var res = await AuthAsync(HttpMethod.Get, "/api/networks/home-net/routing"))
+        {
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.Equal("gw-ru", doc.RootElement.GetProperty("routing").GetProperty("rules")[0].GetProperty("exit").GetString());
+        }
+
+        // empty body clears it
+        using (var res = await AuthAsync(HttpMethod.Put, "/api/networks/home-net/routing", new { }))
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using (var res = await AuthAsync(HttpMethod.Get, "/api/networks/home-net/routing"))
+        {
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.False(doc.RootElement.TryGetProperty("routing", out _));
+        }
+
+        // unknown network -> 404 both ways
+        Assert.Equal(HttpStatusCode.NotFound, (await AuthAsync(HttpMethod.Get, "/api/networks/nope/routing")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await AuthAsync(HttpMethod.Put, "/api/networks/nope/routing", policy)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Routing_Put_With_Bad_Policy_Is_400_With_Reason()
+    {
+        var badExit = new { defaultExit = "Bad Exit!", rules = Array.Empty<object>() };
+        using (var res = await AuthAsync(HttpMethod.Put, "/api/networks/home-net/routing", badExit))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.Contains("not a valid device name", doc.RootElement.GetProperty("error").GetString());
+        }
+
+        var badKind = new { rules = new[] { new { kind = "carrier-pigeon", match = "ru", exit = "gw-ru" } } };
+        Assert.Equal(HttpStatusCode.BadRequest, (await AuthAsync(HttpMethod.Put, "/api/networks/home-net/routing", badKind)).StatusCode);
+
+        var missingRequired = new { rules = new[] { new { match = "ru", exit = "gw-ru" } } }; // no kind -> malformed shape
+        Assert.Equal(HttpStatusCode.BadRequest, (await AuthAsync(HttpMethod.Put, "/api/networks/home-net/routing", missingRequired)).StatusCode);
     }
 
     // ---- SSE -----------------------------------------------------------------------------------
@@ -289,14 +351,30 @@ public class WebApiTests : IAsyncLifetime
     }
 
     /// <summary>Stand-in for the transitional single-network admin: network writes are 501 (the real deployment
-    /// always has a NetworkStore now, but the web layer must still tolerate a throwing admin).</summary>
+    /// always has a NetworkStore now, but the web layer must still tolerate a throwing admin). Exit routing is
+    /// stored in-memory so the routing endpoints can be exercised end to end.</summary>
     private sealed class StubAdmin : INetworkAdmin
     {
+        private readonly object _gate = new();
+        private readonly Dictionary<string, RoutingPolicy?> _routing = new();
+        public event Action<string, RoutingPolicy?>? RoutingChanged;
+
         public NetworkInfo Create(string name) => throw new NotSupportedException("needs a networks store");
         public NetworkInfo Rename(string networkId, string newName) => throw new NotSupportedException("needs a networks store");
         public bool Delete(string networkId) => throw new NotSupportedException("needs a networks store");
         public ClientConfig CreateDeviceConfig(string networkId, string deviceName, bool stealth = false, string? serverHost = null) =>
             throw new NotSupportedException("legacy invites are removed (plan SPLIT): use POST /clients");
+        public RoutingPolicy? GetRouting(string networkId)
+        {
+            lock (_gate) return _routing.TryGetValue(networkId, out var p) ? p : null;
+        }
+        public RoutingPolicy? SetRouting(string networkId, RoutingPolicy? policy)
+        {
+            if (policy is not null) RoutingPolicy.Validate(policy);
+            lock (_gate) { _routing[networkId] = policy; }
+            RoutingChanged?.Invoke(networkId, policy);
+            return policy;
+        }
     }
 
     /// <summary>In-memory IClientAdmin (plan SPLIT T1) for the web tests: mirrors ClientStore's semantics — name

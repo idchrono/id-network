@@ -111,7 +111,7 @@ internal static class ControlClient
         UdpReceiveResult recv;
         try { recv = client.ReceiveAsync(wait.Token).AsTask().GetAwaiter().GetResult(); }
         catch (OperationCanceledException) { throw new TimeoutException($"no DNS response for '{name}' within 3 s"); }
-        Assert.True(DnsWire.TryParseResponse(recv.Buffer, out var rid, out var rcode, out var answers), $"unparseable DNS response for '{name}'");
+        Assert.True(DnsWire.TryParseResponse(recv.Buffer, out var rid, out var rcode, out _, out var answers), $"unparseable DNS response for '{name}'");
         Assert.Equal(id, rid); // query id echoed
         return (rcode, answers);
     }

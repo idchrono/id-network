@@ -12,7 +12,7 @@ public enum TunnelState { Idle, Connecting, Connected }
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string? NodeKeyHex, string? NetworkId, string? DeviceName,
-    bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns);
+    bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns, bool ExitNode = false);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
@@ -50,10 +50,17 @@ public sealed class Engine
     public string? ProfileLabel => _session?.Params.ProfileLabel;
     public bool FullTunnel => _session?.Params.FullTunnel ?? false;
     public bool Stealth => _session?.Params.Stealth ?? false;
+    public bool ExitNode => _session?.Params.ExitNode ?? false;
     public IPAddress? OverlayIp => _session?.Node.OverlayIp;
     public string Subnet => _session?.Node.OverlaySubnet ?? "100.64.0.0/16";
     public string? ServerVersion => _session?.Node.ServerVersion;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
+
+    /// <summary>The network's exit-routing policy as delivered by the server (null = legacy single-exit routing).</summary>
+    public RoutingPolicy? RoutingPolicy => _session?.Node.Routing;
+
+    /// <summary>The mesh's advertised exit nodes (live session state included) for the connection card.</summary>
+    public IReadOnlyList<MeshExit> Exits => _session?.Node.GetExits() ?? [];
 
     // ---- self-update state --------------------------------------------------------------
     // The offer and the verified file are ENGINE-level state, not session state: a downloaded, hash-verified
@@ -109,6 +116,7 @@ public sealed class Engine
             var cts = new CancellationTokenSource();
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
                 tcpEp, udpEp,
+                AdvertiseGateway: p.ExitNode,
                 FullTunnel: p.FullTunnel, Stealth: p.Stealth,
                 Diag: m => AppLog.Add($"[diag] {m}"),
                 DnsServers: dns.Length > 0 ? dns : null,
@@ -324,6 +332,19 @@ public sealed class Engine
             NetConfig.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet);
             s.ConfiguredIp = ip;
             AppLog.Add($"mesh up: {s.Tun.Name} = {ip}/{NetConfig.Prefix(s.Node.OverlaySubnet)} (server v{s.Node.ServerVersion ?? "?"})");
+
+            if (s.Params.ExitNode)
+            {
+                try
+                {
+                    IdNet.Core.ExitNode.SetupNat();
+                    AppLog.Add($"exit-node ON: this device advertises internet exit; forwarding + MASQUERADE for {IdNet.Core.ExitNode.OverlaySpace} enabled");
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Add($"exit-node: NAT/forwarding setup failed: {ex.Message} (needs root/CAP_NET_ADMIN — exit egress will not work until fixed)");
+                }
+            }
             var peers = s.Node.GetPeers();
             AppLog.Add(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}): " +
                 string.Join(", ", peers.Select(x => $"{(string.IsNullOrEmpty(x.Name) ? x.NodeIdHex[..Math.Min(8, x.NodeIdHex.Length)] : x.Name)} {x.OverlayIp}")));
