@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 
@@ -10,7 +11,7 @@ namespace IdNet.Core;
 /// (<see cref="Net"/>). Directory broadcasts, punch hints and cross-member relay never cross that boundary — a frame
 /// between two networks is dropped, not forwarded, because the node ids of the two meshes are unrelated to each
 /// other's peers.</summary>
-public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDeviceDirectory
+public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDeviceDirectory, ITrafficRegistry
 {
     // One hosted network: PSK + members + allocator + leases. All multi-network isolation hangs on this partitioning.
     private sealed class Net(HostedNetwork info)
@@ -45,7 +46,27 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     // authenticated control channel (UpdateRequest -> UpdateData* -> UpdateEnd).
     private readonly IUpdateSource? _updates;
     private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
+    private readonly ConcurrentDictionary<string, ExitTrafficCounters> _exitTraffic = new();
     private CancellationTokenSource _cts = new();
+
+    public sealed record ExitTrafficCounters(long TxBytes, long RxBytes);
+
+    public IReadOnlyDictionary<string, ExitTrafficCounters> GetExitTraffic() => new Dictionary<string, ExitTrafficCounters>(_exitTraffic);
+
+    public IReadOnlyDictionary<string, ExitTrafficStats> GetExitTrafficForClient(string networkId, string nodeIdHex)
+    {
+        var result = new Dictionary<string, ExitTrafficStats>();
+        foreach (var kvp in _exitTraffic)
+        {
+            var parts = kvp.Key.Split(':');
+            if (parts.Length != 2) continue;
+            var clientId = parts[0];
+            var exitId = parts[1];
+            if (clientId == nodeIdHex)
+                result[exitId] = new ExitTrafficStats(kvp.Value.TxBytes, kvp.Value.RxBytes);
+        }
+        return result;
+    }
 
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromMinutes(5); // a reconnecting node must get its previous overlay IP back within this window
 
@@ -451,7 +472,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     if (env.DstId.Length == 16)
                     {
                         RecordObserved(env.SrcId, r.RemoteEndPoint); // relaying also reveals the sender's address
-                        if (RelayTo(env.DstId, r.Buffer, env.SrcId)) Interlocked.Increment(ref _udpRelayed);
+                        if (RelayTo(env.DstId, r.Buffer, env.SrcId))
+                        {
+                            Interlocked.Increment(ref _udpRelayed);
+                            AccountExitTraffic(env.SrcId, env.DstId, r.Buffer.Length);
+                        }
                         else { Interlocked.Increment(ref _udpDropped); _diag?.Invoke($"udp: relay dropped — no same-network destination for {Identity.Display(env.DstId)}"); }
                     }
                     break;
@@ -490,6 +515,32 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         { _diag?.Invoke($"udp: cross-network relay blocked: {Identity.Display(srcId)} ({source.Value.N.Id}) -> {Identity.Display(dstId)} ({target.Value.N.Id})"); return false; }
         _udp.Send(originalDatagram, ep); // the server forwards verbatim — no re-encoding, no special relay message type
         return true;
+    }
+
+    private void AccountExitTraffic(byte[] srcId, byte[] dstId, int bytes)
+    {
+        (Net N, Member M)? src = null, dst = null;
+        lock (_gate)
+        {
+            foreach (var n in _nets.Values)
+            {
+                if (n.Members.TryGetValue(Identity.Display(srcId), out var s)) src = (n, s);
+                if (n.Members.TryGetValue(Identity.Display(dstId), out var d)) dst = (n, d);
+            }
+        }
+        if (src is null || dst is null) return;
+        if (dst.Value.M.IsGateway)
+        {
+            var key = $"{src.Value.M.NodeIdHex}:{dst.Value.M.NodeIdHex}";
+            var t = _exitTraffic.GetOrAdd(key, _ => new ExitTrafficCounters(0, 0));
+            _exitTraffic[key] = t with { TxBytes = t.TxBytes + bytes };
+        }
+        if (src.Value.M.IsGateway)
+        {
+            var key = $"{dst.Value.M.NodeIdHex}:{src.Value.M.NodeIdHex}";
+            var t = _exitTraffic.GetOrAdd(key, _ => new ExitTrafficCounters(0, 0));
+            _exitTraffic[key] = t with { RxBytes = t.RxBytes + bytes };
+        }
     }
 
     /// <summary>Record a node's observed public UDP endpoint; when newly learned, rebroadcast the directory entry

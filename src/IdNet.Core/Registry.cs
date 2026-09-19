@@ -101,6 +101,11 @@ public interface INetworkAdmin
     event Action<string, RoutingPolicy?> RoutingChanged;
 }
 
+public interface ITrafficRegistry
+{
+    IReadOnlyDictionary<string, ExitTrafficStats> GetExitTrafficForClient(string networkId, string nodeIdHex);
+}
+
 /// <summary>A configured client (device) as the management plane sees it — the clients.json row WITHOUT the node
 /// key's private half (the per-client secret, which only ever appears in the one-time CreateClient config). Live
 /// presence is NOT part of this record — it is merged from <see cref="INetworkRegistry"/> into
@@ -127,8 +132,11 @@ public sealed record ClientStatus(
     DateTime CreatedAtUtc,
     bool Revoked,
     string ClientVersion = "", // build stamp of the live session; "" while offline
-    bool Gateway = false)     // the live session advertises internet exit (an exit node in the mesh)
+    bool Gateway = false,     // the live session advertises internet exit (an exit node in the mesh)
+    IReadOnlyDictionary<string, ExitTrafficStats>? ExitTraffic = null) // per-exit-node traffic: key=exitNodeIdHex
 { }
+
+public sealed record ExitTrafficStats(long TxBytes, long RxBytes);
 
 /// <summary>Write side of client (device) configuration — the web UI's "Add device" / "Revoke", backed by
 /// clients.json (plan SPLIT T1, revised). There is no per-client secret: a client's identity is its node key (a

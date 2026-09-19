@@ -96,6 +96,12 @@ public sealed class MeshNode : IAsyncDisposable
     private volatile RoutingPolicy? _routing;   // the network's exit-routing policy (server-delivered; null = legacy single exit)
     private readonly ConcurrentDictionary<string, DateTime> _routingLogGate = new(); // per-message rate limit: routing decisions happen per packet
 
+    private readonly ConcurrentDictionary<string, ExitTraffic> _exitTraffic = new();
+
+    public sealed record ExitTraffic(long TxBytes, long RxBytes);
+
+    public IReadOnlyDictionary<string, ExitTraffic> GetExitTraffic() => new Dictionary<string, ExitTraffic>(_exitTraffic);
+
     /// <summary>The routing policy in effect for this node (server-delivered; null = legacy first-advertised-exit routing).</summary>
     public RoutingPolicy? Routing => _routing;
 
@@ -299,6 +305,20 @@ public sealed class MeshNode : IAsyncDisposable
         await SendIpPacketAsync(peer, span.ToArray(), ct).ConfigureAwait(false);
     }
 
+    private void AccountExitTx(Peer peer, int bytes)
+    {
+        if (!peer.IsGateway) return;
+        var t = _exitTraffic.GetOrAdd(peer.NodeIdHex, _ => new ExitTraffic(0, 0));
+        _exitTraffic[peer.NodeIdHex] = t with { TxBytes = t.TxBytes + bytes };
+    }
+
+    private void AccountExitRx(Peer peer, int bytes)
+    {
+        if (!peer.IsGateway) return;
+        var t = _exitTraffic.GetOrAdd(peer.NodeIdHex, _ => new ExitTraffic(0, 0));
+        _exitTraffic[peer.NodeIdHex] = t with { RxBytes = t.RxBytes + bytes };
+    }
+
     /// <summary>Pick the exit peer for an internet-bound destination. Decision chain (the user-facing contract):
     /// a routing-policy rule for the destination's LEARNED domain names an exit node -> that exit; a down or absent
     /// named exit -> the policy's DEFAULT exit (first advertised one when the policy names none); a down default ->
@@ -420,7 +440,6 @@ public sealed class MeshNode : IAsyncDisposable
     {
         if (!peer.SessionReady)
         {
-            // Buffer until the handshake completes — bounded drop-oldest so a permanently unreachable peer cannot grow memory.
             lock (peer.OutQueue)
             {
                 if (peer.OutQueue.Count >= MaxQueuedPackets) peer.OutQueue.Dequeue();
@@ -431,6 +450,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         var frame = peer.Send!.Seal(ipPacket);
+        AccountExitTx(peer, ipPacket.Length);
         await SendFrameAsync(UdpType.Data, peer.NodeIdHex, frame, peer, ct).ConfigureAwait(false);
     }
 
@@ -587,8 +607,6 @@ public sealed class MeshNode : IAsyncDisposable
         peer.LastEncryptedRxUtc = DateTime.UtcNow; // the frame authenticated: this peer's session keys are live
         if (!from.Equals(_opt.ServerUdp)) { var wasRelayOnly = peer.DirectEp is null; peer.DirectEp ??= from; if (wasRelayOnly) Diag?.Invoke($"udp: direct path to {nodeIdHex} via {from} (hole punched — no more relay)"); }
 
-        // A zero-length payload is an encrypted keepalive probe, not an IP packet: answer in kind so the sender sees
-        // authenticated life, and never hand it to the TUN stack.
         if (ipPacket.Length == 0)
         {
             var send = peer.Send; // may be torn down concurrently by the sweep — then there is nothing to seal with
@@ -596,6 +614,7 @@ public sealed class MeshNode : IAsyncDisposable
             return;
         }
 
+        AccountExitRx(peer, ipPacket.Length);
         _tun.Write(ipPacket);
     }
 
