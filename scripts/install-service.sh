@@ -195,7 +195,7 @@ if [[ "$ROLE" == server ]]; then
   run mkdir -p "$DATA_DIR"
 fi
 
-# Exit gateway duty (server role): persist IP forwarding so it survives reboot even before the service starts.
+# Exit gateway duty: persist IP forwarding so it survives reboot even before the service starts.
 if $EXIT_NODE; then
   echo "-- enabling IPv4 forwarding for exit-gateway duty (/etc/sysctl.d/90-idnet.conf)"
   if ! $DRY_RUN; then printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-idnet.conf && sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; else echo "+ write /etc/sysctl.d/90-idnet.conf -> net.ipv4.ip_forward=1"; fi
@@ -229,6 +229,7 @@ $FULL_TUNNEL_CLIENT && FT_POST="ExecStopPost=${INSTALLED_BIN} cleanup-routing"
 # Desktop role flags: the config file is the whole setup (key + PSK inside), plus the local web UI.
 DESKTOP_FLAGS="--config ${CLIENT_CONFIG}"
 $FULL_TUNNEL_CLIENT && DESKTOP_FLAGS+=" --full-tunnel"
+$EXIT_NODE && DESKTOP_FLAGS+=" --exit-node"
 if [[ "$WEB_PORT" != off ]]; then
   DESKTOP_FLAGS+=" --web${WEB_PORT:+ ${WEB_PORT}}"
   [[ -n "$WEB_HOST" ]] && DESKTOP_FLAGS+=" --web-host ${WEB_HOST}"
