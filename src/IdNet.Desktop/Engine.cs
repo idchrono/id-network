@@ -12,7 +12,8 @@ public enum TunnelState { Idle, Connecting, Connected }
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
-    bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns, bool ExitNode = false);
+    bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns, bool ExitNode = false,
+    IReadOnlyList<string>? LocalSubnets = null);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
@@ -345,10 +346,12 @@ public sealed class Engine
             {
                 try
                 {
-                    NetConfig.SetupFullTunnel(s.Tun.Name);
+                    NetConfig.SetupFullTunnel(s.Tun.Name, localSubnets: s.Params.LocalSubnets);
                     AppLog.Add(s.Node.HasGateway
                         ? "full-tunnel ON: default route via exit gateway"
                         : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");
+                    if (s.Params.LocalSubnets is { Count: > 0 } ls)
+                        AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
                 }
                 catch (Exception ex)
                 {
@@ -410,12 +413,13 @@ public sealed class Engine
         if (s.TornDown) return;
         s.TornDown = true;
         bool wasFullTunnel = s.Params.FullTunnel;
+        var localSubnets = s.Params.LocalSubnets;
         lock (_gate) if (ReferenceEquals(_session, s)) _session = null;
         _downloadCts?.Cancel(); // the control link is going away — an in-flight download can only die with it
         try
         {
             s.Cts.Cancel();
-            if (wasFullTunnel) NetConfig.TeardownFullTunnel();
+            if (wasFullTunnel) NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
             try { s.Node.UpdateAvailable -= OnNodeUpdateOffer; } catch { /* never subscribed */ }
             await s.Node.DisposeAsync();
         }

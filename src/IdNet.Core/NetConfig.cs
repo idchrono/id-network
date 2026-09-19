@@ -44,27 +44,47 @@ public static class NetConfig
     /// Installs a default route in <see cref="Rt.Table"/> via the TUN plus an fwmark rule so idnet's own
     /// control/data-plane traffic (stamped by <see cref="MeshNode.SocketMark"/>) escapes to the real gateway
     /// instead of looping. Idempotent — clears any rules left by a previous run first. On macOS (no fwmark) the
-    /// resolved <paramref name="serverIp"/> is required so the server can be carved back out of the tunnel.</summary>
-    public static void SetupFullTunnel(string iface, IPAddress? serverIp = null)
+    /// resolved <paramref name="serverIp"/> is required so the server can be carved back out of the tunnel.
+    /// <paramref name="localSubnets"/> are CIDRs that must stay on the physical interface (LAN bypass).</summary>
+    public static void SetupFullTunnel(string iface, IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
     {
         if (OperatingSystem.IsMacOS())
         {
             if (serverIp is null) throw new Exception("full tunnel on macOS needs the resolved server IP (for the loop-avoidance escape route)");
-            MacNetConfig.SetupFullTunnel(iface, serverIp);
+            MacNetConfig.SetupFullTunnel(iface, serverIp, localSubnets);
             return;
         }
         TeardownFullTunnel(); // so 'add' is idempotent after a crashed run
         RunIpc($"route replace 100.64.0.0/16 dev {iface} table {Rt.Table}");
         RunIpc($"route replace default dev {iface} table {Rt.Table}");
+        if (localSubnets is not null)
+        {
+            foreach (var cidr in localSubnets)
+            {
+                var trimmed = cidr.Trim();
+                if (trimmed.Length == 0) continue;
+                try { RunIpc($"rule add to {trimmed} priority {Rt.PrioMarked - 1} lookup main"); }
+                catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"local subnet bypass failed for {trimmed}: {ex.Message}"); }
+            }
+        }
         RunIpc($"rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main");
         RunIpc($"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");
     }
 
-    public static void TeardownFullTunnel(IPAddress? serverIp = null)
+    public static void TeardownFullTunnel(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
     {
-        if (OperatingSystem.IsMacOS()) { MacNetConfig.TeardownFullTunnel(serverIp); return; }
+        if (OperatingSystem.IsMacOS()) { MacNetConfig.TeardownFullTunnel(serverIp, localSubnets); return; }
         RunIpcQuiet($"rule del priority {Rt.PrioMarked}");
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}");
+        if (localSubnets is not null)
+        {
+            foreach (var cidr in localSubnets)
+            {
+                var trimmed = cidr.Trim();
+                if (trimmed.Length == 0) continue;
+                RunIpcQuiet($"rule del to {trimmed} priority {Rt.PrioMarked - 1}");
+            }
+        }
         RunIpcQuiet($"route flush table {Rt.Table}");
     }
 

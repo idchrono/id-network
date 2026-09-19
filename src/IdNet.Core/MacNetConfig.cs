@@ -30,36 +30,53 @@ public static class MacNetConfig
 
     /// <summary>Full tunnel: two /1 default routes via the utun (all of IPv4, without touching the real default
     /// route) plus a host route for the server out the physical gateway, so idnet's own control/data traffic
-    /// escapes instead of looping back into the tunnel.</summary>
-    public static void SetupFullTunnel(string iface, IPAddress serverIp)
+    /// escapes instead of looping back into the tunnel. <paramref name="localSubnets"/> are CIDRs that must stay
+    /// on the physical interface (LAN bypass).</summary>
+    public static void SetupFullTunnel(string iface, IPAddress serverIp, IReadOnlyList<string>? localSubnets = null)
     {
-        TeardownFullTunnel(serverIp); // idempotent after a crashed run
+        TeardownFullTunnel(serverIp, localSubnets); // idempotent after a crashed run
         var gw = ResolveGateway(serverIp); // BEFORE the /1 routes steal the default path
-        foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw)) RunIpc(cmd, args);
+        foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw, localSubnets)) RunIpc(cmd, args);
     }
 
     /// <summary>The ordered commands for <see cref="SetupFullTunnel"/> (exposed for tests; no execution).</summary>
-    internal static IReadOnlyList<(string Cmd, string Args)> FullTunnelCommands(string iface, IPAddress serverIp, IPAddress? gw)
+    internal static IReadOnlyList<(string Cmd, string Args)> FullTunnelCommands(string iface, IPAddress serverIp, IPAddress? gw, IReadOnlyList<string>? localSubnets = null)
     {
-        var list = new List<(string, string)>
+        var list = new List<(string, string)>();
+        if (localSubnets is not null)
         {
-            ("route", $"add -net 0.0.0.0/1 {iface}"),
-            ("route", $"add -net 128.0.0.0/1 {iface}"),
-        };
+            foreach (var cidr in localSubnets)
+            {
+                var trimmed = cidr.Trim();
+                if (trimmed.Length == 0) continue;
+                if (gw is not null) list.Add(("route", $"add -net {trimmed} {gw}"));
+            }
+        }
+        list.Add(("route", $"add -net 0.0.0.0/1 {iface}"));
+        list.Add(("route", $"add -net 128.0.0.0/1 {iface}"));
         if (gw is not null) list.Add(("route", $"add -host {serverIp} {gw}"));
         return list;
     }
 
     /// <summary>Remove the full-tunnel routes. With <paramref name="serverIp"/> the per-server escape route is
     /// removed too; without it the /1 defaults are flushed (crash recovery — <c>cleanup-routing</c>).</summary>
-    public static void TeardownFullTunnel(IPAddress? serverIp = null)
+    public static void TeardownFullTunnel(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
     {
-        foreach (var (cmd, args) in TeardownCommands(serverIp)) RunIpcQuiet(cmd, args);
+        foreach (var (cmd, args) in TeardownCommands(serverIp, localSubnets)) RunIpcQuiet(cmd, args);
     }
 
-    internal static IReadOnlyList<(string Cmd, string Args)> TeardownCommands(IPAddress? serverIp)
+    internal static IReadOnlyList<(string Cmd, string Args)> TeardownCommands(IPAddress? serverIp, IReadOnlyList<string>? localSubnets = null)
     {
         var list = new List<(string, string)>();
+        if (localSubnets is not null)
+        {
+            foreach (var cidr in localSubnets)
+            {
+                var trimmed = cidr.Trim();
+                if (trimmed.Length == 0) continue;
+                list.Add(("route", $"delete -net {trimmed}"));
+            }
+        }
         if (serverIp is not null) list.Add(("route", $"delete -host {serverIp}"));
         list.Add(("route", "delete -net 0.0.0.0/1"));
         list.Add(("route", "delete -net 128.0.0.0/1"));
