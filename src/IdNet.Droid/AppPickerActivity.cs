@@ -39,7 +39,7 @@ public sealed class AppPickerActivity : Activity
         _all = _picked.Count == 0; // empty allowlist IS "all apps"
 
         var col = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        col.SetPadding(32, 96, 32, 16); // top padding clears the status bar — controls under it swallow taps
+        col.SetPadding(32, 96, 32, 128); // top clears status bar; bottom clears navigation buttons
 
         var title = new TextView(this) { TextSize = 20f }; title.Text = "Apps routed through the VPN";
         col.AddView(title);
