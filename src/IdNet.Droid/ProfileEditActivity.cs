@@ -17,7 +17,7 @@ public sealed class ProfileEditActivity : Activity
     public const string ExtraProfileJson = "profile_json"; // serialized Profile in and out
 
     private EditText _name = null!, _host = null!, _tcpPort = null!, _udpPort = null!, _pskHex = null!;
-    private CheckBox _fullTunnel = null!, _stealth = null!;
+    private CheckBox _fullTunnel = null!, _stealth = null!, _proxyMode = null!;
     private TextView _appsLabel = null!;
     private List<string> _selectedApps = [];
     private EditText _dns = null!;
@@ -53,6 +53,11 @@ public sealed class ProfileEditActivity : Activity
         _stealth = new CheckBox(this) { Text = "Obfuscate traffic (anti-DPI)", Checked = p.Stealth }; // server auto-detects per connection
         form.AddView(_stealth);
 
+        _proxyMode = new CheckBox(this) { Text = "Proxy mode (no VPN icon in status bar)", Checked = p.ProxyMode };
+        form.AddView(_proxyMode);
+        var proxyNote = new TextView(this) { Text = "Mesh connects without VpnService — no system tunnel, no VPN icon. Peers reachable by overlay IP; full tunnel and per-app split are ignored.", TextSize = 11f };
+        form.AddView(proxyNote);
+
         var appsRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         var bApps = new Button(this) { Text = "Apps…" }; bApps.Click += (_, _) => PickApps();
         appsRow.AddView(bApps, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WrapContent, LinearLayout.LayoutParams.WrapContent));
@@ -82,7 +87,7 @@ public sealed class ProfileEditActivity : Activity
         {
             Name = _name.Text!.Trim(), Host = (_host.Text ?? "").Trim(), TcpPort = int.Parse(_tcpPort.Text!), UdpPort = int.Parse(_udpPort.Text!),
             PskHex = Convert.ToHexString(Convert.FromHexString((_pskHex.Text ?? "").Trim())), // normalize hex case for storage/comparison
-            FullTunnel = _fullTunnel.Checked, Stealth = _stealth.Checked, Apps = [.. _selectedApps], Dns = dns,
+            FullTunnel = _fullTunnel.Checked, Stealth = _stealth.Checked, ProxyMode = _proxyMode.Checked, Apps = [.. _selectedApps], Dns = dns,
             // Per-client identity is not editable in the form — carry it through unchanged (plan SPLIT T8).
             NodeKeyHex = _orig.NodeKeyHex, ClientId = _orig.ClientId, Network = _orig.Network, DeviceName = _orig.DeviceName,
         };

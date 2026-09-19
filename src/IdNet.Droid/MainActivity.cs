@@ -81,7 +81,9 @@ public sealed class MainActivity : Activity
         form.AddView(verLine, Lp(LinearLayout.LayoutParams.MatchParent));
 
         IdNetVpnService.StateChanged += OnTunnelState; // flip the button the moment the tunnel really goes up/down
+        IdNetProxyService.StateChanged += OnTunnelState; // proxy mode uses a separate service (no VPN icon)
         IdNetVpnService.UpdateStateChanged += OnUpdateState; // download progress / offer changes come off service threads
+        IdNetProxyService.UpdateStateChanged += OnUpdateState;
         AppLog.Add("app opened");
 
         // The ongoing-connection notification needs runtime consent on Android 13+.
@@ -101,7 +103,9 @@ public sealed class MainActivity : Activity
     protected override void OnDestroy()
     {
         IdNetVpnService.StateChanged -= OnTunnelState;
+        IdNetProxyService.StateChanged -= OnTunnelState;
         IdNetVpnService.UpdateStateChanged -= OnUpdateState;
+        IdNetProxyService.UpdateStateChanged -= OnUpdateState;
         base.OnDestroy();
     }
 
@@ -132,26 +136,26 @@ public sealed class MainActivity : Activity
     /// A verified file stays actionable after a disconnect — installing it needs no tunnel.</summary>
     private void UpdateUi()
     {
-        var up = IdNetVpnService.TunnelUp;
+        var up = IsTunnelUp;
         _toggleBtn.Text = up ? "Disconnect" : "Connect";
         _toggleBtn.SetBackgroundColor(up ? Color.ParseColor("#D9534F") : Color.ParseColor("#5CB85C")); // red = active call to stop, green = go
         var p = _active < _profiles.Count ? _profiles[_active] : null;
         if (p is not null)
-            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.Stealth ? " · 🛡 anti-DPI" : "")}{(p.FullTunnel ? " · full tunnel" : "")}{(p.Dns.Count > 0 ? $" · dns {p.Dns.Count}" : "")}" +
+            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.Stealth ? " · 🛡 anti-DPI" : "")}{(p.ProxyMode ? " · proxy (no VPN icon)" : p.FullTunnel ? " · full tunnel" : "")}{(p.Dns.Count > 0 ? $" · dns {p.Dns.Count}" : "")}" +
                              $" · apps {(p.Apps.Count == 0 ? "ALL" : p.Apps.Count.ToString())}";
 
-        if (up) _status.Text = $"connected — {IdNetVpnService.ConnectedIp}"; // green comes with the button; keep text plain
+        if (up) _status.Text = $"connected — {GetConnectedIp()}"; // green comes with the button; keep text plain
         else if (_lastShown is true || WasConnecting) { _status.Text = "disconnected"; WasConnecting = false; } // falling edge only: never clobbers validation errors shown while idle
         _lastShown = up;
 
-        var offer = IdNetVpnService.UpdateOffer;
-        var ready = IdNetVpnService.UpdateFile;
-        var status = IdNetVpnService.UpdateStatus;
+        var offer = GetUpdateOffer();
+        var ready = GetUpdateFile();
+        var status = GetUpdateStatus();
         // A verified APK on disk is installable even offline (the offer lives with the connection, the file doesn't).
         if (ready is not null && File.Exists(ready))
         {
             _updateRow.Visibility = ViewStates.Visible;
-            _updateText.Text = offer is null ? $"v{AppVersion.Current} → v{IdNetVpnService.UpdateVersion ?? "?"} downloaded — install to apply" : $"v{AppVersion.Current} → v{offer.Version} downloaded — install to apply";
+            _updateText.Text = offer is null ? $"v{AppVersion.Current} → v{GetUpdateVersion() ?? "?"} downloaded — install to apply" : $"v{AppVersion.Current} → v{offer.Version} downloaded — install to apply";
             _updateBtn.Text = "Install";
             _updateBtn.Enabled = true;
             return;
@@ -178,11 +182,18 @@ public sealed class MainActivity : Activity
         }
     }
 
+    private static bool IsTunnelUp => IdNetVpnService.TunnelUp || IdNetProxyService.TunnelUp;
+    private static string? GetConnectedIp() => IdNetVpnService.ConnectedIp ?? IdNetProxyService.ConnectedIp;
+    private static Core.UpdateOffer? GetUpdateOffer() => IdNetVpnService.UpdateOffer ?? IdNetProxyService.UpdateOffer;
+    private static string? GetUpdateFile() => IdNetVpnService.UpdateFile ?? IdNetProxyService.UpdateFile;
+    private static string? GetUpdateVersion() => IdNetVpnService.UpdateVersion ?? IdNetProxyService.UpdateVersion;
+    private static string? GetUpdateStatus() => IdNetVpnService.UpdateStatus ?? IdNetProxyService.UpdateStatus;
+
     private void OnUpdateButton()
     {
-        var ready = IdNetVpnService.UpdateFile;
+        var ready = GetUpdateFile();
         if (ready is not null && File.Exists(ready)) { InstallUpdate(ready); return; }
-        if (IdNetVpnService.UpdateOffer is null) return; // row is visible only with an offer or a file
+        if (GetUpdateOffer() is null) return; // row is visible only with an offer or a file
         AppLog.Add("update: download requested");
         StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionDownloadUpdate));
     }
@@ -218,12 +229,20 @@ public sealed class MainActivity : Activity
         if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network))
         { Fail($"profile '{p.Name}': missing node key or network — import a fresh config in ⚙ Settings"); return; }
 
-        // Profile DNS servers travel through the tunnel; with none configured we keep the old default (1.1.1.1 without
-        // extra routes = plain network path — nothing breaks, but queries don't get the mesh's privacy).
         var dns = p.Dns.Count > 0 ? [.. p.Dns.Select(IPAddress.Parse)] : new List<IPAddress> { IPAddress.Parse("1.1.1.1") };
-        IdNetVpnService.PendingConfig = new ConnectionConfig(
+        var cfg = new ConnectionConfig(
             new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, p.FullTunnel, DnsServers: dns, AllowedApps: [.. p.Apps], Stealth: p.Stealth,
-            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName);
+            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, ProxyMode: p.ProxyMode);
+
+        if (p.ProxyMode)
+        {
+            AppLog.Add("proxy mode — starting proxy service (no VPN icon)");
+            IdNetProxyService.PendingConfig = cfg;
+            StartProxy();
+            return;
+        }
+
+        IdNetVpnService.PendingConfig = cfg;
 
         // Prepare() returns the consent-launcher intent when approval is still needed, null once granted.
         var prep = VpnService.Prepare(this);
@@ -236,7 +255,10 @@ public sealed class MainActivity : Activity
     {
         _status.Text = "disconnecting…"; // immediate feedback; the service flips TunnelUp when teardown completes
         AppLog.Add("disconnect pressed");
-        StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionStop));
+        if (IdNetProxyService.TunnelUp)
+            StartService(new Intent(this, typeof(IdNetProxyService)).SetAction(IdNetProxyService.ActionStop));
+        else
+            StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionStop));
     }
 
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
@@ -257,6 +279,13 @@ public sealed class MainActivity : Activity
         WasConnecting = true; _status.Text = "connecting…"; UpdateUi();
         try { StartForegroundService(new Intent(this, typeof(IdNetVpnService))); AppLog.Add("vpn service started"); }
         catch (Exception ex) { _status.Text = $"start failed: {ex.Message}"; Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show(); AppLog.Add($"ERROR starting service: {ex}"); } // e.g. FGS disallowed by policy — surface it instead of dying silently
+    }
+
+    private void StartProxy()
+    {
+        WasConnecting = true; _status.Text = "connecting (proxy)…"; UpdateUi();
+        try { StartForegroundService(new Intent(this, typeof(IdNetProxyService))); AppLog.Add("proxy service started"); }
+        catch (Exception ex) { _status.Text = $"start failed: {ex.Message}"; Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show(); AppLog.Add($"ERROR starting proxy service: {ex}"); }
     }
 
     private LinearLayout Row(LinearLayout parent)
