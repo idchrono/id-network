@@ -66,7 +66,7 @@ function renderProfiles() {
       (p) => `<tr${p.id === state.activeId ? ' class="active-prof"' : ""}>
         <td class="name">${esc(p.name)}</td>
         <td class="mono">${esc(p.host)}:${esc(p.tcpPort)}</td>
-        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${p.stealth ? '<span class="badge">stealth</span> ' : ""}${(p.dns || []).length ? '<span class="badge">dns ' + p.dns.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
+        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${p.stealth ? '<span class="badge">stealth</span> ' : ""}${(p.dns || []).length ? '<span class="badge">dns ' + p.dns.length + "</span>" : ""}${(p.localSubnets || []).length ? '<span class="badge">lan ' + p.localSubnets.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
         <td>${p.nodeKeyHex ? '<span class="badge key">device key</span>' : '<span class="badge">no key</span>'}</td>
         <td class="row-actions">
           <button data-edit="${p.id}">edit</button>
@@ -214,7 +214,7 @@ async function refreshProfiles() {
 }
 
 function openProfileModal(existing) {
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, stealth: false, dns: [] };
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, stealth: false, dns: [], localSubnets: ["192.168.1.1/32"] };
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -227,6 +227,8 @@ function openProfileModal(existing) {
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
     <div class="field"><label>dns <span class="dim">(comma-separated IPv4, routed through the tunnel)</span></label>
       <input id="f-dns" value="${esc((p.dns || []).join(", "))}"></div>
+    <div class="field"><label>local subnets <span class="dim">(comma-separated CIDR, bypass tunnel in full-tunnel mode)</span></label>
+      <input id="f-local-subnets" value="${esc((p.localSubnets || []).join(", "))}" placeholder="192.168.1.0/24, 10.0.0.0/8"></div>
     <label class="check inline"><input id="f-ft" type="checkbox" class="check"${p.fullTunnel ? " checked" : ""}> full tunnel</label>
     <label class="check inline"><input id="f-st" type="checkbox" class="check"${p.stealth ? " checked" : ""}> stealth (anti-DPI)</label>
     <div class="btns">
@@ -245,6 +247,7 @@ function openProfileModal(existing) {
       fullTunnel: $("#f-ft").checked,
       stealth: $("#f-st").checked,
       dns: $("#f-dns").value.split(",").map((s) => s.trim()).filter(Boolean),
+      localSubnets: $("#f-local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
     };
     try {
       const saved = existing
