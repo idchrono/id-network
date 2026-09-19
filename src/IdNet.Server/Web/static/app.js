@@ -477,9 +477,9 @@ function renderRouting() {
 function readRoutingDraft() {
   const defaultExit = $("#routing-default").value || null;
   const rules = [...document.querySelectorAll("#routing-rule-list tr")].map((tr) => ({
-    kind: tr.children[0].value,
-    match: tr.children[1].value.trim().toLowerCase(),
-    exit: tr.children[2].value || null,
+    kind: tr.children[0]?.querySelector("select")?.value ?? "zone",
+    match: (tr.children[1]?.querySelector("input")?.value ?? "").trim().toLowerCase(),
+    exit: tr.children[2]?.querySelector("select")?.value || null,
   }));
   if (rules.some((r) => !r.match)) throw new Error("every rule needs a match (zone or domain suffix) — fill it in or delete the rule");
   if (rules.some((r) => !r.exit)) throw new Error("every rule needs an exit — pick a device, or delete the rule");
