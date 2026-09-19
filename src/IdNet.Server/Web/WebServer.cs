@@ -173,9 +173,37 @@ public sealed class WebServer : IAsyncDisposable
                     LastSeenUtc: d?.LastSeenUtc,
                     CreatedAtUtc: r.CreatedAtUtc,
                     Revoked: r.Revoked,
-                    ClientVersion: d?.ClientVersion ?? "");
+                    ClientVersion: d?.ClientVersion ?? "",
+                    Gateway: d?.Gateway ?? false);
             }).ToArray();
             return Ok(ctx, new { clients });
+        });
+
+        // ---- exit routing (per network; full-tunnel members receive it in Registered and live via RoutingUpdated) ----
+        _app.MapGet("/api/networks/{id}/routing", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            return Ok(ctx, new { routing = o.Admin.GetRouting(id) }); // null = unset (first advertised exit carries everything)
+        });
+
+        _app.MapPut("/api/networks/{id}/routing", async (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            RoutingPolicy? body;
+            try
+            {
+                body = await ctx.Request.ReadFromJsonAsync<RoutingPolicy>(Json);
+                if (body is { DefaultExit: null, Rules.Count: 0 }) body = null; // an empty policy means "clear" (the UI's clear button)
+            }
+            catch (JsonException e) { return Err(ctx, $"bad routing policy: {e.Message}", StatusCodes.Status400BadRequest); }
+            try
+            {
+                var stored = o.Admin.SetRouting(id, body); // persists + fires RoutingChanged -> live broadcast
+                return Ok(ctx, new { routing = stored });
+            }
+            catch (ArgumentException e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
         });
 
         // Revoke: the store marks the record (persisted) and the server-side wiring evicts the live session.

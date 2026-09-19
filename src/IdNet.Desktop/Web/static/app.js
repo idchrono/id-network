@@ -29,9 +29,9 @@ let es = null;
 function connectSse() {
   if (es) es.close();
   es = new EventSource("/api/events?token=" + encodeURIComponent(state.token));
-  es.addEventListener("state", (e) => { state.st = JSON.parse(e.data); renderConnection(); renderUpdate(); renderPeers(); renderHeader(); });
+  es.addEventListener("state", (e) => { state.st = JSON.parse(e.data); renderConnection(); renderUpdate(); renderPeers(); renderRouting(); renderHeader(); });
   es.addEventListener("presence", () => { // peers list changed — pull the fresh state
-    api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); }).catch(() => {});
+    api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); renderRouting(); }).catch(() => {});
   });
   es.addEventListener("log", (e) => appendLog(JSON.parse(e.data).line));
   es.onopen = () => setConn(true);
@@ -98,6 +98,7 @@ function renderConnection() {
   if (p) {
     $("#summary").textContent =
       `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
+      (s.exitNode ? " · EXIT NODE" : "") +
       (s.fullTunnel || (p.fullTunnel && !up) ? " · full tunnel" : "") +
       (p.stealth ? " · anti-DPI" : "") +
       ((p.dns || []).length ? ` · dns ${p.dns.length}` : "") +
@@ -150,6 +151,33 @@ function renderPeers() {
       </tr>`
     )
     .join("");
+}
+
+// Exit routing: what the server delivered for this network — the exit nodes and the policy that
+// decides which of them carries which traffic (read-only; it is edited in the server's web UI).
+function renderRouting() {
+  const s = state.st;
+  $("#routing-block").classList.toggle("hidden", s.state !== "connected");
+  if (s.state !== "connected") return;
+  const exits = s.exits || [];
+  $("#exits-empty").style.display = exits.length ? "none" : "";
+  $("#exits tbody").innerHTML = exits
+    .map(
+      (x) => `<tr>
+        <td class="name">${esc(x.name)}</td>
+        <td class="mono">${esc(x.overlayIp || "—")}</td>
+        <td>${x.isDefault ? '<span class="badge key">default</span>' : ""}</td>
+        <td class="${x.usable ? "" : "dim"}">${x.usable ? "● usable" : x.sessionReady ? "○ syncing" : "○ unreachable"}</td>
+      </tr>`
+    )
+    .join("");
+  const rp = s.routing;
+  $("#routing-summary").textContent = rp
+    ? `default exit: ${rp.defaultExit || "first online exit"} · ${rp.rules.length} rule(s) — applied from the server's web UI`
+    : "no routing policy — the first online exit node carries everything (set rules in the server's web UI)";
+  $("#rules").innerHTML = (rp?.rules || [])
+    .map((r) => `<span class="badge rule">${esc(r.kind)} <b>${esc(r.match)}</b> → ${esc(r.exit)}</span>`)
+    .join(" ");
 }
 
 // ---- log --------------------------------------------------------------------------------
@@ -286,7 +314,7 @@ async function enter(token) {
     await refreshProfiles();
     $("#gate").classList.add("hidden");
     $("#app").classList.remove("hidden");
-    renderConnection(); renderUpdate(); renderPeers(); renderHeader();
+    renderConnection(); renderUpdate(); renderPeers(); renderRouting(); renderHeader();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
     connectSse();
   } catch (e) {

@@ -25,9 +25,14 @@ The UDP socket is bound to an ephemeral local port in the constructor (so receiv
 
 ```mermaid
 flowchart TD
-    P[packet from TUN] --> D{IPv4? dst in 100.64/16<br/>maps to a peer?}
-    D -- no --> DROP[ignore, not our mesh]
+    P[packet from TUN] --> FT{full tunnel?}
+    FT -- yes --> OBS[DomainRouter.Observe:<br/>learn IP→domain from DNS]
+    OBS --> D{dst maps to a peer?}
+    FT -- no --> D
     D -- yes --> S{session ready?}
+    D -- "no, full tunnel / configured resolver" --> X[PickExitPeer:<br/>rule → default → first → any]
+    D -- "no, not tunneled" --> DROP[ignore, not our mesh]
+    X --> S
     S -- no --> Q[buffer packet; start handshake HsInit]
     S -- yes --> E[CipherState.Seal → Data frame]
     E --> R[path selection below]
@@ -111,6 +116,45 @@ When a member runs with `--full-tunnel`, its `Options.FullTunnel=true` changes t
 - **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP) and data-plane (UDP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-desktop cleanup-routing`) removes those rules without touching the main routing table.
 
 Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext; DNS is not force-tunneled. Experimental — validated in-process, not against every NAT/firewall combination.
+
+## Multiple exit nodes & exit routing (`RoutingPolicy`)
+
+A network may have SEVERAL exit nodes — each a device (or the server) running with the gateway role. A second one is
+just another VPS:
+
+```bash
+sudo idnet-desktop --config gw-ru.json --exit-node        # on VPS "gw-ru"
+sudo idnet-desktop --config gw-eu.json --exit-node        # on VPS "gw-eu"
+```
+
+`--exit-node` sets `Options.AdvertiseGateway=true` (the node announces `Register.Gateway=true`) and runs
+`ExitNode.SetupNat()` once the overlay IP is up: idempotent `IDNET`/`IDFWD` iptables chains + `ip_forward`,
+MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so multi-network clients are covered too). The server's
+`--exit-node` path uses the same helper.
+
+**Which exit carries which traffic** is the network's **exit-routing policy** (`RoutingPolicy`), edited per network in
+the server's web UI ("Exit routing" card; exits are the devices badged `exit` there) or `PUT /api/networks/{id}/routing`:
+a `defaultExit` plus ordered rules (`zone`/`domain` suffix → exit name; first match wins; max 100). The server persists
+it (networks.json), delivers it in `Registered.Routing` at registration, and broadcasts `RoutingUpdated` on every
+change — members re-route from the next packet, no reconnect.
+
+The client decides per packet in `MeshNode.PickExitPeer` (full-tunnel mode), because packets carry IPs, not domains:
+
+1. **Learn domains passively** — `DomainRouter.Observe` watches the DNS that already rides the tunnel (queries AND
+   answers; the answer's question section names the domain its A records belong to). It keeps a TTL-bounded
+   (30 s…24 h), size-bounded (16 domains/IP, 8192 entries) `IP → domain(s)` map. Nothing is synthesized or
+   intercepted; what it cannot see (DoH/DoT to :443) simply has no domain and takes the default exit.
+2. **Pick** — the first policy rule matching a learned domain names an exit; else the policy's `defaultExit`; else the
+   first advertised exit (the legacy single-exit anchor); a named exit that is not in the directory or has no live
+   session fails over down that chain. An exit is "usable" = session ready AND not stale — so failover is decided on
+   real reachability, not the first blackholed packet: `MeshNode` opens gateway sessions **proactively**
+   (`ProactiveGatewayHandshake` on first sight + keepalive-sweep retries) instead of waiting for traffic.
+3. `GetExits()` snapshots the advertised exits (name, overlay IP, which one is the current default, session state)
+   for the client web UIs; routing decisions are logged through a 30 s per-message throttle (`LogRoutingThrottled`).
+
+When a named exit dies (VPS down, agent crash) its `PeerLeft`/re-registration churn is handled by the same chain: the
+rule keeps naming it, the failover carries its traffic on the default until the exit's supervisor (or a restarted
+service with the same key) re-joins and re-handshakes.
 
 ## Heartbeat & reconnect (control channel)
 

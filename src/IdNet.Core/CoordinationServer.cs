@@ -23,6 +23,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public readonly Dictionary<string, (string Ip, DateTime Utc)> Leases = new(); // short-lived IP leases for quick reconnects
         public uint NextHost; // 1-based counter into the subnet (first joiner gets base+1, exactly like the legacy single-mesh server)
 
+        /// <summary>The network's exit-routing policy (null = unset). Mutated by <see cref="UpdateRouting"/> under
+        /// the gate; delivered in every Registered reply and broadcast live on change.</summary>
+        public volatile RoutingPolicy? Routing = info.Routing;
+
         public NetworkInfo Info => new(Id, Name, Subnet.Cidr);
     }
 
@@ -215,6 +219,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                         // an unknown/deleted artifact is answered with UpdateError, not a silent ignore.
                         await StreamUpdateAsync(self, stream, ur.UpdateId, ct).ConfigureAwait(false);
                         break;
+
+                    case ControlUnknown uk: // a newer client build sending a message type this server predates: skip, never fatal
+                        _diag?.Invoke($"{remote}: skipping unknown control message type '{uk.Type}' (newer client?)");
+                        break;
                 }
             }
         }
@@ -319,7 +327,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 Size = art.Size, Sha256 = art.Sha256, UploadedAtUtc = art.UploadedAtUtc,
             };
 
-        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, LatestUpdate = offer }, ct).ConfigureAwait(false);
+        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, LatestUpdate = offer, Routing = net.Routing }, ct).ConfigureAwait(false);
 
         // Tell everyone else in THIS network about the newcomer.
         Broadcast(net, new PeerJoined { Peer = ToEntry(net.Members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
@@ -602,6 +610,24 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         Broadcast(net, new PeerLeft { NodeIdHex = nodeIdHex }, except: null);
         PresenceChanged?.Invoke(new MeshPresence(nodeIdHex, hostname, overlayIp, false, "", net.Id));
         RaiseRegistryPresence(false, net, gone);
+    }
+
+    /// <summary>Replace the network's exit-routing policy and broadcast it live (RoutingUpdated — members re-route
+    /// from the next packet on, no re-registration). <paramref name="policy"/> null CLEARS the policy (legacy
+    /// first-advertised-exit routing). Unknown network id is a no-op (the web layer 404s first; the store validates
+    /// before the server is ever told).</summary>
+    public void UpdateRouting(string networkId, RoutingPolicy? policy)
+    {
+        Net? net;
+        lock (_gate) net = _nets.TryGetValue(networkId, out var n) ? n : null;
+        if (net is null) return;
+        net.Routing = policy;
+        Broadcast(net, new RoutingUpdated { Routing = policy }, except: null);
+        if (_diag is not null)
+        {
+            var what = policy is null ? "cleared" : $"updated (default='{policy.DefaultExit ?? "(first)"}', rules={policy.Rules?.Count ?? 0})";
+            _diag($"routing: network '{networkId}' policy {what} — broadcast to {net.Members.Count} member(s)");
+        }
     }
 
     /// <summary>Force-remove a live member (client revocation, plan SPLIT T2): the normal departure path (lease,

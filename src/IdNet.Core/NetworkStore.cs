@@ -4,9 +4,10 @@ using System.Text.Json;
 
 namespace IdNet.Core;
 
-/// <summary>One hosted network as the server holds it in memory: identity, PSK and overlay subnet.
-/// Pairs with the persisted row in <see cref="NetworkStore"/> (which additionally stores the PSK as hex).</summary>
-public sealed record HostedNetwork(string Id, string Name, byte[] Psk, string Subnet);
+/// <summary>One hosted network as the server holds it in memory: identity, PSK and overlay subnet, plus the
+/// exit-routing policy (null = unset). Pairs with the persisted row in <see cref="NetworkStore"/> (which
+/// additionally stores the PSK as hex).</summary>
+public sealed record HostedNetwork(string Id, string Name, byte[] Psk, string Subnet, RoutingPolicy? Routing = null);
 
 /// <summary>Overlay subnet bookkeeping: a CIDR block and the sequential host allocation inside it.
 /// Allocation is deliberately the legacy behavior generalized — first address is base+1, counter never wraps
@@ -55,6 +56,7 @@ public sealed class NetworkStore : INetworkAdmin
         public string Name { get; set; } = "";
         public string PskHex { get; set; } = "";
         public string Subnet { get; set; } = "";
+        public RoutingPolicy? Routing { get; set; } // exit routing (null = unset); validated on load and on SetRouting
         public NetworkInfo Info => new(Id, Name, Subnet);
     }
 
@@ -86,7 +88,33 @@ public sealed class NetworkStore : INetworkAdmin
     /// <summary>Immutable snapshot for the server to boot its in-memory registries from.</summary>
     public IReadOnlyList<HostedNetwork> Snapshot()
     {
-        lock (_gate) return _rows.Select(r => new HostedNetwork(r.Id, r.Name, Convert.FromHexString(r.PskHex), r.Subnet)).ToArray();
+        lock (_gate) return _rows.Select(r => new HostedNetwork(r.Id, r.Name, Convert.FromHexString(r.PskHex), r.Subnet, r.Routing)).ToArray();
+    }
+
+    // ---- INetworkAdmin: exit routing ------------------------------------------------------
+
+    /// <summary>Raised AFTER SetRouting has persisted (persist first, then the event) with the network id and the
+    /// new policy (null = cleared). The server-side wiring forwards it to the live registry's broadcast.</summary>
+    public event Action<string, RoutingPolicy?>? RoutingChanged;
+
+    public RoutingPolicy? GetRouting(string networkId)
+    {
+        lock (_gate) return FindLocked(networkId)?.Routing; // unknown network -> null (the web layer 404s via FindNetwork first)
+    }
+
+    public RoutingPolicy? SetRouting(string networkId, RoutingPolicy? policy)
+    {
+        RoutingPolicy? stored;
+        lock (_gate)
+        {
+            var row = FindLocked(networkId) ?? throw new ArgumentException($"unknown network '{networkId}'");
+            if (policy is not null) RoutingPolicy.Validate(policy); // bad input fails loud at save time, not at packet time
+            row.Routing = policy;
+            stored = policy;
+            PersistLocked();
+        }
+        RoutingChanged?.Invoke(networkId, stored); // outside the gate: subscribers may call back into us
+        return stored;
     }
 
     // ---- INetworkAdmin --------------------------------------------------------------------
@@ -202,6 +230,8 @@ public sealed class NetworkStore : INetworkAdmin
             if (!seen.Add(r.Id)) throw new InvalidDataException($"networks file: duplicate network id '{r.Id}'");
             OverlaySubnet.Parse(r.Subnet); // throws on garbage
             Convert.FromHexString(r.PskHex); // throws on garbage
+            try { RoutingPolicy.Validate(r.Routing); }
+            catch (ArgumentException e) { throw new InvalidDataException($"networks file: network '{r.Id}' has a bad routing policy: {e.Message}"); }
         }
     }
 

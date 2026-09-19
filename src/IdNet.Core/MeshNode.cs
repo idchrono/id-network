@@ -20,7 +20,8 @@ public sealed class MeshNode : IAsyncDisposable
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so here this can stay null.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
-        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null); // DnsServers: resolvers that must be reached THROUGH the tunnel (via the gateway) even in split mode; NetworkId: which hosted network to join (null = legacy default); Name: device name to register (from the config/invite — becomes the DNS label in the network), falling back to the OS hostname; KeepaliveInterval: idle-peer probe cadence (also scales stale-session detection to 3x)
+        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
+        RoutingPolicy? Routing = null); // DnsServers: resolvers that must be reached THROUGH the tunnel (via the gateway) even in split mode; NetworkId: which hosted network to join (null = legacy default); Name: device name to register (from the config/invite — becomes the DNS label in the network), falling back to the OS hostname; KeepaliveInterval: idle-peer probe cadence (also scales stale-session detection to 3x); Routing: initial exit-routing policy (tests / offline) — the server's Registered/RoutingUpdated takes over once connected
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -89,7 +90,28 @@ public sealed class MeshNode : IAsyncDisposable
 
     private readonly ConcurrentDictionary<string, Peer> _peers = new();          // nodeIdHex -> peer
     private readonly ConcurrentDictionary<IPAddress, string> _ipToNode = new();  // overlay IP -> nodeIdHex
-    private volatile string? _gatewayNodeId;   // first advertised exit node (full-tunnel default route target)
+    private volatile string? _gatewayNodeId;   // first advertised exit node (legacy default-route anchor; the policy's default exit may name another one)
+    private readonly ConcurrentDictionary<string, Peer> _gateways = new();       // nodeIdHex -> peer for every peer currently advertising exit
+    private readonly DomainRouter _dnsRouter;   // observed DNS -> IP/domain map for exit routing (full tunnel)
+    private volatile RoutingPolicy? _routing;   // the network's exit-routing policy (server-delivered; null = legacy single exit)
+    private readonly ConcurrentDictionary<string, DateTime> _routingLogGate = new(); // per-message rate limit: routing decisions happen per packet
+
+    /// <summary>The routing policy in effect for this node (server-delivered; null = legacy first-advertised-exit routing).</summary>
+    public RoutingPolicy? Routing => _routing;
+
+    /// <summary>Snapshot of the advertised exit nodes for client UIs: display name, overlay IP, whether it is the
+    /// current routing default, and whether its session is live right now.</summary>
+    public IReadOnlyList<MeshExit> GetExits()
+    {
+        var def = DefaultGatewayPeer();
+        return _gateways.Values
+            .Select(p => new MeshExit(p.Hostname.Length > 0 ? p.Hostname : p.NodeIdHex[..Math.Min(8, p.NodeIdHex.Length)],
+                p.OverlayIp?.ToString(), ReferenceEquals(def, p), p.SessionReady, ExitUsable(p)))
+            .OrderByDescending(e => e.IsDefault)
+            .ThenByDescending(e => e.Usable)
+            .ThenBy(e => e.Name, StringComparer.Ordinal)
+            .ToList();
+    }
 
     /// <summary>Anti-DPI obfuscation box for the UDP plane: seals every outgoing datagram when Options.Stealth is on.
     /// Receivers always dual-parse (plain magic or stealth box), so mixed-mode meshes and verbatim relay both keep working.</summary>
@@ -98,6 +120,8 @@ public sealed class MeshNode : IAsyncDisposable
     public MeshNode(KeyPair kp, byte[] psk, ITun tun, Options opt)
     {
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
+        _routing = opt.Routing;
+        _dnsRouter = new DomainRouter(diag: m => _opt.Diag?.Invoke(m));
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         NodeIdHex = Identity.Display(kp.Id);
         if (opt.Stealth) _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1"));
@@ -189,6 +213,9 @@ public sealed class MeshNode : IAsyncDisposable
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
         if (!string.IsNullOrEmpty(reg.Subnet)) OverlaySubnet = reg.Subnet; // older servers omit it: stay on the legacy /16
         ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
+        // A policy delivered by the server wins (old servers omit the field; an unset policy arrives as null —
+        // the local Options seed, if any, then stands until a live RoutingUpdated says otherwise).
+        if (reg.Routing is not null) SetRouting(reg.Routing);
         foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion);
 
         // The server already compared versions before offering, but re-check locally: a stale offer (e.g. from a
@@ -209,7 +236,20 @@ public sealed class MeshNode : IAsyncDisposable
         if (pub.Length == Crypto.KeyLen && peer.PubKey.Length != Crypto.KeyLen)
             lock (peer) if (peer.PubKey.Length != Crypto.KeyLen) peer.PubKey = pub;
         if (!string.IsNullOrEmpty(hostname)) peer.Hostname = hostname; // device name is authoritative once known
-        if (gateway) { peer.IsGateway = true; _gatewayNodeId ??= nodeIdHex; } // remember an exit node for full-tunnel default routing
+        if (gateway)
+        {
+            var wasGateway = peer.IsGateway;
+            peer.IsGateway = true;
+            _gatewayNodeId ??= nodeIdHex; // remember an exit node for full-tunnel default routing
+            _gateways[nodeIdHex] = peer;
+            if (!wasGateway && WantsExitRouting()) ProactiveGatewayHandshake(peer); // exit routing must know this node's reachability WITHOUT waiting for the first packet — open the session now
+        }
+        else if (peer.IsGateway)
+        {
+            // The server's directory is authoritative: a (re)registration without the flag stops the exit service.
+            peer.IsGateway = false;
+            _gateways.TryRemove(nodeIdHex, out _);
+        }
         if (!string.IsNullOrEmpty(clientVersion)) peer.ClientVersion = clientVersion;
         if (overlayIpStr is not null && IPAddress.TryParse(overlayIpStr, out var ip))
         {
@@ -223,7 +263,7 @@ public sealed class MeshNode : IAsyncDisposable
     public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway, p.ClientVersion ?? "")).ToList();
 
     /// <summary>True once at least one peer has advertised itself as an internet exit node (full-tunnel target).</summary>
-    public bool HasGateway => _gatewayNodeId is not null;
+    public bool HasGateway => !_gateways.IsEmpty;
 
     // ---- TUN -> encrypted UDP --------------------------------------------------------
 
@@ -233,15 +273,143 @@ public sealed class MeshNode : IAsyncDisposable
         var ip = ExtractDestination(span);
         if (ip is null) return;
 
-        // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode with an advertised exit node, send it there.
+        // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode (or for a configured resolver),
+        // route it through an exit node — the policy's rule for the destination's domain when one is set.
         Peer? peer;
         if (_ipToNode.TryGetValue(ip, out var nodeIdHex))
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
-        else if (_gatewayNodeId is not null && _peers.TryGetValue(_gatewayNodeId, out var gw) && (_opt.FullTunnel || _opt.DnsServers?.Contains(ip) == true))
-            peer = gw; // internet-bound default route via the exit node (it forwards + NATs out its WAN); configured resolvers too, even in split mode
+        else if (_opt.FullTunnel || _opt.DnsServers?.Contains(ip) == true)
+        {
+            if (_opt.FullTunnel) _dnsRouter.Observe(span); // learn which domain this destination is — queries AND answers ride the tunnel
+            peer = PickExitPeer(ip);
+            if (peer is null)
+            {
+                var b = ip.GetAddressBytes();
+                if (b[0] == 100 && (b[1] & 0xC0) == 64) Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)");
+                else LogRoutingThrottled($"tun: drop {ip} — no exit nodes in the mesh (internet stays down until one joins)");
+                return;
+            }
+        }
         else { var b = ip.GetAddressBytes(); if (b[0] == 100 && (b[1] & 0xC0) == 64) Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)"); return; } // 100.64.0.0/16
 
         await SendIpPacketAsync(peer, span.ToArray(), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Pick the exit peer for an internet-bound destination. Decision chain (the user-facing contract):
+    /// a routing-policy rule for the destination's LEARNED domain names an exit node -> that exit; a down or absent
+    /// named exit -> the policy's DEFAULT exit (first advertised one when the policy names none); a down default ->
+    /// any usable exit; nothing usable -> the primary candidate anyway (its session may still be establishing —
+    /// packets queue until the handshake lands, the legacy behavior). Null only when the mesh has no exit at all.</summary>
+    private Peer? PickExitPeer(IPAddress ip)
+    {
+        var pol = _routing;
+        Peer? wanted = null;
+        string? why = null;
+        if (pol is not null && _dnsRouter.ExitFor(ip, pol) is { Length: > 0 } exitName)
+        {
+            wanted = GatewayByName(exitName);
+            if (wanted is null) why = $"exit '{exitName}' is not in the directory";
+            else if (!ExitUsable(wanted)) why = $"exit '{ExitLabel(wanted)}' unavailable (no live session)";
+        }
+
+        if (wanted is null || !ExitUsable(wanted))
+        {
+            var fallback = DefaultGatewayPeer();
+            if (fallback is not null && !ReferenceEquals(fallback, wanted))
+            {
+                wanted = fallback;
+                why = why is null ? why : $"{why} — failing over to default exit '{ExitLabel(fallback)}'";
+            }
+        }
+        if ((wanted is null || !ExitUsable(wanted)) && FirstUsableGateway() is { } any && !ReferenceEquals(any, wanted))
+        {
+            why = $"{(why is null ? (wanted is null ? "no exit has a live session yet" : $"exit '{ExitLabel(wanted)}' unavailable") : why)} — using exit '{ExitLabel(any)}'";
+            wanted = any;
+        }
+        if (why is not null) LogRoutingThrottled($"routing: {why}");
+        return wanted;
+    }
+
+    private static string ExitLabel(Peer p) => p.Hostname.Length > 0 ? p.Hostname : p.NodeIdHex[..Math.Min(8, p.NodeIdHex.Length)];
+
+    /// <summary>An exit is usable when a session is live AND not stale (authenticated replies flowing). A
+    /// not-yet-handshaked exit is NOT usable — failover must not wait for the first blackholed packet; the
+    /// proactive gateway handshake makes healthy exits usable within one sweep of appearing.</summary>
+    private bool ExitUsable(Peer p) => p.SessionReady && !p.SessionLooksStale(_staleSessionAfter);
+
+    /// <summary>The exit for traffic no rule claims: the policy's NAMED default when that node is in the mesh,
+    /// else the first advertised exit (the legacy single-exit anchor).</summary>
+    private Peer? DefaultGatewayPeer()
+    {
+        var pol = _routing;
+        if (pol is { DefaultExit: not null and not "" })
+        {
+            var named = GatewayByName(pol.DefaultExit!);
+            if (named is not null) return named;
+            LogRoutingThrottled($"routing: default exit '{pol.DefaultExit}' is not in the directory — using the first advertised exit");
+        }
+        return _gatewayNodeId is not null && _peers.TryGetValue(_gatewayNodeId, out var anchor) && anchor.IsGateway ? anchor : null;
+    }
+
+    /// <summary>An advertised exit by its directory name (case-insensitive, normalization-tolerant — the policy is
+    /// written against the UI's labels, the peer holds whatever raw hostname it registered with).</summary>
+    private Peer? GatewayByName(string name)
+    {
+        var want = RoutingPolicy.NormalizeExitName(name);
+        if (want.Length == 0) return null;
+        foreach (var p in _gateways.Values)
+            if (string.Equals(RoutingPolicy.NormalizeExitName(p.Hostname), want, StringComparison.Ordinal)) return p;
+        return null;
+    }
+
+    private Peer? FirstUsableGateway()
+    {
+        foreach (var p in _gateways.Values)
+            if (ExitUsable(p)) return p;
+        return null;
+    }
+
+    /// <summary>Does this node need egress through gateways at all (full tunnel, a routing policy, or resolvers
+    /// over the tunnel)? Gates the proactive gateway handshakes so plain mesh-only clients stay quiet.</summary>
+    private bool WantsExitRouting() => _opt.FullTunnel || _routing is not null || (_opt.DnsServers?.Count ?? 0) > 0;
+
+    /// <summary>Open a session toward an exit node as soon as it is advertised, so routing/failover decisions rest
+    /// on real reachability instead of the first data packet's handshake. Fire-and-forget; the keepalive sweep
+    /// retries until the session is ready.</summary>
+    private void ProactiveGatewayHandshake(Peer peer)
+    {
+        _ = Task.Run(async () =>
+        {
+            try { await StartHandshakeAsync(peer, CancellationToken.None).ConfigureAwait(false); }
+            catch { /* transient — the sweep retries on the next pass */ }
+        });
+    }
+
+    /// <summary>Applies a (possibly new) exit-routing policy — from the server's Registered reply or a live
+    /// RoutingUpdated broadcast. Null clears back to legacy first-advertised-exit routing.</summary>
+    public void SetRouting(RoutingPolicy? policy)
+    {
+        _routing = policy;
+        if (policy is null) Diag?.Invoke("routing: policy cleared — single default-exit routing (first advertised)");
+        else
+        {
+            var rules = policy.Rules is { Count: > 0 }
+                ? string.Join("; ", policy.Rules.Select(r => $"{r.Kind} '{r.Match}' -> {r.Exit}"))
+                : "(no rules)";
+            Diag?.Invoke($"routing: policy active — default exit '{policy.DefaultExit ?? "(first advertised)"}'; rules: {rules}");
+        }
+    }
+
+    /// <summary>Rate-limited per-message diagnostics: exit routing decides PER PACKET, so a failing exit must log
+    /// its failover once in a while, not on every byte.</summary>
+    private void LogRoutingThrottled(string msg)
+    {
+        var now = DateTime.UtcNow;
+        if (!_routingLogGate.TryGetValue(msg, out var prev) || now - prev >= TimeSpan.FromSeconds(30))
+        {
+            _routingLogGate[msg] = now;
+            Diag?.Invoke(msg);
+        }
     }
 
     private async Task SendIpPacketAsync(Peer peer, byte[] ipPacket, CancellationToken ct)
@@ -455,6 +623,8 @@ public sealed class MeshNode : IAsyncDisposable
         {
             try { await Task.Delay(_keepaliveInterval, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
 
+            _dnsRouter.ExpireSweep(); // DNS-derived IP/domain entries age out on their TTL
+
             foreach (var peer in _peers.Values)
             {
                 if (peer.SessionLooksStale(_staleSessionAfter))
@@ -468,6 +638,15 @@ public sealed class MeshNode : IAsyncDisposable
                 }
 
                 if (!peer.SessionReady && peer.PubKey.Length != Crypto.KeyLen) continue; // placeholder without an identity: nothing we can do yet
+
+                // Exit nodes get a session proactively (retrying each sweep until ready): routing and failover
+                // must decide on real reachability, and the first data packet must not pay the handshake delay.
+                if (peer.IsGateway && WantsExitRouting() && !peer.SessionReady)
+                {
+                    try { await StartHandshakeAsync(peer, ct).ConfigureAwait(false); }
+                    catch (Exception e) when (e is not OperationCanceledException) { /* transient — next sweep retries */ }
+                    if (ct.IsCancellationRequested) return;
+                }
 
                 try
                 {
@@ -602,7 +781,16 @@ public sealed class MeshNode : IAsyncDisposable
 
                     case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
                         if (gone.OverlayIp is not null) _ipToNode.TryRemove(gone.OverlayIp, out _);
+                        _gateways.TryRemove(left.NodeIdHex, out _); // it no longer exits — routing fails over from the next packet
                         PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
+                        break;
+
+                    case RoutingUpdated ru:
+                        SetRouting(ru.Routing); // live policy change (null = cleared) — no re-registration needed
+                        break;
+
+                    case ControlUnknown uk:
+                        Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");
                         break;
 
                     case PunchHint h when _peers.TryGetValue(h.FromNodeIdHex, out var peer):

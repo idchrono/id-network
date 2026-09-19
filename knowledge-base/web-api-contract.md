@@ -103,18 +103,43 @@ listed (audit) with `revoked: true` and no live fields.
     "lastSeenUtc": "2026-09-16T04:40:00Z",
     "createdAtUtc": "2026-09-15T18:02:11Z",
     "revoked": false,
-    "clientVersion": "2026.09.16.044000"
+    "clientVersion": "2026.09.16.044000",
+    "gateway": false
 } ] }
 ```
 
-`online`/`overlayIp`/`lastSeenUtc`/`clientVersion` come from the live session (null/""/omitted while offline);
-`createdAtUtc`/`revoked` come from the stored record.
+`online`/`overlayIp`/`lastSeenUtc`/`clientVersion`/`gateway` come from the live session (false/""/omitted while
+offline); `createdAtUtc`/`revoked` come from the stored record. `gateway: true` marks an exit node — the same
+devices the routing editor below offers as exits.
 
 ### DELETE /api/networks/{id}/clients/{clientId} — revoke (IClientAdmin.RevokeClient)
 
 Marks the record revoked and evicts the live session (the server closes the control connection and broadcasts
 `PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
 (re)registration is refused with `client revoked`.
+
+### GET /api/networks/{id}/routing — exit-routing policy (INetworkAdmin.GetRouting)
+
+Unknown id → `404`. The `routing` property is **omitted** when the network has no policy (the global null-omission
+contract; legacy behavior: the first advertised exit node carries everything).
+
+```json
+{ "routing": {
+    "defaultExit": "gw-eu",
+    "rules": [ { "kind": "zone", "match": "ru", "exit": "gw-ru" } ]
+} }
+```
+
+### PUT /api/networks/{id}/routing — set or clear the policy (INetworkAdmin.SetRouting)
+
+Request body: a `RoutingPolicy` — `{ "defaultExit": "gw-eu", "rules": [ { "kind": "zone"|"domain", "match": "ru",
+"exit": "gw-ru" }, … ] }` — or an empty body to clear it (null). `kind` is `zone` or `domain`; both match by domain
+suffix (first rule match wins, list order = priority). Exits are referenced by the devices' directory names.
+`RoutingPolicy.Validate` runs at save time — bad kind/match/exit names, or more than 100 rules → `400`. On success
+the policy is persisted (networks.json) and broadcast live to the network's members as a `routing` control frame
+(see [wire-protocol.md](./wire-protocol.md)) — full-tunnel devices re-route from the next packet, no reconnect.
+
+Response: `{ "routing": { …the stored policy… } }`.
 
 ### GET /api/updates — uploaded client-update artifacts (IUpdateAdmin.List)
 
@@ -166,6 +191,7 @@ enough for a toast meanwhile).
 |---|---|
 | GET /api/networks, GET …/{id}, GET …/{id}/devices | `INetworkRegistry` |
 | POST/PATCH/DELETE /api/networks… | `INetworkAdmin` (T2 storage) |
+| GET/PUT /api/networks/{id}/routing | `INetworkAdmin.GetRouting`/`SetRouting` (networks.json + live `RoutingUpdated` broadcast) |
 | POST /api/networks/{id}/clients, GET …/clients, DELETE …/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) |
 | GET/POST /api/updates, DELETE /api/updates/{id} | `IUpdateAdmin` (updates.json store, `UpdateStore`) |
 | GET /api/events | `INetworkRegistry.PresenceChanged` |

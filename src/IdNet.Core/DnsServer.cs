@@ -78,16 +78,18 @@ public static class DnsWire
     }
 
     /// <summary>Parses a response header + answer section. Only A records are surfaced (as addresses); other types
-    /// are skipped. <paramref name="answers"/> is empty on NOERROR-without-data and on errors.</summary>
-    public static bool TryParseResponse(ReadOnlySpan<byte> data, out ushort id, out int rcode, out List<(ushort Type, int Ttl, IPAddress? A)> answers)
+    /// are skipped. <paramref name="answers"/> is empty on NOERROR-without-data and on errors.
+    /// <paramref name="questionName"/> is the name from the echoed question section — the domain the answers
+    /// belong to (what the client's DNS observer maps to the answered IPs; empty when unparseable).</summary>
+    public static bool TryParseResponse(ReadOnlySpan<byte> data, out ushort id, out int rcode, out string questionName, out List<(ushort Type, int Ttl, IPAddress? A)> answers)
     {
-        id = 0; rcode = -1; answers = [];
+        id = 0; rcode = -1; questionName = ""; answers = [];
         if (data.Length < HeaderLen) return false;
         id = ReadU16(data[0..2]);
         if ((ReadU16(data[2..4]) & FlagQR) == 0) return false;
         rcode = ReadU16(data[2..4]) & 0x000F;
         var ancount = ReadU16(data[6..8]);
-        if (!TryReadName(data, QuestionOffset, out _, out var afterName)) return false;
+        if (!TryReadName(data, QuestionOffset, out questionName, out var afterName)) return false;
         var at = afterName + 4; // skip the question's type+class
         for (int i = 0; i < ancount; i++)
         {

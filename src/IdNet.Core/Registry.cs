@@ -92,6 +92,20 @@ public interface INetworkAdmin
     /// <paramref name="serverHost"/> = address clients dial (null → implementation default, e.g. the Host header of
     /// the web request). The returned config contains a secret — never log it.</summary>
     ClientConfig CreateDeviceConfig(string networkId, string deviceName, bool stealth = false, string? serverHost = null);
+
+    /// <summary>The network's stored exit-routing policy (null = unset / legacy first-advertised-exit routing;
+    /// null also for an unknown network — callers 404 via INetworkRegistry.FindNetwork first).</summary>
+    RoutingPolicy? GetRouting(string networkId);
+
+    /// <summary>Store the network's exit-routing policy (null CLEARS it). Validates the policy
+    /// (RoutingPolicy.Validate — bad input fails loud here, not at packet time) and persists it; returns the stored
+    /// policy. Throws ArgumentException on unknown network or invalid policy. After a successful change
+    /// <see cref="RoutingChanged"/> fires so the live server can broadcast the update to connected members.</summary>
+    RoutingPolicy? SetRouting(string networkId, RoutingPolicy? policy);
+
+    /// <summary>Raised AFTER a successful <see cref="SetRouting"/> (persisted first, then the event) with the network
+    /// id and the new policy (null = cleared). The server-side wiring forwards it to the live registry's broadcast.</summary>
+    event Action<string, RoutingPolicy?> RoutingChanged;
 }
 
 /// <summary>A configured client (device) as the management plane sees it — the clients.json row WITHOUT the node
@@ -119,7 +133,8 @@ public sealed record ClientStatus(
     DateTime? LastSeenUtc,  // last control frame of the live session; null while offline
     DateTime CreatedAtUtc,
     bool Revoked,
-    string ClientVersion = "") // build stamp of the live session; "" while offline
+    string ClientVersion = "", // build stamp of the live session; "" while offline
+    bool Gateway = false)     // the live session advertises internet exit (an exit node in the mesh)
 { }
 
 /// <summary>Write side of client (device) configuration — the web UI's "Add device" / "Revoke", backed by

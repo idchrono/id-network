@@ -24,9 +24,13 @@ const string Usage = """
       --web [PORT]       embedded web UI (default port 8788, binds 127.0.0.1); --web off disables it
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
       --web-token TOKEN  UI token (default: generated and printed on start)
-      --full-tunnel      with --config: route ALL of this host's traffic through the mesh's exit node
-      --stealth          with --config: force anti-DPI obfuscation on
-      --no-tray          don't create a tray icon even when a desktop is available
+       --full-tunnel      with --config: route ALL of this host's traffic through the mesh's exit node
+       --stealth          with --config: force anti-DPI obfuscation on
+       --exit-node        with --config: run this device as an EXIT NODE — it advertises internet exit to the
+                          network and enables forwarding + MASQUERADE for the overlay range, so other devices'
+                          traffic can leave the mesh through it (the network's routing rules in the server UI
+                          pick who uses it; with no policy it becomes the default exit). Needs root/CAP_NET_ADMIN.
+       --no-tray          don't create a tray icon even when a desktop is available
       -v, --version      print the version and exit
       -h, --help         show this help
 
@@ -63,6 +67,7 @@ var webHost = "127.0.0.1";
 string? webToken = null;
 var fullTunnelFlag = false;
 var stealthFlag = false;
+var exitNodeFlag = false;
 var noTray = false;
 
 for (var i = 0; i < args.Length; i++)
@@ -90,6 +95,7 @@ for (var i = 0; i < args.Length; i++)
             break;
         case "--full-tunnel": fullTunnelFlag = true; break;
         case "--stealth": stealthFlag = true; break;
+        case "--exit-node": exitNodeFlag = true; break;
         case "--no-tray": noTray = true; break;
         default:
             if (args[i].StartsWith('-')) { Console.Error.WriteLine($"unknown option: {args[i]}\n{Usage}"); return 2; }
@@ -102,6 +108,7 @@ try { _ = IPAddress.Parse(webHost); } catch { Console.Error.WriteLine($"error: -
 
 AppLog.Add($"idnet-desktop v{AppVersion.Current} starting");
 var app = new DesktopApp();
+app.ExitNode = exitNodeFlag || Environment.GetEnvironmentVariable("IDNET_EXIT_NODE") == "1";
 
 // ---- service mode: --config FILE — import + connect immediately -----------------------
 if (configPath is not null)
