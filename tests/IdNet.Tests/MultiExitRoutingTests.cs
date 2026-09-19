@@ -220,6 +220,46 @@ public class MultiExitRoutingTests
     }
 
     [Fact]
+    public async Task Zone_Rules_Send_Ru_Traffic_To_One_Exit_And_Com_To_The_Other()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = cts.Token;
+        await using var f = await Fixture.StartAsync(ct);
+
+        await f.WaitForUsableExitsAsync(2);
+        Assert.Equal(2, f.Client.GetExits().Count);
+
+        // Policy with two exits, each claiming its own zone: .ru leaves via gw-ru, .com via gw-eu.
+        f.Server.UpdateRouting("default", new RoutingPolicy
+        {
+            Rules =
+            [
+                new RoutingRule { Kind = RoutingRule.KindZone, Match = "ru", Exit = "gw-ru" },
+                new RoutingRule { Kind = RoutingRule.KindZone, Match = "com", Exit = "gw-eu" },
+            ],
+        });
+        await WaitUntilAsync(() => f.Client.Routing is { Rules.Count: 2 });
+
+        // Ride both resolver exchanges through the client's TUN so the observer learns the IP -> domain map
+        // (query dst 53, answer src 53 — both directions are observed).
+        var resolver = IPAddress.Parse("8.8.8.8");
+        var app = IPAddress.Parse("10.0.0.1");
+        var ruIp = IPAddress.Parse("193.106.48.188");  // yandex.ru
+        var comIp = IPAddress.Parse("93.184.215.14");  // example.com
+        f.ObsClient.Write(UdpDatagram(app, 40000, resolver, 53, DnsWire.BuildQuery(0x1111, "yandex.ru", DnsWire.TypeA)));
+        f.ObsClient.Write(UdpDatagram(resolver, 53, app, 40000, DnsAnswer("yandex.ru", ruIp)));
+        f.ObsClient.Write(UdpDatagram(app, 40001, resolver, 53, DnsWire.BuildQuery(0x2222, "example.com", DnsWire.TypeA)));
+        f.ObsClient.Write(UdpDatagram(resolver, 53, app, 40001, DnsAnswer("example.com", comIp)));
+
+        // .ru traffic leaves the mesh via gw-ru...
+        f.ObsClient.Write(FakeIpv4(ruIp, "ru-traffic"));
+        await f.NextPayloadOrFailAsync(f.RuPackets, "ru-traffic", ".ru steered to gw-ru");
+        // ...and .com traffic via gw-eu: each zone on its own exit node.
+        f.ObsClient.Write(FakeIpv4(comIp, "com-traffic"));
+        await f.NextPayloadOrFailAsync(f.EuPackets, "com-traffic", ".com steered to gw-eu");
+    }
+
+    [Fact]
     public async Task Stored_Policy_Rides_The_Registered_Frame_And_Single_Exit_Still_Works()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
