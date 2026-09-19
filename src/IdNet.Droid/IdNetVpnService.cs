@@ -135,7 +135,7 @@ public sealed class IdNetVpnService : VpnService
             builder.SetSession("idnet")
                 .AddAddress($"{ip}", 16)          // our assigned address on the /16 mesh
                 .AddRoute("100.64.0.0", 16);      // overlay always goes through the tunnel
-            if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0); // capture everything else too
+            if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true); // capture everything else too; SetBlocking prevents DNS leaks outside the tunnel
             foreach (var dns in cfg.DnsServers)
             {
                 builder.AddDnsServer(dns.ToString()!); // without DNS, resolution leaks or dies once we take the default route
