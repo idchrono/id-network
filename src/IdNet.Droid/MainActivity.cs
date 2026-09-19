@@ -28,6 +28,7 @@ public sealed class MainActivity : Activity
     private TextView _summary = null!, _status = null!;
     private LinearLayout _updateRow = null!;
     private TextView _updateText = null!;
+    private ProgressBar _updateProgress = null!;
     private Button _updateBtn = null!;
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -66,13 +67,18 @@ public sealed class MainActivity : Activity
 
         // Update row: appears when the server offers a newer build (in-band, while the tunnel is up) or a
         // verified APK is already on disk. Hidden otherwise — no clutter for up-to-date phones.
-        _updateRow = new LinearLayout(this) { Orientation = Orientation.Horizontal, Visibility = ViewStates.Gone };
-        _updateRow.SetGravity(Android.Views.GravityFlags.CenterVertical);
+        _updateRow = new LinearLayout(this) { Orientation = Orientation.Vertical, Visibility = ViewStates.Gone };
+        var updateTopRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        updateTopRow.SetGravity(Android.Views.GravityFlags.CenterVertical);
         _updateText = new TextView(this) { TextSize = 14f };
         _updateBtn = new Button(this);
         _updateBtn.Click += (_, _) => OnUpdateButton();
-        _updateRow.AddView(_updateText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WrapContent, 1f)); // weight 1: text takes the slack
-        _updateRow.AddView(_updateBtn, Lp(LinearLayout.LayoutParams.WrapContent));
+        updateTopRow.AddView(_updateText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WrapContent, 1f));
+        updateTopRow.AddView(_updateBtn, Lp(LinearLayout.LayoutParams.WrapContent));
+        _updateRow.AddView(updateTopRow, Lp(LinearLayout.LayoutParams.MatchParent));
+        _updateProgress = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleHorizontal) { Max = 100, Visibility = ViewStates.Gone };
+        var progLp = Lp(LinearLayout.LayoutParams.MatchParent); progLp.TopMargin = 4;
+        _updateRow.AddView(_updateProgress, progLp);
         var updLp = Lp(LinearLayout.LayoutParams.MatchParent); updLp.TopMargin = 16;
         form.AddView(_updateRow, updLp);
 
@@ -151,10 +157,10 @@ public sealed class MainActivity : Activity
         var offer = GetUpdateOffer();
         var ready = GetUpdateFile();
         var status = GetUpdateStatus();
-        // A verified APK on disk is installable even offline (the offer lives with the connection, the file doesn't).
         if (ready is not null && File.Exists(ready))
         {
             _updateRow.Visibility = ViewStates.Visible;
+            _updateProgress.Visibility = ViewStates.Gone;
             _updateText.Text = offer is null ? $"v{AppVersion.Current} → v{GetUpdateVersion() ?? "?"} downloaded — install to apply" : $"v{AppVersion.Current} → v{offer.Version} downloaded — install to apply";
             _updateBtn.Text = "Install";
             _updateBtn.Enabled = true;
@@ -164,19 +170,26 @@ public sealed class MainActivity : Activity
         _updateRow.Visibility = ViewStates.Visible;
         if (status is not null && status.StartsWith("downloading"))
         {
-            _updateText.Text = $"downloading v{offer.Version}… {status} of {(offer.Size / 1024 / 1024)} MB";
+            var pct = 0;
+            var parts = status.Split(' ', '%');
+            if (parts.Length >= 2 && int.TryParse(parts[1], out var parsed)) pct = parsed;
+            _updateProgress.Visibility = ViewStates.Visible;
+            _updateProgress.Progress = pct;
+            _updateText.Text = $"v{AppVersion.Current} → v{offer.Version} · downloading… {pct}% of {(offer.Size / 1024 / 1024)} MB";
             _updateBtn.Text = "…";
             _updateBtn.Enabled = false;
         }
         else if (status is not null && status.StartsWith("error"))
         {
-            _updateText.Text = $"update failed: {status}";
+            _updateProgress.Visibility = ViewStates.Gone;
+            _updateText.Text = $"v{AppVersion.Current} → v{offer.Version} · failed: {status}";
             _updateBtn.Text = "retry";
             _updateBtn.Enabled = true;
         }
         else
         {
-            _updateText.Text = $"update available: v{AppVersion.Current} → v{offer.Version} ({(offer.Size / 1024 / 1024)} MB)";
+            _updateProgress.Visibility = ViewStates.Gone;
+            _updateText.Text = $"v{AppVersion.Current} → v{offer.Version} available ({(offer.Size / 1024 / 1024)} MB)";
             _updateBtn.Text = "Update";
             _updateBtn.Enabled = true;
         }
