@@ -13,6 +13,13 @@
   <!-- Installing the self-downloaded update APK over the running app (user confirms in the system dialog). -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.MAIN" />
+      <category android:name="android.intent.category.LAUNCHER" />
+    </intent>
+  </queries>
+
   <application android:label="idnet" android:allowBackup="false">
     <!-- MainActivity is declared via [Activity(MainLauncher=true)]; IdNetVpnService via its [Service]/[IntentFilter] attributes. -->
   </application>
