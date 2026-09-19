@@ -15,6 +15,7 @@ namespace IdNet.Droid;
 public sealed class ProfileEditActivity : Activity
 {
     public const string ExtraProfileJson = "profile_json"; // serialized Profile in and out
+    private const int PickAppsRequest = 1;
 
     private EditText _name = null!, _host = null!, _tcpPort = null!, _udpPort = null!, _pskHex = null!;
     private CheckBox _fullTunnel = null!, _stealth = null!;
@@ -119,36 +120,22 @@ public sealed class ProfileEditActivity : Activity
     private void UpdateAppsLabel() =>
         _appsLabel.Text = _selectedApps.Count == 0 ? "via VPN apps: ALL" : $"via VPN apps: {_selectedApps.Count} selected";
 
-    /// <summary>Multi-select dialog of installed launchable apps; index 0 is the implicit ALL (empty allowlist).
-    /// Only launcher-visible packages are listed — no QUERY_ALL_PACKAGES permission needed.</summary>
+    /// <summary>Opens the separate app-picker window (live search over a checkbox list) with the current selection;
+    /// OK returns the picked packages, back/Cancel changes nothing. Only launcher-visible packages are listed — no
+    /// QUERY_ALL_PACKAGES permission needed.</summary>
     private void PickApps()
     {
-        var pm = PackageManager!;
-        var byLabel = new SortedList<string, string>(StringComparer.OrdinalIgnoreCase); // app label -> package (dedupe launch aliases)
-        foreach (var ri in pm.QueryIntentActivities(new Intent(Intent.ActionMain).AddCategory(Intent.CategoryLauncher), 0L) ?? [])
-            if (ri.ActivityInfo?.PackageName is { Length: > 0 } pkg && !byLabel.ContainsKey(pkg))
-                byLabel[ri.LoadLabel(pm) + $" ({pkg})"] = pkg;
+        var i = new Intent(this, typeof(AppPickerActivity));
+        i.PutExtra(AppPickerActivity.ExtraSelectedJson, JsonSerializer.Serialize(_selectedApps));
+        StartActivityForResult(i, PickAppsRequest);
+    }
 
-        var labels = new List<string> { "ALL apps" }; // index 0 = no allowlist restriction
-        labels.AddRange(byLabel.Keys);
-        var checkedItems = new bool[labels.Count];
-        if (_selectedApps.Count == 0) checkedItems[0] = true; else for (var i = 1; i < labels.Count; i++) checkedItems[i] = _selectedApps.Contains(byLabel[labels[i]]);
-
-        var picked = new HashSet<string>(_selectedApps); // live working set while the dialog is open
-        var st = (bool[])checkedItems.Clone();            // mirror of checkbox states — the widget does not write back into checkedItems
-
-        var dlg = new AlertDialog.Builder(this); // statement-per-call: the fluent setters are nullable-annotated
-        dlg.SetTitle("Apps routed through the VPN");
-        dlg.SetMultiChoiceItems(labels.ToArray(), checkedItems, (_, e) =>
-        {
-            st[e.Which] = !st[e.Which]; // each event is exactly one toggle of that row
-            if (e.Which == 0) { picked.Clear(); for (var i = 1; i < st.Length; i++) st[i] = false; return; } // checking ALL drops every specific pick
-            var pkg = byLabel[labels[e.Which]];
-            if (st[e.Which]) picked.Add(pkg); else picked.Remove(pkg);
-        });
-        dlg.SetPositiveButton("OK", (_, _) => { _selectedApps = [.. picked]; UpdateAppsLabel(); }); // empty set == ALL, same meaning as the checkbox at index 0
-        dlg.SetNegativeButton("Cancel", (_, _) => { });
-        dlg.Show();
+    protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
+    {
+        base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode != PickAppsRequest || resultCode != Result.Ok) return; // back/Cancel change nothing
+        if (data?.GetStringExtra(AppPickerActivity.ExtraSelectedJson) is string json)
+        { _selectedApps = JsonSerializer.Deserialize<List<string>>(json) ?? []; UpdateAppsLabel(); } // empty result == ALL, as before
     }
 
     private static LinearLayout Row(LinearLayout parent)
