@@ -306,8 +306,7 @@ publish_updates() {
   }
 
   upload_artifact linux   "$artifacts_dir/idnet-desktop"
-  upload_artifact darwin  "$artifacts_dir/mac/osx-arm64/idnet-mac"
-  upload_artifact darwin  "$artifacts_dir/mac/osx-x64/idnet-mac"
+  upload_artifact darwin  "$artifacts_dir/idnet-mac"
   upload_artifact android "$artifacts_dir/idnet-android.apk"
 
   echo "-- update publishing complete"

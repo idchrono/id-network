@@ -81,24 +81,23 @@ failed initial connect **stays up** — the web UI can fix the profile (bad PSK/
 `scripts/install-service-macos.sh --config FILE` installs it: a root **LaunchDaemon**
 (`/Library/LaunchDaemons/network.idnet.mac.plist`, label `network.idnet.mac`) with `RunAtLoad` + `KeepAlive`
 (restart-on-exit, like systemd `Restart=always`), `ProgramArguments = [idnet-mac, --config, FILE, …]`,
-`ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-mac.{out,err}.log`. It picks the
-binary for the host arch (`artifacts/mac/osx-arm64/idnet-mac` on Apple Silicon, `osx-x64` on Intel), building it
-first if absent. `--remove` boots the daemon out and removes the plist.
+`ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-mac.{out,err}.log`. It uses the
+`artifacts/idnet-mac` binary (osx-arm64 only), building it first if absent. `--remove` boots the daemon out and
+removes the plist.
 
 ## Build & deploy
 
-`scripts/build.sh` cross-compiles both arches from any host (no special toolchain — .NET fetches the osx runtime
-packs): `artifacts/mac/osx-arm64/idnet-mac` and `artifacts/mac/osx-x64/idnet-mac`. Both are self-contained
-single-file Mach-O binaries. Gatekeeper: an unsigned/ad-hoc binary is fine to run after
-`xattr -d com.apple.quarantine <bin>` (or ad-hoc codesign it) — no notarization is required for a sideloaded
-root LaunchDaemon, only if distributing past the App Store.
+`scripts/build.sh` cross-compiles for osx-arm64 from any host (no special toolchain — .NET fetches the osx
+runtime packs): `artifacts/idnet-mac`, a self-contained single-file Mach-O binary. Gatekeeper: an
+unsigned/ad-hoc binary is fine to run after `xattr -d com.apple.quarantine <bin>` (or ad-hoc codesign it) — no
+notarization is required for a sideloaded root LaunchDaemon, only if distributing past the App Store.
 
 ## MVP limits
 
 - **Needs root** (creates a utun + edits routes). Run as a root LaunchDaemon, or `sudo`.
 - The utun control socket is a **public-but-undocumented** kernel interface (stable 15+ years, used by
   wireguard-go/OpenVPN/ziti) — Apple gives no stability guarantee, so pin and test on the target OS versions
-  (Sonoma/Sequoia, both arches).
+  (Sonoma/Sequoia, Apple Silicon).
 - Member-only: this client joins and (optionally) full-tunnels its own traffic; it does not act as a mesh exit
   gateway (no NAT/forwarding) — that is the Linux node agent / server's job.
 - No per-app split tunnel (like the Linux desktop client — full-tunnel or split, no allowlist).
