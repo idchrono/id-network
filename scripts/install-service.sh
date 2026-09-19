@@ -218,6 +218,7 @@ fi
 SERVER_WEB_FLAGS=""
 if [[ "$WEB_PORT" != off ]]; then
   SERVER_WEB_FLAGS=" --web${WEB_PORT:+ ${WEB_PORT}}"
+  [[ -n "$WEB_HOST" ]] && SERVER_WEB_FLAGS+=" --web-host ${WEB_HOST}"
   [[ -n "$WEB_TOKEN" ]] && SERVER_WEB_FLAGS+=" --web-token ${WEB_TOKEN}"
 fi
 

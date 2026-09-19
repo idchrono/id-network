@@ -121,7 +121,7 @@ int Serve(string[] a)
     // Exit-node mode: the server also joins its own mesh as an advertised gateway (own identity + TUN), so members can
     // route ALL traffic through this host with `up --full-tunnel` — no separate gateway process needed. Needs root/CAP_NET_ADMIN.
     LinuxTun? gwTun = null; MeshNode? gwNode = null; DnsServer? dns = null;
-    IdNet.Server.Web.WebServer? web = null;
+    IdNet.Server.Web.WebServer? web = null; IPAddress? overlayIp = null;
     if (exitNode)
         try { gwTun = new LinuxTun("idnetgw%d"); }
         catch (Exception ex) { Console.Error.WriteLine($"--exit-node needs a TUN device: {ex.Message}\n(run as root or grant CAP_NET_ADMIN, or drop --exit-node)"); return 1; }
@@ -199,7 +199,8 @@ int Serve(string[] a)
             _ = Task.Run(() => gwNode.StartAsync(cts.Token), cts.Token);
 
             var ip = WaitForOverlayIpAsync(gwNode, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
-            if (ip is null) { Console.Error.WriteLine("--exit-node: gateway failed to register with the server"); return 3; }
+            if (ip is null) { Console.Error.WriteLine($"--exit-node: gateway failed to register with the server"); return 3; }
+            overlayIp = ip;
             ConfigureInterface(gwTun!.Name, ip, gwNode.OverlaySubnet); // mesh route back into the TUN so return traffic gets encrypted again
 
             try { ExitNode.SetupNat(); } catch (Exception ex) { Console.Error.WriteLine($"warning: NAT/forwarding setup incomplete: {ex.Message}"); }
@@ -216,7 +217,8 @@ int Serve(string[] a)
         {
             try
             {
-                var webHost = GetVal(a, "--web-host") ?? Environment.GetEnvironmentVariable("IDNET_WEB_HOST") ?? "127.0.0.1";
+                var explicitWebHost = GetVal(a, "--web-host") ?? Environment.GetEnvironmentVariable("IDNET_WEB_HOST");
+                var webHost = explicitWebHost ?? (overlayIp?.ToString()) ?? "127.0.0.1";
                 _ = IPAddress.Parse(webHost); // fail loud here, not inside Kestrel
                 var token = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN")
                     ?? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();

@@ -335,7 +335,8 @@ cat <<EOF
   update : re-run this script — binary and unit are replaced in place
   remove : scripts/deploy-server.sh $TARGET --remove
   clients: add them in the web UI on the target's loopback — tunnel in with
-           ssh -L 8787:127.0.0.1:8787 $TARGET   ($ADMIN_NOTE)
+           ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   ($ADMIN_NOTE)
+           (with --exit-node the web UI also binds to the overlay IP, reachable by mesh members)
 EOF
 if [[ -n "$PSK_SOURCE" ]]; then
   echo "  PSK    : installed at $REMOTE_PSK on the target (default network + built-in exit gateway)."
