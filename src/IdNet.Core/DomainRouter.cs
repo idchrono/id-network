@@ -57,11 +57,10 @@ public sealed class DomainRouter
 
         if (!isResponse)
         {
-            if (DnsWire.TryParseQuery(dns, out _, out var name, out _, out _))
+            if (DnsWire.TryParseQuery(dns, out _, out _, out _, out _))
             {
                 // A query names the domain but resolves nothing yet — the answer (same transaction, its question
-                // section echoes this name) is what populates the map. Kept for diagnostics only.
-                _diag?.Invoke($"routing: dns query for '{name}' observed");
+                // section echoes this name) is what populates the map. Not logged per query (log flood on busy tunnels).
                 return true;
             }
             _diag?.Invoke("routing: dns message did not parse as a query — ignored");

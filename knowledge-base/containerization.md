@@ -47,10 +47,11 @@ Engine selection: `$CONTAINER_ENGINE`, else `docker`, else `podman`. Compose inv
 bind-mount).
 
 The server accepts `--verbose` for diagnostics (append it to a raw `docker run`/compose command): it logs
-per-connection and UDP counter lines (`udp: rx=… relayed=… dropped=…`). The client logs the same kind of `[diag]`
-data-plane lines (every frame with the endpoint it was learned on) to its ring buffer — visible in the container's
-stderr and in its web UI log panel. That output is the primary tool for debugging "the node connects but traffic
-doesn't flow" — see the co-location pitfall below.
+per-connection and UDP counter lines (`udp: rx=… relayed=… dropped=…`). The client logs event-based `[diag]`
+lines (handshakes, reconnects, a per-minute UDP counter) to its ring buffer — visible in the container's stderr
+and in its web UI log panel; per-packet send/recv lines are intentionally not logged (they would flood it). That
+output is the primary tool for debugging "the node connects but traffic doesn't flow" — see the co-location
+pitfall below.
 
 ## Compose profiles
 
@@ -110,8 +111,8 @@ docker NAT:
   `172.17.0.1:<ephemeral>` — an address where nothing on the host is listening.
 - Result: control plane is fine (registration, presence, directory all work), but the node-to-node data plane **never
   flows** — every first handshake frame is aimed at that dead endpoint, and relay can't save it either (the server
-  relays to the same recorded endpoint). Symptom with `--verbose`: `udp: send HsInit to <peer> via candidate
-  172.17.0.1:<port>`.
+  relays to the same recorded endpoint). Symptom: the node's `[diag]` shows repeated
+  `udp: handshake to <peer> went unanswered — re-initiating` while the stats heartbeat's rx counter stays flat.
 
 The fix is addressing, not firewalling:
 
