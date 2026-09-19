@@ -117,12 +117,12 @@ public sealed class ProfileSettingsActivity : Activity
             {
                 Name = name, Host = cfg.Server, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort,
                 PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth, Dns = cfg.Dns?.ToList() ?? [],
-                // Per-client identity (plan SPLIT T8): carried verbatim from the config; empty in legacy configs.
-                NodeKeyHex = cfg.NodeKeyHex ?? "", ClientId = cfg.ClientId ?? "", Network = cfg.Network ?? "", DeviceName = cfg.Name ?? "",
+                // Per-client identity (plan SPLIT T8): carried verbatim from the config.
+                NodeKeyHex = cfg.NodeKeyHex, ClientId = cfg.ClientId, Network = cfg.Network, DeviceName = cfg.Name ?? "",
             });
             ProfileStore.Save(this, _profiles, _active);
             Refresh();
-            AppLog.Add($"imported config for {cfg.Server} (stealth={cfg.Stealth}, per-client={cfg.NodeKeyHex is not null}, network={cfg.Network ?? "default"})");
+            AppLog.Add($"imported config for {cfg.Server} (stealth={cfg.Stealth}, network={cfg.Network})");
         }
         catch (Exception ex) // unreadable or malformed file — report, never crash the picker flow
         {

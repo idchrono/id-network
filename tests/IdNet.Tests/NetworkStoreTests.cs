@@ -27,7 +27,7 @@ public class NetworkStoreTests
         var second = store.Create("work");
         Assert.Equal(("work", "100.65.2.0/24"), (second.NetworkId, second.Subnet)); // different name -> different id -> next subnet
 
-        // The default network is always present and carries the legacy PSK/subnet.
+        // The default network is always present and carries the default PSK/subnet.
         var def = Assert.Single(store.Snapshot(), n => n.Id == NetworkInfo.DefaultNetworkId);
         Assert.Equal(NetworkStore.DefaultSubnet, def.Subnet);
         Assert.Equal(DefaultPsk, def.Psk);
@@ -65,8 +65,10 @@ public class NetworkStoreTests
         try
         {
             NetworkInfo created = default!;
+            byte[] createdPsk = default!;
             var first = new NetworkStore(path, DefaultPsk);
             created = first.Create("office");
+            createdPsk = first.Snapshot().First(n => n.Id == created.NetworkId).Psk;
             Assert.True(File.Exists(path));
 
             // Reload with a DIFFERENT default PSK: the file's persisted "default" row wins over the argument,
@@ -74,8 +76,7 @@ public class NetworkStoreTests
             var second = new NetworkStore(path, new byte[32]);
             var loaded = second.Snapshot().First(n => n.Id == created.NetworkId);
             Assert.Equal((created.Name, created.Subnet), (loaded.Name, loaded.Subnet));
-            var pskRow = second.CreateDeviceConfig(created.NetworkId, "phone", serverHost: "vps.example.com");
-            Assert.Equal(Convert.ToHexString(loaded.Psk).ToLowerInvariant(), pskRow.PskHex);
+            Assert.Equal(createdPsk, loaded.Psk);
         }
         finally { File.Delete(path); }
     }
@@ -106,30 +107,9 @@ public class NetworkStoreTests
         var renamed = store.Rename(n.NetworkId, "Lab (renamed)");
         Assert.Equal(("Lab (renamed)", n.Subnet), (renamed.Name, renamed.Subnet));
 
-        Assert.False(store.Delete(NetworkInfo.DefaultNetworkId)); // the legacy network is never deletable
+        Assert.False(store.Delete(NetworkInfo.DefaultNetworkId)); // the default network is never deletable (the exit node lives there)
         Assert.False(store.Delete("nope"));
         Assert.True(store.Delete(n.NetworkId));
         Assert.DoesNotContain(store.Snapshot(), x => x.Id == n.NetworkId);
-    }
-
-    [Fact]
-    public void CreateDeviceConfig_Emits_Parsable_Config_Bound_To_Network()
-    {
-        var store = new NetworkStore(null, DefaultPsk, tcpPort: 7500, udpPort: 7501);
-        var n = store.Create("office");
-        var hosted = store.Snapshot().First(x => x.Id == n.NetworkId);
-        var cfg = store.CreateDeviceConfig(n.NetworkId, "phone", stealth: true, serverHost: "vps.example.com");
-
-        Assert.Equal(("office", "vps.example.com", "phone"), (cfg.Network, cfg.Server, cfg.Name));
-        Assert.Equal((7500, 7501, true), (cfg.TcpPort, cfg.UdpPort, cfg.Stealth));
-        Assert.Equal(Convert.ToHexString(hosted.Psk).ToLowerInvariant(), cfg.PskHex);
-
-        // The config round-trips through the client-side parser (this is what `up --config` and Android import do).
-        var reparsed = ClientConfig.Parse(cfg.ToJson());
-        Assert.Equal(n.NetworkId, reparsed.Network);
-
-        Assert.Throws<ArgumentException>(() => store.CreateDeviceConfig("nope", "phone", serverHost: "h")); // unknown network
-        Assert.Throws<ArgumentException>(() => store.CreateDeviceConfig("office", "Bad_Name", serverHost: "h")); // not a DNS-safe label
-        Assert.Throws<ArgumentException>(() => store.CreateDeviceConfig("office", "phone", serverHost: null)); // host is required
     }
 }

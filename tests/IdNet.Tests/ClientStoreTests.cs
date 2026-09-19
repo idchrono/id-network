@@ -59,6 +59,46 @@ public class ClientStoreTests
     }
 
     [Fact]
+    public void EnsureClient_Registers_Existing_Keypair_Idempotently()
+    {
+        // The built-in exit node (serve --exit-node) has a server-generated, persisted gateway key instead of a
+        // web-UI-minted one — EnsureClient registers it like any per-client device, idempotently across restarts.
+        var store = NewStore(null);
+        var kp = KeyPair.Generate();
+        var nodeId = Identity.Display(kp.Id);
+        var pub = kp.Public.ToHex();
+
+        var first = store.EnsureClient("default", "exit-node", nodeId, pub);
+        Assert.Equal(("exit-node", "default"), (first.Name, first.NetworkId));
+        Assert.Equal(nodeId, first.NodeIdHex);
+        Assert.Equal(pub, first.PubKeyHex);
+        Assert.False(first.Revoked);
+        Assert.Matches(new System.Text.RegularExpressions.Regex(@"^c-[0-9a-f]{6}$"), first.ClientId);
+
+        // Idempotent: the same node id returns the SAME record (a restart re-runs EnsureClient with the same key).
+        var again = store.EnsureClient("default", "exit-node", nodeId, pub);
+        Assert.Equal(first.ClientId, again.ClientId);
+        Assert.Single(store.GetClients("default"));
+
+        // The record is usable for registration lookups exactly like a minted one.
+        var found = store.FindByNodeId("default", nodeId);
+        Assert.Equal(first.ClientId, found!.ClientId);
+
+        // A different keypair under the same ACTIVE name is refused (name uniqueness, like CreateClient); under a
+        // free name it creates a new record.
+        var other = KeyPair.Generate();
+        Assert.Throws<ArgumentException>(() => store.EnsureClient("default", "exit-node", Identity.Display(other.Id), other.Public.ToHex()));
+        var otherRec = store.EnsureClient("default", "gw-2", Identity.Display(other.Id), other.Public.ToHex());
+        Assert.NotEqual(first.ClientId, otherRec.ClientId);
+        Assert.Equal(2, store.GetClients("default").Count);
+
+        // Unknown network, bad node id, and unsafe names fail.
+        Assert.Throws<KeyNotFoundException>(() => store.EnsureClient("nope", "x", nodeId, pub));
+        Assert.ThrowsAny<Exception>(() => store.EnsureClient("default", "exit-node", "aa", pub)); // not 16 bytes
+        Assert.Throws<ArgumentException>(() => store.EnsureClient("default", "Bad Name", nodeId, pub));
+    }
+
+    [Fact]
     public void CreateClient_Rejects_Duplicate_Active_Name_But_Allows_Reuse_After_Revoke()
     {
         var store = NewStore(null);
@@ -123,7 +163,7 @@ public class ClientStoreTests
             var entry = reloaded.FindByNodeId("default", record.NodeIdHex);
             Assert.NotNull(entry);
             Assert.Equal(cfg.ClientId, entry!.ClientId); // the record survived the round trip — the client can still register
-            Assert.Equal(PubKeyOf(cfg.NodeKeyHex!), entry.PubKeyHex);
+            Assert.Equal(PubKeyOf(cfg.NodeKeyHex), entry.PubKeyHex);
 
             reloaded.RevokeClient("default", cfg.ClientId!);
             var afterRevoke = NewStore(path);

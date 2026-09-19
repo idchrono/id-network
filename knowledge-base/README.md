@@ -1,8 +1,8 @@
 # idnet — Knowledge Base
 
 Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a minimal Tailscale-alike) written in C# /
-.NET 10. It joins several devices into private IPv4 overlays (legacy `100.64.0.0/16`, plus a `/24` in `100.65.0.0/16`
-per created network) with end-to-end encryption and NAT traversal through a small coordination + relay server you run on
+.NET 10. It joins several devices into private IPv4 overlays (base `default` network `100.64.0.0/16`, plus a `/24` in
+`100.65.0.0/16` per created network) with end-to-end encryption and NAT traversal through a small coordination + relay server you run on
 your own VPS. One server can host several independent networks, plus an embedded web admin UI (where devices are added
 and revoked) and a DNS-by-name zone (`<name>.<network>.idnet`).
 
@@ -16,11 +16,11 @@ and revoked) and a DNS-by-name zone (`<name>.<network>.idnet`).
 | [architecture.md](./architecture.md) | System overview, server + client binaries, components, the two planes (control/data), threading model, end-to-end packet flow |
 | [crypto-and-handshake.md](./crypto-and-handshake.md) | Primitives and the XK-like authenticated key exchange: message bytes, key schedule, transport frames, replay protection |
 | [wire-protocol.md](./wire-protocol.md) | UDP data-plane envelope + types; TCP control-plane framing + JSON messages; membership MAC (network PSK) + per-client record check |
-| [server.md](./server.md) | Coordination server: registry, IP allocation, registration (per-client record + legacy), whoami/relay/punch-hints, per-network stealth, lifecycle |
+| [server.md](./server.md) | Coordination server: registry, IP allocation, registration (per-client record required on every network), whoami/relay/punch-hints, per-network stealth, lifecycle |
 | [node-agent.md](./node-agent.md) | Node agent: TUN device, session establishment, path selection & relay fallback, the `idnet-desktop` client around it |
-| [deploy-run.md](./deploy-run.md) | Operational guide: run the server (no PSK needed), add clients in the web UI, join with `idnet-desktop --config`; legacy shared-PSK flow |
+| [deploy-run.md](./deploy-run.md) | Operational guide: run the server (no PSK needed), add clients in the web UI, join with `idnet-desktop --config`; the removed legacy flow |
 | [containerization.md](./containerization.md) | Running in Docker/Podman: the two images (`idnet-server` non-root + `/data`, `idnet` client), compose profiles (`server`/`exit`/`node`), TUN-in-container semantics, podman caveats |
-| [android-client.md](./android-client.md) | Android client: architecture, web-UI config import (primary flow), legacy manual PSK |
+| [android-client.md](./android-client.md) | Android client: architecture, web-UI config import (the only join flow) |
 | [desktop-client.md](./desktop-client.md) | Linux desktop client `idnet-desktop`: one process = profiles + local web UI + tray, or a headless service from `--config FILE`; local REST/SSE API contract |
 | [macos-client.md](./macos-client.md) | macOS client `idnet-mac`: one self-contained binary = profiles + local web UI, or a headless launchd service from `--config FILE`; utun TUN (control socket) + ifconfig/route routing, full-tunnel /1 split |
 | [security-and-limitations.md](./security-and-limitations.md) | Trust model, per-device node key + revocation, what is and isn't protected, known limitations, roadmap |

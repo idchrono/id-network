@@ -12,14 +12,14 @@ public class StealthSoakTests
     public async Task Stealth_Node_Stays_Registered_For_30s()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        var server = new CoordinationServer(Psk, tcpPort: 0, udpPort: 0); // ephemeral — fixed ports collide with live instances/parallel runs
-        server.Start();
-        int tcp = server.TcpPort, udp = server.UdpPort;
+        await using var fx = MeshServerFixture.Create(Psk); // ephemeral — fixed ports collide with live instances/parallel runs
         var (tunA, _) = LoopbackTun.CreatePair();
         var diags = new List<string>(); int reconnects = 0; bool failedAuthSeen = false;
-        await using var node = new MeshNode(KeyPair.Generate(), Psk, tunA,
-            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, tcp), new IPEndPoint(IPAddress.Loopback, udp), Stealth: true)
-            { Diag = m => { lock (diags) diags.Add(DateTime.Now.ToString("HH:mm:ss.fff ") + m); if (m.Contains("FAILED")) failedAuthSeen = true; if (m.Contains("reconnect attempt")) Interlocked.Increment(ref reconnects); } });
+        await using var node = fx.Node(tunA, with: o => o with
+        {
+            Stealth = true,
+            Diag = m => { lock (diags) diags.Add(DateTime.Now.ToString("HH:mm:ss.fff ") + m); if (m.Contains("FAILED")) failedAuthSeen = true; if (m.Contains("reconnect attempt")) Interlocked.Increment(ref reconnects); }
+        });
         await node.StartAsync(cts.Token);
         var t0 = DateTime.UtcNow;
         while ((DateTime.UtcNow - t0).TotalSeconds < 32 && !cts.IsCancellationRequested)

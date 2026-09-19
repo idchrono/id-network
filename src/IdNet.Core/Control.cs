@@ -53,7 +53,7 @@ public sealed record Register : ControlMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Platform { get; init; }               // client build platform for update offers: "android" | "darwin" | "linux" | "windows"; old clients omit it (no offer then)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Network { get; init; }                // target network id; null/absent = legacy default network (old clients)
+    public string? Network { get; init; }                // target network id — REQUIRED: a register without it is a legacy client and is refused
     public required string AuthMac { get; init; }        // HMAC-SHA256(psk, canonical) hex — see Membership
 }
 
@@ -151,26 +151,16 @@ public sealed record PunchHint : ControlMessage
 }
 
 /// <summary>Membership gate: the network PSK is a shared secret that authorises joining. A node proves it by
-/// MAC-ing its registration (node id + pubkey) with the PSK, so only key-holders can enter and each join is
-/// bound to a specific identity.</summary>
+/// MAC-ing its registration (network id + node id + pubkey) with the PSK, so only key-holders can enter, each
+/// join is bound to a specific identity, and a PSK stolen from one network cannot forge a join into another.</summary>
 public static class Membership
 {
-    /// <summary>Raw HMAC-SHA256 over the canonical registration identity. Callers hex-encode for the wire.
-    /// This legacy form (no network) stays valid only for registrations that omit Register.Network — i.e. old clients
-    /// and explicit default-network joins; it must never admit a node into another hosted network.</summary>
-    public static byte[] ComputeMac(byte[] psk, string nodeIdHex, string pubKeyHex) =>
-        Crypto.HmacSha256(psk, System.Text.Encoding.UTF8.GetBytes($"{nodeIdHex}|{pubKeyHex}"));
-
-    /// <summary>Network-bound variant: the network id is mixed into the MAC input so a PSK stolen/reused for one
-    /// network cannot forge a join into another even if both networks were ever to share a secret.</summary>
+    /// <summary>Raw HMAC-SHA256 over the canonical registration identity, network-bound: the network id is mixed
+    /// into the MAC input so a PSK reused across networks cannot cross them. Callers hex-encode for the wire.</summary>
     public static byte[] ComputeMacForNetwork(byte[] psk, string networkId, string nodeIdHex, string pubKeyHex) =>
         Crypto.HmacSha256(psk, System.Text.Encoding.UTF8.GetBytes($"{networkId}|{nodeIdHex}|{pubKeyHex}"));
 
     /// <summary>Constant-time verification of a registration MAC (provided as raw bytes).</summary>
-    public static bool VerifyMac(byte[] psk, string nodeIdHex, string pubKeyHex, byte[] provided) =>
-        System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(ComputeMac(psk, nodeIdHex, pubKeyHex), provided);
-
-    /// <summary>Constant-time verification of a network-bound registration MAC.</summary>
     public static bool VerifyMacForNetwork(byte[] psk, string networkId, string nodeIdHex, string pubKeyHex, byte[] provided) =>
         System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(ComputeMacForNetwork(psk, networkId, nodeIdHex, pubKeyHex), provided);
 }

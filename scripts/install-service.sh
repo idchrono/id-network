@@ -52,7 +52,7 @@ Server options:
   --tcp PORT        control TCP port (default 7443)
   --udp PORT        data UDP port (default 7443)
   --data DIR        data dir for networks.json + clients.json (default /var/lib/idnet)
-  --psk-file PATH   shared network secret file for legacy clients / the built-in exit node
+  --psk-file PATH   the default network's PSK file (the built-in exit node registers into it)
                     (default /etc/idnet/psk.hex; generated if absent)
   --exit-node       the server also joins its own mesh as the advertised internet exit gateway
                     (embedded gateway node; enables IP forwarding + MASQUERADE; runs as root)
@@ -60,10 +60,9 @@ Desktop options:
   --config FILE     REQUIRED: the web-UI-generated client config (carries the device key + network PSK)
   --full-tunnel     route ALL of this host's traffic through the mesh's advertised exit node (needs one present)
 
-PSK: 'server' reads the shared network secret from a file — the installer uses /etc/idnet/psk.hex by
-default and generates one if absent (it serves legacy default-network clients + the built-in exit node).
-'desktop' needs no PSK file — its --config carries the key + PSK. Legacy default-network nodes run as
-'desktop' with a config that has no node key (server + ports + pskHex) — the client uses its local keypair.
+PSK: 'server' reads the default network's PSK from a file — the installer uses /etc/idnet/psk.hex by
+default and generates one if absent (it authorizes that network + its built-in exit node).
+'desktop' needs no PSK file — its --config carries the node key + network PSK.
 
 Examples:
   sudo scripts/install-service.sh server
@@ -159,7 +158,7 @@ if $REMOVE; then
     echo "--purge-data: deleting /etc/idnet and client state under /var/lib/idnet"
     run rm -rf /etc/idnet /var/lib/idnet
   else
-    echo "(kept /etc/idnet secret and keypair — pass --purge-data to delete them)"
+    echo "(kept /etc/idnet secret — pass --purge-data to delete it)"
   fi
   run systemctl daemon-reload
   echo "removed."
@@ -176,13 +175,13 @@ if ! $DRY_RUN; then install -m 0755 "$BIN" "$INSTALLED_BIN"; else echo "+ instal
 
 ensure_user
 
-# Shared secret file (mode 600, owned by the service account) — the server's legacy default-network
-# clients + exit node. A desktop installed with --config carries its node key + network PSK and needs none.
+# Default-network PSK file (mode 600, owned by the service account) — the built-in exit node registers
+# into that network with it. A desktop installed with --config carries its node key + network PSK and needs none.
 if [[ "$ROLE" == desktop && -n "$CLIENT_CONFIG" ]]; then :; else
   run mkdir -p "$(dirname "$PSK_FILE")"
   if [[ ! -e "$PSK_FILE" ]]; then
     if [[ "$ROLE" == server ]]; then
-      echo "no PSK at $PSK_FILE — generating a new one (keep it secret; it serves legacy clients + the exit node)" >&2
+      echo "no PSK at $PSK_FILE — generating a new one (keep it secret; it authorizes the default network + its exit node)" >&2
       if $DRY_RUN; then echo "+ openssl rand -hex 32 > '$PSK_FILE'"; else umask 077; openssl rand -hex 32 > "$PSK_FILE"; fi
     else
       echo "error: PSK file '$PSK_FILE' not found. Copy the server's secret there (or pass --psk-file / --config)." >&2

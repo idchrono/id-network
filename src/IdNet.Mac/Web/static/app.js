@@ -67,7 +67,7 @@ function renderProfiles() {
         <td class="name">${esc(p.name)}</td>
         <td class="mono">${esc(p.host)}:${esc(p.tcpPort)}</td>
         <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${p.stealth ? '<span class="badge">stealth</span> ' : ""}${(p.dns || []).length ? '<span class="badge">dns ' + p.dns.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
-        <td>${p.nodeKeyHex ? '<span class="badge key">device key</span>' : '<span class="badge">legacy</span>'}</td>
+        <td>${p.nodeKeyHex ? '<span class="badge key">device key</span>' : '<span class="badge">no key</span>'}</td>
         <td class="row-actions">
           <button data-edit="${p.id}">edit</button>
           <button data-del="${p.id}" class="danger">delete</button>

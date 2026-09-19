@@ -6,8 +6,8 @@ runtime, so target hosts need no dependencies installed. There are now **two bin
 and clients are added through the server's **web UI** rather than by distributing a shared secret. Linux only.
 
 > **TL;DR flow:** build → run `idnet-server` on the VPS (no PSK needed) → open the web UI → **Add device** → copy the
-> generated config to the device → `idnet-desktop --config FILE`. The legacy shared-PSK flow is kept at the bottom for
-> old deployments.
+> generated config to the device → `idnet-desktop --config FILE`. This is the ONLY join flow — every device is a
+> per-client record (the removed legacy shared-PSK/local-keypair form is refused by the server).
 
 ## 0. Build once (any dev machine)
 
@@ -31,8 +31,8 @@ standalone binary, rsyncs it to the target and installs the systemd unit, upload
 ## 2. Start the server (on the VPS)
 
 Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`). The server needs **no shared
-secret**: web-UI clients are minted in the admin UI, and a private PSK is generated for the legacy `default` network if
-none is supplied (printed once — keep it for legacy devices).
+secret** to admit clients (they are minted in the admin UI); a PSK for the implicit `default` network is generated if
+none is supplied (printed once — the built-in exit node and that network's clients use it).
 
 ```bash
 idnet-server --tcp 7443 --udp 7443 --web
@@ -91,8 +91,8 @@ device's next (re)registration (`client revoked`). The config file stops working
 `idnet-server` hosts several independent meshes; networks are created/renamed/deleted in the web UI (persisted to
 `<data>/networks.json`):
 
-- The implicit **`default`** network is `100.64.0.0/16` — the legacy single-PSK deployment, whose PSK is the
-  `--psk-hex`/`--psk-file` value (or a minted one).
+- The implicit **`default`** network is `100.64.0.0/16` (the base network the built-in exit node registers into),
+  undeletable; its PSK is the `--psk-hex`/`--psk-file` value (or a minted one).
 - Each created network gets its own PSK, its own device list, and its own `/24` in `100.65.0.0/16` (first is
   `100.65.1.0/24`).
 - A client joins the network named in its config. Isolation is enforced server-side (directory,
@@ -111,28 +111,15 @@ device's next (re)registration (`client revoked`). The config file stops working
 - Client setup: point the system resolver at the VPS (`resolv.conf` / NetworkManager), or for a full-tunnel member add
   the VPS to the client config's `dns` array so `idnet.` queries traverse the mesh to an exit node.
 
-## Legacy flow (shared PSK + local keypair)
+## Legacy flow — REMOVED
 
-Old deployments — and members that aren't minted through the web UI — still join the **default** network with a shared
-PSK and a locally generated keypair. Generate the secret **once** and share it securely (a bearer credential; never
-commit it):
-
-```bash
-PSK=$(openssl rand -hex 32); echo "$PSK"     # keep this safe / distribute out-of-band
-```
-
-```bash
-# server: pin the default network's PSK
-idnet-server --tcp 7443 --udp 7443 --psk-hex "$PSK" --web
-
-# each legacy member (Linux, root/CAP_NET_ADMIN) — a config with just server + ports + pskHex (no nodeKeyHex):
-sudo env IDNET_PSK_HEX="$PSK" ./scripts/join-mesh.sh --server <vps-ip-or-dns>
-```
-
-Or write the config by hand and run `idnet-desktop --config FILE` — the keypair is created locally on first connect
-(`~/.config/idnet/key.json`). The server accepts the secret via `--psk-hex`/`--psk-file` or env
-`IDNET_PSK_HEX`/`IDNET_PSK_FILE`. Legacy configs (no `nodeKeyHex`) use the local keypair + shared PSK; new web-UI
-configs use the minted `nodeKeyHex` + network PSK.
+The old shared-PSK + local-keypair join (a config with just `server`/`ports`/`pskHex`, no `nodeKeyHex`) no longer
+exists: the server requires `Register.Network` on every join and a per-client `clients.json` record on **every**
+network (the `default` network included), and client configs must carry `nodeKeyHex`/`clientId`/`network`
+(`ClientConfig.Parse` rejects the old form). Old deployments' devices must be re-minted through the web UI
+(**Add device**) and re-imported; their old configs/profiles stop working at connect time with a hint to import a
+fresh config. The default network's PSK still exists (the built-in exit node registers into it), but it alone no
+longer admits a device.
 
 ## Notes & troubleshooting
 
@@ -146,8 +133,8 @@ configs use the minted `nodeKeyHex` + network PSK.
   slower.
 - **Server restart**: live membership is in-memory; all nodes re-register and re-handshake automatically on their next
   activity. `clients.json`/`networks.json` persist in the data dir, so records survive.
-- Prefer the wrappers? `scripts/run-server.sh` / `join-mesh.sh` do build + secret handling for you (legacy PSK file
-  `./idnet-psk.hex`).
+- Prefer the wrappers? `scripts/run-server.sh` does build + secret handling for you (default-network PSK file
+  `./idnet-psk.hex`, auto-generated).
 
 ## Run as a systemd service (Debian/Ubuntu)
 
@@ -168,8 +155,7 @@ Notes:
   to the journal on start (`journalctl -u idnet-server | grep 'admin code'`) unless you pass `--web-token`.
 - **Desktop** defaults to running as root because it creates a TUN device and edits routes (`CAP_NET_ADMIN`). It also
   drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. With `--config` the unit uses the config's
-  node key + network PSK and needs no `/etc/idnet/psk.hex`; a legacy node's config carries the shared PSK instead
-  (never auto-generated on the client side).
+  node key + network PSK and needs no `/etc/idnet/psk.hex` (the config is the whole credential).
 - Both units set `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path.
 
 ### Exit gateway & full tunnel via services

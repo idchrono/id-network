@@ -8,23 +8,25 @@ namespace IdNet.Tests;
 /// <summary>Multi-network coordination server (plan T1): per-network registries, MAC binding to the target network,
 /// directory/broadcast isolation, per-subnet IP allocation, and the management-plane contracts (INetworkRegistry /
 /// IDeviceDirectory) served live from the same state. Control clients are raw (no MeshNode) so the assertions are
-/// about the protocol, not the agent.</summary>
+/// about the protocol, not the agent. Every admission is per-client: the node holds a web-UI record + the network PSK.</summary>
 public class MultiNetworkTests
 {
     [Fact]
-    public async Task Legacy_Client_Without_Network_Joins_Default_On_Legacy_Subnet()
+    public async Task Registration_Without_A_Network_Is_Refused()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = ControlClient.TwoNetServer(out _);
+        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]);
 
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(server, ControlClient.PskDefault, network: null, "legacy-laptop", cts.Token);
+        // The removed legacy client form: a Register frame with no Network field. Refused with an explicit reason —
+        // no silent hang, no implicit default-network join (the record check would refuse it even with one).
+        var kp = KeyPair.Generate();
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(),
+            ControlClient.PskDefault, null, "legacy-laptop", cts.Token);
         using (conn)
         {
-            Assert.Null(rej);
-            Assert.NotNull(reg);
-            var r = reg!;
-            Assert.Equal(NetworkStore.DefaultSubnet, r.Subnet); // legacy clients see the legacy range
-            Assert.StartsWith("100.64.0.", r.AssignedIp);
+            Assert.Null(reg);
+            Assert.NotNull(rej);
+            Assert.Contains("legacy client", rej!.Reason);
         }
     }
 
@@ -32,9 +34,9 @@ public class MultiNetworkTests
     public async Task Named_Network_Uses_Bound_Mac_And_Its_Subnet()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = ControlClient.TwoNetServer(out var store);
+        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]);
 
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(server, ControlClient.WorkPsk(store), "work", "work-pc", cts.Token);
+        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(fx, "work", "work-pc", cts.Token);
         using (conn)
         {
             Assert.Null(rej);
@@ -46,17 +48,24 @@ public class MultiNetworkTests
     }
 
     [Theory]
-    [InlineData(true)]  // legacy (unbound) MAC form against a NAMED network must not be enough
+    [InlineData(true)]  // a legacy (unbound) MAC form against a NAMED network must not be enough
     [InlineData(false)] // and the OTHER network's PSK (bound form) must not be enough
     public async Task Wrong_Mac_For_Target_Network_Is_Rejected(bool legacyForm)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = ControlClient.TwoNetServer(out var store);
+        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]);
         var refused = new List<RegistrationRefused>();
-        server.RegistrationRefused += r => { lock (refused) refused.Add(r); };
+        fx.Server.RegistrationRefused += r => { lock (refused) refused.Add(r); };
 
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(
-            server, legacyForm ? ControlClient.WorkPsk(store) : ControlClient.PskDefault, "work", "intruder", cts.Token, legacyMacForm: legacyForm);
+        // A known "work" client (the record exists), but a MAC that cannot verify against the work network's PSK:
+        var (_, kp) = fx.Mint("work");
+        var nodeId = Identity.Display(kp.Id);
+        var pub = kp.Public.ToHex();
+        var mac = legacyForm
+            ? Crypto.HmacSha256(ControlClient.WorkPsk(fx.Networks), System.Text.Encoding.UTF8.GetBytes($"{nodeId}|{pub}")).ToHex() // the removed legacy form, for show
+            : Membership.ComputeMacForNetwork(ControlClient.PskDefault, "work", nodeId, pub).ToHex();
+
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, ControlClient.WorkPsk(fx.Networks), "work", "intruder", cts.Token, authMac: mac);
         using (conn)
         {
             Assert.Null(reg);
@@ -70,9 +79,12 @@ public class MultiNetworkTests
     public async Task Unknown_Network_Is_Rejected_With_Its_Id()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = ControlClient.TwoNetServer(out var store);
+        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]);
 
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(server, ControlClient.WorkPsk(store), "nope", "ghost", cts.Token);
+        // The network check precedes the record check, so any keypair will do.
+        var kp = KeyPair.Generate();
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(),
+            ControlClient.WorkPsk(fx.Networks), "nope", "ghost", cts.Token);
         using (conn)
         {
             Assert.Null(reg);
@@ -84,17 +96,18 @@ public class MultiNetworkTests
     public async Task Directories_And_Broadcasts_Dont_Cross_Networks()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = ControlClient.TwoNetServer(out var store);
+        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]);
+        var server = fx.Server;
 
         // Alice (default) registers first, then Bob (work). Bob's snapshot must be empty of Alice, and Alice must
         // never receive a PeerJoined for Bob.
-        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(server, ControlClient.PskDefault, null, "alice-laptop", cts.Token);
+        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, null, "alice-laptop", cts.Token);
         using (connA)
         {
             Assert.NotNull(regA);
             Assert.Empty(regA.Peers);
 
-            var (connB, regB, rejB, _) = await ControlClient.RegisterAsync(server, ControlClient.WorkPsk(store), "work", "bob-pc", cts.Token);
+            var (connB, regB, rejB, _) = await ControlClient.RegisterAsync(fx, "work", "bob-pc", cts.Token);
             using (connB)
             {
                 Assert.NotNull(regB);
@@ -124,39 +137,40 @@ public class MultiNetworkTests
     public async Task Same_NodeId_Cannot_Join_Two_Networks()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = ControlClient.TwoNetServer(out var store);
+        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]);
 
-        // One keypair, two networks: the second join (with a valid MAC for ITS network) must be refused.
-        var kp = KeyPair.Generate();
+        // One keypair, two networks (a record minted per network): the second join (with a valid MAC for ITS network)
+        // must be refused.
+        var (_, kp) = fx.Mint("default");
         var nodeId = Identity.Display(kp.Id);
         var pub = kp.Public.ToHex();
-        var macDefault = Membership.ComputeMac(ControlClient.PskDefault, nodeId, pub).ToHex();
+        fx.Clients.EnsureClient("work", "dual-work", nodeId, pub); // the same identity configured for work too
 
-        using var conn1 = new TcpClient();
-        await conn1.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), cts.Token);
-        var s1 = conn1.GetStream();
-        await ControlFraming.WriteAsync(s1, new Register { NodeIdHex = nodeId, PubKeyHex = pub, Hostname = "dual", AuthMac = macDefault }, cts.Token);
-        Assert.IsType<Registered>(await ControlFraming.ReadAsync(s1, cts.Token));
+        // conn1 stays open through the second attempt: the cross-network check only sees LIVE members.
+        var (conn1, reg1, _) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, ControlClient.PskDefault, "default", "dual", cts.Token);
+        using var keep1 = conn1; // disposed at the end of the method, after the second attempt
+        Assert.NotNull(reg1);
 
-        var macWork = Membership.ComputeMacForNetwork(ControlClient.WorkPsk(store), "work", nodeId, pub).ToHex();
-        using var conn2 = new TcpClient();
-        await conn2.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), cts.Token);
-        var s2 = conn2.GetStream();
-        await ControlFraming.WriteAsync(s2, new Register { NodeIdHex = nodeId, PubKeyHex = pub, Hostname = "dual", Network = "work", AuthMac = macWork }, cts.Token);
-        var reply = Assert.IsType<RegisterRejected>(await ControlFraming.ReadAsync(s2, cts.Token));
-        Assert.Contains("already registered", reply.Reason);
+        var (conn2, reg2, rej2) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, ControlClient.WorkPsk(fx.Networks), "work", "dual", cts.Token);
+        using (conn2)
+        {
+            Assert.Null(reg2);
+            Assert.NotNull(rej2);
+            Assert.Contains("already registered", rej2!.Reason);
+        }
     }
 
     [Fact]
     public async Task Presence_Events_Carry_Network_And_Directory_Resolves_Within_It()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var server = ControlClient.TwoNetServer(out var store);
+        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]);
+        var server = fx.Server;
 
         var events = new List<DeviceEvent>();
         ((INetworkRegistry)server).PresenceChanged += e => { lock (events) events.Add(e); };
 
-        var (conn, reg, rej, kp) = await ControlClient.RegisterAsync(server, ControlClient.WorkPsk(store), "work", "alice-pc", cts.Token);
+        var (conn, reg, rej, kp) = await ControlClient.RegisterAsync(fx, "work", "alice-pc", cts.Token);
         using (conn)
         {
             Assert.NotNull(reg);

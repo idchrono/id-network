@@ -147,11 +147,39 @@ public sealed class ClientStore : IClientAdmin
         return true;
     }
 
-    // ---- server-only reads (not part of IClientAdmin) --------------------------------------
+    /// <summary>Registers an EXISTING keypair as a client record — idempotent across restarts: the built-in exit
+    /// node (serve --exit-node) has a server-generated, persisted gateway key instead of a web-UI-minted one, and
+    /// must still register like any per-client device. Matched by node id within the network: an existing row is
+    /// returned as-is (a revoked one stays revoked — its registration is then refused as usual), otherwise a new row
+    /// is created under <paramref name="name"/>. Throws on an unknown network (KeyNotFoundException), a bad node
+    /// id, an unsafe name, or a name already taken by another active client of the network.</summary>
+    public ClientEntry EnsureClient(string networkId, string name, string nodeIdHex, string pubKeyHex)
+    {
+        _networkPsk(networkId); // throws KeyNotFoundException for an unknown network
+        if (Identity.FromDisplay(nodeIdHex).Length != 16) throw new ArgumentException("bad node id: want a 16-byte hex fingerprint");
+        if (!NetworkInfo.IsSafeLabel(name)) throw new ArgumentException($"client name '{name}' is not a safe DNS label (want a-z, 0-9 and '-', 1..32 chars)");
+        lock (_gate)
+        {
+            var existing = _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex);
+            if (existing is not null) return existing.Entry;
+            if (_rows.Any(r => !r.Revoked && r.Network == networkId && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException($"a client named '{name}' already exists in network '{networkId}'");
+            var row = new Row
+            {
+                ClientId = NewClientIdLocked(), Name = name, Network = networkId,
+                NodeIdHex = nodeIdHex, PubKeyHex = pubKeyHex,
+                CreatedAtUtc = DateTime.UtcNow,
+            };
+            _rows.Add(row);
+            PersistLocked();
+            return row.Entry;
+        }
+    }
 
-    /// <summary>The record a registering node claims to be (by its node id within a network), or null — the
-    /// registration path checks the record is not revoked, the pubkey matches, and the MAC verifies against the
-    /// NETWORK's PSK.</summary>
+    // ---- server-only read (not part of IClientAdmin) ----------------------------------------
+
+    /// <summary>The record that claims a given node id within a network, or null (unknown client) — the registration
+    /// path checks the record is not revoked, the pubkey matches, and the MAC verifies against the NETWORK's PSK.</summary>
     public ClientEntry? FindByNodeId(string networkId, string nodeIdHex)
     {
         lock (_gate) return _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex)?.Entry;

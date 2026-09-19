@@ -42,7 +42,7 @@ public class ClientSplitIntegrationTests
     /// config's published ports are placeholders in-test; the agent dials what we point it at).</summary>
     private static MeshNode NodeFromConfig(CoordinationServer server, ClientConfig cfg, ITun tun)
     {
-        var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex!));
+        var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
         var psk = Convert.FromHexString(cfg.PskHex);
         var opt = new MeshNode.Options(
             new IPEndPoint(IPAddress.Loopback, server.TcpPort),
@@ -69,22 +69,6 @@ public class ClientSplitIntegrationTests
             if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met in time");
             await Task.Delay(20);
         }
-    }
-
-    /// <summary>A plain (non-stealth) control Register — used to assert the explicit refusal reason, since a revoked
-    /// client's key is out of the sniffer's candidate list and a stealth channel would simply fail to open.</summary>
-    private static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej)> RawRegisterAsync(
-        CoordinationServer server, string nodeId, string pub, byte[] psk, string? network, string hostname, CancellationToken ct)
-    {
-        var conn = new TcpClient();
-        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), ct);
-        var stream = conn.GetStream();
-        var mac = (network is null
-            ? Membership.ComputeMac(psk, nodeId, pub)
-            : Membership.ComputeMacForNetwork(psk, network, nodeId, pub)).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = nodeId, PubKeyHex = pub, Hostname = hostname, Network = network, AuthMac = mac }, ct);
-        var reply = await ControlFraming.ReadAsync(stream, ct);
-        return (conn, reply as Registered, reply as RegisterRejected);
     }
 
     [Fact]
@@ -144,9 +128,10 @@ public class ClientSplitIntegrationTests
         Assert.True(clients.RevokeClient("default", cfg.ClientId!));
         await WaitUntilAsync(() => !server.GetDevices("default").Any(d => d.NodeIdHex == node.NodeIdHex), 12_000);
 
-        // A plain (re)register with the now-revoked record is refused with the explicit reason.
-        var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex!));
-        var (conn, reg, rej) = await RawRegisterAsync(server, Identity.Display(kp.Id), kp.Public.ToHex(),
+        // A plain (re)register with the now-revoked record is refused with the explicit reason (a plain frame: a
+        // revoked client's key is out of the sniffer's candidate list and a stealth channel would simply fail to open).
+        var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, Identity.Display(kp.Id), kp.Public.ToHex(),
             Convert.FromHexString(cfg.PskHex), cfg.Network, "doomed", cts.Token);
         using (conn)
         {
@@ -175,7 +160,7 @@ public class ClientSplitIntegrationTests
             await using (var server = MakeServer(networks, store1))
             {
                 cfg = store1.CreateClient("default", "persistent", stealth: false, dns: null, serverHost: "vps");
-                nodeId = Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex!)).Id);
+                nodeId = Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id);
                 var (tun, _) = LoopbackTun.CreatePair();
                 await using var node = NodeFromConfig(server, cfg, tun);
                 await node.StartAsync(cts.Token);

@@ -26,16 +26,16 @@ public sealed record Profile
     public List<string> Dns { get; init; } = [];
 
     // Per-client identity: set ONLY by importing a server-generated config — never hand-editable.
-    // A config carrying NodeKeyHex is a per-client device: the key below IS the identity and the PSK is its own.
-    // Empty = legacy profile (a local keypair generated on this machine + a shared network PSK).
+    // The imported node key IS the device's identity and the PSK is its own.
+    // Empty = a pre-per-client profile on disk — it can no longer connect; re-import a fresh config.
 
-    /// <summary>The client's private X25519 key (hex) from the imported config. Empty = legacy (local key).</summary>
+    /// <summary>The client's private X25519 key (hex) from the imported config.</summary>
     public string NodeKeyHex { get; init; } = "";
 
-    /// <summary>Stable id from the server's clients store (revocation target). Empty = legacy.</summary>
+    /// <summary>Stable id from the server's clients store (revocation target).</summary>
     public string ClientId { get; init; } = "";
 
-    /// <summary>Target hosted network id to register into. Empty = legacy default network.</summary>
+    /// <summary>Target hosted network id to register into.</summary>
     public string Network { get; init; } = "";
 
     /// <summary>The device's DNS label from the config — sent as the register hostname. Empty = OS hostname.</summary>
@@ -89,9 +89,9 @@ public static class ProfileStore
         FullTunnel = false,
         Stealth = cfg.Stealth,
         Dns = [.. cfg.Dns ?? []],
-        NodeKeyHex = cfg.NodeKeyHex ?? "",
-        ClientId = cfg.ClientId ?? "",
-        Network = cfg.Network ?? "",
+        NodeKeyHex = cfg.NodeKeyHex,
+        ClientId = cfg.ClientId,
+        Network = cfg.Network,
         DeviceName = cfg.Name ?? "",
     };
 

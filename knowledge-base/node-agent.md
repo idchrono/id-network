@@ -60,19 +60,16 @@ The Linux **`idnet-desktop`** client binary (separate from the server's `idnet-s
 `Engine` runs the exact lifecycle below:
 
 ```bash
-# primary — a web-UI-generated config file (carries the node key + network PSK + server/ports):
+# a web-UI-generated config file (carries the node key + network PSK + server/ports + network id):
 sudo idnet-desktop --config office-phone.json --web off
-
-# legacy — local keypair + shared default-network PSK: a config with just server+ports+pskHex (no nodeKeyHex)
-sudo ./scripts/join-mesh.sh --server vps.example.com   # or write the config and run idnet-desktop --config FILE
 
 idnet-desktop cleanup-routing                          # remove full-tunnel ip rules/table left behind (crash recovery)
 ```
 
 With `--config`, identity comes from the config's `nodeKeyHex` (the server-minted key) and the PSK from `pskHex` (the
-network's) — nothing else to distribute; the network is the config's (or `default`). A legacy config (no `nodeKeyHex`)
-uses the local keypair at `~/.config/idnet/key.json` (created on first connect) + the shared PSK from the config —
-that is also how the desktop web UI's hand-made profiles work.
+network's) — nothing else to distribute; the network is the config's. There is no other form: a config without
+`nodeKeyHex`/`clientId`/`network` (the removed legacy form) fails `ClientConfig.Parse`, and a profile lacking a node
+key or network is refused at connect with a hint to re-import a fresh config.
 
 The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal): connect/disconnect,
 mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and `[diag]` data-plane diagnostics

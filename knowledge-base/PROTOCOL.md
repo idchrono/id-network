@@ -5,7 +5,7 @@ Everything here is implemented in `src/IdNet.Core` (`Wire.cs`, `Noise.cs`, `Cryp
 ## Identity & membership
 
 - Static identity: **X25519** keypair. NodeId = first 16 bytes of SHA-256(publicKey); hex-encoded lowercase for display/JSON (`Identity.Fingerprint`).
-- Membership MAC (control-plane admission): `AuthMac = HMAC-SHA256(psk, nodeIdHex || "|" || pubKeyHex)` — ASCII pipe between two lowercase-hex strings; result lowercase hex. PSK is the raw bytes of the shared secret file/hex value.
+- Membership MAC (control-plane admission), **network-bound** — the only form the server accepts: `AuthMac = HMAC-SHA256(psk, networkId || "|" || nodeIdHex || "|" || pubKeyHex)` — ASCII pipes; `networkId` is the register frame's `Network` field, the two ids are lowercase-hex; result lowercase hex. PSK is the raw bytes of the network's shared secret. (An earlier unbound form `HMAC(psk, nodeIdHex||"|"||pubKeyHex)` for the `default` network is REMOVED — registering without `Network` is refused.)
 
 ## Control plane (TCP)
 
@@ -40,7 +40,8 @@ privA       = 4141...41 (32x 0x41, clamped by X25519 internally)
 pubA        = 7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522
 nodeIdHex   = 2397429a87d7d9ba0bbcf46f399ec017
 psk         = "test-mesh-psk-0123456789abcdef" (UTF-8 bytes)
-AuthMac     = 573f8ae4b137c7b87696930fc38d5cc90d243343dbb9a1da01cfcf46e3c871dd
+networkId   = "default"
+AuthMac     = 3eb36f2d3874ad5691ef8a313a8fc44f0ec5767f7016f41ea22d0b7f10cd3f0d   (network-bound, see above)
 
 WhoAmI frame, srcId=a0..af, dstId=00..0f:
   49444e31 06 a0a1...aeaf 0001...0e0f   (full hex: 49444e3106a0a1a2a3a4a5a6a7a8a9aaabacadaeaf000102030405060708090a0b0c0d0e0f)
@@ -52,8 +53,8 @@ transcript(eA=00..1f, eB=01..20, sA=pubA)
 CipherState(key=42x32, counter 0) seal("idnet") =
   0000000000000000 || ct||tag → "000000000000000030028a4e69bbfcd0992cfae27ebf35980c5bebea4e"
 
-control Register JSON (exact bytes, discriminator first):
-  {"t":"register","NodeIdHex":"2397...ec017","PubKeyHex":"7a1a...8522","Hostname":"phone","Gateway":true,"AuthMac":"573f...71dd"}
+control Register JSON (exact bytes, discriminator first; Network is REQUIRED — a register without it is refused):
+  {"t":"register","NodeIdHex":"2397...ec017","PubKeyHex":"7a1a...8522","Hostname":"phone","Gateway":true,"Network":"default","AuthMac":"3eb3...3f0d"}
 control Ping JSON: {"t":"ping"}
 ```
 

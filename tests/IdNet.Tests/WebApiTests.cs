@@ -295,8 +295,6 @@ public class WebApiTests : IAsyncLifetime
         public NetworkInfo Create(string name) => throw new NotSupportedException("needs a networks store");
         public NetworkInfo Rename(string networkId, string newName) => throw new NotSupportedException("needs a networks store");
         public bool Delete(string networkId) => throw new NotSupportedException("needs a networks store");
-        public ClientConfig CreateDeviceConfig(string networkId, string deviceName, bool stealth = false, string? serverHost = null) =>
-            throw new NotSupportedException("legacy invites are removed (plan SPLIT): use POST /clients");
     }
 
     /// <summary>In-memory IClientAdmin (plan SPLIT T1) for the web tests: mirrors ClientStore's semantics — name

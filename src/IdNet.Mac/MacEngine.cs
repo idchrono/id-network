@@ -9,7 +9,7 @@ public enum TunnelState { Idle, Connecting, Connected }
 /// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.</summary>
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
-    string? NodeKeyHex, string? NetworkId, string? DeviceName,
+    string NodeKeyHex, string NetworkId, string? DeviceName,
     bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns);
 
 /// <summary>The macOS client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (utun create, register,
@@ -31,14 +31,7 @@ public sealed class Engine
     }
 
     private readonly object _gate = new();
-    private readonly string _keyPath;
     private Session? _session;
-
-    public Engine(string? keyPath = null)
-    {
-        _keyPath = keyPath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "key.json");
-    }
 
     /// <summary>Raised on every state/status transition (from engine worker threads — subscribers must marshal).</summary>
     public event Action? StateChanged;
@@ -77,13 +70,12 @@ public sealed class Engine
         KeyPair kp;
         try
         {
-            // A config carrying nodeKeyHex uses the server-minted identity (same precedence rule as the CLI);
-            // legacy profiles fall back to the local keypair.
-            kp = !string.IsNullOrEmpty(p.NodeKeyHex)
-                ? KeyPair.FromPrivate(Convert.FromHexString(p.NodeKeyHex))
-                : KeyPair.LoadOrCreate(_keyPath);
+            // The per-client identity minted by the server (nodeKeyHex in the imported config).
+            var priv = Convert.FromHexString(p.NodeKeyHex);
+            if (priv.Length != 32) throw new FormatException("node key is not a 32-byte X25519 private key");
+            kp = KeyPair.FromPrivate(priv);
         }
-        catch (Exception ex) { return $"bad key material: {ex.Message}"; }
+        catch (Exception ex) { return $"bad key material: {ex.Message} — import a fresh config from the server's web ui"; }
 
         MacTun tun;
         try { tun = new MacTun(); }

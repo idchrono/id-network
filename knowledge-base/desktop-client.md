@@ -30,15 +30,17 @@ equivalent) plus a stable `Id` the API addresses it by:
 
 - **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `FullTunnel`, `Stealth`, `Dns[]`.
 - **Identity (import-only)**: `NodeKeyHex` (the server-minted private key), `ClientId` (revocation target in the
-  server's `clients.json`), `Network` (hosted network id; empty = legacy default network), `DeviceName` (the DNS
-  label). A hand edit — profile `PUT` or the web form — **cannot change these**: `UpsertProfile` overwrites them
-  with the stored values, so editing a profile can never change *who* the device is. Empty = legacy profile (a
-  local keypair generated on this machine at `~/.config/idnet/key.json` + a shared network PSK).
+  server's `clients.json`), `Network` (hosted network id), `DeviceName` (the DNS label). A hand edit — profile `PUT`
+  or the web form — **cannot change these**: `UpsertProfile` overwrites them with the stored values, so editing a
+  profile can never change *who* the device is. A profile missing a node key or network (a pre-per-client profile
+  left on disk) can no longer connect — Connect refuses it with a hint to re-import a fresh config (the local
+  keypair at `~/.config/idnet/key.json` is gone with the legacy flow).
 
 **Import** (`POST /api/import`, body = the "Add device" JSON verbatim) parses via `ClientConfig.Parse` (same
-validation as the CLI), copies everything, and makes the imported profile the active one. Re-importing the same
-device — matched by `ClientId` when present, else by `NodeKeyHex` — **updates the existing profile in place**
-(same `Id`), so a re-issued config for a device never accumulates duplicates. New names get `-2`, `-3`… suffixes on
+validation as the CLI — the config must carry `nodeKeyHex` + `clientId` + `network`, the removed legacy form
+fails), copies everything, and makes the imported profile the active one. Re-importing the same device — matched
+by `ClientId`, else by `NodeKeyHex` — **updates the existing profile in place** (same `Id`), so a re-issued config
+for a device never accumulates duplicates. New names get `-2`, `-3`… suffixes on
 collision. Deleting a profile that the live tunnel is using is refused (disconnect first).
 
 ## The local web API (token-gated)

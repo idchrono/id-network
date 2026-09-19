@@ -254,9 +254,8 @@ public class UpdateProtocolTests : IAsyncLifetime
     private const string Build = "2026.09.18.120000";
     private static readonly byte[] ArtifactBytes = [];
 
-    private NetworkStore _networks = null!;
     private UpdateStore _store = null!;
-    private CoordinationServer _server = null!;
+    private MeshServerFixture _fx = null!;
 
     static UpdateProtocolTests()
     {
@@ -267,21 +266,19 @@ public class UpdateProtocolTests : IAsyncLifetime
 
     public Task InitializeAsync()
     {
-        _networks = new NetworkStore(null, ControlClient.PskDefault);
         _store = new UpdateStore(null);
         _store.Add("linux", Build, "idnet-desktop.bin", new MemoryStream(ArtifactBytes));
         _store.Add("android", Build, "idnet.apk", new MemoryStream(ArtifactBytes));
-        _server = new CoordinationServer(_networks.Snapshot(), tcpPort: 0, udpPort: 0, updates: _store);
-        _server.Start();
+        _fx = MeshServerFixture.Create(updates: _store);
         return Task.CompletedTask;
     }
 
-    public async Task DisposeAsync() => await _server.DisposeAsync();
+    public async Task DisposeAsync() => await _fx.DisposeAsync();
 
     private async Task<Registered?> Register(string? platform = null, string? version = null)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(_server, ControlClient.PskDefault, null, "upd-test",
+        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(_fx, null, "upd-test",
             cts.Token, platform: platform, clientVersion: version);
         using (conn)
             Assert.Null(rej);
@@ -340,7 +337,7 @@ public class UpdateProtocolTests : IAsyncLifetime
     public async Task Download_Roundtrips_Bytes_And_Verification_Data()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(_server, ControlClient.PskDefault, null, "upd-dl",
+        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(_fx, null, "upd-dl",
             cts.Token, platform: "linux", clientVersion: "1.0.0");
         using (conn)
         {
@@ -362,7 +359,7 @@ public class UpdateProtocolTests : IAsyncLifetime
     public async Task Unknown_Id_Gets_UpdateError_Not_Data()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(_server, ControlClient.PskDefault, null, "upd-err",
+        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(_fx, null, "upd-err",
             cts.Token, platform: "linux", clientVersion: "1.0.0");
         using (conn)
         {
@@ -379,10 +376,9 @@ public class UpdateProtocolTests : IAsyncLifetime
     [Fact]
     public async Task Server_Without_Update_Store_Never_Offers()
     {
-        await using var plain = new CoordinationServer(new NetworkStore(null, ControlClient.PskDefault).Snapshot(), tcpPort: 0, udpPort: 0);
-        plain.Start();
+        await using var plain = MeshServerFixture.Create();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(plain, ControlClient.PskDefault, null, "upd-none",
+        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(plain, null, "upd-none",
             cts.Token, platform: "linux", clientVersion: "1.0.0");
         using (conn)
         {
@@ -415,7 +411,7 @@ public class UpdateWebApiTests : IAsyncLifetime
         _networks = new NetworkStore(null, ControlClient.PskDefault);
         _clients = new ClientStore(null, 7443, 7443, id => _networks.Snapshot().First(n => n.Id == id).Psk);
         _store = new UpdateStore(null);
-        _server = new CoordinationServer(_networks.Snapshot(), tcpPort: 0, udpPort: 0, updates: _store);
+        _server = new CoordinationServer(_networks.Snapshot(), 0, 0, _clients.FindByNodeId, updates: _store);
         _server.Start();
         _web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _server, _networks, _clients, _store));
         _web.Start();

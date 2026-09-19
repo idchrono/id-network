@@ -5,11 +5,11 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Per-client registration (plan SPLIT T2, revised): a node with a web-UI record is admitted when the record
-/// is not revoked, its pubkey matches, and the MAC verifies against the shared NETWORK PSK (the record's config
-/// carries exactly that PSK). A node without a record falls back to the shared-PSK join on the default network only,
-/// and is refused on any other (record-only) network. Raw control clients (no MeshNode) so the assertions are about
-/// the protocol. The server is wired to a real (in-memory) ClientStore via clientLookup.</summary>
+/// <summary>Per-client registration (plan SPLIT T2, revised): a node is admitted only when it holds a web-UI record —
+/// not revoked, pubkey matches, MAC verifies against the shared NETWORK PSK (the record's config carries exactly that
+/// PSK). A node without a record is refused on EVERY network, the default included (the removed legacy path). Raw
+/// control clients (no MeshNode) so the assertions are about the protocol. The server is wired to a real (in-memory)
+/// ClientStore via clientLookup.</summary>
 public class PerClientKeyTests
 {
     /// <summary>Two-network server (legacy default + a record-only "work") wired to an in-memory ClientStore.</summary>
@@ -38,23 +38,8 @@ public class PerClientKeyTests
     /// <summary>The identity + secret a generated config implies (what the client-side agent would use).</summary>
     private static (string NodeId, string Pub, byte[] Psk, string Network) IdentOf(ClientConfig cfg)
     {
-        var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex!));
-        return (Identity.Display(kp.Id), kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network!);
-    }
-
-    private static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej)> RawRegisterAsync(
-        CoordinationServer server, string nodeId, string pub, byte[] psk, string? network, string hostname, CancellationToken ct)
-    {
-        var conn = new TcpClient();
-        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), ct);
-        var stream = conn.GetStream();
-        // MAC form must match the Network field: absent = legacy form, named = network-bound form (the client's rule).
-        var mac = (network is null
-            ? Membership.ComputeMac(psk, nodeId, pub)
-            : Membership.ComputeMacForNetwork(psk, network, nodeId, pub)).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = nodeId, PubKeyHex = pub, Hostname = hostname, Network = network, AuthMac = mac }, ct);
-        var reply = await ControlFraming.ReadAsync(stream, ct);
-        return (conn, reply as Registered, reply as RegisterRejected);
+        var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
+        return (Identity.Display(kp.Id), kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network);
     }
 
     [Fact]
@@ -65,7 +50,7 @@ public class PerClientKeyTests
         var cfg = fx.Clients.CreateClient("default", "office-phone", stealth: false, dns: null, serverHost: "vps");
         var (nodeId, pub, psk, network) = IdentOf(cfg); // psk here is the NETWORK's PSK (the config carries it)
 
-        var (conn, reg, rej) = await RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "office-phone", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "office-phone", cts.Token);
         using (conn)
         {
             Assert.Null(rej);
@@ -82,7 +67,7 @@ public class PerClientKeyTests
         var cfg = fx.Clients.CreateClient("work", "work-laptop", stealth: false, dns: null, serverHost: "vps");
         var (nodeId, pub, psk, network) = IdentOf(cfg);
 
-        var (conn, reg, rej) = await RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "work-laptop", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "work-laptop", cts.Token);
         using (conn)
         {
             Assert.Null(rej);
@@ -100,7 +85,7 @@ public class PerClientKeyTests
         var (nodeId, pub, psk, network) = IdentOf(cfg);
 
         Assert.True(fx.Clients.RevokeClient("default", cfg.ClientId!));
-        var (conn, reg, rej) = await RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "doomed", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "doomed", cts.Token);
         using (conn)
         {
             Assert.Null(reg);
@@ -121,7 +106,7 @@ public class PerClientKeyTests
         // Claim the record's node id but present a DIFFERENT public key: the node id was minted for the record's key,
         // so a foreign key under the same id is a tampered/stolen config — refuse it.
         var impostor = KeyPair.Generate();
-        var (conn, reg, rej) = await RawRegisterAsync(fx.Server, nodeId, impostor.Public.ToHex(), psk, network, "phone", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, impostor.Public.ToHex(), psk, network, "phone", cts.Token);
         using (conn)
         {
             Assert.Null(reg);
@@ -142,7 +127,7 @@ public class PerClientKeyTests
 
         // Right keypair, but the OTHER network's PSK: the MAC won't verify against the default network's PSK, so a
         // client that holds the wrong network's secret must not register onto this one.
-        var (conn, reg, rej) = await RawRegisterAsync(fx.Server, nodeId, pub, workPsk, network, "phone", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, workPsk, network, "phone", cts.Token);
         using (conn)
         {
             Assert.Null(reg);
@@ -152,18 +137,21 @@ public class PerClientKeyTests
     }
 
     [Fact]
-    public async Task Legacy_Default_Network_Still_Joins_Without_A_Record()
+    public async Task Unrecorded_Client_Is_Refused_Even_On_Default_Network()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
 
-        // A pre-split client: local keypair + the shared default PSK, no clients.json record. Must keep working (R8).
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(fx.Server, ControlClient.PskDefault, null, "legacy-laptop", cts.Token);
+        // The removed legacy form: local keypair + the shared default PSK, no clients.json record. Refused even on the
+        // default network — every network is per-client now.
+        var kp = KeyPair.Generate();
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(),
+            ControlClient.PskDefault, "default", "legacy-laptop", cts.Token);
         using (conn)
         {
-            Assert.Null(rej);
-            Assert.NotNull(reg);
-            Assert.StartsWith("100.64.0.", reg!.AssignedIp);
+            Assert.Null(reg);
+            Assert.NotNull(rej);
+            Assert.Contains("unknown client for network 'default'", rej!.Reason);
         }
     }
 
@@ -178,7 +166,7 @@ public class PerClientKeyTests
         var kp = KeyPair.Generate();
         var nodeId = Identity.Display(kp.Id);
         var pub = kp.Public.ToHex();
-        var (conn, reg, rej) = await RawRegisterAsync(fx.Server, nodeId, pub, workPsk, "work", "ghost", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, workPsk, "work", "ghost", cts.Token);
         using (conn)
         {
             Assert.Null(reg);
