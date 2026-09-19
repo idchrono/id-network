@@ -77,10 +77,12 @@ network's) — nothing else to distribute; the network is the config's. There is
 key or network is refused at connect with a hint to re-import a fresh config.
 
 The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal): connect/disconnect,
-mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and `[diag]` data-plane diagnostics
-mirroring the server's — every send with the chosen path (`via direct / candidate / relay <endpoint>`), handshake
-establishment and failures, TUN drops. This is the first thing to look at when a member "connects" but traffic doesn't
-flow — the endpoint each node learned for the other is visible line by line.
+mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and `[diag]` event diagnostics —
+handshake establishment, unanswered-handshake retries and failures, stale-session teardown, control-plane reconnects,
+throttled exit-routing decisions, and a per-minute UDP counter heartbeat (`stats: udp tx=… rx=…, peers=…, control=…`).
+Per-packet send/recv lines are deliberately NOT logged: on a busy mesh they flood the log and load the system — traffic
+volume stays visible in the stats heartbeat's tx/rx counters. This is the first thing to look at when a member
+"connects" but traffic doesn't flow (repeated `udp: handshake … went unanswered — re-initiating` with a flat rx counter).
 
 Connect: resolve the server to IPv4, create `LinuxTun("idnet%d")`, build a `MeshNode`, start it in the background, wait for the assigned overlay IP (≤15 s), then wire up the kernel:
 

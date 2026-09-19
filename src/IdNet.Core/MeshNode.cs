@@ -42,6 +42,9 @@ public sealed class MeshNode : IAsyncDisposable
     private DownloadState? _activeDownload;
 
     // Diagnostics: optional sink + cheap counters so the host app can see what the data plane is actually doing.
+    // EVENT-BASED ONLY (handshakes, reconnects, throttled routing decisions, the minute stats heartbeat) — never
+    // per-packet lines: on a busy mesh they flood the log and load the system. Traffic volume stays visible via
+    // the stats heartbeat's tx/rx counters.
     private Action<string>? Diag => _opt.Diag;
     private long _udpTx, _udpRx;                       // tun-facing UDP frames sent/received (since start)
     private int _reconnects;                           // supervisor reconnect count for log lines
@@ -476,17 +479,14 @@ public sealed class MeshNode : IAsyncDisposable
         if (!_opt.ForceRelay && peer?.DirectEp is not null)
         {
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
-            Diag?.Invoke($"udp: send {type} to {dstNodeIdHex} via direct {peer.DirectEp}");
         }
         else if (!_opt.ForceRelay && peer is not null && !peer.LastRxViaRelay && FirstRoutableEndpoint(peer) is { } ep)
         {
             await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false); // try first known candidate directly
-            Diag?.Invoke($"udp: send {type} to {dstNodeIdHex} via candidate {ep}");
         }
         else
         {
-            await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);      // relay through the server
-            Diag?.Invoke($"udp: send {type} to {dstNodeIdHex} via relay {_opt.ServerUdp}");
+            await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false); // relay through the server
         }
         Interlocked.Increment(ref _udpTx);
     }
@@ -514,7 +514,6 @@ public sealed class MeshNode : IAsyncDisposable
 
             if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol / foreign traffic
             Interlocked.Increment(ref _udpRx);
-            Diag?.Invoke($"udp: recv {env.Type} from {Identity.Display(env.SrcId)} @ {r.RemoteEndPoint}");
             // Reply-path hint: remember how this peer reached us (relay vs direct) so our next frame to it follows
             // the same path until a direct one is confirmed — see SendFrameAsync.
             if (env.SrcId.Length == 16 && _peers.TryGetValue(Identity.Display(env.SrcId), out var known))
@@ -571,7 +570,7 @@ public sealed class MeshNode : IAsyncDisposable
             peer.Pending = null;
             peer.LastEncryptedRxUtc = DateTime.UtcNow; // authenticated reply -> the link is alive, reset the staleness clock
         }
-        Diag?.Invoke($"udp: secure channel to {nodeIdHex} established"); // path (direct vs relay) becomes visible from the first OnData line below
+        Diag?.Invoke($"udp: secure channel to {nodeIdHex} established");
         await FlushQueueAsync(peer).ConfigureAwait(false); // deliver IP packets buffered during the handshake
     }
 
