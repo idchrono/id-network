@@ -26,6 +26,8 @@ REMOTE_DIR="/opt/idnet"
 SSH_PORT=""
 SSH_OPTS=()
 FIREWALL=false
+PUBLISH_UPDATES=false
+WEB_PORT=8787
 DRY_RUN=false
 REMOVE=false
 PURGE_DATA=false
@@ -51,6 +53,9 @@ Options:
   --port N          SSH port (default: from ssh config)
   --ssh-opt OPT     extra ssh option, repeatable (e.g. -i ~/.ssh/vps_key)
   --firewall        also open the TCP/UDP ports on the target (ufw or firewalld, if present)
+  --publish-updates build all client binaries (linux, darwin, android) and upload them to the
+                    server's update store via its web API (requires --web-token; uses --web-port)
+  --web-port PORT   web UI port for --publish-updates uploads (default 8787)
   -n, --dry-run     print the commands; change nothing
   --remove          uninstall from the target (a legacy container deployment is cleaned up too, best effort)
   --purge-data      with --remove: also delete the PSK and state (/etc/idnet, /var/lib/idnet)
@@ -60,6 +65,7 @@ Examples:
   scripts/deploy-server.sh vps                          # ssh alias
   scripts/deploy-server.sh root@1.2.3.4 --tcp 7443 --udp 7443 --firewall
   scripts/deploy-server.sh vps --exit-node
+  scripts/deploy-server.sh vps --publish-updates --web-token SECRET
   scripts/deploy-server.sh vps --remove --purge-data
 USAGE
 }
@@ -76,6 +82,8 @@ while [[ $# -gt 0 ]]; do
     --port)       SSH_PORT="$2"; shift 2 ;;
     --ssh-opt)    SSH_OPTS+=("$2"); shift 2 ;;
     --firewall)   FIREWALL=true; shift ;;
+    --publish-updates) PUBLISH_UPDATES=true; shift ;;
+    --web-port)   WEB_PORT="$2"; shift 2 ;;
     -n|--dry-run) DRY_RUN=true; shift ;;
     --remove)     REMOVE=true; shift ;;
     --purge-data) PURGE_DATA=true; shift ;;
@@ -86,6 +94,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -n "$TARGET" ]] || { usage; exit 2; }
+if $PUBLISH_UPDATES && [[ -z "$WEB_TOKEN" ]]; then
+  echo "error: --publish-updates requires --web-token (the server's admin code for the upload API)." >&2
+  exit 2
+fi
 
 # ---- ssh plumbing -------------------------------------------------------------------
 SSH=(ssh)
@@ -179,7 +191,11 @@ deploy() {
   local bin="$REPO_ROOT/artifacts/idnet-server"
   if ! $DRY_RUN && [[ ! -f "$bin" || "$local_arch" != "$rid" ]]; then
     echo "== building idnet for $rid (this machine: ${local_arch:-unknown}) =="
-    "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-android
+    if $PUBLISH_UPDATES; then
+      "$REPO_ROOT/scripts/build.sh" -r "$rid"
+    else
+      "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-android
+    fi
   fi
   if ! $DRY_RUN; then
     [[ -f "$bin" ]] || { echo "error: no binary at $bin and the build produced none." >&2; exit 1; }
@@ -237,6 +253,66 @@ remove_remote() {
     echo "removed. (PSK/state kept: /etc/idnet/psk.hex and /var/lib/idnet — pass --purge-data to delete them.)"; fi
 }
 
+# ---- publish client updates ----------------------------------------------------------
+# Build all client artifacts and upload each to the server's update store via POST /api/updates.
+# The web UI is on 127.0.0.1 on the target, so we tunnel through SSH to reach it.
+publish_updates() {
+  local version="" artifacts_dir="$REPO_ROOT/artifacts"
+  if $DRY_RUN; then
+    echo "+ (build all client binaries for update publishing)"
+    echo "+ curl -X POST http://127.0.0.1:${WEB_PORT}/api/updates ... (for each artifact)"
+    return
+  fi
+
+  echo "== building all client binaries for update publishing =="
+  case "$REMOTE_ARCH" in
+    x86_64|amd64)   rid="linux-x64" ;;
+    aarch64|arm64)  rid="linux-arm64" ;;
+    *) echo "error: unsupported target architecture '$REMOTE_ARCH'." >&2; exit 1 ;;
+  esac
+  "$REPO_ROOT/scripts/build.sh" -r "$rid"
+
+  # Extract the version stamp from the built server binary (all artifacts share the same InformationalVersion).
+  version="$(strings "$artifacts_dir/idnet-server" | grep -oE '[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{6}' | head -1)"
+  [[ -n "$version" ]] || { echo "error: could not extract version stamp from $artifacts_dir/idnet-server." >&2; exit 1; }
+  echo "-- version stamp: $version"
+
+  # Upload one artifact: platform, version, file. Uses an SSH tunnel to the remote web UI.
+  upload_artifact() {
+    local platform="$1" file="$2" filename
+    filename="$(basename "$file")"
+    [[ -f "$file" ]] || { echo "warning: skipping $platform — $file not found"; return; }
+    echo "-- uploading $platform ($filename, v$version) to the server's update store"
+    "${SSH[@]}" -L "${WEB_PORT}:127.0.0.1:${WEB_PORT}" -N -f "$TARGET"
+    local tunnel_pid
+    tunnel_pid=$!
+    sleep 1
+    local resp status
+    resp="$(curl -s -w '\n%{http_code}' -X POST "http://127.0.0.1:${WEB_PORT}/api/updates" \
+      -H "Authorization: Bearer $WEB_TOKEN" \
+      -F "platform=$platform" \
+      -F "version=$version" \
+      -F "file=@$file")"
+    status="${resp##*$'\n'}"
+    local body="${resp%$'\n'*}"
+    kill "$tunnel_pid" 2>/dev/null || true
+    if [[ "$status" == 201 ]]; then
+      echo "   ok: $platform $version uploaded"
+    elif [[ "$status" == 400 ]] && echo "$body" | grep -q 'already exists'; then
+      echo "   skip: $platform $version already present (delete first via web UI to re-upload)"
+    else
+      echo "   error: $platform upload failed (HTTP $status): $body" >&2
+    fi
+  }
+
+  upload_artifact linux   "$artifacts_dir/idnet-desktop"
+  upload_artifact darwin  "$artifacts_dir/mac/osx-arm64/idnet-mac"
+  upload_artifact darwin  "$artifacts_dir/mac/osx-x64/idnet-mac"
+  upload_artifact android "$artifacts_dir/idnet-android.apk"
+
+  echo "-- update publishing complete"
+}
+
 # ---- main ----------------------------------------------------------------------------
 if $REMOVE; then
   probe_target
@@ -248,6 +324,7 @@ probe_target
 resolve_psk
 deploy
 $FIREWALL && open_firewall
+$PUBLISH_UPDATES && publish_updates
 
 ADMIN_NOTE="admin code is printed to the logs"
 [[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the one you passed with --web-token"
@@ -267,3 +344,7 @@ else
   echo "  PSK    : managed on the target at /etc/idnet/psk.hex (generated if absent; default network + exit gateway)."
 fi
 echo "  ports  : open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)')."
+if $PUBLISH_UPDATES; then
+  v="$(strings "$REPO_ROOT/artifacts/idnet-server" 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{6}' | head -1 || echo '?')"
+  echo "  updates: client binaries published to the server's update store (v$v)."
+fi
