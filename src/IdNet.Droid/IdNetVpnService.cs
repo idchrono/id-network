@@ -343,7 +343,7 @@ public sealed class IdNetVpnService : VpnService
 
 /// <summary>One connection attempt's settings. The UI builds this and hands it over via PendingConfig + start intent.
 /// NodeKeyHex/NetworkId are the per-client identity — always present (the UI refuses to connect without them).</summary>
-public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<System.Net.IPAddress> DnsServers, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "");
+public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<System.Net.IPAddress> DnsServers, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", bool ProxyMode = false);
 
 /// <summary>Bridges ConnectivityManager callbacks to a lambda; kept as a field so we can unregister cleanly.</summary>
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback

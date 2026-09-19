@@ -40,6 +40,11 @@ public sealed record Profile
 
     /// <summary>The device's DNS label from the config — sent as the register hostname. Empty = OS hostname.</summary>
     public string DeviceName { get; init; } = "";
+
+    /// <summary>Run MeshNode without VpnService (no VPN icon in status bar). The mesh still connects and peers are
+    /// reachable by overlay IP, but no system-level tunnel is created — only apps configured to use the SOCKS proxy
+    /// or explicit overlay sockets benefit. Full tunnel and per-app split tunnel are ignored in this mode.</summary>
+    public bool ProxyMode { get; init; }
 }
 
 /// <summary>Named profiles persisted as one JSON array in the "idnet" SharedPreferences file. A config saved by a
