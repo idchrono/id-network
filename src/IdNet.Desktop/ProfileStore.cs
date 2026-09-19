@@ -40,6 +40,11 @@ public sealed record Profile
 
     /// <summary>The device's DNS label from the config — sent as the register hostname. Empty = OS hostname.</summary>
     public string DeviceName { get; init; } = "";
+
+    /// <summary>CIDR subnets that must bypass the tunnel even in full-tunnel mode (LAN, printer, NAS…). Traffic to
+    /// these destinations stays on the physical interface. Default includes 192.168.1.1/32 so the common home router
+    /// is always reachable.</summary>
+    public List<string> LocalSubnets { get; init; } = ["192.168.1.1/32"];
 }
 
 /// <summary>Named profiles persisted as one JSON file at <c>~/.config/idnet/profiles.json</c> (same shape the

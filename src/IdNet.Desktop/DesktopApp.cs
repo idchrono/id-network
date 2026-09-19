@@ -207,7 +207,7 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns, ExitNode));
+            fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns, ExitNode, p.LocalSubnets));
         if (err is null)
         {
             lock (_gate)

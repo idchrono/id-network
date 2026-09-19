@@ -55,7 +55,7 @@ public sealed class ClientWebServer : IAsyncDisposable
 
     private sealed record ConnectBody(string? ProfileId, bool? FullTunnel);
     private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex,
-        bool? FullTunnel, bool? Stealth, string[]? Dns);
+        bool? FullTunnel, bool? Stealth, string[]? Dns, string[]? LocalSubnets);
 
     private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -137,6 +137,9 @@ public sealed class ClientWebServer : IAsyncDisposable
                     FullTunnel = b.FullTunnel ?? false,
                     Stealth = b.Stealth ?? false,
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
+                    LocalSubnets = b.LocalSubnets is not null
+                        ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]
+                        : ["192.168.1.1/32"],
                 };
                 return Ok(ctx, new { profile = o.App.UpsertProfile(p) }, StatusCodes.Status201Created);
             }
@@ -164,6 +167,9 @@ public sealed class ClientWebServer : IAsyncDisposable
                     FullTunnel = b.FullTunnel ?? false,
                     Stealth = b.Stealth ?? false,
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
+                    LocalSubnets = b.LocalSubnets is not null
+                        ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]
+                        : ["192.168.1.1/32"],
                 };
                 return o.App.UpsertProfile(p) is { } up ? Ok(ctx, new { profile = up }) : Err(ctx, $"unknown profile '{id}'", StatusCodes.Status404NotFound);
             }
