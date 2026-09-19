@@ -10,7 +10,7 @@
 set -euo pipefail
 
 UNIT="network.idnet.mac"
-BIN="${IDNET_MAC_BIN:-}"                 # explicit binary override; default ./artifacts/idnet-mac-<arch> (built if missing)
+BIN="${IDNET_MAC_BIN:-}"                 # explicit binary override; default ./artifacts/idnet-mac (osx-arm64; built if missing)
 PREFIX="/usr/local/bin"
 PLIST="/Library/LaunchDaemons/${UNIT}.plist"
 CONFIG=""                                 # REQUIRED: web-UI-generated client config (carries node key + network PSK)
@@ -26,7 +26,7 @@ PURGE_DATA=false
 usage() { cat <<'USAGE'
 Options:
   --config FILE     REQUIRED: the web-UI-generated client config (carries the device key + network PSK)
-  --bin PATH        built idnet-mac binary (default ./artifacts/idnet-mac-<arch>; runs scripts/build.sh if absent)
+  --bin PATH        built idnet-mac binary (default ./artifacts/idnet-mac, osx-arm64; runs scripts/build.sh if absent)
   --prefix DIR      install dir for the binary (default /usr/local/bin)
   --web [PORT]      embedded web UI (default on, 127.0.0.1:8788); --web off disables it
   --web-host HOST   web UI bind address (default 127.0.0.1)
@@ -91,23 +91,22 @@ fi
 
 [[ -n "$CONFIG" ]] || { echo "error: --config FILE is required (the web-UI-generated client config carries the key + PSK)." >&2; usage; exit 2; }
 
-# ---- resolve the binary (match this Mac's arch) ---------------------------------------
+# ---- resolve the binary (osx-arm64 only) ------------------------------------------------
 ARCH="$(uname -m)"
 case "$ARCH" in
-  arm64|aarch64) RID="osx-arm64" ;;
-  x86_64)        RID="osx-x64" ;;
-  *) echo "error: unsupported macOS arch '$ARCH' (expected arm64 or x86_64)." >&2; exit 1 ;;
+  arm64|aarch64) : ;;
+  *) echo "error: idnet-mac is built for osx-arm64 only (this Mac reports '$ARCH')." >&2; exit 1 ;;
 esac
 if [[ -z "$BIN" ]]; then
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  for candidate in "./artifacts/mac/$RID/idnet-mac" "$repo_root/artifacts/mac/$RID/idnet-mac"; do [[ -f "$candidate" ]] && { BIN="$candidate"; break; }; done
+  for candidate in "./artifacts/idnet-mac" "$repo_root/artifacts/idnet-mac"; do [[ -f "$candidate" ]] && { BIN="$candidate"; break; }; done
 fi
 if [[ ! -f "$BIN" ]]; then
-  command -v dotnet >/dev/null || { echo "error: no idnet-mac ($RID) binary found and 'dotnet' not present to build one. Run scripts/build.sh or pass --bin PATH." >&2; exit 1; }
+  command -v dotnet >/dev/null || { echo "error: no idnet-mac (osx-arm64) binary found and 'dotnet' not present to build one. Run scripts/build.sh or pass --bin PATH." >&2; exit 1; }
   echo "== building idnet (no prebuilt binary) =="
   "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/build.sh" >/dev/null
-  BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/artifacts/mac/$RID/idnet-mac"
-  [[ -f "$BIN" ]] || { echo "error: $RID idnet-mac not found after build." >&2; exit 1; }
+  BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/artifacts/idnet-mac"
+  [[ -f "$BIN" ]] || { echo "error: idnet-mac not found after build." >&2; exit 1; }
 fi
 
 INSTALLED_BIN="$PREFIX/idnet-mac"
