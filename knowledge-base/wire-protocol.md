@@ -31,7 +31,7 @@ offset  size  field
 |---|---|---|---|---|
 | 1 | `HsInit` | initiator → responder | Noise message **m1** (80 bytes) | yes — runs the handshake as responder; an unanswered attempt is re-initiated after ~8 s |
 | 2 | `HsReply` | responder → initiator | Noise message **m2** (48 bytes) | yes — completes the pending initiator |
-| 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN; an **empty payload** is a keepalive probe: answered in kind, never written to the TUN |
+| 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN; an **empty payload** is a keepalive probe: it refreshes session liveness but is **not answered** (an echo is itself a probe — two answering nodes would bounce empty frames at line rate forever), and never written to the TUN |
 | 4 | `Ping` | node → peer (idle probe) | empty | yes — replies Pong when srcId is a known member; unknown senders are dropped (no reflector for strangers) |
 | 5 | `Pong` | reply to Ping | empty | yes — arriving *directly* confirms the UDP path (`DirectEp`); being plaintext it deliberately does not count as session liveness |
 | 6 | `WhoAmI` | node → server | empty | handled by the *server* only |
@@ -41,7 +41,7 @@ offset  size  field
 
 A periodic sweep (every `Options.KeepaliveInterval`, default **20 s**) keeps idle links warm and heals dead sessions:
 
-- **Session-ready peer, link idle** → an *encrypted* empty-payload `Data` probe; the receiver seals one back, so the sender sees authenticated life (proves path **and** keys).
+- **Session-ready peer, link idle** → an *encrypted* empty-payload `Data` probe. The receiver does **not** answer in kind — a probe is itself an empty-payload frame, so mutual echoing would bounce at line rate forever (regression-tested). Each node probes on its own sweep instead: on a live link both sides' sweeps keep both liveness clocks fresh; on a broken one, the sender's clock simply goes stale and the 3×-interval teardown below does its job.
 - **Handshake in flight** → plaintext `Ping`s ride along to keep NAT bindings and hole punches warm.
 - **Stale session** — we keep sending but no frame has *authenticated* from the peer for 3× the interval: its state was reset (a restart starts counters at 0, so every frame fails AEAD silently forever). The sweep tears the session down (keys + `DirectEp`), and the next packet re-handshakes over current directory endpoints. Buffered traffic is queued drop-oldest (256 packets) meanwhile; endpoint candidates are tried newest-first since a restarted peer's fresh address arrives last.
 

@@ -172,6 +172,7 @@ void Shutdown()
 {
     AppLog.Add("shutting down…");
     app.Engine.Shutdown();
+    app.Stats.FinalFlush(); // the session-end flush races the async teardown; the force-write is the backstop
     done.TrySetResult();
 }
 

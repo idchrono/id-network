@@ -1,0 +1,245 @@
+using System.Text.Json;
+using IdNet.Core;
+using IdNet.Desktop;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>The desktop client's StatsStore, driven with a fake clock and a fake counter source (no engine, no
+/// network): the 6-second speed window, delta-once cumulative accounting, session records, control-link drops,
+/// and the on-disk persistence/roundtrip.</summary>
+public class StatsTests : IDisposable
+{
+    private readonly string _dir;
+
+    public StatsTests()
+    {
+        _dir = Path.Combine(Path.GetTempPath(), "idnet-stats-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_dir);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch { /* temp cleanup */ }
+    }
+
+    private static string PathIn(string dir, string name) => Path.Combine(dir, name);
+
+    private static TrafficStats Ts(long txBytes = 0, long rxBytes = 0, long txPkts = 0, long rxPkts = 0,
+        long udpTx = 0, long udpRx = 0, long noPeer = 0, long noExit = 0, long unroutable = 0,
+        long queueOverflow = 0, long authFailed = 0, long stale = 0) =>
+        new(txBytes, rxBytes, txPkts, rxPkts, udpTx, udpRx, noPeer, noExit, unroutable, queueOverflow, authFailed, stale);
+
+    private static Engine.SessionInfo Session(DateTime at = default) =>
+        new(at == default ? DateTime.UtcNow : at, "office", "192.0.2.10", "work", FullTunnel: true, Stealth: false);
+
+    // ---- speed window ----------------------------------------------------------------------
+
+    [Fact]
+    public void Speed_Is_Average_Over_Six_Seconds()
+    {
+        var now = 0L;
+        long tx = 0, rx = 0;
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
+        store.SetCounterSource(() => Ts(tx, rx));
+        store.BeginSession(Session());
+
+        for (var i = 1; i <= 7; i++) { tx = i * 1000; rx = i * 2000; now = i * 1000; store.Tick(); }
+
+        var snap = store.Snapshot();
+        Assert.Equal(1000, snap.TxBps); // (7000-1000) bytes over 6 s
+        Assert.Equal(2000, snap.RxBps); // (14000-2000) bytes over 6 s
+    }
+
+    [Fact]
+    public void Speed_Uses_The_Available_Span_Before_The_Window_Fills()
+    {
+        var now = 0L;
+        long tx = 0;
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
+        store.SetCounterSource(() => Ts(tx));
+        store.BeginSession(Session());
+
+        tx = 1000; now = 1000; store.Tick();
+        Assert.Equal(0, store.Snapshot().TxBps); // zero-span window: no number rather than a noisy one
+
+        tx = 3000; now = 2000; store.Tick();
+        Assert.Equal(2000, store.Snapshot().TxBps); // 2000 bytes over 1 s
+    }
+
+    [Fact]
+    public void Speed_Is_Zero_When_Idle_After_Session_Ends()
+    {
+        var now = 0L;
+        long tx = 0;
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
+        store.SetCounterSource(() => Ts(tx));
+        store.BeginSession(Session());
+        tx = 5000; now = 1000; store.Tick();
+        store.EndSession("disconnected", Ts(5000));
+        now = 7000; store.Tick();
+
+        var snap = store.Snapshot();
+        Assert.Equal(0, snap.TxBps);
+        Assert.Equal(0, snap.RxBps);
+        Assert.Null(snap.Session);
+    }
+
+    // ---- cumulative accounting ---------------------------------------------------------------
+
+    [Fact]
+    public void Cumulative_Adds_Each_Delta_Exactly_Once()
+    {
+        var now = 0L;
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
+        store.SetCounterSource(() => Ts(txBytes: 5000, rxBytes: 4000, txPkts: 7, noPeer: 2));
+        store.BeginSession(Session());
+        now = 1000; store.Tick();
+        now = 2000; store.Tick(); // counters unchanged: the delta is 0, not 5000 again
+        now = 3000; store.Tick();
+
+        var c = store.Snapshot().Cumulative;
+        Assert.Equal(5000, c.TxBytes);
+        Assert.Equal(4000, c.RxBytes);
+        Assert.Equal(7, c.TxPackets);
+        Assert.Equal(2, c.Drops.NoPeer);
+    }
+
+    [Fact]
+    public void EndSession_Picks_Up_The_Final_Delta_Since_The_Last_Tick()
+    {
+        var now = 0L;
+        long tx = 0;
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
+        store.SetCounterSource(() => Ts(tx));
+        store.BeginSession(Session());
+        tx = 1000; now = 1000; store.Tick();
+        tx = 2500; // traffic after the last tick must not be lost at teardown
+        store.EndSession("error: boom", Ts(2500, rxPkts: 3));
+
+        var snap = store.Snapshot();
+        Assert.Equal(2500, snap.Cumulative.TxBytes);
+        Assert.Single(snap.Sessions);
+        var rec = snap.Sessions[0];
+        Assert.Equal(2500, rec.TxBytes);
+        Assert.Equal(3, rec.RxPackets);
+        Assert.Equal("error: boom", rec.EndReason);
+        Assert.True(rec.UptimeSec >= 0);
+    }
+
+    // ---- drops -------------------------------------------------------------------------------
+
+    [Fact]
+    public void LinkLost_Then_Restored_Fills_The_Downtime_Of_The_Pending_Drop()
+    {
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => 0);
+        var t = DateTime.UtcNow;
+        store.RecordLinkLost(t, "server-closed", "clean EOF", 42.5, 1);
+        Assert.Null(store.Snapshot().Drops[0].DowntimeSec);
+
+        store.RecordLinkRestored(t.AddSeconds(3), 3.2);
+        var d = store.Snapshot().Drops[0];
+        Assert.Equal(3.2, d.DowntimeSec!.Value, 6);
+        Assert.Equal("server-closed", d.Reason);
+        Assert.Equal(42.5, d.LinkUptimeSec, 6);
+        Assert.Equal(1, d.ReconnectAttempt);
+        Assert.Equal(1, store.Snapshot().Cumulative.ControlDrops);
+    }
+
+    [Fact]
+    public void Drop_List_Is_Capped_But_The_Cumulative_Count_Is_Not()
+    {
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => 0);
+        var t = DateTime.UtcNow;
+        for (var i = 0; i < 250; i++) store.RecordLinkLost(t, "no-reply", null, 1, i + 1);
+
+        var snap = store.Snapshot();
+        Assert.Equal(StatsStoreMaxListed, snap.Drops.Count);
+        Assert.Equal(250, snap.Cumulative.ControlDrops);
+    }
+
+    private const int StatsStoreMaxListed = 200; // mirrors StatsStore.MaxListed — keep the cap visible in the test
+
+    // ---- persistence --------------------------------------------------------------------------
+
+    [Fact]
+    public void Stats_Survive_A_Restart_Via_The_File()
+    {
+        var path = PathIn(_dir, "persist.json");
+        var t = DateTime.UtcNow;
+        using (var store = new StatsStore(path, tickInterval: TimeSpan.Zero, nowMs: () => 0))
+        {
+            store.SetCounterSource(() => Ts(txBytes: 1000, rxBytes: 2000, txPkts: 3, rxPkts: 4, udpTx: 5, udpRx: 6));
+            store.BeginSession(Session());
+            store.RecordLinkLost(t, "link-dead", "ping write failed", 9.5, 1);
+            store.RecordLinkRestored(t.AddSeconds(2), 2.1);
+            store.EndSession("disconnected", Ts(1000, 2000, 3, 4, 5, 6));
+        }
+        Assert.True(File.Exists(path)); // the session-end flush happened without an explicit FinalFlush
+
+        using var reloaded = new StatsStore(path, tickInterval: TimeSpan.Zero, nowMs: () => 0);
+        var snap = reloaded.Snapshot();
+        Assert.Equal(1000, snap.Cumulative.TxBytes);
+        Assert.Equal(2000, snap.Cumulative.RxBytes);
+        Assert.Equal(1, snap.Cumulative.Sessions);
+        Assert.Equal(1, snap.Cumulative.ControlDrops);
+        Assert.Single(snap.Sessions);
+        Assert.Equal("office", snap.Sessions[0].Profile);
+        Assert.Equal("work", snap.Sessions[0].Network);
+        Assert.Single(snap.Drops);
+        Assert.Equal(2.1, snap.Drops[0].DowntimeSec!.Value, 6);
+    }
+
+    /// <summary>Regression: the sampler accumulates traffic between event-driven flushes (session end, drops) —
+    /// the periodic flush must still write it, so the journal lags at most one flush interval, not one session.</summary>
+    [Fact]
+    public void Periodic_Flush_Writes_Traffic_Accumulated_Between_Events()
+    {
+        var now = 0L;
+        var path = PathIn(_dir, "periodic.json");
+        using var store = new StatsStore(path, tickInterval: TimeSpan.Zero, flushInterval: TimeSpan.FromSeconds(10), nowMs: () => now);
+        long tx = 0;
+        store.SetCounterSource(() => Ts(txBytes: tx));
+        store.BeginSession(Session()); // writes the baseline file
+
+        for (var i = 1; i <= 10; i++)
+        {
+            tx = i * 100; now = i * 1000;
+            store.Tick();
+            if (i == 10) store.Flush(); // the timer's periodic flush — no session/drop event since BeginSession
+        }
+
+        var file = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(path));
+        Assert.Equal(1000, file.GetProperty("cumulative").GetProperty("txBytes").GetInt64());
+    }
+
+    [Fact]
+    public void A_Corrupt_Stats_File_Reseeds_Fresh_Instead_Of_Throwing()
+    {
+        var path = PathIn(_dir, "corrupt.json");
+        File.WriteAllText(path, "{ this is not json");
+        using var store = new StatsStore(path, tickInterval: TimeSpan.Zero, nowMs: () => 0);
+        var c = store.Snapshot().Cumulative;
+        Assert.Equal(0, c.TxBytes);
+        Assert.Equal(0, c.ControlDrops);
+        Assert.Empty(store.Snapshot().Sessions);
+    }
+
+    [Fact]
+    public void Updated_Fires_On_Sessions_Drops_And_Live_Ticks_Only()
+    {
+        var now = 0L;
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
+        var fired = 0;
+        store.Updated += _ => Interlocked.Increment(ref fired);
+
+        store.Tick(); // idle tick: nothing to show
+        Assert.Equal(0, fired);
+
+        store.BeginSession(Session()); // session start pushes the baseline
+        Assert.Equal(1, fired);
+
+        store.Tick(); // live tick while the session runs
+        Assert.Equal(2, fired);
+    }
+}

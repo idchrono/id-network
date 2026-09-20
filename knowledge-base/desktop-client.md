@@ -53,6 +53,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | endpoint | what it does |
 |---|---|
 | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `update` (`offered?` = `{updateId,version,size,sha256,uploadedAtUtc}`, `fileReady`, `version?`, `status`), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
+| `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
 | `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
 | `POST /api/update` | start the in-band download of the offered build (see below) → 202; **409** + `error` when not connected, no offer, or a download is already running; progress rides the SSE `state` stream |
@@ -61,11 +62,41 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it) |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
-| `GET /api/events` | SSE: initial `state` snapshot, then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line; 15 s `: ping` keepalive |
+| `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
 Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
 route (no traversal) so the single-file publish stays intact; the UI auto-consumes `?token=` from the tray's
 `xdg-open` link.
+
+## Traffic and link statistics (`StatsStore`)
+
+A `StatsStore` (owned by `DesktopApp`, wired to the `Engine`) samples the active session's
+`MeshNode.GetTrafficStats()` once per second and maintains three things:
+
+- **Current speed** — a 7-sample (1 s) sliding window = a 6 s span; `txBps`/`rxBps` are the byte delta over the
+  actual span (0 until ≥0.5 s of window exists — no number rather than a noisy one).
+- **Live session** — counters since session start (a fresh `MeshNode` per session, so its raw totals are already
+  session-scoped).
+- **Lifetime cumulative + history** — delta-once totals accumulated across sessions, persisted to
+  **`~/.config/idnet/stats.json`** (`{"version":1,"cumulative":{…},"sessions":[…],"drops":[…]}`), atomic
+  tmp+rename, 0600, lists capped at 200 entries (the cumulative is unbounded; a wrong `version` reseeds fresh).
+  Flushed every 10 s when the counters moved, on session start/end, on drop/restore, and once more in
+  `Shutdown` — a crash loses at most one flush interval.
+
+Counted (`TrafficStats`, raised by `MeshNode`):
+
+- `tunTx`/`tunRx` bytes+packets — at the TUN boundary (what the OS handed us / what we handed the OS);
+- `udpTx`/`udpRx` bytes — data-plane wire bytes (envelope + AEAD on top of the TUN bytes);
+- **locally-observable loss only** — `dropNoPeer` (no peer for the destination), `dropNoExit` (full tunnel, no
+  exit advertised), `dropUnroutable` (split mode, off-mesh destination), `dropQueueOverflow`, `rxAuthFailed`
+  (AEAD/replay failures on the data plane), `staleSessions` (dead-peer session teardowns). End-to-end UDP loss is
+  not measurable in this protocol (there is no ACK), so it is *not* faked — the UI says so instead.
+- **Control link** — `MeshNode.LinkLost`/`LinkRestored` (stable reason codes `link-dead`/`no-reply`/`read-error`/
+  `server-closed`, detail text, link uptime before the drop, reconnect attempt #) are forwarded by the `Engine`
+  into the store: each drop is one `drops[]` row; `downtimeSec` is filled when the reconnect re-registers
+  (downtime = restore − loss). `controlDrops` counts them. A failed reconnect (server still down) is backoff
+  retrying with **no** extra drop rows — the read phase only runs on a live channel, so a disposed stream can't
+  fabricate `read-error` events.
 
 ## Service mode (headless)
 

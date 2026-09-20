@@ -1,0 +1,172 @@
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+using IdNet.Core;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>MeshNode's statistics surface over a real two-node mesh (the IntegrationTests fixture): TUN-boundary
+/// traffic counters in both directions, locally-observed loss by reason, and the control-link drop/restore events
+/// (driven through the server-side eviction -> EOF -> auto-reconnect path).</summary>
+public class MeshStatsTests
+{
+    private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("test-mesh-stats-psk-0123456789ab");
+
+    /// <summary>A minimal IPv4 header (enough for MeshNode to read the destination) carrying a payload.</summary>
+    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    {
+        var pkt = new byte[20 + payload.Length];
+        pkt[0] = 0x45; // version 4, IHL 5 (no options)
+        dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
+        return pkt;
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met in time");
+            await Task.Delay(20);
+        }
+    }
+
+    [Fact]
+    public async Task Tun_Counters_Track_Traffic_In_Both_Directions()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+        await using var a = fx.Node(tunA);
+        await using var b = fx.Node(tunB);
+
+        var got = new List<byte[]>();
+        var gate = new object();
+        _ = obsB.RunAsync((pkt, len, _) => { lock (gate) got.Add(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 8_000);
+
+        // three packets, 10/20/30 payload bytes -> 30/40/50 IP bytes each
+        obsA.Write(FakeIpv4(b.OverlayIp!, "0123456789"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "01234567890123456789"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "012345678901234567890123456789"));
+        await WaitUntilAsync(() => { lock (gate) return got.Count >= 3; }, 8_000);
+
+        var ta = a.GetTrafficStats();
+        Assert.Equal(3, ta.TunTxPackets);
+        Assert.Equal(120, ta.TunTxBytes); // 30 + 40 + 50 — IP bytes at the TUN boundary
+        Assert.True(ta.UdpTxBytes > ta.TunTxBytes); // wire bytes carry the envelope + AEAD overhead on top
+
+        var tb = b.GetTrafficStats();
+        Assert.Equal(3, tb.TunRxPackets);
+        Assert.Equal(120, tb.TunRxBytes);
+        Assert.Equal(0, tb.TunTxPackets); // B replies nothing — the counters are directional
+    }
+
+    [Fact]
+    public async Task Dropped_Packets_Are_Counted_By_Reason()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+        await using var a = fx.Node(tunA); // split mode
+        await using var b = fx.Node(tunB, with: o => o with { FullTunnel = true }); // full tunnel, no exit in the mesh
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+
+        // A (split): an overlay IP nobody holds -> noPeer; a foreign IP is not tunneled in split mode -> unroutable.
+        obsA.Write(FakeIpv4(IPAddress.Parse("100.64.99.99"), "x"));
+        obsA.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "x"));
+        // B (full tunnel, no exit node advertised): a foreign IP has no exit -> noExit.
+        obsB.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "x"));
+
+        await WaitUntilAsync(
+            () => a.GetTrafficStats().DropNoPeer >= 1 && a.GetTrafficStats().DropUnroutable >= 1
+                && b.GetTrafficStats().DropNoExit >= 1, 5_000);
+
+        Assert.Equal(1, a.GetTrafficStats().DropNoPeer);
+        Assert.Equal(1, a.GetTrafficStats().DropUnroutable);
+        Assert.Equal(1, b.GetTrafficStats().DropNoExit);
+    }
+
+    /// <summary>Regression: an empty-Data keepalive probe must not be answered with another probe. An echo is itself
+    /// a probe, so two answering nodes bounced empty frames at line rate forever (megabytes per second on a perfectly
+    /// idle mesh). Liveness is maintained by each node's own sweep probing on its own cadence instead.</summary>
+    [Fact]
+    public async Task Idle_Peers_Do_Not_Echo_Keepalive_Probes()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+        await using var a = fx.Node(tunA, with: o => o with { KeepaliveInterval = TimeSpan.FromMilliseconds(100) });
+        await using var b = fx.Node(tunB, with: o => o with { KeepaliveInterval = TimeSpan.FromMilliseconds(100) });
+
+        var got = new List<string>();
+        var gate = new object();
+        _ = obsB.RunAsync((pkt, len, _) => { lock (gate) got.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
+
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 8_000);
+
+        // One real packet establishes the A->B session; afterwards the link sits idle and only sweeps run.
+        obsA.Write(FakeIpv4(b.OverlayIp!, "idle"));
+        await WaitUntilAsync(() => { lock (gate) return got.Count >= 1; }, 8_000);
+        await Task.Delay(1_000, cts.Token); // let the sweeps start exchanging probes
+
+        // Over the next half second A may only send its own ~5 sweep probes plus an occasional WhoAmI — a probe-echo
+        // loop would push megabytes through the same window.
+        var t0 = a.GetTrafficStats().UdpTxBytes;
+        await Task.Delay(500, cts.Token);
+        var sent = a.GetTrafficStats().UdpTxBytes - t0;
+        Assert.True(sent < 100_000, $"A sent {sent} bytes in 500 ms on an idle link — the keepalive echo loop is back");
+
+        // The session must still be live after the probing: a second packet crosses the mesh.
+        obsA.Write(FakeIpv4(b.OverlayIp!, "still-alive"));
+        await WaitUntilAsync(() => { lock (gate) return got.Contains("still-alive"); }, 8_000);
+    }
+
+    [Fact]
+    public async Task Control_Link_Lost_And_Restored_Fire_Around_A_Server_Eviction()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tun, _) = LoopbackTun.CreatePair();
+        await using var a = fx.Node(tun);
+        var lost = new List<ControlLinkLost>();
+        var restored = new List<ControlLinkRestored>();
+        var gate = new object();
+        a.LinkLost += d => { lock (gate) lost.Add(d); };
+        a.LinkRestored += d => { lock (gate) restored.Add(d); };
+
+        await a.StartAsync(cts.Token);
+        Assert.NotNull(a.OverlayIp); // registered — the link is up
+
+        // The server closes our control connection (clean EOF); the supervisor must notice and reconnect.
+        Assert.True(fx.Server.EvictMember(NetworkInfo.DefaultNetworkId, a.NodeIdHex));
+        await WaitUntilAsync(() => { lock (gate) return lost.Count >= 1 && restored.Count >= 1; }, 20_000);
+
+        lock (gate)
+        {
+            Assert.Single(lost);
+            Assert.Equal("server-closed", lost[0].Reason);
+            Assert.NotEmpty(lost[0].Detail);
+            Assert.True(lost[0].LinkUptime > TimeSpan.Zero);
+            Assert.Equal(1, lost[0].ReconnectAttempt);
+            Assert.Single(restored);
+            Assert.True(restored[0].At >= lost[0].At);
+            Assert.True(restored[0].Downtime > TimeSpan.Zero);
+        }
+    }
+}

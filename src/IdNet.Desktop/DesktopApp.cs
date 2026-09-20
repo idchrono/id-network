@@ -14,13 +14,24 @@ public sealed class DesktopApp
 
     public Engine Engine { get; }
 
-    public DesktopApp(string? profilesPath = null)
+    /// <summary>Traffic/drop statistics: live 6-second speeds, session + lifetime totals, control-link drops,
+    /// persisted to <c>~/.config/idnet/stats.json</c> (see <see cref="StatsStore"/>).</summary>
+    public StatsStore Stats { get; }
+
+    public DesktopApp(string? profilesPath = null, string? statsPath = null)
     {
         Engine = new Engine();
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
+
+        Stats = new StatsStore(statsPath);
+        Stats.SetCounterSource(() => Engine.Traffic);
+        Engine.SessionStarted += Stats.BeginSession;
+        Engine.SessionEnded += e => Stats.EndSession(e.Reason, e.Traffic);
+        Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);
+        Engine.LinkRestored += d => Stats.RecordLinkRestored(d.At, d.Downtime.TotalSeconds);
     }
 
     /// <summary>Run this device as an exit node for the mesh (advertise gateway + enable NAT/forwarding) —
