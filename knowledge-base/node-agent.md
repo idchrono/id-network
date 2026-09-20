@@ -129,8 +129,7 @@ MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so multi-network clients
 `--exit-node` path uses the same helper.
 
 Full-tunnel clients route all internet traffic through the first advertised gateway (`MeshNode.PickExitPeer` returns
-the first gateway in the directory). `GetExits()` snapshots the advertised exits (name, overlay IP, session state)
-for client UIs.
+the first gateway in the directory).
 
 ## Heartbeat & reconnect (control channel)
 

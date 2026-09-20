@@ -134,10 +134,6 @@ public sealed record MeshPresence(string NodeIdHex, string Name, string? Overlay
 /// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.</summary>
 public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "");
 
-/// <summary>In-process view-model describing one advertised exit node (for client UIs): the display name, overlay
-/// IP, whether it is the routing default, and whether its session is live right now. NOT a wire message.</summary>
-public sealed record MeshExit(string Name, string? OverlayIp, bool IsDefault, bool SessionReady, bool Usable);
-
 /// <summary>A control frame whose message type this build does not know (a NEWER peer). Produced by
 /// <see cref="ControlFraming.ReadAsync"/> instead of throwing — skipped by both ends, so protocol evolution
 /// (new message types) never breaks a mixed-version mesh. Never serialized: it has no wire discriminator.</summary>

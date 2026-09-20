@@ -152,20 +152,6 @@ public sealed class MeshNode : IAsyncDisposable
 
     public IReadOnlyDictionary<string, ExitTraffic> GetExitTraffic() => new Dictionary<string, ExitTraffic>(_exitTraffic);
 
-    /// <summary>Snapshot of the advertised exit nodes for client UIs: display name, overlay IP, whether it is the
-    /// current routing default, and whether its session is live right now.</summary>
-    public IReadOnlyList<MeshExit> GetExits()
-    {
-        var def = _gatewayNodeId is not null && _peers.TryGetValue(_gatewayNodeId, out var anchor) && anchor.IsGateway ? anchor : null;
-        return _gateways.Values
-            .Select(p => new MeshExit(p.Hostname.Length > 0 ? p.Hostname : p.NodeIdHex[..Math.Min(8, p.NodeIdHex.Length)],
-                p.OverlayIp?.ToString(), ReferenceEquals(def, p), p.SessionReady, p.SessionReady && !p.SessionLooksStale(_staleSessionAfter)))
-            .OrderByDescending(e => e.IsDefault)
-            .ThenByDescending(e => e.Usable)
-            .ThenBy(e => e.Name, StringComparer.Ordinal)
-            .ToList();
-    }
-
     /// <summary>Anti-DPI obfuscation box for the UDP plane: seals outgoing datagrams when Options.Stealth is on, and ALWAYS
     /// opens sealed ones. Every member holds the network PSK, so a stealth-off node must still parse boxes — without it a
     /// sealed HsInit from a stealth member is silently dropped and the pair dead-ends ("unreachable" exit). Mixed
