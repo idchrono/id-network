@@ -338,6 +338,7 @@ static bool HasFlag(string[] a, string f) { foreach (var x in a) if (x == f) ret
 static string DescribePolicy(RoutingPolicy policy)
 {
     var def = policy.DefaultExit ?? "(first advertised)";
-    return $"default='{def}', {policy.Rules.Count} rule(s)";
+    var relay = policy.RelayViaPrimary ? ", relay-via-primary" : "";
+    return $"default='{def}', {policy.Rules.Count} rule(s){relay}";
 }
 

@@ -336,4 +336,85 @@ public class MultiExitRoutingTests
         ms.Position = pongStart;
         Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(ms, CancellationToken.None));
     }
+
+    [Fact]
+    public async Task Relay_Via_Primary_Client_Sends_All_Traffic_To_Default_Exit()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var ct = cts.Token;
+        await using var f = await Fixture.StartAsync(ct);
+
+        await f.WaitForUsableExitsAsync(2);
+
+        f.Server.UpdateRouting("default", new RoutingPolicy
+        {
+            DefaultExit = "gw-eu",
+            RelayViaPrimary = true,
+            Rules = [new RoutingRule { Kind = RoutingRule.KindZone, Match = "ru", Exit = "gw-ru" }],
+        });
+        await WaitUntilAsync(() => f.Client.Routing is { RelayViaPrimary: true });
+
+        var resolver = IPAddress.Parse("8.8.8.8");
+        var app = IPAddress.Parse("10.0.0.1");
+        f.ObsClient.Write(UdpDatagram(app, 40000, resolver, 53, DnsWire.BuildQuery(0x7777, "yandex.ru", DnsWire.TypeA)));
+        f.ObsClient.Write(UdpDatagram(resolver, 53, app, 40000, DnsAnswer("yandex.ru", IPAddress.Parse("1.1.1.1"))));
+
+        f.ObsClient.Write(FakeIpv4(IPAddress.Parse("1.1.1.1"), "relay-ru-traffic"));
+        await f.NextPayloadOrFailAsync(f.RuPackets, "relay-ru-traffic", "primary relays .ru traffic to gw-ru");
+
+        f.ObsClient.Write(FakeIpv4(IPAddress.Parse("9.9.9.9"), "relay-default-traffic"));
+        await f.NextPayloadOrFailAsync(f.EuPackets, "relay-default-traffic", "primary releases default traffic directly");
+    }
+
+    [Fact]
+    public async Task Relay_Via_Primary_Fallback_When_Secondary_Down()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var ct = cts.Token;
+        await using var f = await Fixture.StartAsync(ct);
+
+        await f.WaitForUsableExitsAsync(2);
+
+        f.Server.UpdateRouting("default", new RoutingPolicy
+        {
+            DefaultExit = "gw-eu",
+            RelayViaPrimary = true,
+            Rules = [new RoutingRule { Kind = RoutingRule.KindZone, Match = "ru", Exit = "gw-ru" }],
+        });
+        await WaitUntilAsync(() => f.Client.Routing is { RelayViaPrimary: true });
+
+        await f.Ru.DisposeAsync();
+        await WaitUntilAsync(() => f.Client.GetExits().All(e => e.Name != "gw-ru"));
+
+        var resolver = IPAddress.Parse("8.8.8.8");
+        var app = IPAddress.Parse("10.0.0.1");
+        f.ObsClient.Write(UdpDatagram(app, 40000, resolver, 53, DnsWire.BuildQuery(0x7777, "yandex.ru", DnsWire.TypeA)));
+        f.ObsClient.Write(UdpDatagram(resolver, 53, app, 40000, DnsAnswer("yandex.ru", IPAddress.Parse("1.1.1.1"))));
+
+        f.ObsClient.Write(FakeIpv4(IPAddress.Parse("1.1.1.1"), "fallback-traffic"));
+        await f.NextPayloadOrFailAsync(f.EuPackets, "fallback-traffic", "primary falls back when secondary is down");
+    }
+
+    [Fact]
+    public void RelayViaPrimary_Serializes_And_Deserializes()
+    {
+        var policy = new RoutingPolicy
+        {
+            DefaultExit = "gw-eu",
+            RelayViaPrimary = true,
+            Rules = [new RoutingRule { Kind = RoutingRule.KindZone, Match = "ru", Exit = "gw-ru" }],
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(policy);
+        Assert.Contains("\"RelayViaPrimary\":true", json);
+
+        var deserialized = System.Text.Json.JsonSerializer.Deserialize<RoutingPolicy>(json);
+        Assert.NotNull(deserialized);
+        Assert.True(deserialized!.RelayViaPrimary);
+        Assert.Equal("gw-eu", deserialized.DefaultExit);
+        Assert.Single(deserialized.Rules);
+
+        var noRelay = new RoutingPolicy { DefaultExit = "gw-eu" };
+        var jsonNoRelay = System.Text.Json.JsonSerializer.Serialize(noRelay);
+        Assert.DoesNotContain("RelayViaPrimary", jsonNoRelay);
+    }
 }

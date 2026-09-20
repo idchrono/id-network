@@ -161,9 +161,12 @@ function renderRouting() {
   const s = state.st;
   $("#routing-block").classList.toggle("hidden", s.state !== "connected");
   if (s.state !== "connected") return;
+  const rp = s.routing;
+  const relay = rp?.relayViaPrimary === true;
   const exits = s.exits || [];
-  $("#exits-empty").style.display = exits.length ? "none" : "";
-  $("#exits tbody").innerHTML = exits
+  const visibleExits = relay ? exits.filter((x) => x.isDefault) : exits;
+  $("#exits-empty").style.display = visibleExits.length ? "none" : "";
+  $("#exits tbody").innerHTML = visibleExits
     .map(
       (x) => `<tr>
         <td class="name">${esc(x.name)}</td>
@@ -173,9 +176,10 @@ function renderRouting() {
       </tr>`
     )
     .join("");
-  const rp = s.routing;
   $("#routing-summary").textContent = rp
-    ? `default exit: ${rp.defaultExit || "first online exit"} · ${rp.rules.length} rule(s) — applied from the server's web UI`
+    ? relay
+      ? `relay via primary: ${rp.defaultExit || "first online exit"} · ${rp.rules.length} rule(s) applied server-side`
+      : `default exit: ${rp.defaultExit || "first online exit"} · ${rp.rules.length} rule(s) — applied from the server's web UI`
     : "no routing policy — the first online exit node carries everything (set rules in the server's web UI)";
   $("#rules").innerHTML = (rp?.rules || [])
     .map((r) => `<span class="badge rule">${esc(r.kind)} <b>${esc(r.match)}</b> → ${esc(r.exit)}</span>`)

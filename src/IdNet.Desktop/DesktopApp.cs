@@ -64,6 +64,7 @@ public sealed class DesktopApp
             {
                 defaultExit = rp.DefaultExit,
                 rules = rp.Rules.Select(r => new { r.Kind, r.Match, r.Exit }),
+                relayViaPrimary = rp.RelayViaPrimary,
             } : null,
             update = new
             {

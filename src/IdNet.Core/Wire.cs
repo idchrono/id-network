@@ -13,6 +13,7 @@ public enum UdpType : byte
     Pong = 5,       // reply to Ping (marks an endpoint as directly reachable)
     WhoAmI = 6,     // node -> server: report my observed public endpoint (STUN-like)
     WhoAmIResp = 7, // server -> node: your observed endpoint
+    Relay = 8,      // exit-to-exit: inner IP packet forwarded by primary exit to a secondary exit (body = original encrypted Data frame from the client)
 }
 
 /// <summary>Wire framing for the UDP data plane. Every datagram carries a fixed envelope so one socket

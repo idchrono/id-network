@@ -197,7 +197,7 @@ public sealed class WebServer : IAsyncDisposable
             try
             {
                 body = await ctx.Request.ReadFromJsonAsync<RoutingPolicy>(Json);
-                if (body is { DefaultExit: null, Rules.Count: 0 }) body = null; // an empty policy means "clear" (the UI's clear button)
+                if (body is { DefaultExit: null, Rules.Count: 0, RelayViaPrimary: false }) body = null; // an empty policy means "clear" (the UI's clear button)
             }
             catch (JsonException e) { return Err(ctx, $"bad routing policy: {e.Message}", StatusCodes.Status400BadRequest); }
             try

@@ -35,6 +35,13 @@ public sealed record RoutingPolicy
     /// <summary>Rules in priority order (first match wins).</summary>
     public IReadOnlyList<RoutingRule> Rules { get; init; } = [];
 
+    /// <summary>When true, clients send ALL internet traffic to the default exit only. That exit applies
+    /// <see cref="Rules"/> server-side and relays matching traffic to secondary exits on behalf of the client.
+    /// Clients never connect to secondary exits directly and do not need to know they exist. When false or absent,
+    /// clients apply rules locally and connect to each named exit directly (the legacy behavior).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RelayViaPrimary { get; init; }
+
     /// <summary>Device-name normalization for exit references: the directory shows sanitized names
     /// (<see cref="DnsServer.NormalizeName"/>), so a policy written against the UI's labels must compare equal to
     /// whatever raw hostname the exit registered with. Null/empty on unusable input.</summary>

@@ -291,7 +291,9 @@ public sealed class MeshNode : IAsyncDisposable
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
         else if (_opt.FullTunnel || _opt.DnsServers?.Contains(ip) == true)
         {
-            if (_opt.FullTunnel) _dnsRouter.Observe(span); // learn which domain this destination is — queries AND answers ride the tunnel
+            var pol = _routing;
+            if (_opt.FullTunnel && (pol is null || !pol.RelayViaPrimary))
+                _dnsRouter.Observe(span);
             peer = PickExitPeer(ip);
             if (peer is null)
             {
@@ -328,6 +330,16 @@ public sealed class MeshNode : IAsyncDisposable
     private Peer? PickExitPeer(IPAddress ip)
     {
         var pol = _routing;
+
+        if (pol is { RelayViaPrimary: true })
+        {
+            var primary = DefaultGatewayPeer();
+            if (primary is not null) return primary;
+            if (FirstUsableGateway() is { } fallbackRelay) return fallbackRelay;
+            LogRoutingThrottled("routing: relay-via-primary active but no exit nodes in the mesh");
+            return null;
+        }
+
         Peer? wanted = null;
         string? why = null;
         if (pol is not null && _dnsRouter.ExitFor(ip, pol) is { Length: > 0 } exitName)
@@ -421,7 +433,14 @@ public sealed class MeshNode : IAsyncDisposable
             var rules = policy.Rules is { Count: > 0 }
                 ? string.Join("; ", policy.Rules.Select(r => $"{r.Kind} '{r.Match}' -> {r.Exit}"))
                 : "(no rules)";
-            Diag?.Invoke($"routing: policy active — default exit '{policy.DefaultExit ?? "(first advertised)"}'; rules: {rules}");
+            Diag?.Invoke($"routing: policy active — default exit '{policy.DefaultExit ?? "(first advertised)"}'; rules: {rules}" +
+                (policy.RelayViaPrimary ? " [relay-via-primary]" : ""));
+
+            if (policy.RelayViaPrimary && _opt.AdvertiseGateway)
+            {
+                foreach (var gw in _gateways.Values)
+                    if (!gw.SessionReady && gw.PubKey.Length == Crypto.KeyLen) ProactiveGatewayHandshake(gw);
+            }
         }
     }
 
@@ -547,6 +566,7 @@ public sealed class MeshNode : IAsyncDisposable
                     case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint, env.Sealed).ConfigureAwait(false); break;
                     case UdpType.HsReply: await OnHandshakeReply(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
                     case UdpType.Data: await OnData(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint).ConfigureAwait(false); break;
+                    case UdpType.Relay: await OnRelay(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint).ConfigureAwait(false); break;
                     case UdpType.Ping: await OnPing(env.SrcId, r.RemoteEndPoint).ConfigureAwait(false); break;
                     case UdpType.Pong: OnPong(env.SrcId, r.RemoteEndPoint); break;
                 }
@@ -562,6 +582,12 @@ public sealed class MeshNode : IAsyncDisposable
 
         lock (peer)
         {
+            if (peer.Pending is not null)
+            {
+                var cmp = _kp.Public.AsSpan().SequenceCompareTo(peer.PubKey.AsSpan());
+                if (cmp > 0) return;
+                peer.Pending = null;
+            }
             peer.Send = new CipherState(done.SendKey!);
             peer.Recv = new CipherState(done.RecvKey!);
             peer.LastEncryptedRxUtc = DateTime.UtcNow; // a fresh handshake is proof of life — restarts the staleness clock
@@ -612,7 +638,63 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         AccountExitRx(peer, ipPacket.Length);
+
+        if (_opt.AdvertiseGateway && _routing is { RelayViaPrimary: true })
+        {
+            _dnsRouter.Observe(ipPacket.AsSpan());
+            var dest = ExtractDestination(ipPacket.AsSpan());
+            if (dest is not null)
+            {
+                var exitName = _dnsRouter.ExitFor(dest, _routing);
+                if (!string.IsNullOrEmpty(exitName))
+                {
+                    var target = GatewayByName(exitName);
+                    if (target is not null && !ReferenceEquals(target, peer) && !string.Equals(target.NodeIdHex, NodeIdHex, StringComparison.Ordinal) && ExitUsable(target))
+                    {
+                        await RelayToSecondaryAsync(target, peer, ipPacket, CancellationToken.None).ConfigureAwait(false);
+                        return;
+                    }
+                }
+            }
+            if (!ReferenceEquals(peer, DefaultGatewayPeer()))
+            {
+                _tun.Write(ipPacket);
+                return;
+            }
+        }
+
         _tun.Write(ipPacket);
+    }
+
+    private async Task RelayToSecondaryAsync(Peer secondary, Peer originClient, byte[] ipPacket, CancellationToken ct)
+    {
+        if (!secondary.SessionReady) return;
+        var frame = secondary.Send!.Seal(ipPacket);
+        await SendFrameAsync(UdpType.Relay, secondary.NodeIdHex, frame, secondary, ct).ConfigureAwait(false);
+        Diag?.Invoke($"relay: forwarded {ipPacket.Length}B to exit '{RoutingPolicy.NormalizeExitName(secondary.Hostname)}'");
+    }
+
+    private async Task OnRelay(byte[] srcId, byte[] frame, IPEndPoint from)
+    {
+        if (!_opt.AdvertiseGateway) return;
+        var nodeIdHex = Identity.Display(srcId);
+        if (!_peers.TryGetValue(nodeIdHex, out var peer)) return;
+
+        byte[]? ipPacket;
+        lock (peer) ipPacket = peer.Recv?.Open(frame);
+        if (ipPacket is null || ipPacket.Length == 0)
+        {
+            Diag?.Invoke($"relay: decrypt failed from {nodeIdHex[..Math.Min(8, nodeIdHex.Length)]} (recv={(peer.Recv is null ? "null" : "set")}, frameLen={frame.Length})");
+            return;
+        }
+
+        peer.LastEncryptedRxUtc = DateTime.UtcNow;
+        if (!from.Equals(_opt.ServerUdp)) peer.DirectEp ??= from;
+
+        Diag?.Invoke($"relay: received {ipPacket.Length}B from {nodeIdHex[..Math.Min(8, nodeIdHex.Length)]} -> TUN");
+        _tun.Write(ipPacket);
+        AccountExitRx(peer, ipPacket.Length);
+        await Task.CompletedTask;
     }
 
     /// <summary>Plaintext liveness probe from a known member: answer with Pong so it can confirm this path (and keep NAT
