@@ -66,7 +66,7 @@ function renderProfiles() {
       (p) => `<tr${p.id === state.activeId ? ' class="active-prof"' : ""}>
         <td class="name">${esc(p.name)}</td>
         <td class="mono">${esc(p.host)}:${esc(p.tcpPort)}</td>
-        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${p.stealth ? '<span class="badge">stealth</span> ' : ""}${(p.dns || []).length ? '<span class="badge">dns ' + p.dns.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
+        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${(p.dns || []).length ? '<span class="badge">dns ' + p.dns.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
         <td>${p.nodeKeyHex ? '<span class="badge key">device key</span>' : '<span class="badge">no key</span>'}</td>
         <td class="row-actions">
           <button data-edit="${p.id}">edit</button>
@@ -99,7 +99,6 @@ function renderConnection() {
     $("#summary").textContent =
       `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
       (s.fullTunnel || (p.fullTunnel && !up) ? " · full tunnel" : "") +
-      (p.stealth ? " · anti-DPI" : "") +
       ((p.dns || []).length ? ` · dns ${p.dns.length}` : "") +
       (s.overlayIp ? ` · ${s.overlayIp}/${(s.subnet || "").split("/")[1] || 16}` : "");
   }
@@ -172,7 +171,6 @@ function openProfileModal(existing) {
     <div class="field"><label>dns <span class="dim">(comma-separated IPv4, routed through the tunnel)</span></label>
       <input id="f-dns" value="${esc((p.dns || []).join(", "))}"></div>
     <label class="check inline"><input id="f-ft" type="checkbox" class="check"${p.fullTunnel ? " checked" : ""}> full tunnel</label>
-    <label class="check inline"><input id="f-st" type="checkbox" class="check"${p.stealth ? " checked" : ""}> stealth (anti-DPI)</label>
     <div class="btns">
       <button id="m-save" class="primary">save</button>
       <button id="m-cancel" class="ghost">cancel</button>
@@ -187,7 +185,7 @@ function openProfileModal(existing) {
       udpPort: parseInt($("#f-udp").value, 10),
       pskHex: existing && existing.nodeKeyHex ? existing.pskHex : $("#f-psk").value.trim(),
       fullTunnel: $("#f-ft").checked,
-      stealth: $("#f-st").checked,
+      stealth: true,
       dns: $("#f-dns").value.split(",").map((s) => s.trim()).filter(Boolean),
     };
     try {

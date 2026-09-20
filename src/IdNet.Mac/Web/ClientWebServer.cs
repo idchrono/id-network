@@ -120,7 +120,7 @@ public sealed class ClientWebServer : IAsyncDisposable
                     UdpPort = b.UdpPort is > 0 and < 65536 ? b.UdpPort.Value : 7443,
                     PskHex = (b.PskHex ?? "").Trim(),
                     FullTunnel = b.FullTunnel ?? false,
-                    Stealth = b.Stealth ?? false,
+                    Stealth = true,
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
                 };
                 return Ok(ctx, new { profile = o.App.UpsertProfile(p) }, StatusCodes.Status201Created);
@@ -147,7 +147,7 @@ public sealed class ClientWebServer : IAsyncDisposable
                     UdpPort = b.UdpPort is > 0 and < 65536 ? b.UdpPort.Value : 7443,
                     PskHex = (b.PskHex ?? "").Trim(),
                     FullTunnel = b.FullTunnel ?? false,
-                    Stealth = b.Stealth ?? false,
+                    Stealth = true,
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
                 };
                 return o.App.UpsertProfile(p) is { } up ? Ok(ctx, new { profile = up }) : Err(ctx, $"unknown profile '{id}'", StatusCodes.Status404NotFound);

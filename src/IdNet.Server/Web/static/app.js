@@ -339,24 +339,18 @@ $("#add-device").onclick = () => {
   dns.placeholder = "resolvers via the tunnel, comma-separated (optional)";
   const host = el("input");
   host.placeholder = "server host the device dials (default: " + location.hostname + ")";
-  const stealth = el("label", "check");
-  const cb = el("input", "check");
-  cb.type = "checkbox";
-  stealth.append(cb, " stealth (anti-DPI obfuscation)");
-
   const card = actionCard(
     "add device to " + net.name,
     p("Generates a one-time client config carrying this device's own key and PSK — treat it like a password. It is shown only once."),
     field("device name", name),
     field("dns (optional)", dns),
     field("server host", host),
-    stealth,
   );
   card.run(async () => {
     const deviceName = name.value.trim();
     if (!/^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(deviceName) && deviceName.length < 2)
       throw new Error("device name must look like a DNS label (a-z, 0-9, '-')");
-    const body = { name: deviceName, stealth: cb.checked };
+    const body = { name: deviceName, stealth: true };
     const resolvers = dns.value.split(",").map((s) => s.trim()).filter(Boolean);
     if (resolvers.length) body.dns = resolvers;
     if (host.value.trim()) body.serverHost = host.value.trim();

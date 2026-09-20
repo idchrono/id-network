@@ -147,7 +147,7 @@ public sealed class MainActivity : Activity
         _toggleBtn.SetBackgroundColor(up ? Color.ParseColor("#D9534F") : Color.ParseColor("#5CB85C")); // red = active call to stop, green = go
         var p = _active < _profiles.Count ? _profiles[_active] : null;
         if (p is not null)
-            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.Stealth ? " · 🛡 anti-DPI" : "")}{(p.ProxyMode ? " · proxy (no VPN icon)" : p.FullTunnel ? " · full tunnel" : "")}{(p.Dns.Count > 0 ? $" · dns {p.Dns.Count}" : "")}" +
+            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.ProxyMode ? " · proxy (no VPN icon)" : p.FullTunnel ? " · full tunnel" : "")}{(p.Dns.Count > 0 ? $" · dns {p.Dns.Count}" : "")}" +
                              $" · apps {(p.Apps.Count == 0 ? "ALL" : p.Apps.Count.ToString())}";
 
         if (up) _status.Text = $"connected — {GetConnectedIp()}"; // green comes with the button; keep text plain

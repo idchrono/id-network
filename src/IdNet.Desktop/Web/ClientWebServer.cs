@@ -136,7 +136,7 @@ public sealed class ClientWebServer : IAsyncDisposable
                     PskHex = (b.PskHex ?? "").Trim(),
                     FullTunnel = b.FullTunnel ?? false,
                     ProxyPort = b.ProxyPort is > 0 and < 65536 ? b.ProxyPort.Value : 1080,
-                    Stealth = b.Stealth ?? false,
+                    Stealth = true,
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
                     LocalSubnets = b.LocalSubnets is not null
                         ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]
@@ -167,7 +167,7 @@ public sealed class ClientWebServer : IAsyncDisposable
                     PskHex = (b.PskHex ?? "").Trim(),
                     FullTunnel = b.FullTunnel ?? false,
                     ProxyPort = b.ProxyPort is > 0 and < 65536 ? b.ProxyPort.Value : 1080,
-                    Stealth = b.Stealth ?? false,
+                    Stealth = true,
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
                     LocalSubnets = b.LocalSubnets is not null
                         ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]

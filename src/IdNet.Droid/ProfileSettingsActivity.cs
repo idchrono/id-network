@@ -56,7 +56,7 @@ public sealed class ProfileSettingsActivity : Activity
         Refresh();
     }
 
-    private string[] DisplayNames() => _profiles.Select(p => $"{p.Name}   ·   {p.Host}:{p.TcpPort}{(p.Stealth ? "   🛡" : "")}").ToArray();
+    private string[] DisplayNames() => _profiles.Select(p => $"{p.Name}   ·   {p.Host}:{p.TcpPort}").ToArray();
 
     private void Refresh()
     {
