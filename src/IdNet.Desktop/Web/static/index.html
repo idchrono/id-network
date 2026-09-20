@@ -30,7 +30,12 @@
 
   <main class="single">
     <section class="card-block">
-      <h2>Connection</h2>
+      <div class="net-head">
+        <h2>Connection</h2>
+        <span class="spacer"></span>
+        <button id="import-cfg" class="ghost">import config</button>
+        <button id="new-profile" class="primary">+ new profile</button>
+      </div>
       <div class="conn-row">
         <select id="profile-select" title="profile"></select>
         <button id="toggle" class="primary big">Connect</button>
@@ -46,6 +51,13 @@
         <span id="update-text" class="dim mono"></span>
         <button id="update-btn" class="primary">Update</button>
       </div>
+      <table id="profiles">
+        <thead>
+          <tr><th>name</th><th>server</th><th>flags</th><th>identity</th><th></th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p class="dim hint">“import config” takes the one-time JSON the server's web UI generates (Add device) — it carries the device key + network PSK, so nothing else to distribute.</p>
     </section>
 
     <section class="card-block">
@@ -72,22 +84,6 @@
       <p id="drops-empty" class="dim">no connection drops recorded.</p>
       <p class="dim hint">speed = 6-second average · sent/received = IP traffic at the tunnel (wire overhead shown in the log) ·
       drop counters are locally observed only (no route / no exit / queue overflow / decrypt errors) — end-to-end UDP loss is not measured by the protocol.</p>
-    </section>
-
-    <section class="card-block">
-      <div class="net-head">
-        <h2>Profiles</h2>
-        <span class="spacer"></span>
-        <button id="import-cfg" class="ghost">import config</button>
-        <button id="new-profile" class="primary">+ new profile</button>
-      </div>
-      <table id="profiles">
-        <thead>
-          <tr><th>name</th><th>server</th><th>flags</th><th>identity</th><th></th></tr>
-        </thead>
-        <tbody></tbody>
-      </table>
-      <p class="dim hint">“import config” takes the one-time JSON the server's web UI generates (Add device) — it carries the device key + network PSK, so nothing else to distribute.</p>
     </section>
 
     <section class="card-block">
