@@ -97,7 +97,7 @@ internal static class ControlClient
 
     /// <summary>Sends one DNS query to a running DnsServer and returns the parsed response (rcode + A answers).
     /// Throws on timeout — a silent resolver is a test failure, not a null.</summary>
-    public static (int Rcode, List<(ushort Type, int Ttl, IPAddress? A)> Answers) DnsQuery(DnsServer dns, string name, ushort qtype = DnsWire.TypeA)
+    public static (int Rcode, List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> Answers) DnsQuery(DnsServer dns, string name, ushort qtype = DnsWire.TypeA)
     {
         using var client = new UdpClient();
         const ushort id = 0xBEEF;

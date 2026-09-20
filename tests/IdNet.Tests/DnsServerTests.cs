@@ -21,7 +21,7 @@ public class DnsServerTests
         return (reg, dns);
     }
 
-    private static (int Rcode, List<(ushort Type, int Ttl, IPAddress? A)> Answers) Query(DnsServer dns, string name, ushort qtype = DnsWire.TypeA) =>
+    private static (int Rcode, List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> Answers) Query(DnsServer dns, string name, ushort qtype = DnsWire.TypeA) =>
         ControlClient.DnsQuery(dns, name, qtype);
 
     [Fact]

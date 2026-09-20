@@ -78,11 +78,14 @@ public static class DnsWire
         return pkt;
     }
 
-    /// <summary>Parses a response header + answer section. Only A records are surfaced (as addresses); other types
-    /// are skipped. <paramref name="answers"/> is empty on NOERROR-without-data and on errors.
+    public const ushort TypeCNAME = 5;
+
+    /// <summary>Parses a response header + answer section. A and CNAME records are surfaced; other types are skipped.
+    /// CNAME targets are returned as <see cref="CnameTarget"/> so callers can follow the chain to an A record.
+    /// <paramref name="answers"/> is empty on NOERROR-without-data and on errors.
     /// <paramref name="questionName"/> is the name from the echoed question section — the domain the answers
     /// belong to (what the client's DNS observer maps to the answered IPs; empty when unparseable).</summary>
-    public static bool TryParseResponse(ReadOnlySpan<byte> data, out ushort id, out int rcode, out string questionName, out List<(ushort Type, int Ttl, IPAddress? A)> answers)
+    public static bool TryParseResponse(ReadOnlySpan<byte> data, out ushort id, out int rcode, out string questionName, out List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> answers)
     {
         id = 0; rcode = -1; questionName = ""; answers = [];
         if (data.Length < HeaderLen) return false;
@@ -103,7 +106,12 @@ public static class DnsWire
             {
                 var ip = new byte[4];
                 data.Slice(r + 10, 4).CopyTo(ip);
-                answers.Add((TypeA, ttl, new IPAddress(ip)));
+                answers.Add((TypeA, ttl, new IPAddress(ip), null));
+            }
+            else if (type == TypeCNAME && rdlen > 0)
+            {
+                if (TryReadName(data, r + 10, out var cname, out _) && cname.Length > 0)
+                    answers.Add((TypeCNAME, ttl, null, cname));
             }
             at = r + 10 + rdlen;
         }

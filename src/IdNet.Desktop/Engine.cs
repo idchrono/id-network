@@ -403,7 +403,7 @@ public sealed class Engine
                         .Where(x => x is not null)
                         .Select(x => x!)
                         .ToList();
-                    var proxy = new Socks5Proxy(IPAddress.Loopback, s.Params.ProxyPort, dns, m => AppLog.Add($"[socks] {m}"));
+                    var proxy = new Socks5Proxy(IPAddress.Loopback, s.Params.ProxyPort, dns, s.Params.Stealth, m => AppLog.Add($"[socks] {m}"));
                     proxy.Start(); // throws when the port is taken — the mesh stays up in split mode below
                     s.Proxy = proxy;
                     AppLog.Add(s.Node.HasGateway

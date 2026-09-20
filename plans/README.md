@@ -10,7 +10,7 @@
 
 | Task | Description | Blockers |
 |------|-------------|----------|
-| _(none yet)_ | | |
+| [DNS Improvements](tasks/dns-improvements.md) | Remaining DNS quality items: response TTL caching, negative caching, EDNS(0), cache cleanup perf, metrics, configurable timeouts, retry/backoff | None |
 
 ## Bugs
 

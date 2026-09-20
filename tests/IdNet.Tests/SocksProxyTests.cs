@@ -19,7 +19,7 @@ public class SocksProxyTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _proxy = new Socks5Proxy(IPAddress.Loopback, 0, [], _ => { });
+        _proxy = new Socks5Proxy(IPAddress.Loopback, 0, [], stealth: false, _ => { });
         _proxy.Start();
         await Task.CompletedTask;
     }
@@ -150,7 +150,7 @@ public class SocksProxyTests : IAsyncLifetime
     {
         var echo = TcpEcho();
         var resolver = Resolver(("tunnel.example", IPAddress.Loopback));
-        var proxy = new Socks5Proxy(IPAddress.Loopback, 0, [new IPEndPoint(IPAddress.Loopback, resolver.Port)], _ => { });
+        var proxy = new Socks5Proxy(IPAddress.Loopback, 0, [new IPEndPoint(IPAddress.Loopback, resolver.Port)], stealth: false, _ => { });
         _disposables.Add(proxy);
         proxy.Start();
 
@@ -168,7 +168,7 @@ public class SocksProxyTests : IAsyncLifetime
     {
         var echo = TcpEcho();
         var resolver = Resolver(); // answers nothing (NXDOMAIN for everything)
-        var proxy = new Socks5Proxy(IPAddress.Loopback, 0, [new IPEndPoint(IPAddress.Loopback, resolver.Port)], _ => { });
+        var proxy = new Socks5Proxy(IPAddress.Loopback, 0, [new IPEndPoint(IPAddress.Loopback, resolver.Port)], stealth: false, _ => { });
         _disposables.Add(proxy);
         proxy.Start();
 
