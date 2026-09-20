@@ -68,7 +68,7 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
 | `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?`, `ClientVersion?`, `Platform?` (`"android"` \| `"darwin"` \| `"linux"` \| `"windows"` — client build platform, for update offers), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below) |
-| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `LatestUpdate?` (`UpdateOffer` — a newer client build for this node's platform is on the server), `Routing?` (`RoutingPolicy` — the network's exit-routing policy; absent = unset, first advertised exit carries everything) |
+| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `LatestUpdate?` (`UpdateOffer` — a newer client build for this node's platform is on the server) |
 | `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
@@ -78,7 +78,6 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 | `upd-data` | `UpdateData` | server → node | `UpdateId`, `Offset` (contiguous from 0), `Data` (base64; 128 KiB of bytes → ~175 KiB of JSON, under the 1 MiB frame cap) |
 | `upd-end` | `UpdateEnd` | server → node | `UpdateId`, `Size`, `Sha256` (lowercase hex over the whole artifact) — the node verifies both over the reassembled bytes before trusting the file |
 | `upd-err` | `UpdateError` | server → node | `UpdateId`, `Reason` — unknown id (deleted between offer and request, or never existed); no data/end follows |
-| `routing` | `RoutingUpdated` | server → nodes | `Routing?` (`RoutingPolicy`) — the network's exit-routing policy changed (or was **cleared** when absent). Full-tunnel members re-route from the next packet on; no re-registration |
 
 ### Unknown discriminators (protocol evolution)
 
@@ -105,20 +104,6 @@ comparison locally before surfacing an update button (defense against a mis-stam
   "gateway": true,        // peer advertises internet exit (an exit node in the mesh)
   "clientVersion": "2026.09.18.120000" }
 ```
-
-### `RoutingPolicy` (in `Registered.Routing` / `RoutingUpdated.Routing`)
-```jsonc
-{ "defaultExit": "gw-eu",               // exit name for traffic no rule matches; null/absent = first advertised exit
-  "rules": [
-    { "kind": "zone",   "match": "ru",               "exit": "gw-ru" },
-    { "kind": "domain", "match": "mail.example.com", "exit": "gw-eu" } ] }
-```
-`kind` is `zone` (a TLD/zone: everything under it) or `domain` (it and its subdomains); both use the same suffix
-semantics — `ru` matches `yandex.ru` and `a.b.ru` but not `yandex.ru2` or `notru`. Rules are evaluated in list
-order — **first match wins**, the order IS the priority. Exit names are the devices' directory names (DNS labels).
-Decision per destination (client-side, in `MeshNode.PickExitPeer`): rule match on the destination's *learned* domain
-(passive DNS observation) → named default → first advertised exit → any usable exit; a chosen exit without a live
-session fails over down that chain from the next packet.
 
 ### Membership authentication (`Membership`)
 Joining is gated by a shared network **PSK** AND a **per-client record**. A node proves its network membership by MAC-ing
