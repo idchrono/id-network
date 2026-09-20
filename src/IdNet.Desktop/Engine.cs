@@ -26,6 +26,7 @@ public sealed class Engine
         public required MeshNode Node;
         public required CancellationTokenSource Cts;
         public required ConnectParams Params;
+        public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
     }
@@ -33,11 +34,36 @@ public sealed class Engine
     private readonly object _gate = new();
     private Session? _session;
 
+    /// <summary>A tunnel session's identity + start time — for the stats session record.</summary>
+    public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel, bool Stealth);
+
+    /// <summary>The session ended: the final status text IS the end reason
+    /// ("disconnected" / "stopped" / "error: …"), plus the node's FINAL traffic counters (read while the node is
+    /// still alive — the session is a fresh MeshNode, so these ARE the session totals).</summary>
+    public sealed record SessionEndInfo(string Reason, TrafficStats Traffic);
+
     /// <summary>Raised on every state/status transition (from engine worker threads — subscribers must marshal).</summary>
     public event Action? StateChanged;
 
     /// <summary>Peers joining/leaving the mesh, forwarded from <see cref="MeshNode.PeerPresenceChanged"/>.</summary>
     public event Action<MeshPresence>? PresenceChanged;
+
+    /// <summary>A session started (right after the TUN + node exist and the pump is running).</summary>
+    public event Action<SessionInfo>? SessionStarted;
+
+    /// <summary>A session ended, with the final traffic counters — fires before the node is disposed.</summary>
+    public event Action<SessionEndInfo>? SessionEnded;
+
+    /// <summary>Control-link drops/restores, forwarded from <see cref="MeshNode.LinkLost"/>/<see cref="MeshNode.LinkRestored"/>.</summary>
+    public event Action<ControlLinkLost>? LinkLost;
+
+    public event Action<ControlLinkRestored>? LinkRestored;
+
+    /// <summary>The active session's live traffic/loss counters (null when idle) — the stats sampler's tick source.</summary>
+    public TrafficStats? Traffic
+    {
+        get { var s = _session; return s is null ? null : s.Node.GetTrafficStats(); }
+    }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
     public string Status { get; private set; } = "idle";
@@ -116,6 +142,8 @@ public sealed class Engine
                 NetworkId: p.NetworkId, Name: p.DeviceName));
             node.PeerPresenceChanged += ForwardPresence;
             node.UpdateAvailable += OnNodeUpdateOffer; // server offers a newer build for our platform (in-band)
+            node.LinkLost += ForwardLinkLost;
+            node.LinkRestored += ForwardLinkRestored;
 
             Session? session = null;
             lock (_gate)
@@ -124,8 +152,14 @@ public sealed class Engine
                 {
                     node.PeerPresenceChanged -= ForwardPresence; // lost a race: tear down below
                     node.UpdateAvailable -= OnNodeUpdateOffer;
+                    node.LinkLost -= ForwardLinkLost;
+                    node.LinkRestored -= ForwardLinkRestored;
                 }
-                else { session = new Session { Tun = tun, Node = node, Cts = cts, Params = p }; _session = session; }
+                else
+                {
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, StartedUtc = DateTime.UtcNow };
+                    _session = session;
+                }
             }
             if (session is null)
             {
@@ -141,6 +175,7 @@ public sealed class Engine
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
             FireStateChanged();
+            SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, p.FullTunnel, p.Stealth));
             _ = Task.Run(() => PumpAsync(session));
             return null;
         }
@@ -307,6 +342,18 @@ public sealed class Engine
         PresenceChanged?.Invoke(p);
     }
 
+    private void ForwardLinkLost(ControlLinkLost d)
+    {
+        AppLog.Add($"control link lost ({d.Reason}: {d.Detail}) after {d.LinkUptime:hh\\:mm\\:ss} — reconnecting (attempt #{d.ReconnectAttempt})");
+        LinkLost?.Invoke(d);
+    }
+
+    private void ForwardLinkRestored(ControlLinkRestored d)
+    {
+        AppLog.Add($"control link restored after {d.Downtime.TotalSeconds:0.#}s down");
+        LinkRestored?.Invoke(d);
+    }
+
     private async Task PumpAsync(Session s)
     {
         var ct = s.Cts.Token;
@@ -415,12 +462,20 @@ public sealed class Engine
         bool wasFullTunnel = s.Params.FullTunnel;
         var localSubnets = s.Params.LocalSubnets;
         lock (_gate) if (ReferenceEquals(_session, s)) _session = null;
+        // Session stats BEFORE the node dies: the counters are final and the node object is still ours.
+        SessionEnded?.Invoke(new SessionEndInfo(finalStatus, s.Node.GetTrafficStats()));
         _downloadCts?.Cancel(); // the control link is going away — an in-flight download can only die with it
         try
         {
             s.Cts.Cancel();
             if (wasFullTunnel) NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
-            try { s.Node.UpdateAvailable -= OnNodeUpdateOffer; } catch { /* never subscribed */ }
+            try
+            {
+                s.Node.UpdateAvailable -= OnNodeUpdateOffer;
+                s.Node.LinkLost -= ForwardLinkLost;
+                s.Node.LinkRestored -= ForwardLinkRestored;
+            }
+            catch { /* never subscribed */ }
             await s.Node.DisposeAsync();
         }
         catch (Exception e) { AppLog.Add($"teardown: {e.Message}"); }

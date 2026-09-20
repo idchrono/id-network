@@ -45,6 +45,32 @@
     </section>
 
     <section class="card-block">
+      <h2>Statistics</h2>
+      <div class="stats-speed">
+        <span><span class="dim">↓ down</span> <b id="st-rx-rate" class="mono">—</b></span>
+        <span><span class="dim">↑ up</span> <b id="st-tx-rate" class="mono">—</b></span>
+        <span class="spacer"></span>
+        <span id="st-uptime" class="dim mono"></span>
+      </div>
+      <div class="stats-grid">
+        <div class="stat"><span class="dim">session ↓</span><b id="st-rx-bytes" class="mono">—</b></div>
+        <div class="stat"><span class="dim">session ↑</span><b id="st-tx-bytes" class="mono">—</b></div>
+        <div class="stat"><span class="dim">packets ↓</span><b id="st-rx-pkts" class="mono">—</b></div>
+        <div class="stat"><span class="dim">packets ↑</span><b id="st-tx-pkts" class="mono">—</b></div>
+      </div>
+      <p id="cum-line" class="dim mono"></p>
+      <table id="drops" class="hidden">
+        <thead>
+          <tr><th>time</th><th>reason</th><th>was up</th><th>down for</th><th>attempt</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p id="drops-empty" class="dim">no connection drops recorded.</p>
+      <p class="dim hint">speed = 6-second average · sent/received = IP traffic at the tunnel (wire overhead shown in the log) ·
+      drop counters are locally observed only (no route / no exit / queue overflow / decrypt errors) — end-to-end UDP loss is not measured by the protocol.</p>
+    </section>
+
+    <section class="card-block">
       <div class="net-head">
         <h2>Profiles</h2>
         <span class="spacer"></span>

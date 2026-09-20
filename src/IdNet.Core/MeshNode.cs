@@ -7,6 +7,24 @@ using System.Security.Cryptography;
 
 namespace IdNet.Core;
 
+/// <summary>Monotonic traffic + locally-observed-loss counters since a MeshNode started (a fresh node per
+/// session, so these ARE the session totals). Read with Interlocked — the hot paths add, the host app samples.
+/// TUN boundary = IP traffic the user actually moved; UDP wire = bytes on the socket (encryption/relay/keepalive
+/// overhead). Loss is only what the client can OBSERVE: end-to-end UDP loss has no ACK in the protocol, so it is
+/// not measured here — the counters are the local drops by reason plus the decrypt failures.</summary>
+public sealed record TrafficStats(
+    long TunTxBytes, long TunRxBytes, long TunTxPackets, long TunRxPackets,
+    long UdpTxBytes, long UdpRxBytes,
+    long DropNoPeer, long DropNoExit, long DropUnroutable, long DropQueueOverflow, long RxAuthFailed, long StaleSessions);
+
+/// <summary>The control link to the coordination server dropped. <see cref="Reason"/> is a stable code
+/// (link-dead / no-reply / read-error / server-closed), <see cref="Detail"/> the human text. The supervisor
+/// ALWAYS follows with a reconnect; <see cref="ControlLinkRestored"/> reports how long it took. Control thread — marshal.</summary>
+public sealed record ControlLinkLost(DateTime At, string Reason, string Detail, TimeSpan LinkUptime, int ReconnectAttempt);
+
+/// <summary>A <see cref="ControlLinkLost"/> reconnect succeeded (re-registration done) — <see cref="Downtime"/> is the gap.</summary>
+public sealed record ControlLinkRestored(DateTime At, TimeSpan Downtime);
+
 /// <summary>The mesh agent. Wires a TUN device to an encrypted UDP data plane, discovering peers through the
 /// coordination server and falling back to server relay when a direct path cannot be established.</summary>
 public sealed class MeshNode : IAsyncDisposable
@@ -47,7 +65,36 @@ public sealed class MeshNode : IAsyncDisposable
     // the stats heartbeat's tx/rx counters.
     private Action<string>? Diag => _opt.Diag;
     private long _udpTx, _udpRx;                       // tun-facing UDP frames sent/received (since start)
+    private long _udpTxBytes, _udpRxBytes;             // wire datagram bytes incl. envelope/stealth padding (overhead visible)
+    private long _tunTxBytes, _tunRxBytes;             // IP packets at the TUN boundary — the user-visible traffic
+    private long _tunTxPackets, _tunRxPackets;
+    private long _dropNoPeer, _dropNoExit;             // packets with nowhere to go (stale overlay IP / no exit node)
+    private long _dropUnroutable, _dropQueueOverflow;  // split-mode foreign destination / OutQueue full (drop-oldest)
+    private long _rxAuthFailed, _staleSessions;        // received but failed AEAD/replay / session torn down as stale
     private int _reconnects;                           // supervisor reconnect count for log lines
+    private DateTime _linkUpAtUtc = DateTime.UtcNow;   // last (re)registration — the clock for link-uptime on drop
+    private DateTime? _linkLostAtUtc;                  // pending downtime for the next LinkRestored
+
+    public TrafficStats GetTrafficStats() => new(
+        Interlocked.Read(ref _tunTxBytes), Interlocked.Read(ref _tunRxBytes),
+        Interlocked.Read(ref _tunTxPackets), Interlocked.Read(ref _tunRxPackets),
+        Interlocked.Read(ref _udpTxBytes), Interlocked.Read(ref _udpRxBytes),
+        Interlocked.Read(ref _dropNoPeer), Interlocked.Read(ref _dropNoExit),
+        Interlocked.Read(ref _dropUnroutable), Interlocked.Read(ref _dropQueueOverflow),
+        Interlocked.Read(ref _rxAuthFailed), Interlocked.Read(ref _staleSessions));
+
+    /// <summary>Raised from the control thread when the control link drops — the host surfaces it as a drop stat.</summary>
+    public event Action<ControlLinkLost>? LinkLost;
+
+    /// <summary>Raised from the control thread when the post-drop reconnect re-registered successfully.</summary>
+    public event Action<ControlLinkRestored>? LinkRestored;
+
+    private void NoteLinkLost(string reason, string detail)
+    {
+        var now = DateTime.UtcNow;
+        _linkLostAtUtc = now;
+        LinkLost?.Invoke(new ControlLinkLost(now, reason, detail, now - _linkUpAtUtc, _reconnects + 1));
+    }
 
     /// <summary>Heartbeat cadence: ping this often to refresh NAT state; if nothing arrives (not even a Pong) for
     /// DeadLinkTimeout the control channel is treated as half-open and reconnected.</summary>
@@ -282,6 +329,8 @@ public sealed class MeshNode : IAsyncDisposable
 
     private async ValueTask OnTunPacketAsync(byte[] pkt, int len, CancellationToken ct)
     {
+        Interlocked.Add(ref _tunTxBytes, len);
+        Interlocked.Increment(ref _tunTxPackets);
         var span = pkt.AsSpan(0, len);
         var ip = ExtractDestination(span);
         if (ip is null) return;
@@ -298,12 +347,30 @@ public sealed class MeshNode : IAsyncDisposable
             if (peer is null)
             {
                 var b = ip.GetAddressBytes();
-                if (b[0] == 100 && (b[1] & 0xC0) == 64) Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)");
-                else LogRoutingThrottled($"tun: drop {ip} — no exit nodes in the mesh (internet stays down until one joins)");
+                if (b[0] == 100 && (b[1] & 0xC0) == 64)
+                {
+                    Interlocked.Increment(ref _dropNoPeer);
+                    Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)");
+                }
+                else
+                {
+                    Interlocked.Increment(ref _dropNoExit);
+                    LogRoutingThrottled($"tun: drop {ip} — no exit nodes in the mesh (internet stays down until one joins)");
+                }
                 return;
             }
         }
-        else { var b = ip.GetAddressBytes(); if (b[0] == 100 && (b[1] & 0xC0) == 64) Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)"); return; } // 100.64.0.0/16
+        else
+        {
+            var b = ip.GetAddressBytes();
+            if (b[0] == 100 && (b[1] & 0xC0) == 64)
+            {
+                Interlocked.Increment(ref _dropNoPeer);
+                Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)");
+            }
+            else Interlocked.Increment(ref _dropUnroutable); // split mode, foreign destination — not tunneled by design
+            return; // 100.64.0.0/16
+        }
 
         await SendIpPacketAsync(peer, span.ToArray(), ct).ConfigureAwait(false);
     }
@@ -445,7 +512,11 @@ public sealed class MeshNode : IAsyncDisposable
         {
             lock (peer.OutQueue)
             {
-                if (peer.OutQueue.Count >= MaxQueuedPackets) peer.OutQueue.Dequeue();
+                if (peer.OutQueue.Count >= MaxQueuedPackets)
+                {
+                    peer.OutQueue.Dequeue();
+                    Interlocked.Increment(ref _dropQueueOverflow); // the oldest queued packet is what actually dies
+                }
                 peer.OutQueue.Enqueue(ipPacket);
             }
             await StartHandshakeAsync(peer, ct).ConfigureAwait(false);
@@ -509,6 +580,7 @@ public sealed class MeshNode : IAsyncDisposable
             await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false); // relay through the server
         }
         Interlocked.Increment(ref _udpTx);
+        Interlocked.Add(ref _udpTxBytes, datagram.Length); // post-seal length: the bytes that actually went out
     }
 
     /// <summary>Candidate endpoint for a direct send: the MOST RECENTLY learned non-loopback address. Endpoints are only
@@ -534,6 +606,7 @@ public sealed class MeshNode : IAsyncDisposable
 
             if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol / foreign traffic
             Interlocked.Increment(ref _udpRx);
+            Interlocked.Add(ref _udpRxBytes, r.Buffer.Length);
             // Reply-path hint: remember how this peer reached us (relay vs direct) so our next frame to it follows
             // the same path until a direct one is confirmed — see SendFrameAsync.
             if (env.SrcId.Length == 16 && _peers.TryGetValue(Identity.Display(env.SrcId), out var known))
@@ -601,19 +674,27 @@ public sealed class MeshNode : IAsyncDisposable
 
         byte[]? ipPacket;
         lock (peer) ipPacket = peer.Recv?.Open(frame); // null on auth failure / replay -> drop
-        if (ipPacket is null) { Diag?.Invoke($"udp: data from {nodeIdHex} failed auth/replay (recv={(peer.Recv is null ? "null" : "set")}) — dropped"); return; }
+        if (ipPacket is null)
+        {
+            Interlocked.Increment(ref _rxAuthFailed);
+            Diag?.Invoke($"udp: data from {nodeIdHex} failed auth/replay (recv={(peer.Recv is null ? "null" : "set")}) — dropped");
+            return;
+        }
 
         peer.LastEncryptedRxUtc = DateTime.UtcNow; // the frame authenticated: this peer's session keys are live
         if (!from.Equals(_opt.ServerUdp)) { var wasRelayOnly = peer.DirectEp is null; peer.DirectEp ??= from; if (wasRelayOnly) Diag?.Invoke($"udp: direct path to {nodeIdHex} via {from} (hole punched — no more relay)"); }
 
         if (ipPacket.Length == 0)
         {
-            var send = peer.Send; // may be torn down concurrently by the sweep — then there is nothing to seal with
-            if (send is not null) await SendFrameAsync(UdpType.Data, nodeIdHex, send.Seal(KeepaliveProbe), peer, CancellationToken.None).ConfigureAwait(false);
+            // A keepalive probe from the peer's sweep: it already refreshed the liveness clock above, and our own
+            // sweep probes this peer on its own cadence. Deliberately NOT answered with a probe — an echo is itself
+            // a probe, so two answering nodes would bounce empty frames at line rate forever.
             return;
         }
 
         AccountExitRx(peer, ipPacket.Length);
+        Interlocked.Add(ref _tunRxBytes, ipPacket.Length);
+        Interlocked.Increment(ref _tunRxPackets);
         _tun.Write(ipPacket);
     }
 
@@ -655,6 +736,7 @@ public sealed class MeshNode : IAsyncDisposable
                     // a restarted peer usually re-appears there with a fresh address, and relay covers us meanwhile.
                     lock (peer) { peer.Send = null; peer.Recv = null; peer.Pending = null; }
                     peer.DirectEp = null;
+                    Interlocked.Increment(ref _staleSessions); // keepalives went unanswered — a coarse link-quality signal
                     Diag?.Invoke($"udp: session to {peer.NodeIdHex} went stale (no authenticated reply for {(int)_staleSessionAfter.TotalSeconds}s) — torn down, re-handshaking on next packet");
                     continue; // let the directory repopulate endpoints before probing
                 }
@@ -765,89 +847,96 @@ public sealed class MeshNode : IAsyncDisposable
         var backoff = TimeSpan.FromSeconds(1);
         while (!ct.IsCancellationRequested)
         {
-            Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
-
-            // Exactly one read is ever in flight per stream: starting a second would corrupt the length-prefixed framing.
-            var pendingRead = StartPendingRead(_controlStream!, ct);
-            while (!ct.IsCancellationRequested)
+            // The read phase only runs with a live channel. After a failed reconnect _controlStream is null and its
+            // stream disposed — a read there would just fabricate a bogus link-loss event on every backoff round.
+            if (_controlStream is { } liveStream)
             {
-                if (await Task.WhenAny(pendingRead, Task.Delay(PingInterval)).ConfigureAwait(false) != pendingRead)
-                {
-                    // Idle interval elapsed: heartbeat out, and check whether replies have stopped coming back.
-                    bool pingFailed = false;
-                    try { await ControlWriteAsync(new ControlPing(), CancellationToken.None).ConfigureAwait(false); }
-                    catch (Exception e) when (e is IOException or ObjectDisposedException) { pingFailed = true; }
-
-                    if (pingFailed) { Diag?.Invoke("control: ping write failed — link is dead, reconnecting"); break; } // dead link -> reconnect below
-                    if (DateTime.UtcNow.Ticks - Volatile.Read(ref _lastControlActivityUtcTicks) >= DeadLinkTimeout.Ticks) { Diag?.Invoke($"control: no reply for {(int)DeadLinkTimeout.TotalSeconds}s — treating as half-open, reconnecting"); break; }
-                    continue; // pendingRead stays in flight across the ping
-                }
-
-                ControlMessage? msg;
-                try { msg = await pendingRead.ConfigureAwait(false); }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down, not a link problem
-                catch (Exception e) { Diag?.Invoke($"control: read error — {e.GetType().Name}: {e.Message}"); break; } // link dropped -> reconnect below
-                if (msg is null) { Diag?.Invoke("control: server closed the connection (clean EOF), reconnecting"); break; }
-
                 Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
-                switch (msg)
+                _linkUpAtUtc = DateTime.UtcNow; // top of the outer loop = (re)registered: the link-uptime clock starts
+
+                // Exactly one read is ever in flight per stream: starting a second would corrupt the length-prefixed framing.
+                var pendingRead = StartPendingRead(liveStream, ct);
+                while (!ct.IsCancellationRequested)
                 {
-                    case PeerJoined j:
-                        bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                        UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion);
-                        if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
-                        break;
+                    if (await Task.WhenAny(pendingRead, Task.Delay(PingInterval)).ConfigureAwait(false) != pendingRead)
+                    {
+                        // Idle interval elapsed: heartbeat out, and check whether replies have stopped coming back.
+                        bool pingFailed = false;
+                        try { await ControlWriteAsync(new ControlPing(), CancellationToken.None).ConfigureAwait(false); }
+                        catch (Exception e) when (e is IOException or ObjectDisposedException) { pingFailed = true; }
 
-                    case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
-                        if (gone.OverlayIp is not null) _ipToNode.TryRemove(gone.OverlayIp, out _);
-                        _gateways.TryRemove(left.NodeIdHex, out _); // it no longer exits — routing fails over from the next packet
-                        PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
-                        break;
+                        if (pingFailed) { NoteLinkLost("link-dead", "ping write failed — the socket is gone"); Diag?.Invoke("control: ping write failed — link is dead, reconnecting"); break; } // dead link -> reconnect below
+                        if (DateTime.UtcNow.Ticks - Volatile.Read(ref _lastControlActivityUtcTicks) >= DeadLinkTimeout.Ticks) { NoteLinkLost("no-reply", $"no control reply for {(int)DeadLinkTimeout.TotalSeconds}s (half-open link)"); Diag?.Invoke($"control: no reply for {(int)DeadLinkTimeout.TotalSeconds}s — treating as half-open, reconnecting"); break; }
+                        continue; // pendingRead stays in flight across the ping
+                    }
 
-                    case RoutingUpdated ru:
-                        SetRouting(ru.Routing); // live policy change (null = cleared) — no re-registration needed
-                        break;
+                    ControlMessage? msg;
+                    try { msg = await pendingRead.ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down, not a link problem
+                    catch (Exception e) { NoteLinkLost("read-error", $"{e.GetType().Name}: {e.Message}"); Diag?.Invoke($"control: read error — {e.GetType().Name}: {e.Message}"); break; } // link dropped -> reconnect below
+                    if (msg is null) { NoteLinkLost("server-closed", "server closed the control connection (clean EOF)"); Diag?.Invoke("control: server closed the connection (clean EOF), reconnecting"); break; }
 
-                    case ControlUnknown uk:
-                        Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");
-                        break;
+                    Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
+                    switch (msg)
+                    {
+                        case PeerJoined j:
+                            bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
+                            UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion);
+                            if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
+                            break;
 
-                    case PunchHint h when _peers.TryGetValue(h.FromNodeIdHex, out var peer):
-                        foreach (var e in h.Endpoints) peer.AddEndpoint(ParseEp(e));
-                        await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
-                        break;
+                        case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
+                            if (gone.OverlayIp is not null) _ipToNode.TryRemove(gone.OverlayIp, out _);
+                            _gateways.TryRemove(left.NodeIdHex, out _); // it no longer exits — routing fails over from the next packet
+                            PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
+                            break;
 
-                    case UpdateData d when _activeDownload is { } dl:
-                        dl.OnChunk(Convert.FromBase64String(d.Data));
-                        break;
+                        case RoutingUpdated ru:
+                            SetRouting(ru.Routing); // live policy change (null = cleared) — no re-registration needed
+                            break;
 
-                    case UpdateEnd e when _activeDownload is { } dl2:
-                        dl2.OnEnd(e.Size, e.Sha256);
-                        break;
+                        case ControlUnknown uk:
+                            Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");
+                            break;
 
-                    case UpdateError u when _activeDownload is { } dl3:
-                        dl3.OnError(u.Reason);
-                        break;
+                        case PunchHint h when _peers.TryGetValue(h.FromNodeIdHex, out var peer):
+                            foreach (var e in h.Endpoints) peer.AddEndpoint(ParseEp(e));
+                            await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
+                            break;
 
-                    case ControlPong: break; // liveness clock already refreshed above
+                        case UpdateData d when _activeDownload is { } dl:
+                            dl.OnChunk(Convert.FromBase64String(d.Data));
+                            break;
+
+                        case UpdateEnd e when _activeDownload is { } dl2:
+                            dl2.OnEnd(e.Size, e.Sha256);
+                            break;
+
+                        case UpdateError u when _activeDownload is { } dl3:
+                            dl3.OnError(u.Reason);
+                            break;
+
+                        case ControlPong: break; // liveness clock already refreshed above
+                    }
+
+                    pendingRead = StartPendingRead(liveStream, ct); // next frame only after consuming this one
                 }
 
-                pendingRead = StartPendingRead(_controlStream!, ct); // next frame only after consuming this one
+                if (ct.IsCancellationRequested) return;
+
+                // A dead link kills any in-flight update download: fail it (partial file deleted, the host's await
+                // throws) so nobody waits on a TCS whose frames will never arrive. The re-register below re-offers
+                // the same update, so the user can simply retry.
+                var deadDl = Interlocked.Exchange(ref _activeDownload, null);
+                deadDl?.OnLinkLost();
             }
-
-            if (ct.IsCancellationRequested) return;
-
-            // A dead link kills any in-flight update download: fail it (partial file deleted, the host's await
-            // throws) so nobody waits on a TCS whose frames will never arrive. The re-register below re-offers
-            // the same update, so the user can simply retry.
-            var deadDl = Interlocked.Exchange(ref _activeDownload, null);
-            deadDl?.OnLinkLost();
 
             try { await Task.Delay(backoff, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
             backoff = TimeSpan.FromSeconds(Math.Min(30, backoff.TotalSeconds * 2)); // server may be briefly down or restarting
 
             var dead = Interlocked.Exchange(ref _control, null); // close the broken socket so the server observes our departure...
             try { dead?.Dispose(); } catch { /* already gone */ }
+            _controlStream = null; // no live channel until the dial below lands — the read phase above must not touch it
             Diag?.Invoke($"tcp: reconnect attempt #{++_reconnects} to {_opt.ServerControlTcp}…");
             try
             {
@@ -856,6 +945,12 @@ public sealed class MeshNode : IAsyncDisposable
                 Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
                 _controlStream = stream;
                 backoff = TimeSpan.FromSeconds(1);
+                if (_linkLostAtUtc is { } lostAt) // the first loop pass is a fresh start, not a restore
+                {
+                    var now = DateTime.UtcNow;
+                    LinkRestored?.Invoke(new ControlLinkRestored(now, now - lostAt));
+                    _linkLostAtUtc = null;
+                }
             }
             catch (OperationCanceledException) { return; } // shutting down mid-reconnect
             catch (Exception e) when (!ct.IsCancellationRequested) { Diag?.Invoke($"tcp: reconnect attempt #{_reconnects} failed — {e.Message}; retrying with backoff"); /* unreachable server / bad PSK */ }

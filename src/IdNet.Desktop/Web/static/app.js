@@ -7,10 +7,34 @@ const state = {
   profiles: [],
   activeId: null,
   st: { state: "idle", status: "idle", peers: [] },
+  stStats: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ---- formatting ---------------------------------------------------------------------------
+function fmtBytes(n) {
+  if (n == null) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  n = Number(n);
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return n.toFixed(n >= 100 || i === 0 ? 0 : 1) + " " + units[i];
+}
+function fmtRate(bps) {
+  if (!bps) return "0 B/s";
+  return fmtBytes(bps) + "/s";
+}
+function fmtDur(sec) {
+  if (sec == null) return "—";
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  if (h) return h + "h " + m + "m";
+  if (m) return m + "m " + s + "s";
+  return s + "s";
+}
+const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString() : "—");
 
 // ---- api --------------------------------------------------------------------------------
 function api(path, opts = {}) {
@@ -29,7 +53,12 @@ let es = null;
 function connectSse() {
   if (es) es.close();
   es = new EventSource("/api/events?token=" + encodeURIComponent(state.token));
-  es.addEventListener("state", (e) => { state.st = JSON.parse(e.data); renderConnection(); renderUpdate(); renderPeers(); renderRouting(); renderHeader(); });
+  es.addEventListener("state", (e) => {
+    state.st = JSON.parse(e.data);
+    renderConnection(); renderUpdate(); renderPeers(); renderRouting(); renderHeader();
+    api("/api/stats").then(renderStats).catch(() => {}); // transitions (connect/disconnect) re-baseline the stats card
+  });
+  es.addEventListener("stats", (e) => renderStats(JSON.parse(e.data))); // 1 Hz while a session is live
   es.addEventListener("presence", () => { // peers list changed — pull the fresh state
     api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); renderRouting(); }).catch(() => {});
   });
@@ -180,6 +209,45 @@ function renderRouting() {
     .join(" ");
 }
 
+// Statistics: live 6-second-average speed, the session's traffic, the on-disk lifetime totals,
+// and the control-link drop history (reason + how long it was up before / down after).
+function renderStats(s) {
+  state.stStats = s;
+  const sess = s.session;
+  $("#st-rx-rate").textContent = fmtRate(s.rxBps);
+  $("#st-tx-rate").textContent = fmtRate(s.txBps);
+  $("#st-uptime").textContent = sess ? "up " + fmtDur(sess.uptimeSec) : "tunnel down";
+  $("#st-rx-bytes").textContent = sess ? fmtBytes(sess.rxBytes) : "—";
+  $("#st-tx-bytes").textContent = sess ? fmtBytes(sess.txBytes) : "—";
+  $("#st-rx-pkts").textContent = sess ? sess.rxPackets.toLocaleString() : "—";
+  $("#st-tx-pkts").textContent = sess ? sess.txPackets.toLocaleString() : "—";
+
+  const c = s.cumulative;
+  const d = c.drops || {};
+  const loss = [d.noPeer, d.noExit, d.unroutable, d.queueOverflow, d.rxAuthFailed, d.staleSessions].reduce((a, b) => a + (b || 0), 0);
+  $("#cum-line").textContent =
+    `all time: ↓ ${fmtBytes(c.rxBytes)} · ↑ ${fmtBytes(c.txBytes)} · ${((c.rxPackets || 0) + (c.txPackets || 0)).toLocaleString()} pkts` +
+    ` · ${c.sessions || 0} session(s) · ${c.controlDrops || 0} control drop(s) · ${loss.toLocaleString()} lost (local)` +
+    (sess ? ` · wire ↓ ${fmtBytes(sess.udpRxBytes)} / ↑ ${fmtBytes(sess.udpTxBytes)}` : "");
+
+  const drops = s.drops || [];
+  $("#drops").classList.toggle("hidden", drops.length === 0);
+  $("#drops-empty").style.display = drops.length ? "none" : "";
+  $("#drops tbody").innerHTML = drops
+    .slice(-50)
+    .reverse()
+    .map(
+      (x) => `<tr>
+        <td class="mono">${fmtTime(x.atUtc)}</td>
+        <td>${esc(x.reason)}${x.detail ? ` <span class="dim">(${esc(x.detail)})</span>` : ""}</td>
+        <td class="mono">${fmtDur(x.linkUptimeSec)}</td>
+        <td class="mono">${x.downtimeSec != null ? fmtDur(x.downtimeSec) : "…"}</td>
+        <td class="mono mono dim">#${x.reconnectAttempt}</td>
+      </tr>`
+    )
+    .join("");
+}
+
 // ---- log --------------------------------------------------------------------------------
 function appendLog(line) {
   const el = $("#log");
@@ -319,6 +387,7 @@ async function enter(token) {
     $("#app").classList.remove("hidden");
     renderConnection(); renderUpdate(); renderPeers(); renderRouting(); renderHeader();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
+    api("/api/stats").then(renderStats).catch(() => {});
     connectSse();
   } catch (e) {
     localStorage.removeItem("idnet.client.token");

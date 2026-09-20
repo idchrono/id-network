@@ -195,6 +195,10 @@ public sealed class ClientWebServer : IAsyncDisposable
             catch (Exception e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
         });
 
+        // ---- statistics (traffic, speed, drops — persisted by the StatsStore) ---------------
+        _app.MapGet("/api/stats", (HttpContext ctx) =>
+            Authorized(ctx, o.Token) ? Ok(ctx, o.App.Stats.Snapshot()) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
         // ---- log tail ----------------------------------------------------------------------
         _app.MapGet("/api/logs", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, new { lines = AppLog.Snapshot() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
@@ -214,10 +218,13 @@ public sealed class ClientWebServer : IAsyncDisposable
             o.App.PresenceChanged += onPresence;
             var onLog = new Action(() => onFrame("log", JsonSerializer.SerializeToElement(new { line = LastLine() }, Json).GetRawText()));
             AppLog.Changed += onLog;
+            var onStats = new Action<StatsSnapshot>(s => onFrame("stats", JsonSerializer.SerializeToElement(s, Json).GetRawText()));
+            o.App.Stats.Updated += onStats;
             try
             {
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so the stream opens visibly
                 await Raw(ctx, gate, $"event: state\ndata: {StateJson(o.App)}\n\n"); // initial snapshot
+                await Raw(ctx, gate, $"event: stats\ndata: {JsonSerializer.SerializeToElement(o.App.Stats.Snapshot(), Json).GetRawText()}\n\n");
                 while (!ctx.RequestAborted.IsCancellationRequested)
                 {
                     await Task.Delay(15_000, ctx.RequestAborted); // the contract pins a 15 s ping so proxies don't drop idle streams
@@ -231,6 +238,7 @@ public sealed class ClientWebServer : IAsyncDisposable
                 o.App.StateChanged -= onState;
                 o.App.PresenceChanged -= onPresence;
                 AppLog.Changed -= onLog;
+                o.App.Stats.Updated -= onStats;
             }
 
             static string LastLine()

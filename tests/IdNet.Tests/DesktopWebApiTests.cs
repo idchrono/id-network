@@ -116,6 +116,50 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("desktop test line", await res.Content.ReadAsStringAsync());
     }
 
+    // ---- stats -------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Stats_Idle_Has_The_Documented_Shape()
+    {
+        var res = await SendAsync(HttpMethod.Get, "/api/stats");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        var root = doc.RootElement;
+        Assert.Equal(0, root.GetProperty("txBps").GetInt64());
+        Assert.Equal(0, root.GetProperty("rxBps").GetInt64());
+        Assert.False(root.TryGetProperty("session", out _)); // null session is omitted
+        var cum = root.GetProperty("cumulative");
+        Assert.Equal(0, cum.GetProperty("txBytes").GetInt64());
+        Assert.Equal(0, cum.GetProperty("controlDrops").GetInt64());
+        Assert.Equal(0, cum.GetProperty("sessions").GetInt64());
+        Assert.Equal(0, cum.GetProperty("drops").GetProperty("noPeer").GetInt64());
+        Assert.Equal(0, root.GetProperty("drops").GetArrayLength());
+        Assert.Equal(0, root.GetProperty("sessions").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Stats_Without_A_Token_Gets_401()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/stats")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Stats_Events_Arrive_Over_Sse_With_A_Stats_Frame()
+    {
+        // the SSE stream must open with an initial stats snapshot (the UI renders it before any 1 Hz push)
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var stream = await _http.GetStreamAsync("/api/events?token=" + Token, cts.Token);
+        using var reader = new StreamReader(stream);
+        var text = "";
+        while (!cts.IsCancellationRequested && text.Contains("event: stats") == false)
+        {
+            var line = await reader.ReadLineAsync(cts.Token);
+            if (line is null) break;
+            text += line + "\n";
+        }
+        Assert.Contains("event: stats", text);
+    }
+
     // ---- profiles CRUD --------------------------------------------------------------------
 
     [Fact]
