@@ -96,7 +96,7 @@ public sealed class IdNetProxyService : Service
             _node = new MeshNode(kp, cfg.Psk, tunA, opt);
             _node.UpdateAvailable += OnServerUpdateOffer;
 
-            AppLog.Add("registering with coordination server (proxy mode)…");
+            AppLog.Add("registering with coordination server…");
             await _node.StartAsync(_cts.Token).ConfigureAwait(false);
 
             var ip = _node.OverlayIp ?? throw new InvalidOperationException("server did not assign an overlay IP");
@@ -104,7 +104,7 @@ public sealed class IdNetProxyService : Service
 
             SetState(true, ip.ToString());
             PostNotification($"idnet proxy: connected — {ip}");
-            AppLog.Add("proxy mode active — mesh reachable, no VPN icon");
+            AppLog.Add("proxy active — mesh reachable, no VPN icon");
         }
         catch (OperationCanceledException) { AppLog.Add("proxy connection cancelled (disconnect/teardown)"); }
         catch (Exception ex)

@@ -87,7 +87,7 @@ public sealed class MainActivity : Activity
         form.AddView(verLine, Lp(LinearLayout.LayoutParams.MatchParent));
 
         IdNetVpnService.StateChanged += OnTunnelState; // flip the button the moment the tunnel really goes up/down
-        IdNetProxyService.StateChanged += OnTunnelState; // proxy mode uses a separate service (no VPN icon)
+        IdNetProxyService.StateChanged += OnTunnelState; // separate service (no VPN icon)
         IdNetVpnService.UpdateStateChanged += OnUpdateState; // download progress / offer changes come off service threads
         IdNetProxyService.UpdateStateChanged += OnUpdateState;
         AppLog.Add("app opened");
@@ -249,7 +249,7 @@ public sealed class MainActivity : Activity
 
         if (p.ProxyMode)
         {
-            AppLog.Add("proxy mode — starting proxy service (no VPN icon)");
+            AppLog.Add("starting proxy service (no VPN icon)");
             IdNetProxyService.PendingConfig = cfg;
             StartProxy();
             return;
