@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
-using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace IdNet.Core;
@@ -1061,27 +1059,9 @@ public sealed class MeshNode : IAsyncDisposable
         return new IPAddress(pkt.Slice(16, 4));
     }
 
-    // Stamps SO_MARK on a socket so an ip rule can route idnet's own traffic around the TUN (full-tunnel loop avoidance). Needs CAP_NET_ADMIN.
-    private const int SolSocket = 1, SoMark = 36; // SOL_SOCKET / SO_MARK (Linux)
-
-    [DllImport("libc", SetLastError = true)]
-    private static extern int setsockopt(int sockfd, int level, int optname, ref int optval, uint optlen);
-
-    private static void TryMark(Socket s)
-    {
-        try
-        {
-            // .NET exposes no public fd; read the internal socket handle (stable for this pinned TFM) to call setsockopt.
-            const BindingFlags NP = BindingFlags.NonPublic | BindingFlags.Instance;
-            object? raw = typeof(Socket).GetProperty("InternalSafeHandle", NP)?.GetValue(s) ?? typeof(Socket).GetField("_handle", NP)?.GetValue(s);
-            if (raw is System.Runtime.InteropServices.SafeHandle sh && !sh.IsInvalid)
-            {
-                int fd = checked((int)(nint)sh.DangerousGetHandle()), mark = SocketMark, len = sizeof(int);
-                setsockopt(fd, SolSocket, SoMark, ref mark, (uint)len); // best-effort: ignored without CAP_NET_ADMIN
-            }
-        }
-        catch { /* full-tunnel loop-avoidance won't apply on this host */ }
-    }
+    /// <summary>Stamps SO_MARK on a socket so an ip rule can route idnet's own traffic around the TUN (full-tunnel
+    /// loop avoidance). Needs CAP_NET_ADMIN — best-effort, ignored otherwise (see <see cref="SocketMarking"/>).</summary>
+    private static void TryMark(Socket s) => SocketMarking.TryMark(s, SocketMark);
 
     private static IPEndPoint ParseEp(string s) { var p = s.Split(':'); return new IPEndPoint(IPAddress.Parse(p[0]), int.Parse(p[1])); }
 

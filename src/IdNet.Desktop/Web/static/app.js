@@ -75,13 +75,14 @@ function renderProfiles() {
       </tr>`
     )
     .join("");
-  syncFtToggle();
+  syncMode();
 }
 
-function syncFtToggle() {
+function syncMode() {
   const p = selectedProfile();
-  const box = $("#ft-toggle");
-  box.checked = !!(p && p.fullTunnel);
+  const mode = p && p.fullTunnel ? "full" : "split"; // proxy is a per-connect choice, never the profile default
+  $(`#mode-${mode}`).checked = true;
+  $("#proxy-port-label").textContent = (p && p.proxyPort) || 1080;
 }
 
 function renderConnection() {
@@ -99,6 +100,7 @@ function renderConnection() {
     $("#summary").textContent =
       `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
       (s.exitNode ? " · EXIT NODE" : "") +
+      (s.proxyMode ? ` · SOCKS5 :${s.proxyPort}` : "") +
       (s.fullTunnel || (p.fullTunnel && !up) ? " · full tunnel" : "") +
       (p.stealth ? " · anti-DPI" : "") +
       ((p.dns || []).length ? ` · dns ${p.dns.length}` : "") +
@@ -214,7 +216,7 @@ async function refreshProfiles() {
 }
 
 function openProfileModal(existing) {
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, stealth: false, dns: [], localSubnets: ["192.168.1.0/24"] };
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, proxyPort: 1080, stealth: false, dns: [], localSubnets: ["192.168.1.0/24"] };
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -229,6 +231,8 @@ function openProfileModal(existing) {
       <input id="f-dns" value="${esc((p.dns || []).join(", "))}"></div>
     <div class="field"><label>local subnets <span class="dim">(comma-separated CIDR, bypass tunnel in full-tunnel mode)</span></label>
       <input id="f-local-subnets" value="${esc((p.localSubnets || []).join(", "))}" placeholder="192.168.1.0/24, 10.0.0.0/8"></div>
+    <div class="field"><label>proxy port <span class="dim">(local SOCKS5 port in proxy mode)</span></label>
+      <input id="f-proxy-port" type="number" value="${p.proxyPort || 1080}"></div>
     <label class="check inline"><input id="f-ft" type="checkbox" class="check"${p.fullTunnel ? " checked" : ""}> full tunnel</label>
     <label class="check inline"><input id="f-st" type="checkbox" class="check"${p.stealth ? " checked" : ""}> stealth (anti-DPI)</label>
     <div class="btns">
@@ -245,6 +249,7 @@ function openProfileModal(existing) {
       udpPort: parseInt($("#f-udp").value, 10),
       pskHex: existing && existing.nodeKeyHex ? existing.pskHex : $("#f-psk").value.trim(),
       fullTunnel: $("#f-ft").checked,
+      proxyPort: parseInt($("#f-proxy-port").value, 10),
       stealth: $("#f-st").checked,
       dns: $("#f-dns").value.split(",").map((s) => s.trim()).filter(Boolean),
       localSubnets: $("#f-local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
@@ -296,7 +301,8 @@ async function doConnect() {
   const p = selectedProfile();
   if (!p) return;
   try {
-    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: p.id, fullTunnel: $("#ft-toggle").checked }) });
+    const mode = document.querySelector('input[name="conn-mode"]:checked').value;
+    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: p.id, fullTunnel: mode === "full", proxyMode: mode === "proxy" }) });
   } catch (e) { toast(e.message, true); }
 }
 
@@ -363,7 +369,7 @@ $("#update-btn").onclick = async () => {
 };
 
 $("#profile-select").onchange = (e) => { state.activeId = e.target.value; renderProfiles(); renderConnection(); };
-$("#ft-toggle").onchange = () => renderConnection();
+document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.onchange = () => renderConnection(); });
 
 $("#profiles").addEventListener("click", (e) => {
   const id = e.target.dataset.edit || e.target.dataset.del;

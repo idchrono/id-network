@@ -43,6 +43,8 @@ public sealed class DesktopApp
             status = e.Status,
             profile = e.ProfileLabel,
             fullTunnel = e.FullTunnel,
+            proxyMode = e.ProxyMode,
+            proxyPort = e.ProxyPort,
             stealth = e.Stealth,
             exitNode = e.ExitNode,
             overlayIp = e.OverlayIp?.ToString(),
@@ -176,8 +178,10 @@ public sealed class DesktopApp
     }
 
     /// <summary>Connect using the active (or given) profile. <paramref name="fullTunnelOverride"/> is the UI's
-    /// quick-toggle; absent = the profile's stored value. Returns an error message or null when connecting.</summary>
-    public string? RequestConnect(string? profileId, bool? fullTunnelOverride = null)
+    /// quick-toggle; absent = the profile's stored value. <paramref name="proxyMode"/> selects the third egress
+    /// mode: a local SOCKS5 proxy on the profile's port instead of host-wide routing.
+    /// Returns an error message or null when connecting.</summary>
+    public string? RequestConnect(string? profileId, bool? fullTunnelOverride = null, bool proxyMode = false)
     {
         Profile? p;
         lock (_gate)
@@ -188,10 +192,10 @@ public sealed class DesktopApp
         }
         if (p is null)
             return profileId is null || profileId.Length == 0 ? "no profile available" : $"unknown profile '{profileId}'";
-        return RequestConnect(p, fullTunnelOverride);
+        return RequestConnect(p, fullTunnelOverride, proxyMode);
     }
 
-    public string? RequestConnect(Profile p, bool? fullTunnelOverride = null)
+    public string? RequestConnect(Profile p, bool? fullTunnelOverride = null, bool proxyMode = false)
     {
         if (string.IsNullOrWhiteSpace(p.Host))
             return $"profile '{p.Name}' has no server host — edit it first";
@@ -207,7 +211,8 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns, ExitNode, p.LocalSubnets));
+            fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns, ExitNode, p.LocalSubnets,
+            ProxyMode: proxyMode, ProxyPort: p.ProxyPort));
         if (err is null)
         {
             lock (_gate)

@@ -8,12 +8,15 @@ namespace IdNet.Desktop;
 public enum TunnelState { Idle, Connecting, Connected }
 
 /// <summary>Everything needed to join a mesh, resolved from a profile (or a one-time config): the same inputs the
-/// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.</summary>
+/// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.
+/// <see cref="ProxyMode"/> is the third egress mode alongside split/full-tunnel: the mesh still comes up, but NO
+/// host routing is changed — instead a local SOCKS5 proxy on <see cref="ProxyPort"/> carries the marked traffic
+/// through the mesh's exit node (see <see cref="Socks5Proxy"/>).</summary>
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns, bool ExitNode = false,
-    IReadOnlyList<string>? LocalSubnets = null);
+    IReadOnlyList<string>? LocalSubnets = null, bool ProxyMode = false, int ProxyPort = 1080);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
@@ -26,6 +29,7 @@ public sealed class Engine
         public required MeshNode Node;
         public required CancellationTokenSource Cts;
         public required ConnectParams Params;
+        public Socks5Proxy? Proxy; // proxy mode: started after the overlay IP lands, stopped on teardown
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
     }
@@ -43,6 +47,9 @@ public sealed class Engine
     public string Status { get; private set; } = "idle";
     public string? ProfileLabel => _session?.Params.ProfileLabel;
     public bool FullTunnel => _session?.Params.FullTunnel ?? false;
+    public bool ProxyMode => _session?.Params.ProxyMode ?? false;
+    /// <summary>The SOCKS5 port of a live proxy-mode session (null when not in proxy mode).</summary>
+    public int? ProxyPort => _session?.Params.ProxyMode == true ? _session.Params.ProxyPort : null;
     public bool Stealth => _session?.Params.Stealth ?? false;
     public bool ExitNode => _session?.Params.ExitNode ?? false;
     public IPAddress? OverlayIp => _session?.Node.OverlayIp;
@@ -110,7 +117,9 @@ public sealed class Engine
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
                 tcpEp, udpEp,
                 AdvertiseGateway: p.ExitNode,
-                FullTunnel: p.FullTunnel, Stealth: p.Stealth,
+                // Proxy mode rides the exit-node data plane too: non-mesh destinations must be routed to an exit,
+                // even though NO kernel default route is installed (the proxy's SO_MARK carries the traffic).
+                FullTunnel: p.FullTunnel || p.ProxyMode, Stealth: p.Stealth,
                 Diag: m => AppLog.Add($"[diag] {m}"),
                 DnsServers: dns.Length > 0 ? dns : null,
                 NetworkId: p.NetworkId, Name: p.DeviceName));
@@ -137,6 +146,7 @@ public sealed class Engine
             State = TunnelState.Connecting;
             Status = $"connecting to {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})…";
             AppLog.Add($"connect: profile '{p.ProfileLabel}' -> {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})" +
+                (p.ProxyMode ? $" · proxy mode (SOCKS5 :{p.ProxyPort})" : "") +
                 (p.FullTunnel ? " · full tunnel" : "") + (p.Stealth ? " · stealth" : "") +
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
@@ -342,7 +352,34 @@ public sealed class Engine
             AppLog.Add(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}): " +
                 string.Join(", ", peers.Select(x => $"{(string.IsNullOrEmpty(x.Name) ? x.NodeIdHex[..Math.Min(8, x.NodeIdHex.Length)] : x.Name)} {x.OverlayIp}")));
 
-            if (s.Params.FullTunnel)
+            if (s.Params.ProxyMode)
+            {
+                try
+                {
+                    NetConfig.SetupProxyRouting(s.Tun.Name, localSubnets: s.Params.LocalSubnets);
+                    var dns = s.Params.Dns
+                        .Select(d => { try { return new IPEndPoint(IPAddress.Parse(d), 53); } catch { return null; } })
+                        .Where(x => x is not null)
+                        .Select(x => x!)
+                        .ToList();
+                    var proxy = new Socks5Proxy(IPAddress.Loopback, s.Params.ProxyPort, dns, m => AppLog.Add($"[socks] {m}"));
+                    proxy.Start(); // throws when the port is taken — the mesh stays up in split mode below
+                    s.Proxy = proxy;
+                    AppLog.Add(s.Node.HasGateway
+                        ? $"proxy mode ON: SOCKS5 127.0.0.1:{proxy.Port} — only its traffic rides the mesh, via the exit gateway"
+                        : $"proxy mode ON: SOCKS5 127.0.0.1:{proxy.Port}, but no exit node advertised yet — internet-bound proxy traffic stays down until one joins");
+                    if (s.Params.LocalSubnets is { Count: > 0 } ls)
+                        AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
+                }
+                catch (Exception ex)
+                {
+                    try { s.Proxy?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ }
+                    s.Proxy = null;
+                    NetConfig.TeardownProxyRouting(localSubnets: s.Params.LocalSubnets);
+                    AppLog.Add($"could not enable proxy mode: {ex.Message} (tunnel kept up in split mode)");
+                }
+            }
+            else if (s.Params.FullTunnel)
             {
                 try
                 {
@@ -412,6 +449,7 @@ public sealed class Engine
     {
         if (s.TornDown) return;
         s.TornDown = true;
+        bool wasProxy = s.Params.ProxyMode;
         bool wasFullTunnel = s.Params.FullTunnel;
         var localSubnets = s.Params.LocalSubnets;
         lock (_gate) if (ReferenceEquals(_session, s)) _session = null;
@@ -419,7 +457,9 @@ public sealed class Engine
         try
         {
             s.Cts.Cancel();
-            if (wasFullTunnel) NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
+            if (s.Proxy is { } proxy) { try { await proxy.DisposeAsync(); } catch { /* best effort */ } } // stop the proxy FIRST: its sockets are the mesh's customers
+            if (wasProxy) NetConfig.TeardownProxyRouting(localSubnets: localSubnets);
+            else if (wasFullTunnel) NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
             try { s.Node.UpdateAvailable -= OnNodeUpdateOffer; } catch { /* never subscribed */ }
             await s.Node.DisposeAsync();
         }
