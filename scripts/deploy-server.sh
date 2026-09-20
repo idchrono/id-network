@@ -55,8 +55,10 @@ Options:
   --port N          SSH port (default: from ssh config)
   --ssh-opt OPT     extra ssh option, repeatable (e.g. -i ~/.ssh/vps_key)
   --firewall        also open the TCP/UDP ports on the target (ufw or firewalld, if present)
-  --publish-updates build all client binaries (linux, darwin, android) and upload them to the
-                    server's update store via its web API (requires --web-token; uses --web-port)
+  --publish-updates upload the client binaries from artifacts/ (idnet-desktop, idnet-mac,
+                    idnet-android.apk) to the server's update store via its web API (requires
+                    --web-token; uses --web-port). The artifacts must come from the same build as
+                    the server binary — the published version is read from artifacts/idnet-server.
   --web-port PORT   web UI port for --publish-updates uploads (default 8787)
   --dns-upstream H  upstream DNS resolver for foreign-name forwarding (repeatable; e.g. 8.8.8.8)
   --dns-forward M   forwarding mode: direct (plain UDP + SO_MARK) or tunnel (through exit gateway)
@@ -262,61 +264,109 @@ remove_remote() {
 }
 
 # ---- publish client updates ----------------------------------------------------------
-# Build all client artifacts and upload each to the server's update store via POST /api/updates.
-# The web UI is on 127.0.0.1 on the target, so we tunnel through SSH to reach it.
+# Upload the client binaries from artifacts/ to the server's update store via POST /api/updates.
+# They come from the same build as the server binary, whose InformationalVersion stamp is what
+# gets published for every artifact. The web UI is on the target's 127.0.0.1, so the upload
+# goes through an SSH port-forward (one tunnel for all artifacts).
+WEB_TUNNEL_PID=""
+WEB_LOCAL_PORT=""
+
+free_local_port() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'
+  else
+    echo "$WEB_PORT"
+  fi
+}
+
+web_tunnel_open() {
+  [[ -n "$WEB_TUNNEL_PID" ]] && return
+  if $DRY_RUN; then echo "+ ssh -N -L <local>:127.0.0.1:${WEB_PORT} $TARGET   (tunnel to the web UI)"; return; fi
+  WEB_LOCAL_PORT="$(free_local_port)"
+  echo "-- tunneling the web UI: 127.0.0.1:${WEB_LOCAL_PORT} -> target 127.0.0.1:${WEB_PORT}"
+  # ssh -f would fork beyond our control ($! would not be its pid); a shell backgrounded -N
+  # tunnel keeps a killable pid in $!.
+  "${SSH[@]}" -N -L "${WEB_LOCAL_PORT}:127.0.0.1:${WEB_PORT}" "$TARGET" &
+  WEB_TUNNEL_PID=$!
+  sleep 1
+}
+
+web_tunnel_close() {
+  if [[ -z "$WEB_TUNNEL_PID" ]]; then return; fi
+  kill "$WEB_TUNNEL_PID" 2>/dev/null || true
+  WEB_TUNNEL_PID=""
+}
+
+# Upload one artifact: platform, version, file. A missing file is a warn + skip (the other
+# platforms still publish); a transport/HTTP failure returns 1 so the caller can report it.
+upload_artifact() {
+  local platform="$1" file="$2" version="$3" filename
+  filename="$(basename "$file")"
+  if [[ ! -f "$file" ]]; then echo "warning: skipping $platform — $file not found in artifacts/"; return 0; fi
+  echo "-- uploading $platform ($filename, v$version) to the server's update store"
+  # Retry only transport failures (curl exits non-zero); an HTTP error is a final answer and must
+  # not be retried into a repeated response.
+  local resp="" attempt
+  for attempt in 1 2 3 4 5 6; do
+    if resp="$(curl -s -w '\n%{http_code}' --connect-timeout 5 \
+        -X POST "http://127.0.0.1:${WEB_LOCAL_PORT}/api/updates" \
+        -H "Authorization: Bearer $WEB_TOKEN" \
+        -F "platform=$platform" \
+        -F "version=$version" \
+        -F "file=@$file")"; then
+      break
+    fi
+    if [[ $attempt -eq 6 ]]; then
+      echo "   error: $platform upload failed (could not reach the web UI through the tunnel)" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  local status="${resp##*$'\n'}"
+  local body="${resp%$'\n'*}"
+  if [[ "$status" == 201 ]]; then
+    echo "   ok: $platform $version uploaded"
+  elif [[ "$status" == 400 ]] && grep -q 'already exists' <<<"$body"; then
+    echo "   skip: $platform $version already present (delete it via the web UI to re-upload)"
+  else
+    echo "   error: $platform upload failed (HTTP $status): $body" >&2
+    return 1
+  fi
+}
+
 publish_updates() {
-  local version="" artifacts_dir="$REPO_ROOT/artifacts"
+  local artifacts_dir="$REPO_ROOT/artifacts" version="" found=0 f rc=0
   if $DRY_RUN; then
-    echo "+ (build all client binaries for update publishing)"
+    echo "+ (upload the client binaries from $artifacts_dir to the server's update store)"
     echo "+ curl -X POST http://127.0.0.1:${WEB_PORT}/api/updates ... (for each artifact)"
     return
   fi
 
-  echo "== building all client binaries for update publishing =="
-  case "$REMOTE_ARCH" in
-    x86_64|amd64)   rid="linux-x64" ;;
-    aarch64|arm64)  rid="linux-arm64" ;;
-    *) echo "error: unsupported target architecture '$REMOTE_ARCH'." >&2; exit 1 ;;
-  esac
-  "$REPO_ROOT/scripts/build.sh" -r "$rid"
+  [[ -f "$artifacts_dir/idnet-server" ]] || { echo "error: no server binary at $artifacts_dir/idnet-server — run scripts/build.sh first." >&2; exit 1; }
 
-  # Extract the version stamp from the built server binary (all artifacts share the same InformationalVersion).
+  # The server binary is the reference: every artifact of the build shares its version stamp.
   version="$(strings "$artifacts_dir/idnet-server" | grep -oE '[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{6}' | head -1)"
   [[ -n "$version" ]] || { echo "error: could not extract version stamp from $artifacts_dir/idnet-server." >&2; exit 1; }
   echo "-- version stamp: $version"
 
-  # Upload one artifact: platform, version, file. Uses an SSH tunnel to the remote web UI.
-  upload_artifact() {
-    local platform="$1" file="$2" filename
-    filename="$(basename "$file")"
-    [[ -f "$file" ]] || { echo "warning: skipping $platform — $file not found"; return; }
-    echo "-- uploading $platform ($filename, v$version) to the server's update store"
-    "${SSH[@]}" -L "${WEB_PORT}:127.0.0.1:${WEB_PORT}" -N -f "$TARGET"
-    local tunnel_pid
-    tunnel_pid=$!
-    sleep 1
-    local resp status
-    resp="$(curl -s -w '\n%{http_code}' -X POST "http://127.0.0.1:${WEB_PORT}/api/updates" \
-      -H "Authorization: Bearer $WEB_TOKEN" \
-      -F "platform=$platform" \
-      -F "version=$version" \
-      -F "file=@$file")"
-    status="${resp##*$'\n'}"
-    local body="${resp%$'\n'*}"
-    kill "$tunnel_pid" 2>/dev/null || true
-    if [[ "$status" == 201 ]]; then
-      echo "   ok: $platform $version uploaded"
-    elif [[ "$status" == 400 ]] && echo "$body" | grep -q 'already exists'; then
-      echo "   skip: $platform $version already present (delete first via web UI to re-upload)"
-    else
-      echo "   error: $platform upload failed (HTTP $status): $body" >&2
+  for f in "$artifacts_dir/idnet-desktop" "$artifacts_dir/idnet-mac" "$artifacts_dir/idnet-android.apk"; do
+    if [[ -f "$f" ]]; then
+      found=1
+      # An artifact older than the server binary would be published under a version it does not carry.
+      [[ "$f" -ot "$artifacts_dir/idnet-server" ]] && echo "   note: $(basename "$f") is older than the server binary — make sure it is from the same build"
     fi
-  }
+  done
+  if [[ $found -eq 0 ]]; then
+    echo "error: no client artifacts to publish in $artifacts_dir (expected idnet-desktop, idnet-mac and/or idnet-android.apk)." >&2
+    exit 1
+  fi
 
-  upload_artifact linux   "$artifacts_dir/idnet-desktop"
-  upload_artifact darwin  "$artifacts_dir/idnet-mac"
-  upload_artifact android "$artifacts_dir/idnet-android.apk"
-
+  web_tunnel_open
+  upload_artifact linux   "$artifacts_dir/idnet-desktop" "$version" || rc=1
+  upload_artifact darwin  "$artifacts_dir/idnet-mac" "$version" || rc=1
+  upload_artifact android "$artifacts_dir/idnet-android.apk" "$version" || rc=1
+  web_tunnel_close
+  if [[ $rc -ne 0 ]]; then echo "error: one or more uploads failed." >&2; exit 1; fi
   echo "-- update publishing complete"
 }
 
