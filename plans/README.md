@@ -5,6 +5,7 @@
 | Feature | Description | Blockers |
 |---------|-------------|----------|
 | [Extended Mode](features/extended-mode.md) | Per-app and per-domain mesh routing: select specific applications and domain zones to route through the idnet mesh while all other traffic remains untouched. Replaces/augments current Proxy Mode with nftables-based process marking and DNS interception. | None |
+| [Join Links](features/join-links.md) | One-time add-device links (unique token, 10-min TTL, single-use) with a QR code in the server web UI; clients import the profile from the link (deep link / `--config URL`) instead of a JSON file. | None |
 
 ## Tasks
 
