@@ -146,6 +146,12 @@ public sealed class MeshNode : IAsyncDisposable
 
     private readonly ConcurrentDictionary<string, ExitTraffic> _exitTraffic = new();
 
+    // DNS tunnel forwarding: pending queries keyed by (srcPort, dstIp) so the TUN reader can match replies back to
+    // the awaiting DnsServer. Each entry is a one-shot TCS that the receive loop completes when a matching UDP
+    // reply arrives from the gateway's TUN side. Expired entries are swept by the keepalive sweep.
+    private readonly ConcurrentDictionary<DnsQueryKey, TaskCompletionSource<byte[]>> _pendingDnsQueries = new();
+    private sealed record DnsQueryKey(IPAddress DstIp, int SrcPort);
+
     public sealed record ExitTraffic(long TxBytes, long RxBytes);
 
     public IReadOnlyDictionary<string, ExitTraffic> GetExitTraffic() => new Dictionary<string, ExitTraffic>(_exitTraffic);
@@ -718,6 +724,8 @@ public sealed class MeshNode : IAsyncDisposable
 
         AccountExitRx(peer, ipPacket.Length);
 
+        if (_opt.AdvertiseGateway && TryCompleteDnsReply(ipPacket.AsSpan())) return;
+
         if (_opt.AdvertiseGateway && _routing is { RelayViaPrimary: true })
         {
             _dnsRouter.Observe(ipPacket.AsSpan());
@@ -777,6 +785,7 @@ public sealed class MeshNode : IAsyncDisposable
         Diag?.Invoke($"relay: received {ipPacket.Length}B from {nodeIdHex[..Math.Min(8, nodeIdHex.Length)]} -> TUN");
         Interlocked.Add(ref _tunRxBytes, ipPacket.Length);
         Interlocked.Increment(ref _tunRxPackets);
+        if (TryCompleteDnsReply(ipPacket.AsSpan())) return;
         _tun.Write(ipPacket);
         AccountExitRx(peer, ipPacket.Length);
         await Task.CompletedTask;
@@ -1246,11 +1255,113 @@ public sealed class MeshNode : IAsyncDisposable
 
     private static IPEndPoint ParseEp(string s) { var p = s.Split(':'); return new IPEndPoint(IPAddress.Parse(p[0]), int.Parse(p[1])); }
 
+    /// <summary>Forward a raw DNS query through the mesh's exit gateway: build a UDP/IP packet, inject it into the
+    /// TUN (the gateway's NAT + forwarding sends it out), then wait for the matching reply to arrive back on the
+    /// TUN reader. The caller owns timeout policy — this method returns null when no reply arrives within
+    /// <paramref name="timeout"/> or when no usable gateway exists.</summary>
+    public async Task<byte[]?> ForwardDnsViaTunnelAsync(byte[] dnsQuery, IPAddress upstreamIp, TimeSpan timeout)
+    {
+        if (!_opt.AdvertiseGateway) return null;
+
+        var gwPeer = DefaultGatewayPeer();
+        if (gwPeer is null || !ExitUsable(gwPeer)) return null;
+        if (OverlayIp is null) return null;
+
+        var srcPort = Random.Shared.Next(1024, 65535);
+        var key = new DnsQueryKey(upstreamIp, srcPort);
+        var tcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingDnsQueries[key] = tcs;
+
+        try
+        {
+            var pkt = BuildUdpOverIpv4(OverlayIp, upstreamIp, srcPort, 53, dnsQuery);
+            _tun.Write(pkt);
+            Diag?.Invoke($"dns-tunnel: sent {dnsQuery.Length}B query to {upstreamIp}:53 via gateway");
+
+            using var cts = new CancellationTokenSource(timeout);
+            try { return await tcs.Task.WaitAsync(cts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { Diag?.Invoke($"dns-tunnel: query to {upstreamIp} timed out after {(int)timeout.TotalSeconds}s"); return null; }
+        }
+        finally
+        {
+            _pendingDnsQueries.TryRemove(key, out _);
+        }
+    }
+
+    /// <summary>Check whether an IP packet arriving on the TUN is a DNS reply matching a pending tunnel-forwarded
+    /// query. If so, complete the awaiting TCS and return true (the packet should NOT be written to the OS stack).</summary>
+    private bool TryCompleteDnsReply(ReadOnlySpan<byte> ipPacket)
+    {
+        if (ipPacket.Length < 28) return false;
+        if ((ipPacket[0] >> 4) != 4) return false;
+        var ihl = (ipPacket[0] & 0x0F) * 4;
+        if (ihl < 20 || ipPacket.Length < ihl + 8) return false;
+        if (ipPacket[9] != 17) return false; // UDP only
+
+        var srcIp = new IPAddress(ipPacket.Slice(12, 4));
+        var udpOff = ihl;
+        var srcPort = (ipPacket[udpOff] << 8) | ipPacket[udpOff + 1];
+        var dstPort = (ipPacket[udpOff + 2] << 8) | ipPacket[udpOff + 3];
+        var udpLen = (ipPacket[udpOff + 4] << 8) | ipPacket[udpOff + 5];
+
+        if (dstPort < 1024 || udpLen < 12) return false;
+        var payloadOff = udpOff + 8;
+        if (payloadOff > ipPacket.Length) return false;
+        var payload = ipPacket.Slice(payloadOff, Math.Min(udpLen - 8, ipPacket.Length - payloadOff));
+
+        var key = new DnsQueryKey(srcIp, dstPort);
+        if (_pendingDnsQueries.TryRemove(key, out var tcs))
+        {
+            Diag?.Invoke($"dns-tunnel: reply from {srcIp}:{srcPort} ({payload.Length}B)");
+            tcs.TrySetResult(payload.ToArray());
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Build a minimal IPv4/UDP packet carrying the given payload. No options, DF set, TTL 64.</summary>
+    private static byte[] BuildUdpOverIpv4(IPAddress src, IPAddress dst, int srcPort, int dstPort, byte[] payload)
+    {
+        const int IpHdrLen = 20, UdpHdrLen = 8;
+        var totalLen = IpHdrLen + UdpHdrLen + payload.Length;
+        var pkt = new byte[totalLen];
+
+        pkt[0] = 0x45; // version=4, IHL=5
+        pkt[1] = 0x00; // DSCP/ECN
+        pkt[2] = (byte)(totalLen >> 8); pkt[3] = (byte)(totalLen & 0xFF); // total length
+        pkt[4] = 0x00; pkt[5] = 0x01; // identification
+        pkt[6] = 0x40; pkt[7] = 0x00; // flags=DF, fragment offset=0
+        pkt[8] = 64;   // TTL
+        pkt[9] = 17;   // protocol=UDP
+        // header checksum at [10..11] — computed below
+        src.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4));
+        dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+
+        // IP header checksum
+        uint sum = 0;
+        for (int i = 0; i < IpHdrLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        var cksum = (ushort)~sum;
+        pkt[10] = (byte)(cksum >> 8); pkt[11] = (byte)(cksum & 0xFF);
+
+        // UDP header
+        pkt[IpHdrLen] = (byte)(srcPort >> 8); pkt[IpHdrLen + 1] = (byte)(srcPort & 0xFF);
+        pkt[IpHdrLen + 2] = (byte)(dstPort >> 8); pkt[IpHdrLen + 3] = (byte)(dstPort & 0xFF);
+        var udpLen = UdpHdrLen + payload.Length;
+        pkt[IpHdrLen + 4] = (byte)(udpLen >> 8); pkt[IpHdrLen + 5] = (byte)(udpLen & 0xFF);
+        pkt[IpHdrLen + 6] = 0x00; pkt[IpHdrLen + 7] = 0x00; // UDP checksum = 0 (optional for IPv4)
+
+        payload.CopyTo(pkt.AsSpan(IpHdrLen + UdpHdrLen));
+        return pkt;
+    }
+
     public async ValueTask DisposeAsync()
     {
         _udp.Dispose();
         _control?.Dispose(); // closing the control socket makes the server observe our departure and broadcast PeerLeft
         _udpBox?.Dispose();
+        foreach (var tcs in _pendingDnsQueries.Values) tcs.TrySetCanceled();
+        _pendingDnsQueries.Clear();
         await Task.CompletedTask;
     }
 }

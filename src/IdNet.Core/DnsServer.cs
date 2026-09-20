@@ -15,6 +15,7 @@ public static class DnsWire
     public const int RcodeNoError = 0;
     public const int RcodeFormErr = 1;
     public const int RcodeNxDomain = 3;
+    public const int RcodeServFail = 2;
     public const int RcodeRefused = 5;
 
     private const ushort FlagQR = 0x8000, FlagRD = 0x0100, FlagRA = 0x0080;
@@ -182,11 +183,13 @@ public static class DnsWire
 }
 
 /// <summary>The embedded DNS resolver for the mesh (plan T6): answers <c>&lt;device&gt;.&lt;network&gt;.idnet</c>
-/// A-queries from the live member directory, so mesh nodes reach each other by name. It serves exactly one zone —
-/// everything outside <c>*.idnet</c> gets REFUSED so the OS resolver stack falls back to the next configured
-/// nameserver (no upstream forwarding in this MVP). Device names are matched through <see cref="NormalizeName"/>,
-/// the same normalization the server applies at registration, so a hostname like "Alice Laptop" resolves as
-/// "alice-laptop". TTL is short on purpose: overlay IPs are leases and move on re-registration.</summary>
+/// A-queries from the live member directory, so mesh nodes reach each other by name. When upstream resolvers are
+/// configured, queries outside <c>*.idnet</c> are forwarded instead of REFUSED — two modes: <c>direct</c> sends
+/// UDP straight to the upstream (needs SO_MARK to escape a full-tunnel), <c>tunnel</c> hands the query to the
+/// local MeshNode which ships it through an exit gateway (DNS stays inside the encrypted mesh). Without upstreams
+/// the old REFUSED behaviour is preserved. Device names are matched through <see cref="NormalizeName"/>, the same
+/// normalization the server applies at registration, so a hostname like "Alice Laptop" resolves as "alice-laptop".
+/// TTL is short on purpose: overlay IPs are leases and move on re-registration.</summary>
 public sealed class DnsServer : IAsyncDisposable
 {
     /// <summary>The zone this server is authoritative for: <c>&lt;device&gt;.&lt;network&gt;.idnet</c>.</summary>
@@ -196,11 +199,19 @@ public sealed class DnsServer : IAsyncDisposable
     /// right after it leaves; long because re-resolving on every lookup is pointless.</summary>
     public const int TtlSeconds = 5;
 
+    /// <summary>How foreign-name queries are forwarded to upstream resolvers.</summary>
+    public enum ForwardMode { Direct, Tunnel }
+
     private readonly IDeviceDirectory _directory;
     private readonly UdpClient _udp;
     private readonly CancellationTokenSource _cts = new();
     private readonly Action<string>? _diag;
     private int _started;
+
+    private readonly IReadOnlyList<IPEndPoint> _upstreams;
+    private readonly ForwardMode _forwardMode;
+    private readonly Func<byte[], Task<byte[]?>>? _tunnelForwarder;
+    private readonly UdpClient? _directUpstream;
 
     /// <summary>Actual bound port (the real value when constructed with port 0 — tests use that).</summary>
     public int Port { get; }
@@ -208,12 +219,31 @@ public sealed class DnsServer : IAsyncDisposable
     /// <param name="directory">Live name→IP source: the CoordinationServer itself (or InMemoryNetworkRegistry in tests).</param>
     /// <param name="port">UDP port to bind (0 = ephemeral). Port 53 needs root — a non-privileged serve picks a
     /// high port and the client points its resolver at host:port.</param>
-    public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null)
+    /// <param name="upstreams">Upstream DNS resolvers for foreign-name forwarding. Empty/null = REFUSED (legacy).</param>
+    /// <param name="forwardMode">Direct: plain UDP to upstreams (stamp SO_MARK yourself). Tunnel: hand to the mesh.</param>
+    /// <param name="tunnelForwarder">Required when <paramref name="forwardMode"/> is Tunnel. Sends a raw DNS query
+    /// through the mesh and returns the response (null on timeout/failure). The caller owns retry/failover policy.</param>
+    /// <param name="socketMark">SO_MARK stamped on the direct-mode upstream socket so ip rules route it out the
+    /// real gateway instead of looping back into the TUN. Ignored in tunnel mode and on non-Linux.</param>
+    public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null,
+        IReadOnlyList<IPEndPoint>? upstreams = null, ForwardMode forwardMode = ForwardMode.Direct,
+        Func<byte[], Task<byte[]?>>? tunnelForwarder = null, int socketMark = 0)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _diag = diag;
+        _upstreams = upstreams ?? [];
+        _forwardMode = forwardMode;
+        _tunnelForwarder = tunnelForwarder;
         _udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
         Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
+
+        if (_upstreams.Count > 0 && forwardMode == ForwardMode.Direct)
+        {
+            _directUpstream = new UdpClient(AddressFamily.InterNetwork);
+            _directUpstream.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
+            if (socketMark != 0 && OperatingSystem.IsLinux())
+                SocketMarking.TryMark(_directUpstream.Client, socketMark, diag);
+        }
     }
 
     public void Start()
@@ -265,8 +295,23 @@ public sealed class DnsServer : IAsyncDisposable
         // Parsed names carry no trailing dot, so the zone match is on the bare zone label.
         if (!name.EndsWith(Zone, StringComparison.OrdinalIgnoreCase))
         {
-            // Foreign name: REFUSED (not NXDOMAIN) so resolvers that list us first fall back to the next nameserver.
-            reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeRefused, rd, 0, null);
+            if (_upstreams.Count > 0)
+            {
+                var forwarded = await ForwardQueryAsync(r.Buffer).ConfigureAwait(false);
+                if (forwarded is not null)
+                {
+                    _diag?.Invoke($"dns: {name} -> upstream ({_forwardMode})");
+                    try { await _udp.SendAsync(forwarded, r.RemoteEndPoint).ConfigureAwait(false); }
+                    catch (SocketException) { /* responder vanished */ }
+                    return;
+                }
+                _diag?.Invoke($"dns: {name} -> upstream failed, SERVFAIL");
+                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
+            }
+            else
+            {
+                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeRefused, rd, 0, null);
+            }
         }
         else
         {
@@ -294,6 +339,35 @@ public sealed class DnsServer : IAsyncDisposable
         catch (SocketException) { /* responder vanished between receive and send — nothing to do */ }
     }
 
+    /// <summary>Forward a raw DNS query to an upstream resolver. Direct mode: round-robin over configured
+    /// endpoints with a per-query timeout. Tunnel mode: hand the bytes to the mesh forwarder (which ships them
+    /// through an exit gateway). Returns null when every attempt fails — caller maps that to SERVFAIL.</summary>
+    private async Task<byte[]?> ForwardQueryAsync(byte[] query)
+    {
+        if (_forwardMode == ForwardMode.Tunnel && _tunnelForwarder is not null)
+        {
+            try { return await _tunnelForwarder(query).ConfigureAwait(false); }
+            catch (Exception ex) { _diag?.Invoke($"dns: tunnel forward failed: {ex.Message}"); return null; }
+        }
+
+        if (_directUpstream is null || _upstreams.Count == 0) return null;
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        foreach (var upstream in _upstreams)
+        {
+            try
+            {
+                await _directUpstream.SendAsync(query, upstream, timeout.Token).ConfigureAwait(false);
+                var receiveTask = _directUpstream.ReceiveAsync(timeout.Token).AsTask();
+                var completed = await Task.WhenAny(receiveTask, Task.Delay(Timeout.Infinite, timeout.Token)).ConfigureAwait(false);
+                if (completed == receiveTask) return receiveTask.Result.Buffer;
+            }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex) { _diag?.Invoke($"dns: upstream {upstream} error: {ex.Message}"); }
+        }
+        return null;
+    }
+
     private bool TryResolveIt(string networkId, string normalizedDeviceName, out IPAddress? ip)
     {
         ip = null;
@@ -314,5 +388,6 @@ public sealed class DnsServer : IAsyncDisposable
     {
         await _cts.CancelAsync().ConfigureAwait(false);
         try { _udp.Dispose(); } catch { /* already gone */ }
+        try { _directUpstream?.Dispose(); } catch { /* already gone */ }
     }
 }
