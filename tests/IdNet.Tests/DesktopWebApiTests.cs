@@ -105,6 +105,8 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(0, root.GetProperty("peers").GetArrayLength());
         Assert.False(root.TryGetProperty("overlayIp", out _)); // null properties are omitted
         Assert.False(root.TryGetProperty("profile", out _));
+        Assert.False(root.GetProperty("proxyMode").GetBoolean()); // proxy mode off by default
+        Assert.False(root.TryGetProperty("proxyPort", out _));    // no live proxy -> the port is omitted
     }
 
     [Fact]
@@ -240,6 +242,34 @@ public class DesktopWebApiTests : IAsyncLifetime
     {
         var res = await SendAsync(HttpMethod.Post, "/api/connect", new { profileId = "does-not-exist" });
         Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task Connect_With_Proxy_Mode_Is_Accepted_And_Validates_Before_The_Kernel()
+    {
+        var created = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "proxynopsk", host = "192.0.2.10", pskHex = "" });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString();
+
+        var res = await SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id, proxyMode = true });
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode); // rejected on the PSK check, never touching a TUN
+        Assert.Contains("PSK", await res.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Profile_ProxyPort_Roundtrips_Through_The_Store()
+    {
+        var created = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "proxyport", host = "192.0.2.10", pskHex = PskHex, proxyPort = 12345 });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString();
+        Assert.Equal(12345, doc.RootElement.GetProperty("profile").GetProperty("proxyPort").GetInt32());
+
+        var list = await SendAsync(HttpMethod.Get, "/api/profiles");
+        using var ldoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        var stored = ldoc.RootElement.GetProperty("profiles").EnumerateArray().Single(p => p.GetProperty("id").GetString() == id);
+        Assert.Equal(12345, stored.GetProperty("proxyPort").GetInt32());
     }
 
     // ---- static UI ---------------------------------------------------------------------------

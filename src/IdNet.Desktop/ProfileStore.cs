@@ -17,6 +17,9 @@ public sealed record Profile
     public string PskHex { get; init; } = "";
     public bool FullTunnel { get; init; }
 
+    /// <summary>The local SOCKS5 port used when connecting in proxy mode (default 1080, the SOCKS5 standard).</summary>
+    public int ProxyPort { get; init; } = 1080;
+
     /// <summary>Obfuscate both planes against Deep Packet Inspection (ChaCha20-Poly1305 + random padding). The server
     /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
     public bool Stealth { get; init; }

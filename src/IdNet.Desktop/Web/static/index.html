@@ -35,7 +35,11 @@
         <select id="profile-select" title="profile"></select>
         <button id="toggle" class="primary big">Connect</button>
       </div>
-      <label class="checkline"><input id="ft-toggle" type="checkbox" class="check"> full tunnel <span class="dim">(route everything through the mesh's exit node)</span></label>
+      <div class="mode-row">
+        <label class="checkline"><input type="radio" name="conn-mode" id="mode-split" class="check" value="split"> split <span class="dim">(mesh devices only)</span></label>
+        <label class="checkline"><input type="radio" name="conn-mode" id="mode-full" class="check" value="full"> full tunnel <span class="dim">(route everything through the mesh's exit node)</span></label>
+        <label class="checkline"><input type="radio" name="conn-mode" id="mode-proxy" class="check" value="proxy"> proxy <span class="dim">(SOCKS5 on 127.0.0.1:<span id="proxy-port-label">1080</span> — only its traffic rides the mesh)</span></label>
+      </div>
       <p id="summary" class="dim mono"></p>
       <p id="status" class="status"></p>
       <div id="update-row" class="update-row hidden">

@@ -53,9 +53,9 @@ public sealed class ClientWebServer : IAsyncDisposable
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, // contract: null properties are omitted
     };
 
-    private sealed record ConnectBody(string? ProfileId, bool? FullTunnel);
+    private sealed record ConnectBody(string? ProfileId, bool? FullTunnel, bool? ProxyMode);
     private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex,
-        bool? FullTunnel, bool? Stealth, string[]? Dns, string[]? LocalSubnets);
+        bool? FullTunnel, int? ProxyPort, bool? Stealth, string[]? Dns, string[]? LocalSubnets);
 
     private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -89,7 +89,7 @@ public sealed class ClientWebServer : IAsyncDisposable
         {
             if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             var body = await ctx.Request.ReadFromJsonAsync<ConnectBody>(Json);
-            var err = o.App.RequestConnect(body?.ProfileId, body?.FullTunnel);
+            var err = o.App.RequestConnect(body?.ProfileId, body?.FullTunnel, body?.ProxyMode ?? false);
             return err is null ? Ok(ctx, new { ok = true }, StatusCodes.Status202Accepted) : Err(ctx, err, StatusCodes.Status409Conflict);
         });
 
@@ -135,6 +135,7 @@ public sealed class ClientWebServer : IAsyncDisposable
                     UdpPort = b.UdpPort is > 0 and < 65536 ? b.UdpPort.Value : 7443,
                     PskHex = (b.PskHex ?? "").Trim(),
                     FullTunnel = b.FullTunnel ?? false,
+                    ProxyPort = b.ProxyPort is > 0 and < 65536 ? b.ProxyPort.Value : 1080,
                     Stealth = b.Stealth ?? false,
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
                     LocalSubnets = b.LocalSubnets is not null
@@ -165,6 +166,7 @@ public sealed class ClientWebServer : IAsyncDisposable
                     UdpPort = b.UdpPort is > 0 and < 65536 ? b.UdpPort.Value : 7443,
                     PskHex = (b.PskHex ?? "").Trim(),
                     FullTunnel = b.FullTunnel ?? false,
+                    ProxyPort = b.ProxyPort is > 0 and < 65536 ? b.ProxyPort.Value : 1080,
                     Stealth = b.Stealth ?? false,
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
                     LocalSubnets = b.LocalSubnets is not null
