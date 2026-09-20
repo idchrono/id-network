@@ -9,7 +9,6 @@ const state = {
   networks: [],
   netId: localStorage.getItem("idnet.netId") || null,
   clients: [],
-  routingDraft: null, // { defaultExit: string|null, rules: [{kind, match, exit}] } — the editor's working copy
   es: null,
 };
 
@@ -74,7 +73,7 @@ async function loadAll() {
       localStorage.setItem("idnet.netId", state.netId || "");
     }
     renderNetworks();
-    if (state.netId) { await loadClients(state.netId); loadRouting(state.netId); }
+    if (state.netId) { await loadClients(state.netId); }
     connectSse();
   } catch (e) {
     if (String(e.message).includes("unauthorized")) return; // showGate already ran
@@ -85,7 +84,7 @@ async function loadAll() {
 async function loadClients(netId) {
   try {
     const data = await api(`/api/networks/${encodeURIComponent(netId)}/clients`);
-    if (state.netId === netId) { state.clients = data.clients; renderClients(); renderRouting(); }
+    if (state.netId === netId) { state.clients = data.clients; renderClients(); }
   } catch (e) {
     if (!String(e.message).includes("unauthorized")) toast("load clients: " + e.message, true);
   }
@@ -102,7 +101,6 @@ function renderNetworks() {
       localStorage.setItem("idnet.netId", n.networkId);
       renderNetworks();
       loadClients(n.networkId);
-      loadRouting(n.networkId);
     };
     ul.append(li);
   }
@@ -413,142 +411,6 @@ function confirmRevoke(c) {
   });
   modal(card);
 }
-
-// ---- exit routing editor (per network) ----------------------------------------------------
-
-async function loadRouting(netId) {
-  try {
-    const data = await api(`/api/networks/${encodeURIComponent(netId)}/routing`);
-    if (state.netId === netId) {
-      state.routingDraft = {
-        defaultExit: data.routing?.defaultExit ?? null,
-        rules: (data.routing?.rules ?? []).map((r) => ({ kind: r.kind, match: r.match, exit: r.exit })),
-      };
-      renderRouting();
-    }
-  } catch (e) {
-    if (!String(e.message).includes("unauthorized")) toast("load routing: " + e.message, true);
-  }
-}
-
-// Devices that can be selected as an exit: online gateway clients, plus anything the current
-// draft already references (so an offline exit keeps showing instead of silently dropping).
-function routingExitCandidates() {
-  const names = new Set();
-  for (const c of state.clients) if (c.online && !c.revoked && c.gateway) names.add(c.name);
-  const d = state.routingDraft;
-  if (d) {
-    if (d.defaultExit) names.add(d.defaultExit);
-    for (const r of d.rules) if (r.exit) names.add(r.exit);
-  }
-  return [...names].sort();
-}
-
-function exitSelect(selected) {
-  const sel = document.createElement("select");
-  sel.append(el("option", null, "— first online exit node —"));
-  for (const n of routingExitCandidates()) {
-    const o = el("option", null, n);
-    o.value = n;
-    sel.append(o);
-  }
-  sel.value = selected || "";
-  return sel;
-}
-
-function renderRouting() {
-  const d = state.routingDraft;
-  if (!d || !state.netId) return;
-  const def = $("#routing-default");
-  def.replaceChildren();
-  def.append(el("option", null, "— first online exit node —"));
-  for (const n of routingExitCandidates()) {
-    const o = el("option", null, n);
-    o.value = n;
-    def.append(o);
-  }
-  def.value = d.defaultExit || "";
-
-  const tb = $("#routing-rule-list");
-  tb.replaceChildren();
-  d.rules.forEach((r, i) => {
-    const kind = document.createElement("select");
-    kind.append(el("option", null, "zone"), el("option", null, "domain"));
-    kind.value = r.kind === "domain" ? "domain" : "zone";
-    const match = el("input");
-    match.value = r.match || "";
-    match.placeholder = kind.value === "zone" ? "e.g. ru (ccTLD / suffix)" : "e.g. example.com";
-    match.oninput = () => { match.placeholder = kind.value === "zone" ? "e.g. ru (ccTLD / suffix)" : "e.g. example.com"; };
-    const del = el("button", "ghost danger", "del");
-    del.title = "remove this rule";
-    del.onclick = () => { d.rules.splice(i, 1); renderRouting(); };
-    const tr = document.createElement("tr");
-    tr.append(el("td", null, kind), el("td", null, match), el("td", null, exitSelect(r.exit)), el("td", "row-actions", del));
-    tb.append(tr);
-  });
-
-  const gateways = state.clients.filter((c) => c.online && !c.revoked && c.gateway);
-  $("#routing-summary").textContent = d.defaultExit || d.rules.length
-    ? `default: ${d.defaultExit || "first online exit"} · ${d.rules.length} rule(s) · ${gateways.length} exit node(s) online`
-    : gateways.length
-      ? "not configured — the first online exit node carries everything"
-      : "no online exit nodes yet — run a device with --exit-node";
-}
-
-function readRoutingDraft() {
-  const defaultExit = $("#routing-default").value || null;
-  const rules = [...document.querySelectorAll("#routing-rule-list tr")].map((tr) => ({
-    kind: tr.children[0]?.querySelector("select")?.value ?? "zone",
-    match: (tr.children[1]?.querySelector("input")?.value ?? "").trim().toLowerCase(),
-    exit: tr.children[2]?.querySelector("select")?.value || null,
-  }));
-  if (rules.some((r) => !r.match)) throw new Error("every rule needs a match (zone or domain suffix) — fill it in or delete the rule");
-  if (rules.some((r) => !r.exit)) throw new Error("every rule needs an exit — pick a device, or delete the rule");
-  return { defaultExit, rules };
-}
-
-async function saveRouting() {
-  if (!state.netId) return;
-  let body;
-  try { body = readRoutingDraft(); }
-  catch (e) { toast(e.message, true); return; }
-  try {
-    const data = await api(`/api/networks/${encodeURIComponent(state.netId)}/routing`, {
-      method: "PUT",
-      body: JSON.stringify(body),
-    });
-    state.routingDraft = {
-      defaultExit: data.routing?.defaultExit ?? null,
-      rules: (data.routing?.rules ?? []).map((r) => ({ kind: r.kind, match: r.match, exit: r.exit })),
-    };
-    renderRouting();
-    toast("exit routing saved — connected devices re-route from the next packet");
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-$("#routing-save").onclick = () => saveRouting();
-$("#routing-add-rule").onclick = () => {
-  const d = state.routingDraft;
-  if (!d) return;
-  d.rules.push({ kind: "zone", match: "", exit: d.defaultExit || (routingExitCandidates()[0] || null) });
-  renderRouting();
-};
-$("#routing-clear").onclick = () => {
-  if (!state.netId) return;
-  if (!confirm("clear the exit routing policy? all traffic will use the first online exit node.")) return;
-  api(`/api/networks/${encodeURIComponent(state.netId)}/routing`, {
-    method: "PUT",
-    body: JSON.stringify({ defaultExit: null, rules: [] }),
-  })
-    .then(() => {
-      state.routingDraft = { defaultExit: null, rules: [] };
-      renderRouting();
-      toast("exit routing cleared");
-    })
-    .catch((e) => toast(e.message, true));
-};
 
 // ---- client updates (artifact store; distributed to clients in-band) ----------------------
 

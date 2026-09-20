@@ -71,12 +71,6 @@ public sealed class DesktopApp
                 x.SessionReady,
                 x.Usable,
             }),
-            routing = e.RoutingPolicy is { } rp ? new
-            {
-                defaultExit = rp.DefaultExit,
-                rules = rp.Rules.Select(r => new { r.Kind, r.Match, r.Exit }),
-                relayViaPrimary = rp.RelayViaPrimary,
-            } : null,
             update = new
             {
                 offered = e.UpdateOffer is { } o ? new { o.UpdateId, o.Version, o.Size, o.Sha256, o.UploadedAtUtc } : null,

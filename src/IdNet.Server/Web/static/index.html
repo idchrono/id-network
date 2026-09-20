@@ -50,34 +50,7 @@
         </thead>
         <tbody></tbody>
       </table>
-      <p id="clients-empty" class="dim">no devices in this network yet — use “+ add device” to generate a config.</p>
-
-      <div class="routing">
-        <div class="routing-head">
-          <h3>exit routing</h3>
-          <span id="routing-summary" class="dim"></span>
-          <span class="spacer"></span>
-          <button id="routing-clear" class="ghost danger">clear</button>
-          <button id="routing-save" class="primary">save</button>
-        </div>
-        <p class="dim hint">How full-tunnel traffic leaves the mesh: rules are checked in order — first match wins —
-          everything else goes to the default exit. With no policy, the first online exit node carries everything.
-          Exit nodes are devices started with <code>idnet-desktop --exit-node</code> (badge above). Changes apply live
-          to connected devices.</p>
-        <div class="field">
-          <label for="routing-default">default exit — traffic that matches no rule</label>
-          <select id="routing-default"></select>
-        </div>
-        <table class="routing-table">
-          <thead>
-            <tr><th style="width:110px">kind</th><th>match (domain suffix)</th><th style="width:230px">exit</th><th></th></tr>
-          </thead>
-          <tbody id="routing-rule-list"></tbody>
-        </table>
-        <div class="btns">
-          <button id="routing-add-rule" class="ghost">+ add rule</button>
-        </div>
-      </div>
+      <p id="clients-empty" class="dim">no devices in this network yet — use "+ add device" to generate a config.</p>
     </section>
   </main>
 

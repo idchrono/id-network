@@ -83,9 +83,6 @@ public sealed class Engine
     public string? ServerVersion => _session?.Node.ServerVersion;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
 
-    /// <summary>The network's exit-routing policy as delivered by the server (null = legacy single-exit routing).</summary>
-    public RoutingPolicy? RoutingPolicy => _session?.Node.Routing;
-
     /// <summary>The mesh's advertised exit nodes (live session state included) for the connection card.</summary>
     public IReadOnlyList<MeshExit> Exits => _session?.Node.GetExits() ?? [];
 

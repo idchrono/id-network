@@ -158,15 +158,6 @@ int Serve(string[] a)
         Console.WriteLine($"[mesh] ! client {e.ClientId} ({e.NodeIdHex[..Math.Min(8, e.NodeIdHex.Length)]}) revoked — live session evicted");
     };
 
-    // Exit routing (per network, edited in the web UI): the store persists it, this wiring pushes the change to the
-    // live server, which broadcasts RoutingUpdated to that network's members — they re-route from the next packet.
-    store.RoutingChanged += (netId, policy) =>
-    {
-        server.UpdateRouting(netId, policy);
-        var what = policy is null ? "cleared" : DescribePolicy(policy);
-        Console.WriteLine($"[routing] network '{netId}': policy {what} — broadcast to connected members");
-    };
-
     try
     {
         server.Start();
@@ -409,11 +400,4 @@ static int? GetPortFlag(string[] a, string flag, int def = 8787)
     return null;
 }
 static bool HasFlag(string[] a, string f) { foreach (var x in a) if (x == f) return true; return false; }
-
-static string DescribePolicy(RoutingPolicy policy)
-{
-    var def = policy.DefaultExit ?? "(first advertised)";
-    var relay = policy.RelayViaPrimary ? ", relay-via-primary" : "";
-    return $"default='{def}', {policy.Rules.Count} rule(s){relay}";
-}
 

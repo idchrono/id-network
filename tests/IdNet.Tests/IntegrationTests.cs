@@ -464,51 +464,6 @@ public class IntegrationTests
     }
 
     [Fact]
-    public async Task Gateway_With_Routing_Policy_Never_Handshakes_With_Itself()
-    {
-        // The self-loop half of the same production bug: the server re-broadcasts a freshly-observed UDP endpoint to
-        // the WHOLE network — including the node itself (RecordObserved). A gateway that also wants exit routing
-        // (the VPS shape: exit node + a routing policy naming ITSELF as default exit) then created a self-peer and
-        // handshaked with itself forever: "handshake to <self>" / "data from <self> failed auth/replay" /
-        // "session to <self> went stale" in an endless loop.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
-        var ct = cts.Token;
-        var diags = new ConcurrentQueue<string>();
-        await using var fx = MeshServerFixture.Create(Psk);
-
-        var (tunGw, obsGw) = LoopbackTun.CreatePair();
-        await using var gw = fx.Node(tunGw, name: "gw", with: o => o with
-        {
-            AdvertiseGateway = true,
-            KeepaliveInterval = TimeSpan.FromSeconds(1), // fast sweeps: the old code's self-loop shows within seconds
-            Diag = m => diags.Enqueue($"[gw] {m}"),
-        });
-        await gw.StartAsync(ct);
-
-        var (tunC, obsC) = LoopbackTun.CreatePair();
-        await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true, KeepaliveInterval = TimeSpan.FromSeconds(1) });
-        await client.StartAsync(ct);
-
-        fx.Server.UpdateRouting("default", new RoutingPolicy { DefaultExit = "gw" }); // the VPS shape: default exit names the gateway itself
-
-        var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = obsGw.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, ct);
-
-        // The gateway must still be a working exit for the client (the fix must not break the real path)...
-        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "via-self-named-exit"));
-        var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(12), ct);
-        Assert.Equal("via-self-named-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
-
-        // ...and by now the old code already ran several self-handshake/keepalive cycles at the 1 s cadence.
-        var self = gw.NodeIdHex;
-        await Task.Delay(TimeSpan.FromSeconds(3));
-        var all = string.Join("\n", diags);
-        Assert.DoesNotContain("handshake to " + self, all);
-        Assert.DoesNotContain("data from " + self, all);
-        Assert.DoesNotContain("session to " + self, all);
-    }
-
-    [Fact]
     public async Task Deferred_Tun_Buffers_Until_Attach_Then_Forwards()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
