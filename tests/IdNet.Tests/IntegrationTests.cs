@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
@@ -413,8 +414,8 @@ public class IntegrationTests
     [Fact]
     public async Task Full_Tunnel_Plain_Client_Reach_Stealth_Gateway_Via_Relay()
     {
-        // Mixed modes: a stealth-off client sends plain; the stealth-capable gateway must mirror plain (the client holds
-        // no box and could never open a sealed HsReply).
+        // Mixed modes: a stealth-off client sends plain; the stealth-capable gateway must mirror plain (a stealth-off
+        // node only parses boxes, it never seals — the client's wire stays plain end to end).
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = MeshServerFixture.Create(Psk);
 
@@ -433,6 +434,78 @@ public class IntegrationTests
         obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "plain-egress-via-exit"));
         var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal("plain-egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
+
+    [Fact]
+    public async Task Full_Tunnel_Stealth_Client_Reach_Plain_Gateway_Via_Relay()
+    {
+        // The production "global-vps unreachable" regression: a stealth client seals its HsInit; the stealth-off
+        // gateway must still OPEN it (every member holds the PSK box — parse always, seal only when stealth is on).
+        // Before the fix the gateway held no box, dropped the sealed HsInit, and the exit sat "unreachable" while the
+        // client re-initiated the handshake forever.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tunGw, obsGw) = LoopbackTun.CreatePair();
+        await using var gateway = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
+
+        var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = obsGw.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+        await gateway.StartAsync(cts.Token);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true, Stealth = true });
+        await client.StartAsync(cts.Token);
+        Assert.True(client.HasGateway);
+
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "stealth-client-to-plain-exit"));
+        var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
+        Assert.Equal("stealth-client-to-plain-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
+
+    [Fact]
+    public async Task Gateway_With_Routing_Policy_Never_Handshakes_With_Itself()
+    {
+        // The self-loop half of the same production bug: the server re-broadcasts a freshly-observed UDP endpoint to
+        // the WHOLE network — including the node itself (RecordObserved). A gateway that also wants exit routing
+        // (the VPS shape: exit node + a routing policy naming ITSELF as default exit) then created a self-peer and
+        // handshaked with itself forever: "handshake to <self>" / "data from <self> failed auth/replay" /
+        // "session to <self> went stale" in an endless loop.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = cts.Token;
+        var diags = new ConcurrentQueue<string>();
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tunGw, obsGw) = LoopbackTun.CreatePair();
+        await using var gw = fx.Node(tunGw, name: "gw", with: o => o with
+        {
+            AdvertiseGateway = true,
+            KeepaliveInterval = TimeSpan.FromSeconds(1), // fast sweeps: the old code's self-loop shows within seconds
+            Diag = m => diags.Enqueue($"[gw] {m}"),
+        });
+        await gw.StartAsync(ct);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true, KeepaliveInterval = TimeSpan.FromSeconds(1) });
+        await client.StartAsync(ct);
+
+        fx.Server.UpdateRouting("default", new RoutingPolicy { DefaultExit = "gw" }); // the VPS shape: default exit names the gateway itself
+
+        var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = obsGw.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, ct);
+
+        // The gateway must still be a working exit for the client (the fix must not break the real path)...
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "via-self-named-exit"));
+        var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(12), ct);
+        Assert.Equal("via-self-named-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+
+        // ...and by now the old code already ran several self-handshake/keepalive cycles at the 1 s cadence.
+        var self = gw.NodeIdHex;
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        var all = string.Join("\n", diags);
+        Assert.DoesNotContain("handshake to " + self, all);
+        Assert.DoesNotContain("data from " + self, all);
+        Assert.DoesNotContain("session to " + self, all);
     }
 
     [Fact]

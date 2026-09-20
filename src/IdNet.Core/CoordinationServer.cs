@@ -556,7 +556,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     break; // node ids are globally unique: first (only) partition hit wins
                 }
 
-        if (found is not null) Broadcast(found.Value.N, new PeerJoined { Peer = ToEntry(found.Value.M) }, except: null);
+        // never to the node itself — a self-directed directory entry makes it create a self-peer and, if it is a gateway
+        // with exit routing, handshake with itself forever (the "session to <self> went stale" log loop)
+        if (found is not null) Broadcast(found.Value.N, new PeerJoined { Peer = ToEntry(found.Value.M) }, except: Identity.Display(nodeId));
     }
 
     // ---- helpers ---------------------------------------------------------------------

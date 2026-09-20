@@ -173,9 +173,11 @@ public sealed class MeshNode : IAsyncDisposable
             .ToList();
     }
 
-    /// <summary>Anti-DPI obfuscation box for the UDP plane: seals every outgoing datagram when Options.Stealth is on.
-    /// Receivers always dual-parse (plain magic or stealth box), so mixed-mode meshes and verbatim relay both keep working.</summary>
-    private readonly StealthBox? _udpBox;
+    /// <summary>Anti-DPI obfuscation box for the UDP plane: seals outgoing datagrams when Options.Stealth is on, and ALWAYS
+    /// opens sealed ones. Every member holds the network PSK, so a stealth-off node must still parse boxes — without it a
+    /// sealed HsInit from a stealth member is silently dropped and the pair dead-ends ("unreachable" exit). Mixed
+    /// stealth/plain meshes must interoperate; verbatim relay needs the same dual-parse.</summary>
+    private readonly StealthBox _udpBox;
 
     public MeshNode(KeyPair kp, byte[] psk, ITun tun, Options opt)
     {
@@ -188,7 +190,7 @@ public sealed class MeshNode : IAsyncDisposable
         _dnsRouter = new DomainRouter(diag: m => _opt.Diag?.Invoke(m));
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         NodeIdHex = Identity.Display(kp.Id);
-        if (opt.Stealth) _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1"));
+        _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1")); // parse always; sealing is gated by Options.Stealth
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
         if (_opt.FullTunnel && OperatingSystem.IsLinux()) TryMark(_udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN; ignored otherwise)
         _opt.ProtectSocket?.Invoke(_udp.Client);            // Android: VpnService.protect keeps our traffic out of the TUN
@@ -488,6 +490,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// retries until the session is ready.</summary>
     private void ProactiveGatewayHandshake(Peer peer)
     {
+        if (peer.NodeIdHex == NodeIdHex) return; // a self-directed directory entry must never turn us into our own exit
         _ = Task.Run(async () =>
         {
             try { await StartHandshakeAsync(peer, CancellationToken.None).ConfigureAwait(false); }
@@ -583,10 +586,10 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task SendFrameAsync(UdpType type, string dstNodeIdHex, byte[] body, Peer? peer, CancellationToken ct)
     {
         var datagram = Wire.Encode(type, _kp.Id, Identity.FromDisplay(dstNodeIdHex), body);
-        // Seal unless the peer has shown it can't open sealed frames: a stealth-off peer holds no box, so a sealed frame
-        // to it would be silently dropped on the far side (and its handshake would never complete). Unknown peer (first
-        // frame) -> seal: that is what a stealth member asked for, and any PSK-holding peer can open it.
-        if (_udpBox is not null && (peer?.LastRxSealed ?? true)) datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
+        // Seal unless the peer has shown it sends plain: unknown peer (first frame) -> seal, that is what a stealth
+        // member asked for, and every PSK-holding peer can open it (stealth-off members dual-parse too); once a peer
+        // has shown plain, mirror it so its wire stays as the operator configured it.
+        if (_opt.Stealth && (peer?.LastRxSealed ?? true)) datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
 
         if (type == UdpType.Data && peer is not null) peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector
 
@@ -656,6 +659,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     private async Task OnHandshakeInit(byte[] srcId, byte[] m1, IPEndPoint from, bool sealedRx)
     {
+        if (srcId.AsSpan().SequenceEqual(_kp.Id)) return; // our own id (self-directed entry, relay loop) — never a session with ourselves
         var (done, msg2) = Handshake.Respond(m1.ToArray(), _kp.Private); // throws if forged -> ignore silently upstream? guard:
         var peer = GetOrCreatePeer(srcId, done.PeerStaticPub);
 
@@ -838,7 +842,7 @@ public sealed class MeshNode : IAsyncDisposable
 
                 // Exit nodes get a session proactively (retrying each sweep until ready): routing and failover
                 // must decide on real reachability, and the first data packet must not pay the handshake delay.
-                if (peer.IsGateway && WantsExitRouting() && !peer.SessionReady)
+                if (peer.IsGateway && peer.NodeIdHex != NodeIdHex && WantsExitRouting() && !peer.SessionReady)
                 {
                     try { await StartHandshakeAsync(peer, ct).ConfigureAwait(false); }
                     catch (Exception e) when (e is not OperationCanceledException) { /* transient — next sweep retries */ }
@@ -1054,7 +1058,7 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task WhoAmILoopAsync(CancellationToken ct)
     {
         var probe = Wire.Encode(UdpType.WhoAmI, _kp.Id, Array.Empty<byte>(), ReadOnlySpan<byte>.Empty);
-        if (_udpBox is not null) probe = _udpBox.Seal(probe, 32);
+        if (_opt.Stealth) probe = _udpBox.Seal(probe, 32);
         for (var tick = 0; !ct.IsCancellationRequested; tick++)
         {
             try { await _udp.SendAsync(probe, _opt.ServerUdp, ct).ConfigureAwait(false); } catch { /* transient */ }
@@ -1359,7 +1363,7 @@ public sealed class MeshNode : IAsyncDisposable
     {
         _udp.Dispose();
         _control?.Dispose(); // closing the control socket makes the server observe our departure and broadcast PeerLeft
-        _udpBox?.Dispose();
+        _udpBox.Dispose();
         foreach (var tcs in _pendingDnsQueries.Values) tcs.TrySetCanceled();
         _pendingDnsQueries.Clear();
         await Task.CompletedTask;

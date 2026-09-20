@@ -103,7 +103,7 @@ public class StealthInteropTests
         await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 8_000);
 
         // The plain peer initiates first: its plain HsInit is accepted by the stealth node, which mirrors the
-        // peer's mode (a stealth-off peer holds no box and could never open a sealed frame).
+        // peer's mode — a stealth-off node only parses boxes, it never seals, so its replies stay plain.
         obsB.Write(FakeIpv4(a.OverlayIp, "plain-to-stealth"));
         await NextPayloadOrFailAsync(gotA, "plain-to-stealth", "plain peer -> stealth peer", diags);
 
