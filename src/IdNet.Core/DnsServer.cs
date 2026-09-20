@@ -11,6 +11,7 @@ public static class DnsWire
 {
     public const ushort TypeA = 1;
     public const ushort TypeAAAA = 28;
+    public const ushort TypeOPT = 41;
 
     public const int RcodeNoError = 0;
     public const int RcodeFormErr = 1;
@@ -20,18 +21,28 @@ public static class DnsWire
 
     private const ushort FlagQR = 0x8000, FlagRD = 0x0100, FlagRA = 0x0080;
     private const int HeaderLen = 12, QuestionOffset = 12;
+    private const ushort EdnsBufferSize = 4096;
 
-    /// <summary>Builds a standard A/AAAA query: header + question, RD set, no additional section.</summary>
+    /// <summary>Builds a standard A/AAAA query with EDNS(0) OPT record advertising a 4096-byte buffer: header + question + additional, RD set.</summary>
     public static byte[] BuildQuery(ushort id, string name, ushort qtype)
     {
         var nameBytes = EncodeName(name);
-        var pkt = new byte[HeaderLen + nameBytes.Length + 4];
+        // OPT pseudo-RR: NAME=root(1) TYPE=OPT(2) CLASS=UDP-size(2) TTL=ext-rcode+flags(4) RDLEN=0(2) = 11 bytes
+        var pkt = new byte[HeaderLen + nameBytes.Length + 4 + 11];
         WriteU16(pkt, 0, id);
         WriteU16(pkt, 2, FlagRD);
         WriteU16(pkt, 4, 1); // qdcount
+        WriteU16(pkt, 10, 1); // arcount (OPT record)
         nameBytes.CopyTo(pkt.AsSpan(HeaderLen));
         WriteU16(pkt, HeaderLen + nameBytes.Length, qtype);
         WriteU16(pkt, HeaderLen + nameBytes.Length + 2, 1); // IN class
+
+        var optAt = HeaderLen + nameBytes.Length + 4;
+        pkt[optAt] = 0; // root name
+        WriteU16(pkt, optAt + 1, TypeOPT);
+        WriteU16(pkt, optAt + 3, EdnsBufferSize); // UDP payload size as CLASS field
+        WriteU32(pkt, optAt + 5, 0); // extended RCODE + flags (all zero)
+        WriteU16(pkt, optAt + 9, 0); // RDLENGTH = 0
         return pkt;
     }
 
@@ -48,6 +59,28 @@ public static class DnsWire
         if (afterName + 4 > data.Length) return false;
         qtype = ReadU16(data.Slice(afterName, 2));
         return name.Length > 0;
+    }
+
+    /// <summary>Skips the additional section (EDNS OPT records etc.) when parsing responses — we only care about answers.</summary>
+    private static bool TrySkipAdditionalRecords(ReadOnlySpan<byte> data, int offset, int count)
+    {
+        var at = offset;
+        for (var i = 0; i < count; i++)
+        {
+            if (at >= data.Length) return false;
+            if ((data[at] & 0xC0) == 0xC0) { at += 2; }
+            else
+            {
+                while (at < data.Length && data[at] != 0) { at += 1 + data[at]; }
+                if (at >= data.Length) return false;
+                at++; // skip root label
+            }
+            if (at + 10 > data.Length) return false;
+            var rdlen = ReadU16(data.Slice(at + 8, 2));
+            at += 10 + rdlen;
+            if (at > data.Length) return false;
+        }
+        return true;
     }
 
     /// <summary>Builds the response for a query: echoes the question, optionally one A answer (name as a 0xC00C
@@ -93,6 +126,7 @@ public static class DnsWire
         if ((ReadU16(data[2..4]) & FlagQR) == 0) return false;
         rcode = ReadU16(data[2..4]) & 0x000F;
         var ancount = ReadU16(data[6..8]);
+        var arcount = ReadU16(data[10..12]);
         if (!TryReadName(data, QuestionOffset, out questionName, out var afterName)) return false;
         var at = afterName + 4; // skip the question's type+class
         for (int i = 0; i < ancount; i++)
@@ -115,6 +149,7 @@ public static class DnsWire
             }
             at = r + 10 + rdlen;
         }
+        if (arcount > 0 && !TrySkipAdditionalRecords(data, at, arcount)) return false;
         return true;
     }
 
@@ -220,6 +255,7 @@ public sealed class DnsServer : IAsyncDisposable
     private readonly ForwardMode _forwardMode;
     private readonly Func<byte[], Task<byte[]?>>? _tunnelForwarder;
     private readonly UdpClient? _directUpstream;
+    private readonly TimeSpan _forwardTimeout;
 
     /// <summary>Actual bound port (the real value when constructed with port 0 — tests use that).</summary>
     public int Port { get; }
@@ -233,15 +269,18 @@ public sealed class DnsServer : IAsyncDisposable
     /// through the mesh and returns the response (null on timeout/failure). The caller owns retry/failover policy.</param>
     /// <param name="socketMark">SO_MARK stamped on the direct-mode upstream socket so ip rules route it out the
     /// real gateway instead of looping back into the TUN. Ignored in tunnel mode and on non-Linux.</param>
+    /// <param name="forwardTimeout">Per-upstream timeout for direct-mode queries (default 5s).</param>
     public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null,
         IReadOnlyList<IPEndPoint>? upstreams = null, ForwardMode forwardMode = ForwardMode.Direct,
-        Func<byte[], Task<byte[]?>>? tunnelForwarder = null, int socketMark = 0)
+        Func<byte[], Task<byte[]?>>? tunnelForwarder = null, int socketMark = 0,
+        TimeSpan? forwardTimeout = null)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _diag = diag;
         _upstreams = upstreams ?? [];
         _forwardMode = forwardMode;
         _tunnelForwarder = tunnelForwarder;
+        _forwardTimeout = forwardTimeout ?? TimeSpan.FromSeconds(5);
         _udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
         Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
 
@@ -348,8 +387,9 @@ public sealed class DnsServer : IAsyncDisposable
     }
 
     /// <summary>Forward a raw DNS query to an upstream resolver. Direct mode: round-robin over configured
-    /// endpoints with a per-query timeout. Tunnel mode: hand the bytes to the mesh forwarder (which ships them
-    /// through an exit gateway). Returns null when every attempt fails — caller maps that to SERVFAIL.</summary>
+    /// endpoints with a per-query timeout and bounded retry for transient failures. Tunnel mode: hand the bytes
+    /// to the mesh forwarder (which ships them through an exit gateway). Returns null when every attempt fails —
+    /// caller maps that to SERVFAIL.</summary>
     private async Task<byte[]?> ForwardQueryAsync(byte[] query)
     {
         if (_forwardMode == ForwardMode.Tunnel && _tunnelForwarder is not null)
@@ -360,18 +400,35 @@ public sealed class DnsServer : IAsyncDisposable
 
         if (_directUpstream is null || _upstreams.Count == 0) return null;
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        const int maxRetries = 2;
+        using var timeout = new CancellationTokenSource(_forwardTimeout);
         foreach (var upstream in _upstreams)
         {
-            try
+            for (var attempt = 0; attempt <= maxRetries; attempt++)
             {
-                await _directUpstream.SendAsync(query, upstream, timeout.Token).ConfigureAwait(false);
-                var receiveTask = _directUpstream.ReceiveAsync(timeout.Token).AsTask();
-                var completed = await Task.WhenAny(receiveTask, Task.Delay(Timeout.Infinite, timeout.Token)).ConfigureAwait(false);
-                if (completed == receiveTask) return receiveTask.Result.Buffer;
+                if (attempt > 0)
+                {
+                    var backoff = TimeSpan.FromMilliseconds(100 * (1 << (attempt - 1)));
+                    try { await Task.Delay(backoff, timeout.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return null; }
+                }
+                try
+                {
+                    await _directUpstream.SendAsync(query, upstream, timeout.Token).ConfigureAwait(false);
+                    var receiveTask = _directUpstream.ReceiveAsync(timeout.Token).AsTask();
+                    var completed = await Task.WhenAny(receiveTask, Task.Delay(Timeout.Infinite, timeout.Token)).ConfigureAwait(false);
+                    if (completed == receiveTask)
+                    {
+                        var buf = receiveTask.Result.Buffer;
+                        if (DnsWire.TryParseResponse(buf, out _, out var rcode, out _, out _) && rcode == DnsWire.RcodeServFail && attempt < maxRetries)
+                            continue;
+                        return buf;
+                    }
+                }
+                catch (OperationCanceledException) { return null; }
+                catch (SocketException) when (attempt < maxRetries) { continue; }
+                catch (Exception ex) { _diag?.Invoke($"dns: upstream {upstream} error: {ex.Message}"); break; }
             }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex) { _diag?.Invoke($"dns: upstream {upstream} error: {ex.Message}"); }
         }
         return null;
     }

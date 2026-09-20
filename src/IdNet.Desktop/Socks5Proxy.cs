@@ -27,7 +27,9 @@ public sealed class Socks5Proxy : IAsyncDisposable
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan DnsTimeout = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan DnsCacheTtl = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan DnsMinTtl = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DnsMaxTtl = TimeSpan.FromSeconds(300);
+    private static readonly TimeSpan DnsNegativeTtl = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(2);
 
     private readonly IPAddress _bind;
@@ -37,8 +39,11 @@ public sealed class Socks5Proxy : IAsyncDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _dnsCacheGate = new();
-    private readonly Dictionary<string, (IPAddress Ip, DateTime ExpiresUtc)> _dnsCache = new();
+    private readonly Dictionary<string, (IPAddress? Ip, DateTime ExpiresUtc)> _dnsCache = new();
     private int _started, _markChecked;
+
+    private long _dnsCacheHits, _dnsCacheMisses, _dnsTunnelQueries, _dnsLocalQueries, _dnsFailures;
+    private long _dnsTotalLatencyMs;
 
     /// <param name="bind">Interface to listen on (127.0.0.1 = local-only clients).</param>
     /// <param name="port">TCP port (0 = ephemeral — read <see cref="Port"/> after <see cref="Start"/>).</param>
@@ -408,45 +413,85 @@ public sealed class Socks5Proxy : IAsyncDisposable
 
     private async Task<IPAddress> ResolveTargetAsync(string domain, CancellationToken ct)
     {
+        var key = domain.ToLowerInvariant();
         lock (_dnsCacheGate)
         {
-            var key = domain.ToLowerInvariant();
-            if (_dnsCache.TryGetValue(key, out var hit) && hit.ExpiresUtc > DateTime.UtcNow) return hit.Ip;
+            if (_dnsCache.TryGetValue(key, out var hit))
+            {
+                if (hit.ExpiresUtc > DateTime.UtcNow)
+                {
+                    Interlocked.Increment(ref _dnsCacheHits);
+                    if (hit.Ip is not null) return hit.Ip;
+                    throw new SocketException((int)SocketError.HostNotFound,
+                        $"cached negative result for '{domain}'");
+                }
+                _dnsCache.Remove(key);
+            }
         }
 
-        var ip = await ResolveOverTunnelAsync(domain, ct).ConfigureAwait(false);
+        Interlocked.Increment(ref _dnsCacheMisses);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        var (ip, ttl) = await ResolveOverTunnelAsync(domain, ct).ConfigureAwait(false);
         if (ip is null && !_stealth)
-            ip = await ResolveLocallyAsync(domain, ct).ConfigureAwait(false);
-        if (ip is null) throw new SocketException((int)SocketError.HostNotFound,
-            _stealth
-                ? $"cannot resolve '{domain}' (tunnel resolvers failed, local fallback disabled in stealth mode)"
-                : $"cannot resolve '{domain}' (tunnel resolvers and the local resolver both failed)");
-
-        lock (_dnsCacheGate)
         {
-            foreach (var (k, v) in _dnsCache.Where(x => x.Value.ExpiresUtc <= DateTime.UtcNow)) _dnsCache.Remove(k);
-            _dnsCache[domain.ToLowerInvariant()] = (ip, DateTime.UtcNow + DnsCacheTtl);
+            Interlocked.Increment(ref _dnsLocalQueries);
+            (ip, ttl) = await ResolveLocallyWithTtlAsync(domain, ct).ConfigureAwait(false);
         }
+
+        sw.Stop();
+        Interlocked.Add(ref _dnsTotalLatencyMs, sw.ElapsedMilliseconds);
+
+        if (ip is null)
+        {
+            Interlocked.Increment(ref _dnsFailures);
+            lock (_dnsCacheGate)
+                _dnsCache[key] = (null, DateTime.UtcNow + DnsNegativeTtl);
+            throw new SocketException((int)SocketError.HostNotFound,
+                _stealth
+                    ? $"cannot resolve '{domain}' (tunnel resolvers failed, local fallback disabled in stealth mode)"
+                    : $"cannot resolve '{domain}' (tunnel resolvers and the local resolver both failed)");
+        }
+
+        var clamped = TimeSpan.FromSeconds(Math.Clamp(ttl, DnsMinTtl.TotalSeconds, DnsMaxTtl.TotalSeconds));
+        lock (_dnsCacheGate)
+            _dnsCache[key] = (ip, DateTime.UtcNow + clamped);
         return ip;
+    }
+
+    public sealed record DnsStats(long CacheHits, long CacheMisses, long TunnelQueries, long LocalQueries, long Failures, double AvgLatencyMs);
+
+    public DnsStats GetDnsStats()
+    {
+        var hits = Interlocked.Read(ref _dnsCacheHits);
+        var misses = Interlocked.Read(ref _dnsCacheMisses);
+        var total = hits + misses;
+        var avgLatency = total > 0 ? (double)Interlocked.Read(ref _dnsTotalLatencyMs) / total : 0;
+        return new DnsStats(hits, misses,
+            Interlocked.Read(ref _dnsTunnelQueries),
+            Interlocked.Read(ref _dnsLocalQueries),
+            Interlocked.Read(ref _dnsFailures),
+            avgLatency);
     }
 
     /// <summary>Queries ALL profile resolvers THROUGH the mesh in parallel (marked UDP sockets — the mesh routes
     /// them to the exit node). First valid A answer wins; CNAME chains are followed within the same response.
     /// Null when no resolver answered in time.</summary>
-    private async Task<IPAddress?> ResolveOverTunnelAsync(string domain, CancellationToken ct)
+    private async Task<(IPAddress? Ip, int Ttl)> ResolveOverTunnelAsync(string domain, CancellationToken ct)
     {
-        if (_tunnelDns.Count == 0) return null;
+        if (_tunnelDns.Count == 0) return (null, 0);
 
+        Interlocked.Increment(ref _dnsTunnelQueries);
         using var race = CancellationTokenSource.CreateLinkedTokenSource(ct);
         race.CancelAfter(DnsTimeout);
 
-        var tasks = new List<Task<IPAddress?>>(_tunnelDns.Count);
+        var tasks = new List<Task<(IPAddress? Ip, int Ttl)>>(_tunnelDns.Count);
         foreach (var server in _tunnelDns)
             tasks.Add(Task.Run(() => QueryOneResolverAsync(server, domain, race.Token), race.Token));
 
         var first = await Task.WhenAny(tasks).ConfigureAwait(false);
         var result = await first.ConfigureAwait(false);
-        if (result is not null)
+        if (result.Ip is not null)
         {
             race.Cancel();
             return result;
@@ -454,60 +499,85 @@ public sealed class Socks5Proxy : IAsyncDisposable
 
         foreach (var t in tasks)
         {
-            try { var r = await t.ConfigureAwait(false); if (r is not null) return r; }
+            try { var r = await t.ConfigureAwait(false); if (r.Ip is not null) return r; }
             catch { /* already handled inside */ }
         }
-        return null;
+        return (null, 0);
     }
 
-    private async Task<IPAddress?> QueryOneResolverAsync(IPEndPoint server, string domain, CancellationToken ct)
+    private async Task<(IPAddress? Ip, int Ttl)> QueryOneResolverAsync(IPEndPoint server, string domain, CancellationToken ct)
     {
         const int maxCnameHops = 8;
+        const int maxRetries = 2;
         var current = domain;
         for (var hop = 0; hop < maxCnameHops; hop++)
         {
-            using var socket = MarkedUdpClient();
-            var id = (ushort)RandomNumberGenerator.GetInt32(0, ushort.MaxValue);
-            var query = DnsWire.BuildQuery(id, current, DnsWire.TypeA);
-            try
+            for (var attempt = 0; attempt <= maxRetries; attempt++)
             {
-                await socket.SendAsync(query, server).ConfigureAwait(false);
-                UdpReceiveResult r;
-                try { r = await socket.ReceiveAsync(ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { return null; }
-                if (!DnsWire.TryParseResponse(r.Buffer, out var rid, out var rcode, out _, out var answers)
-                    || rid != id || rcode != DnsWire.RcodeNoError || answers.Count == 0)
-                    return null;
-
-                foreach (var ans in answers)
+                if (attempt > 0)
                 {
-                    if (ans.A is { } a)
-                    {
-                        _diag?.Invoke($"socks: dns '{current}' -> {a} (via {server}, through the mesh)");
-                        return a;
-                    }
+                    var backoff = TimeSpan.FromMilliseconds(100 * (1 << (attempt - 1)));
+                    try { await Task.Delay(backoff, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return (null, 0); }
                 }
 
-                var cname = answers.FirstOrDefault(a => a.CnameTarget is not null).CnameTarget;
-                if (cname is null) return null;
-                _diag?.Invoke($"socks: dns '{current}' CNAME -> {cname} (via {server})");
-                current = cname;
+                using var socket = MarkedUdpClient();
+                var id = (ushort)RandomNumberGenerator.GetInt32(0, ushort.MaxValue);
+                var query = DnsWire.BuildQuery(id, current, DnsWire.TypeA);
+                try
+                {
+                    await socket.SendAsync(query, server).ConfigureAwait(false);
+                    UdpReceiveResult r;
+                    try { r = await socket.ReceiveAsync(ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return (null, 0); }
+                    if (!DnsWire.TryParseResponse(r.Buffer, out var rid, out var rcode, out _, out var answers))
+                        continue;
+                    if (rid != id) continue;
+                    if (rcode == DnsWire.RcodeServFail) continue;
+                    if (rcode != DnsWire.RcodeNoError || answers.Count == 0)
+                        return (null, 0);
+
+                    IPAddress? foundIp = null;
+                    var foundTtl = 0;
+                    foreach (var ans in answers)
+                    {
+                        if (ans.A is { } a)
+                        {
+                            foundIp = a;
+                            foundTtl = ans.Ttl;
+                            break;
+                        }
+                    }
+                    if (foundIp is not null)
+                    {
+                        _diag?.Invoke($"socks: dns '{current}' -> {foundIp} (ttl={foundTtl}s, via {server}, through the mesh)");
+                        return (foundIp, foundTtl);
+                    }
+
+                    var cname = answers.FirstOrDefault(a => a.CnameTarget is not null).CnameTarget;
+                    if (cname is null) return (null, 0);
+                    _diag?.Invoke($"socks: dns '{current}' CNAME -> {cname} (via {server})");
+                    current = cname;
+                    break; // next CNAME hop
+                }
+                catch (OperationCanceledException) { return (null, 0); }
+                catch (SocketException) when (attempt < maxRetries) { continue; }
+                catch { return (null, 0); }
             }
-            catch (OperationCanceledException) { return null; }
-            catch { return null; }
         }
-        return null;
+        return (null, 0);
     }
 
-    private static async Task<IPAddress?> ResolveLocallyAsync(string domain, CancellationToken ct)
+    private static async Task<(IPAddress? Ip, int Ttl)> ResolveLocallyWithTtlAsync(string domain, CancellationToken ct)
     {
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(DnsTimeout * 2);
-            return (await Dns.GetHostAddressesAsync(domain, AddressFamily.InterNetwork, cts.Token).ConfigureAwait(false)).FirstOrDefault();
+            var ip = (await Dns.GetHostAddressesAsync(domain, AddressFamily.InterNetwork, cts.Token).ConfigureAwait(false)).FirstOrDefault();
+            return (ip, (int)DnsMinTtl.TotalSeconds);
         }
-        catch { return null; }
+        catch { return (null, 0); }
     }
 
     // ---- plumbing ---------------------------------------------------------------------------
