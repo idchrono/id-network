@@ -21,7 +21,9 @@ const string Usage = """
       --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
       --networks PATH        networks.json at an explicit path (default <data>/networks.json)
       --dns                  serve the embedded DNS zone 'idnet.' on UDP :53 (--dns-port PORT to pick another);
-                             nodes then reach each other as <name>.<network>.idnet — REFUSED for foreign names
+                             nodes then reach each other as <name>.<network>.idnet. With --dns-upstream HOST[:PORT]
+                             foreign names are forwarded instead of REFUSED. --dns-forward direct|tunnel picks the
+                             egress path (direct = plain UDP with SO_MARK; tunnel = through an exit gateway).
       --web [PORT]           embedded admin UI (default port 8787, binds 127.0.0.1). The admin code is printed on
                              startup (or set via --web-token / env IDNET_WEB_TOKEN). Bind other interfaces with
                              --web-host on purpose — the code then guards the API. Clients are added/revoked here.
@@ -30,7 +32,8 @@ const string Usage = """
 
      Container form is env-driven (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT (7443), IDNET_DATA_DIR
      (/data), IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST,
-     IDNET_WEB_TOKEN, IDNET_DNS_PORT, IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
+     IDNET_WEB_TOKEN, IDNET_DNS_PORT, IDNET_DNS_UPSTREAM (comma-sep HOST[:PORT]), IDNET_DNS_FORWARD (direct|tunnel),
+     IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
 
       Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
      any member gets internet with `idnet-desktop --config FILE --full-tunnel`. Full tunnel needs an advertised
@@ -115,6 +118,13 @@ int Serve(string[] a)
     if (dnsPort < 0) dnsPort = EnvInt("IDNET_DNS_PORT", -1);
     if (dnsPort < 0) dnsPort = HasFlag(a, "--dns") ? 53 : 0;
 
+    // Upstream forwarding: --dns-upstream HOST[:PORT] (repeatable, comma-sep in env). Without it foreign names get REFUSED.
+    // --dns-forward direct|tunnel picks the egress path; tunnel needs --exit-node (the gateway ships the query through the mesh).
+    var dnsUpstreams = ParseDnsUpstreams(GetAllVals(a, "--dns-upstream"), Environment.GetEnvironmentVariable("IDNET_DNS_UPSTREAM"));
+    var dnsForwardRaw = GetVal(a, "--dns-forward") ?? Environment.GetEnvironmentVariable("IDNET_DNS_FORWARD") ?? "direct";
+    var dnsForwardMode = dnsForwardRaw.Equals("tunnel", StringComparison.OrdinalIgnoreCase)
+        ? DnsServer.ForwardMode.Tunnel : DnsServer.ForwardMode.Direct;
+
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
@@ -173,9 +183,23 @@ int Serve(string[] a)
         {
             try
             {
-                dns = new DnsServer(server, dnsPort, verbose ? m => Console.WriteLine($"[diag] {m}") : null);
+                Func<byte[], Task<byte[]?>>? tunnelForwarder = null;
+                if (dnsForwardMode == DnsServer.ForwardMode.Tunnel && gwNode is not null)
+                    tunnelForwarder = MakeTunnelForwarder(gwNode, dnsUpstreams);
+                else if (dnsForwardMode == DnsServer.ForwardMode.Tunnel && gwNode is null)
+                    Console.Error.WriteLine("warning: --dns-forward tunnel without --exit-node — falling back to direct");
+
+                var effectiveMode = (dnsForwardMode == DnsServer.ForwardMode.Tunnel && tunnelForwarder is null)
+                    ? DnsServer.ForwardMode.Direct : dnsForwardMode;
+
+                dns = new DnsServer(server, dnsPort, verbose ? m => Console.WriteLine($"[diag] {m}") : null,
+                    upstreams: dnsUpstreams, forwardMode: effectiveMode, tunnelForwarder: tunnelForwarder,
+                    socketMark: MeshNode.SocketMark);
                 dns.Start();
-                Console.WriteLine($"dns       : udp :{dns.Port}  zone '{DnsServer.Zone}.'   resolve as <name>.<network>.idnet  (foreign names -> REFUSED)");
+                var upstreamInfo = dnsUpstreams.Count > 0
+                    ? $"forward={effectiveMode.ToString().ToLowerInvariant()} upstreams=[{string.Join(", ", dnsUpstreams)}]"
+                    : "foreign names -> REFUSED";
+                Console.WriteLine($"dns       : udp :{dns.Port}  zone '{DnsServer.Zone}.'   {upstreamInfo}");
             }
             catch (Exception ex)
             {
@@ -318,6 +342,57 @@ static byte[] MintPrivatePsk()
 {
     Console.Error.WriteLine("note: no PSK supplied — minted a private one for the 'default' network. Clients join with configs generated in the web ui (they carry this value).");
     return System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+}
+
+/// <summary>Forward a raw DNS query through the mesh's exit gateway: inject a UDP/IP packet into the gateway's
+/// TUN (the kernel's NAT + forwarding ships it out), then wait for the matching reply to arrive back on the TUN
+/// reader inside MeshNode. The upstream IP comes from the first configured --dns-upstream; timeout matches the
+/// DnsServer's per-upstream budget (5 s).</summary>
+static Func<byte[], Task<byte[]?>> MakeTunnelForwarder(MeshNode gwNode, IReadOnlyList<IPEndPoint> upstreams)
+{
+    var target = upstreams.Count > 0 ? upstreams[0].Address : new IPAddress([8, 8, 8, 8]);
+    return query => gwNode.ForwardDnsViaTunnelAsync(query, target, TimeSpan.FromSeconds(5));
+}
+
+/// <summary>Collect all --dns-upstream values plus the comma-separated env var into a deduplicated endpoint list.
+/// Bare hostnames are resolved; missing port defaults to 53.</summary>
+static IReadOnlyList<IPEndPoint> ParseDnsUpstreams(string[]? flagValues, string? envValue)
+{
+    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var result = new List<IPEndPoint>();
+    IEnumerable<string> raw = [];
+    if (flagValues is not null) raw = raw.Concat(flagValues);
+    if (!string.IsNullOrEmpty(envValue)) raw = raw.Concat(envValue.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    foreach (var entry in raw)
+    {
+        var trimmed = entry.Trim();
+        if (trimmed.Length == 0 || !seen.Add(trimmed)) continue;
+        int port = 53;
+        string host = trimmed;
+        var colon = trimmed.LastIndexOf(':');
+        if (colon > 0 && int.TryParse(trimmed[(colon + 1)..], out var p) && p is > 0 and <= 65535)
+        {
+            host = trimmed[..colon];
+            port = p;
+        }
+        try
+        {
+            var ip = IPAddress.TryParse(host, out var parsed) ? parsed
+                : Dns.GetHostAddresses(host).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
+            if (ip is not null) result.Add(new IPEndPoint(ip, port));
+            else Console.Error.WriteLine($"warning: cannot resolve dns-upstream '{host}' — skipped");
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"warning: dns-upstream '{trimmed}' failed: {ex.Message} — skipped"); }
+    }
+    return result;
+}
+
+/// <summary>All values for a repeatable flag (--dns-upstream can appear multiple times).</summary>
+static string[] GetAllVals(string[] a, string flag)
+{
+    var list = new List<string>();
+    for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) list.Add(a[i + 1]);
+    return [.. list];
 }
 
 static string? GetVal(string[] a, string flag) { for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) return a[i + 1]; return null; }
