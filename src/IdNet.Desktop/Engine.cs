@@ -83,9 +83,6 @@ public sealed class Engine
     public string? ServerVersion => _session?.Node.ServerVersion;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
 
-    /// <summary>The mesh's advertised exit nodes (live session state included) for the connection card.</summary>
-    public IReadOnlyList<MeshExit> Exits => _session?.Node.GetExits() ?? [];
-
     // ---- self-update state --------------------------------------------------------------
     // The offer and the verified file are ENGINE-level state, not session state: a downloaded, hash-verified
     // binary stays installable after the tunnel drops (installing it needs no mesh). The offer itself is

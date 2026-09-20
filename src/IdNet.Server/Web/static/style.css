@@ -98,21 +98,6 @@ tr.revoked td.name { text-decoration: line-through; }
 .row-actions button { font-size: 12px; }
 #clients-empty { font-size: 13px; padding: 18px; text-align: center; }
 
-/* ---- exit routing ---- */
-.routing { margin-top: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
-.routing-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.routing-head h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0; }
-.routing-head .dim { font-family: var(--mono); font-size: 12px; }
-.routing .hint { font-size: 12.5px; margin: 8px 0 12px; }
-.routing .field { margin: 0 0 12px; max-width: 360px; }
-.routing label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
-.routing select {
-  font: inherit; color: var(--text); background: var(--bg);
-  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%;
-}
-.routing select:focus { outline: none; border-color: var(--accent); }
-.routing table { border-radius: 6px; }
-.routing td select, .routing td input { width: 100%; padding: 6px 8px; }
 .badge.gw { color: var(--accent); border-color: var(--accent-dim); margin-left: 8px; }
 
 /* ---- toasts ---- */

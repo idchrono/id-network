@@ -63,14 +63,6 @@ public sealed class DesktopApp
             serverVersion = e.ServerVersion,
             nodeId = e.NodeIdHex.Length > 0 ? e.NodeIdHex : null,
             appVersion = AppVersion.Current,
-            exits = e.Exits.Select(x => new
-            {
-                name = x.Name,
-                overlayIp = x.OverlayIp,
-                x.IsDefault,
-                x.SessionReady,
-                x.Usable,
-            }),
             update = new
             {
                 offered = e.UpdateOffer is { } o ? new { o.UpdateId, o.Version, o.Size, o.Sha256, o.UploadedAtUtc } : null,

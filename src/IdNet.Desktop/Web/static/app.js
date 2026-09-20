@@ -55,12 +55,12 @@ function connectSse() {
   es = new EventSource("/api/events?token=" + encodeURIComponent(state.token));
   es.addEventListener("state", (e) => {
     state.st = JSON.parse(e.data);
-    renderConnection(); renderUpdate(); renderPeers(); renderRouting(); renderHeader();
+    renderConnection(); renderUpdate(); renderPeers(); renderHeader();
     api("/api/stats").then(renderStats).catch(() => {}); // transitions (connect/disconnect) re-baseline the stats card
   });
   es.addEventListener("stats", (e) => renderStats(JSON.parse(e.data))); // 1 Hz while a session is live
   es.addEventListener("presence", () => { // peers list changed — pull the fresh state
-    api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); renderRouting(); }).catch(() => {});
+    api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); }).catch(() => {});
   });
   es.addEventListener("log", (e) => appendLog(JSON.parse(e.data).line));
   es.onopen = () => setConn(true);
@@ -182,37 +182,6 @@ function renderPeers() {
       </tr>`
     )
     .join("");
-}
-
-// Exit routing: what the server delivered for this network — the exit nodes and the policy that
-// decides which of them carries which traffic (read-only; it is edited in the server's web UI).
-function renderRouting() {
-  const s = state.st;
-  $("#routing-block").classList.toggle("hidden", s.state !== "connected");
-  if (s.state !== "connected") return;
-  const rp = s.routing;
-  const relay = rp?.relayViaPrimary === true;
-  const exits = s.exits || [];
-  const visibleExits = relay ? exits.filter((x) => x.isDefault) : exits;
-  $("#exits-empty").style.display = visibleExits.length ? "none" : "";
-  $("#exits tbody").innerHTML = visibleExits
-    .map(
-      (x) => `<tr>
-        <td class="name">${esc(x.name)}</td>
-        <td class="mono">${esc(x.overlayIp || "—")}</td>
-        <td>${x.isDefault ? '<span class="badge key">default</span>' : ""}</td>
-        <td class="${x.usable ? "" : "dim"}">${x.usable ? "● usable" : x.sessionReady ? "○ syncing" : "○ unreachable"}</td>
-      </tr>`
-    )
-    .join("");
-  $("#routing-summary").textContent = rp
-    ? relay
-      ? `relay via primary: ${rp.defaultExit || "first online exit"} · ${rp.rules.length} rule(s) applied server-side`
-      : `default exit: ${rp.defaultExit || "first online exit"} · ${rp.rules.length} rule(s) — applied from the server's web UI`
-    : "no routing policy — the first online exit node carries everything (set rules in the server's web UI)";
-  $("#rules").innerHTML = (rp?.rules || [])
-    .map((r) => `<span class="badge rule">${esc(r.kind)} <b>${esc(r.match)}</b> → ${esc(r.exit)}</span>`)
-    .join(" ");
 }
 
 // Statistics: live 6-second-average speed, the session's traffic, the on-disk lifetime totals,
@@ -395,7 +364,7 @@ async function enter(token) {
     await refreshProfiles();
     $("#gate").classList.add("hidden");
     $("#app").classList.remove("hidden");
-    renderConnection(); renderUpdate(); renderPeers(); renderRouting(); renderHeader();
+    renderConnection(); renderUpdate(); renderPeers(); renderHeader();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
     api("/api/stats").then(renderStats).catch(() => {});
     connectSse();
