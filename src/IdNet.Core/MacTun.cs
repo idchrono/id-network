@@ -57,6 +57,7 @@ public sealed class MacTun : ITun
     private delegate int WriteFn(int fd, nint buf, nuint count);
     private delegate int CloseFn(int fd);
     private delegate int IoctlFn(int fd, nuint request, nint arg);
+    private delegate nint ErrnoFn(); // __error() on macOS -> int* (the errno location)
 
     private static readonly string[] LibCandidates = ["libc", "libSystem", "libSystem.B.dylib"];
 
@@ -67,6 +68,7 @@ public sealed class MacTun : ITun
     private readonly WriteFn _write;
     private readonly CloseFn _close;
     private readonly IoctlFn _ioctl;
+    private readonly ErrnoFn? _errno;   // null off-Darwin (no __error export) — error text then carries no errno
 
     public string Name { get; }
     private int _fd;                 // -1 once disposed (Interlocked-guarded)
@@ -82,10 +84,11 @@ public sealed class MacTun : ITun
         _write = Get<WriteFn>(lib, "write");
         _close = Get<CloseFn>(lib, "close");
         _ioctl = Get<IoctlFn>(lib, "ioctl");
+        _errno = TryGet<ErrnoFn>(lib, "__error"); // best effort: the export only exists on Darwin
 
         // 1. open the utun control socket
         int fd = _socket(AF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
-        if (fd < 0) throw new Exception("cannot create utun control socket (macOS-only; is this running on Darwin?)");
+        if (fd < 0) throw new Exception($"cannot create utun control socket (errno={Errno()}; macOS-only, is this running on Darwin?)");
 
         try
         {
@@ -97,7 +100,7 @@ public sealed class MacTun : ITun
                 var nameBytes = System.Text.Encoding.ASCII.GetBytes(UtunControlName);
                 Marshal.Copy(nameBytes, 0, info, nameBytes.Length);
                 if (_ioctl(fd, CTLIOCGINFO, info) < 0)
-                    throw new Exception("CTLIOCGINFO on the utun control failed (need root, or not on macOS)");
+                    throw new Exception($"CTLIOCGINFO on the utun control failed (errno={Errno()}; need root, or not on macOS)");
                 ctlId = Marshal.ReadInt32(info, CtlNameMax); // little-endian on x86_64 and arm64
             }
             finally { Marshal.FreeHGlobal(info); }
@@ -114,7 +117,7 @@ public sealed class MacTun : ITun
             try
             {
                 if (_connect(fd, saHandle.AddrOfPinnedObject(), SockaddrCtlLen) < 0)
-                    throw new Exception("connect() to the utun control failed (need root to create a utun)");
+                    throw new Exception($"connect() to the utun control failed (errno={Errno()}; need root to create a utun)");
             }
             finally { saHandle.Free(); }
 
@@ -136,7 +139,7 @@ public sealed class MacTun : ITun
         {
             Marshal.WriteInt32(len, 64);
             if (_getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, buf, len) < 0)
-                throw new Exception("cannot read the utun interface name (getsockopt UTUN_OPT_IFNAME failed)");
+                throw new Exception($"cannot read the utun interface name (errno={Errno()}; getsockopt UTUN_OPT_IFNAME failed)");
             return Marshal.PtrToStringAnsi(buf) ?? "";
         }
         finally { Marshal.FreeHGlobal(buf); Marshal.FreeHGlobal(len); }
@@ -206,5 +209,20 @@ public sealed class MacTun : ITun
         var ptr = NativeLibrary.GetExport(lib, exportName);
         if (ptr == 0) throw new Exception($"'{exportName}' not found in the C library");
         return Marshal.GetDelegateForFunctionPointer<T>(ptr);
+    }
+
+    private static T? TryGet<T>(IntPtr lib, string exportName) where T : class
+    {
+        var ptr = NativeLibrary.GetExport(lib, exportName);
+        return ptr == 0 ? null : Marshal.GetDelegateForFunctionPointer<T>(ptr);
+    }
+
+    /// <summary>The last native error code (0 = none / unavailable) — turns "the syscall failed" into WHICH error.</summary>
+    private string Errno()
+    {
+        var e = _errno;
+        if (e is null) return "?";
+        nint p = e();
+        return p == 0 ? "?" : Marshal.ReadInt32(p).ToString();
     }
 }
