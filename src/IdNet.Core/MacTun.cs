@@ -72,17 +72,19 @@ internal static partial class DarwinSys
 /// non-macOS host gets a clear "cannot create TUN" error instead of crashing.</summary>
 public sealed class MacTun : ITun
 {
-    // ---- Darwin constants (apple/darwin-xnu bsd/net/if_utun.h + sys/sockio.h) ----
-    // macOS 26 renumbered the address families: AF_SYSTEM moved from 14 (macOS ≤15) to 32. The kernel
-    // rejects the other value with EAFNOSUPPORT(47), so one binary must try both — current first, then legacy.
+    // ---- Darwin constants (apple/darwin-xnu bsd/net/if_utun.h + bsd/sys/kern_control.h) ----
+    // AF_SYSTEM is 32 on every macOS (the 14 in the classic table is AF_LAT — never a socket domain,
+    // the kernel rejects it with EAFNOSUPPORT(47)). The legacy 14 probe is kept only as a belt-and-
+    // braces fallback in case a future macOS actually moves the value.
     private const int AF_SYSTEM_CURRENT = 32;
     private const int AF_SYSTEM_LEGACY = 14;
     private const int SOCK_DGRAM = 2;
     private const int SYSPROTO_CONTROL = 2;      // the control socket's protocol AND its getsockopt level
     private const int UTUN_OPT_IFNAME = 2;
-    private const nuint CTLIOCGINFO = 0xC0404106; // _IOWR('A', 6, struct ctl_info)
+    private const nuint CTLIOCGINFO = 0xC0644E03; // _IOWR('N', 3, struct ctl_info)
     private const string UtunControlName = "com.apple.net.utun_control";
-    private const int CtlNameMax = 256;           // struct ctl_info = char[256] + int id = 260 bytes
+    private const int CtlNameMax = 96;           // MAX_KCTL_NAME
+    private const int CtlInfoSize = 4 + CtlNameMax; // struct ctl_info = { u32 ctl_id; char ctl_name[96]; }
     private const int SockaddrCtlLen = 24;        // struct sockaddr_ctl
     private const int ReadMtu = 65_535;           // max IPv4 packet; +4 header in the read buffer
 
@@ -95,8 +97,8 @@ public sealed class MacTun : ITun
         if (!OperatingSystem.IsMacOS())
             throw new Exception("utun is macOS-only (is this running on Darwin?)");
 
-        // 1. open the utun control socket — macOS 26 renumbered AF_SYSTEM (14 -> 32): try the current
-        //    value, then the legacy one, so a single binary runs on both old and new macOS.
+        // 1. open the utun control socket — AF_SYSTEM is 32 on all macOS; the 14 probe is a fallback
+        //    for a hypothetical future renumbering (14 = AF_LAT today, and fails with EAFNOSUPPORT).
         int fd = -1, af = AF_SYSTEM_CURRENT;
         foreach (var candidate in new[] { AF_SYSTEM_CURRENT, AF_SYSTEM_LEGACY })
         {
@@ -107,16 +109,18 @@ public sealed class MacTun : ITun
 
         try
         {
-            // 2. discover the control's numeric id
+            // 2. discover the control's numeric id — struct ctl_info is { u32 ctl_id; char ctl_name[96]; }:
+            //    the name goes at offset 4 (zeroed by AllocHGlobal), the id comes back at offset 0.
             int ctlId;
-            nint info = Marshal.AllocHGlobal(CtlNameMax + 4);
+            nint info = Marshal.AllocHGlobal(CtlInfoSize);
             try
             {
                 var nameBytes = System.Text.Encoding.ASCII.GetBytes(UtunControlName);
-                Marshal.Copy(nameBytes, 0, info, nameBytes.Length);
+                if (nameBytes.Length >= CtlNameMax) throw new Exception("utun control name is longer than MAX_KCTL_NAME");
+                Marshal.Copy(nameBytes, 0, info + 4, nameBytes.Length);
                 if (DarwinSys.ioctl(fd, CTLIOCGINFO, info) < 0)
                     throw new Exception($"CTLIOCGINFO on the utun control failed (errno={Errno()}; need root, or not on macOS)");
-                ctlId = Marshal.ReadInt32(info, CtlNameMax); // little-endian on x86_64 and arm64
+                ctlId = Marshal.ReadInt32(info); // little-endian on x86_64 and arm64
             }
             finally { Marshal.FreeHGlobal(info); }
 
