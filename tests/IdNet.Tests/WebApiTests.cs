@@ -7,9 +7,10 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The embedded web control plane (plan T3/T4, clients per plan SPLIT T6) over real HTTP, fed by
-/// InMemoryNetworkRegistry (T0 mock) + an in-memory IClientAdmin — pins the wire shapes from
-/// knowledge-base/web-api-contract.md: auth, camelCase, null omission, 401/404/409 classes.</summary>
+/// <summary>The embedded web control plane (plan T3/T4, clients per plan SPLIT T6, join links per plan join-links)
+/// over real HTTP, fed by InMemoryNetworkRegistry (T0 mock) + an in-memory IClientAdmin — pins the wire shapes from
+/// knowledge-base/web-api-contract.md: auth, camelCase, null omission, 401/404/409 classes, and the one-time
+/// /join/{token} + /join/{token}/config redemption flow.</summary>
 public class WebApiTests : IAsyncLifetime
 {
     private const string Token = "test-admin-token";
@@ -17,6 +18,7 @@ public class WebApiTests : IAsyncLifetime
     private readonly InMemoryNetworkRegistry _registry = new();
     private readonly StubAdmin _admin = new();
     private readonly StubClientAdmin _clients = new();
+    private readonly JoinLinkStore _joinLinks = new();
     private WebServer _web = null!;
     private HttpClient _http = null!;
 
@@ -24,7 +26,7 @@ public class WebApiTests : IAsyncLifetime
     {
         _registry.AddNetwork(new NetworkInfo(NetworkInfo.DefaultNetworkId, "Default", "100.64.0.0/16"));
         _registry.AddNetwork(new NetworkInfo("home-net", "Home", "100.64.1.0/24"));
-        _web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients));
+        _web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients, null, _joinLinks));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
         return Task.CompletedTask;
@@ -133,20 +135,28 @@ public class WebApiTests : IAsyncLifetime
     // ---- clients (plan SPLIT T6) -----------------------------------------------------------------
 
     [Fact]
-    public async Task CreateClient_Returns_201_Config_With_NodeKey_And_Server_Defaults()
+    public async Task CreateClient_Returns_201_JoinLink_And_No_Key_Material()
     {
         using var res = await AuthAsync(HttpMethod.Post, "/api/networks/default/clients",
             new { name = "phone", stealth = true, dns = new[] { "100.64.0.1" } });
         Assert.Equal(HttpStatusCode.Created, res.StatusCode);
-        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-        Assert.Equal("127.0.0.1", doc.RootElement.GetProperty("server").GetString()); // Host header of the test request
-        Assert.Equal("ab", doc.RootElement.GetProperty("pskHex").GetString());
-        Assert.True(doc.RootElement.GetProperty("stealth").GetBoolean());
-        Assert.Equal("phone", doc.RootElement.GetProperty("name").GetString());
-        Assert.Equal("default", doc.RootElement.GetProperty("network").GetString());
-        Assert.Matches(new System.Text.RegularExpressions.Regex(@"^c-[0-9a-f]{6}$"), doc.RootElement.GetProperty("clientId").GetString());
-        Assert.Matches(new System.Text.RegularExpressions.Regex(@"^[0-9a-f]{64}$"), doc.RootElement.GetProperty("nodeKeyHex").GetString());
-        Assert.Equal(1, doc.RootElement.GetProperty("dns").GetArrayLength());
+        var body = await res.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(body);
+        var root = doc.RootElement;
+        // the response shape: client summary + one-time link + expiry — the config itself is gone
+        var client = root.GetProperty("client");
+        Assert.Matches("c-[0-9a-f]{6}", client.GetProperty("clientId").GetString() ?? "");
+        Assert.Equal("phone", client.GetProperty("name").GetString());
+        Assert.Equal("default", client.GetProperty("networkId").GetString());
+        var link = root.GetProperty("joinLink").GetString()!;
+        Assert.StartsWith(_web.BaseUrl.TrimEnd('/') + "/join/", link); // same serverHost resolution as the config (request Host), resolved web port
+        var token = link[(link.Length - 22)..]; // 128-bit base64url token
+        Assert.Matches("^[A-Za-z0-9_-]{22}$", token);
+        var expires = DateTime.Parse(root.GetProperty("joinExpiresAtUtc").GetString()!).ToUniversalTime();
+        Assert.InRange(expires - DateTime.UtcNow, TimeSpan.FromMinutes(9), TimeSpan.FromMinutes(11)); // default TTL is 10 min
+        // the private key and PSK no longer reach the admin UI / clipboard (hardening vs the old response)
+        Assert.DoesNotContain("nodeKeyHex", body);
+        Assert.DoesNotContain("pskHex", body);
     }
 
     [Fact]
@@ -172,11 +182,11 @@ public class WebApiTests : IAsyncLifetime
     [Fact]
     public async Task Get_Clients_Merges_Records_With_Live_Presence()
     {
-        ClientConfig cfg;
+        string clientId;
         using (var created = await AuthAsync(HttpMethod.Post, "/api/networks/home-net/clients", new { name = "office-phone" }))
-            cfg = JsonSerializer.Deserialize<ClientConfig>(await created.Content.ReadAsStringAsync())!;
-        // The client's node id (derived from the stub's nodeKey) is not live yet — then simulate its registration.
-        var liveId = Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex!)).Id);
+            clientId = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("client").GetProperty("clientId").GetString()!;
+        // The client's node id is not live yet — the record in the store carries it; then simulate its registration.
+        var liveId = _clients.GetClients("home-net").Single(c => c.ClientId == clientId).NodeIdHex;
         _registry.UpsertDevice("home-net", new DeviceStatus(liveId, "office-phone", "100.64.1.2",
             Online: true, LastSeenUtc: new DateTime(2026, 9, 16, 4, 40, 0, DateTimeKind.Utc),
             PublicEndpoint: null, Gateway: false, ClientVersion: "2026.09.16"));
@@ -185,7 +195,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
         var row = doc.RootElement.GetProperty("clients")[0];
-        Assert.Equal(cfg.ClientId, row.GetProperty("clientId").GetString());
+        Assert.Equal(clientId, row.GetProperty("clientId").GetString());
         Assert.Equal("office-phone", row.GetProperty("name").GetString());
         Assert.True(row.GetProperty("online").GetBoolean());
         Assert.Equal("100.64.1.2", row.GetProperty("overlayIp").GetString());
@@ -199,11 +209,11 @@ public class WebApiTests : IAsyncLifetime
     [Fact]
     public async Task Delete_Client_Is_204_Marks_Revoked_And_Unknown_Is_404()
     {
-        ClientConfig cfg;
+        string clientId;
         using (var created = await AuthAsync(HttpMethod.Post, "/api/networks/home-net/clients", new { name = "doomed" }))
-            cfg = JsonSerializer.Deserialize<ClientConfig>(await created.Content.ReadAsStringAsync())!;
-        Assert.Equal(HttpStatusCode.NoContent, (await AuthAsync(HttpMethod.Delete, $"/api/networks/home-net/clients/{cfg.ClientId}")).StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, (await AuthAsync(HttpMethod.Delete, $"/api/networks/home-net/clients/{cfg.ClientId}")).StatusCode); // idempotent
+            clientId = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("client").GetProperty("clientId").GetString()!;
+        Assert.Equal(HttpStatusCode.NoContent, (await AuthAsync(HttpMethod.Delete, $"/api/networks/home-net/clients/{clientId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await AuthAsync(HttpMethod.Delete, $"/api/networks/home-net/clients/{clientId}")).StatusCode); // idempotent
 
         using var list = await AuthAsync(HttpMethod.Get, "/api/networks/home-net/clients");
         using var doc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
@@ -213,6 +223,86 @@ public class WebApiTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.NotFound, (await AuthAsync(HttpMethod.Delete, "/api/networks/home-net/clients/c-deadbe")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await AuthAsync(HttpMethod.Get, "/api/networks/nope/clients")).StatusCode);
+    }
+
+    // ---- one-time join links (plan join-links; public — the URL token is the credential) ----
+
+    private const string Key32 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// <summary>POSTs a client and returns (clientId, token) from the one-time link in the response.</summary>
+    private async Task<(string ClientId, string Token)> CreateClientWithLinkAsync(string name, string network = "home-net")
+    {
+        using var res = await AuthAsync(HttpMethod.Post, $"/api/networks/{network}/clients", new { name });
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        var clientId = doc.RootElement.GetProperty("client").GetProperty("clientId").GetString()!;
+        var link = doc.RootElement.GetProperty("joinLink").GetString()!;
+        return (clientId, link[(link.Length - 22)..]);
+    }
+
+    [Fact]
+    public async Task Join_Config_Delivers_The_Config_And_Consumes_The_Link()
+    {
+        var (clientId, token) = await CreateClientWithLinkAsync("qr-phone");
+        // No admin token on the request — the URL token is the credential (the phone's camera opens it).
+        using var res = await SendAsync(HttpMethod.Get, $"/join/{token}/config");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("no-store", res.Headers.CacheControl?.ToString());
+        Assert.Contains("attachment", res.Content.Headers.ContentDisposition?.ToString());
+        Assert.Contains($"idnet-qr-phone.json", res.Content.Headers.ContentDisposition?.ToString());
+        var cfg = ClientConfig.Parse(await res.Content.ReadAsStringAsync()); // the body IS the full ClientConfig
+        Assert.Equal(clientId, cfg.ClientId);
+        Assert.Equal("qr-phone", cfg.Name);
+        Assert.Equal("home-net", cfg.Network);
+        Assert.Equal(32, Convert.FromHexString(cfg.NodeKeyHex).Length); // the private key travels only here
+
+        var second = await SendAsync(HttpMethod.Get, $"/join/{token}/config"); // single-use: burned by the first fetch
+        Assert.Equal(HttpStatusCode.NotFound, second.StatusCode);
+    }
+
+    [Fact]
+    public async Task Join_Expired_Link_Is_404()
+    {
+        var (token, _) = _joinLinks.Create(new ClientConfig
+        {
+            Server = "127.0.0.1", PskHex = "ab", Network = "home-net", ClientId = "c-expired", NodeKeyHex = Key32,
+        }, TimeSpan.FromMilliseconds(200));
+        Thread.Sleep(400);
+        var res = await SendAsync(HttpMethod.Get, $"/join/{token}/config");
+        Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
+        Assert.Contains("expired", await res.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Join_Revoked_Before_Redemption_Is_404()
+    {
+        var (clientId, token) = await CreateClientWithLinkAsync("doomed-qr");
+        Assert.Equal(HttpStatusCode.NoContent, (await AuthAsync(HttpMethod.Delete, $"/api/networks/home-net/clients/{clientId}")).StatusCode);
+        var res = await SendAsync(HttpMethod.Get, $"/join/{token}/config");
+        Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
+        Assert.Contains("revoked", await res.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Join_Unknown_Token_Is_404()
+    {
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, "/join/AAAAAAAAAAAAAAAAAAAAAAAA/config")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Join_Page_Is_Public_Html_Without_Key_Material()
+    {
+        var (_, token) = await CreateClientWithLinkAsync("page-phone");
+        using var res = await SendAsync(HttpMethod.Get, $"/join/{token}"); // no admin token — public by design
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("no-store", res.Headers.CacheControl?.ToString());
+        var html = await res.Content.ReadAsStringAsync();
+        Assert.Contains("text/html", res.Content.Headers.ContentType?.ToString());
+        Assert.Contains(token, html); // the token is embedded for the page's own url checks
+        Assert.Contains("Open in idnet app", html);
+        Assert.Contains("idnet://join?url=", html); // the deep link the page builds
+        Assert.DoesNotContain("nodeKeyHex", html);
+        Assert.DoesNotContain("pskHex", html); // never any key material on the public page
     }
 
     // ---- network writes: 501 until T2 ---------------------------------------------------------

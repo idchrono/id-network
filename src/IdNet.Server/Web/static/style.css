@@ -127,7 +127,14 @@ tr.revoked td.name { text-decoration: line-through; }
 pre.cfg {
   background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
   padding: 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5;
-  max-height: 300px; overflow: auto; white-space: pre; margin: 12px 0 0;
+  max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 12px 0 0;
+}
+
+/* the join-link QR: a light square on the dark ui — phones scan it straight off the screen */
+.qr-wrap { display: flex; justify-content: center; margin: 14px 0 4px; }
+canvas.qr {
+  background: #fff; border-radius: 8px; padding: 8px;
+  width: 216px; height: 216px; image-rendering: pixelated;
 }
 
 @media (max-width: 760px) {

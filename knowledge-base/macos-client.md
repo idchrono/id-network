@@ -5,10 +5,16 @@ The `IdNet.Desktop` / `IdNet.Droid` analogue for macOS: one self-contained binar
 and swaps only the platform glue for Darwin. It has the same front doors as the Linux desktop client:
 
 1. **Profiles + embedded local web UI** (Kestrel, the same token-gated pattern as the server's admin UI) — the
-   primary way to manage the client: import a web-UI one-time config, switch profiles, connect/disconnect, watch
-   devices and logs. (No menu-bar tray — the web UI is the management surface, per the client's scope.)
-2. **Service mode** — `idnet-mac --config FILE` imports the config and connects immediately; the same binary then
-   runs unattended as a **launchd LaunchDaemon** with nothing else to configure.
+   primary way to manage the client: import a web-UI one-time join link or config file, switch profiles,
+   connect/disconnect, watch devices and logs. (No menu-bar tray — the web UI is the management surface, per the
+   client's scope.)
+2. **Service mode** — `idnet-mac --config FILE|URL` imports the config (a `http://`/`https://` join link is fetched
+   over HTTP and burned on the server) and connects immediately; the same binary then runs unattended as a **launchd
+   LaunchDaemon** with nothing else to configure.
+
+The `idnet://` URL scheme is **not** wired on macOS: it needs a `.app` bundle (Info.plist `CFBundleURLTypes`), and
+`idnet-mac` is a plain binary + launchd. Mac users use the join page's "Download config (.json)" fallback or
+`--config URL`.
 
 No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
 exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →

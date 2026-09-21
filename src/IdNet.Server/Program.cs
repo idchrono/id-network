@@ -237,10 +237,13 @@ int Serve(string[] a)
                 _ = IPAddress.Parse(webHost); // fail loud here, not inside Kestrel
                 var token = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN")
                     ?? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, updates));
+                // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
+                // returns a link into this store instead of the config, and /join/… redeems from it.
+                var joinLinks = new JoinLinkStore();
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, updates, joinLinks));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
-                Console.WriteLine("            (add/revoke clients, upload client updates here; the config's 'server host' defaults to the request's Host header — set it explicitly when using a tunnel)");
+                Console.WriteLine("            (add/revoke clients, upload client updates here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
             }
             catch (Exception ex)
             {

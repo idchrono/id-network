@@ -1,0 +1,119 @@
+using IdNet.Core;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>JoinLinkStore (plan join-links): the token IS the credential (it hands over the device's private
+/// key), so the store pins the protections — single-use with atomic redemption, TTL expiry, revocation check
+/// at redeem, sweep, pending cap, 128-bit base64url tokens. In-memory only: nothing here may persist.</summary>
+public class JoinLinkTests
+{
+    private const string Key32 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    private static ClientConfig Cfg(string clientId = "c-abc123", string network = "default") => new()
+    {
+        Server = "203.0.113.7", PskHex = "ab", Network = network, ClientId = clientId, NodeKeyHex = Key32,
+    };
+
+    private static bool AlwaysUsable(string networkId, string clientId) => true;
+
+    [Fact]
+    public void Create_Redeems_Once_With_The_Stored_Config()
+    {
+        var store = new JoinLinkStore();
+        var (token, expires) = store.Create(Cfg());
+        Assert.Matches("^[A-Za-z0-9_-]{22}$", token); // 128 bits, base64url, no padding
+        Assert.InRange(expires - DateTime.UtcNow, TimeSpan.FromSeconds(9 * 60), TimeSpan.FromSeconds(11 * 60)); // default TTL is 10 min
+
+        var (cfg, error) = store.Redeem(token, AlwaysUsable);
+        Assert.Null(error);
+        Assert.NotNull(cfg);
+        Assert.Equal("c-abc123", cfg!.ClientId);
+        Assert.Equal(Key32, cfg.NodeKeyHex);
+
+        var (again, againError) = store.Redeem(token, AlwaysUsable); // single-use: second redemption is dead
+        Assert.Null(again);
+        Assert.NotNull(againError);
+        Assert.Equal(0, store.Count);
+    }
+
+    [Fact]
+    public void Redeem_Unknown_Token_Fails()
+    {
+        var store = new JoinLinkStore();
+        var (cfg, error) = store.Redeem("nope-nope-nope-1234", AlwaysUsable);
+        Assert.Null(cfg);
+        Assert.Equal("unknown join link", error);
+    }
+
+    [Fact]
+    public void Expired_Link_Fails_And_Is_Dropped()
+    {
+        var store = new JoinLinkStore();
+        var (token, _) = store.Create(Cfg(), ttl: TimeSpan.FromMilliseconds(50));
+        Thread.Sleep(120);
+        var (cfg, error) = store.Redeem(token, AlwaysUsable);
+        Assert.Null(cfg);
+        Assert.Equal("the join link has expired", error);
+        Assert.Equal(0, store.Count); // expiry is consuming, not probe-able
+    }
+
+    [Fact]
+    public void Revoked_Client_Is_Rejected_And_The_Link_Is_Consumed()
+    {
+        var store = new JoinLinkStore();
+        var (token, _) = store.Create(Cfg(clientId: "c-doomed"));
+
+        var (cfg, error) = store.Redeem(token, (_, _) => false); // the device was revoked in the meantime
+        Assert.Null(cfg);
+        Assert.Equal("the device was revoked before its join link was used", error);
+
+        var (again, againError) = store.Redeem(token, AlwaysUsable); // burned anyway — revocation is final
+        Assert.Null(again);
+        Assert.NotNull(againError);
+        Assert.Equal(0, store.Count);
+    }
+
+    [Fact]
+    public void Sweep_Drops_Expired_Entries()
+    {
+        var store = new JoinLinkStore();
+        store.Create(Cfg("c-one"), ttl: TimeSpan.FromMilliseconds(30));
+        store.Create(Cfg("c-two"), ttl: TimeSpan.FromMinutes(5));
+        Thread.Sleep(80);
+        store.Sweep();
+        Assert.Equal(1, store.Count);
+    }
+
+    [Fact]
+    public void Cap_Rejects_Create_At_MaxPending_And_Sweep_Frees_A_Slot()
+    {
+        var store = new JoinLinkStore();
+        for (var i = 0; i < JoinLinkStore.MaxPending - 1; i++)
+            store.Create(Cfg($"c-{i:x6}"), ttl: TimeSpan.FromHours(1));
+        store.Create(Cfg("c-expiring"), ttl: TimeSpan.FromMilliseconds(30)); // brings the table to the cap
+        Assert.Equal(JoinLinkStore.MaxPending, store.Count);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => store.Create(Cfg()));
+        Assert.Contains("too many pending join links", ex.Message);
+
+        Thread.Sleep(80);
+        store.Sweep(); // frees the expired slot
+        Assert.Equal(JoinLinkStore.MaxPending - 1, store.Count);
+        store.Create(Cfg("c-after-sweep")); // the freed slot is usable again
+        Assert.Equal(JoinLinkStore.MaxPending, store.Count);
+    }
+
+    [Fact]
+    public void Tokens_Are_Unique()
+    {
+        var store = new JoinLinkStore();
+        var tokens = new HashSet<string>();
+        for (var i = 0; i < 200; i++)
+        {
+            var (token, _) = store.Create(Cfg($"c-{i:x6}"), ttl: TimeSpan.FromMinutes(5));
+            Assert.Matches("^[A-Za-z0-9_-]{22}$", token);
+            Assert.True(tokens.Add(token), "token collision");
+        }
+    }
+}

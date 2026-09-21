@@ -2,8 +2,8 @@
 # Install idnet as a systemd service on Debian/Ubuntu (and other systemd distros).
 # Pick the role with the first argument (each installs its own binary):
 #   scripts/install-service.sh server [options]     coordination + relay server (VPS)      -> idnet-server
-#   scripts/install-service.sh desktop --config FILE [options]   the Linux mesh client as a headless service
-#                                                                (web UI + tunnel; needs CAP_NET_ADMIN)
+#   scripts/install-service.sh desktop --config FILE|URL [options]   the Linux mesh client as a headless service
+#                                                                    (web UI + tunnel; needs CAP_NET_ADMIN)
 #
 # It installs the binary, writes a unit under /etc/systemd/system/, enables and starts it.
 # Re-running updates the service in place. Use --dry-run to preview without touching the system.
@@ -61,7 +61,8 @@ Server options:
   --dns-upstream H  upstream DNS resolver for foreign-name forwarding (repeatable; e.g. 8.8.8.8)
   --dns-forward M   forwarding mode: direct (plain UDP + SO_MARK) or tunnel (through exit gateway)
 Desktop options:
-  --config FILE     REQUIRED: the web-UI-generated client config (carries the device key + network PSK)
+  --config FILE|URL REQUIRED: the web-UI's one-time join link (URL; fetched + burned at service start) or a
+                     client config FILE (carries the device key + network PSK)
   --full-tunnel     route ALL of this host's traffic through the mesh's advertised exit node (needs one present)
 
 PSK: 'server' reads the default network's PSK from a file — the installer uses /etc/idnet/psk.hex by
@@ -174,7 +175,7 @@ fi
 # ---- install path ------------------------------------------------------------------
 resolve_binary
 if [[ "$ROLE" == desktop && -z "$CLIENT_CONFIG" && "$WEB_PORT" == off ]]; then
-  echo "error: 'desktop' role requires --config FILE (or enable web UI to upload one later)." >&2; usage; exit 2
+  echo "error: 'desktop' role requires --config FILE|URL (or enable web UI to import one later)." >&2; usage; exit 2
 fi
 
 echo "== installing idnet ($ROLE) =="

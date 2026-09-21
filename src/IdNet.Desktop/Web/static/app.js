@@ -307,10 +307,15 @@ function openProfileModal(existing) {
 
 function openImportModal() {
   showModal(`
-    <h2>Import config</h2>
-    <p class="dim">Paste the one-time config JSON from the server's web UI (Add device → copy), or pick the downloaded file.</p>
-    <textarea id="i-json" placeholder='{"server": "…", "pskHex": "…", "nodeKeyHex": "…"}'></textarea>
-    <div class="field"><input id="i-file" type="file" accept=".json,application/json"></div>
+    <h2>Import device</h2>
+    <p class="dim">Paste the one-time join link from the server's web ui (Add device → copy link), or scan its QR on this machine's browser.</p>
+    <div class="field"><input id="i-link" placeholder="http://server:8787/join/…" spellcheck="false"></div>
+    <details>
+      <summary class="dim">or paste a config JSON (fallback)</summary>
+      <p class="dim">For old servers, offline hand-off or headless channels: the raw config JSON — the "Download .json" of the join page, or a saved file.</p>
+      <textarea id="i-json" placeholder='{"server": "…", "pskHex": "…", "nodeKeyHex": "…"}'></textarea>
+      <div class="field"><input id="i-file" type="file" accept=".json,application/json"></div>
+    </details>
     <div class="btns">
       <button id="i-ok" class="primary">import</button>
       <button id="i-cancel" class="ghost">cancel</button>
@@ -322,11 +327,19 @@ function openImportModal() {
     if (f) $("#i-json").value = await f.text();
   };
   $("#i-ok").onclick = async () => {
+    const link = $("#i-link").value.trim();
     const text = $("#i-json").value.trim();
-    if (!text) { $("#i-error").textContent = "paste the config JSON first"; return; }
+    $("#i-error").textContent = "";
+    if (!link && !text) { $("#i-error").textContent = "paste the one-time link (or a config JSON) first"; return; }
     try {
-      // the body IS the config JSON (the credential) — no wrapper
-      const { profile } = await api("/api/import", { method: "POST", body: text });
+      let profile;
+      if (link) {
+        // the link is the credential — the client fetches the config from the server (single-use: this burns it)
+        ({ profile } = await api("/api/import-link", { method: "POST", body: JSON.stringify({ url: link }) }));
+      } else {
+        // the body IS the config JSON (the credential) — no wrapper
+        ({ profile } = await api("/api/import", { method: "POST", body: text }));
+      }
       closeModal();
       await refreshProfiles();
       state.activeId = profile.id;

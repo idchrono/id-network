@@ -23,14 +23,16 @@ adb install -r <the .apk>                    # or: dotnet build ... -t:Run for a
 Primary flow — join a mesh whose server you manage (its web UI mints your device):
 
 1. Make sure **both TCP and UDP** 7443 of the server are reachable from the phone — see knowledge-base/deploy-run.md for the classic "TCP forwarded, UDP isn't" trap.
-2. In the server's web UI, **Add device** (name, optional DNS/stealth) → get the one-time config (QR / copy / file).
-3. On the phone: **Profiles → Import** → pick the config JSON → tap the new profile → **Connect** → accept the system VPN dialog. The app connects with the imported node key, so the server admits it from its `clients.json` record (and "Revoke" later disables exactly this device). There is no other join flow — a profile without an imported config can't connect.
+2. In the server's web UI, **Add device** (name, optional DNS/stealth) → a **one-time join link** + **QR code** appear (single-use, 10-minute expiry).
+3. On the phone: scan the QR with the camera → the join page opens in the browser → tap **"Open in idnet app"** → the app's `idnet://join` intent filter (`JoinActivity`) fetches the config (burning the link), imports a profile, and you're back on the main screen → **Connect** → accept the system VPN dialog. The app connects with the imported node key, so the server admits it from its `clients.json` record (and "Revoke" later disables exactly this device).
+   - Copy-paste instead? **⚙ Profiles → Paste** takes a link or raw config JSON from the clipboard. File fallback: **Profiles → Import** (document picker) for a saved config JSON — old servers / offline.
+   - There is no other join flow — a profile without an imported config can't connect.
 
 With full tunnel ticked, the phone's egress IP is the mesh's advertised exit node's; it appears in the directory by its
 config name.
 
 ## Notes / current limits
 
-- Literal IPv4 server address only (no DNS name resolution yet).
+- The tunnel connects by literal IPv4 only. A config whose `server` is a hostname is resolved to its first A record **at import time** and the IP is stored (an unresolvable host fails the import with a hint to set the IPv4 in Settings).
 - PSK stored as hex text in app-private SharedPreferences — fine for MVP, Keystore-wrapping is a later hardening step.
 - Aggressive OEM battery managers may kill the service despite its foreground notification; excluding the app from battery optimization keeps reconnects reliable overnight.

@@ -17,8 +17,8 @@ Written in C# / .NET 10 for Linux nodes (plus Android and desktop clients).
 ## How it works
 
 - **Identity.** Each node has a long-term X25519 static keypair. Its `NodeId` is the first 16 bytes of SHA-256(pubkey).
-  The keypair is **minted by the server** ("Add device") and handed over once in the generated config (`nodeKeyHex`) —
-  there is no local-keypair flow (the removed legacy form).
+  The keypair is **minted by the server** ("Add device") and handed over exactly once, through the one-time join link
+  (the config behind `…/join/<token>/config` carries `nodeKeyHex`) — there is no local-keypair flow (the removed legacy form).
 - **Control plane** (node ↔ server): length-prefixed JSON over TCP — registration, peer directory updates, hole-punch hints.
   Joining requires the **network's PSK**: the node MACs its identity with it, network-bound (`Membership`), so only
   key-holders can enter and each join is bound to one identity in one network. The server also requires the
@@ -34,7 +34,7 @@ Written in C# / .NET 10 for Linux nodes (plus Android and desktop clients).
 |---|---|
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
 | `src/IdNet.Server` | **the server** binary `idnet-server` — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, optional DNS + exit node. Runs standalone or as a container. |
-| `src/IdNet.Desktop`| **the Linux client** binary `idnet-desktop` — one process: profiles + embedded local web UI (token-guarded, 127.0.0.1) + optional tray icon; the same binary runs headless as a service from a single `--config FILE` (the web-UI one-time config). |
+| `src/IdNet.Desktop`| **the Linux client** binary `idnet-desktop` — one process: profiles + embedded local web UI (token-guarded, 127.0.0.1) + optional tray icon; the same binary runs headless as a service from a single `--config FILE|URL` (the web-UI one-time join link or a config file); `idnet://` deep link + single instance. |
 | `src/IdNet.Mac`    | macOS client: utun TUN + local web UI, also a headless launchd service. |
 | `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
 
@@ -75,16 +75,30 @@ Or as a container (non-root, data persisted in a volume, web UI mapped to the ho
 
 Open `http://127.0.0.1:8787/` (or SSH-tunnel in) with the printed admin token, pick a network, **"Add device"**:
 enter a name (+ optional DNS resolvers, server host, stealth). The server mints the device's X25519 node key, stores
-the record in `clients.json`, and shows a **one-time config** (copy / download / QR for Android) carrying `nodeKeyHex`
-(the device's private key) + the network PSK + connection params. That file **is the credential** — deliver it over a
-private channel and never log it. "Revoke" later disables that exact device and drops its live session.
+the record in `clients.json`, and shows a **one-time join link** — `http://<server>:<web-port>/join/<token>` — with a
+**QR code** of it and a live expiry countdown. The link is the credential (it hands over the device's private key):
+128-bit random token, **single-use** (the first import burns it), **valid 10 minutes**, never persisted or logged.
+The admin UI never shows the key itself — only the link.
+
+Get a device on:
+
+- **a phone** — scan the QR (camera → browser → join page → **"Open in idnet app"** → profile imported, press Connect),
+  or copy the link into the app's **⚙ Settings → Paste**;
+- **a Linux desktop** — open the link in a browser and hit "Open in idnet app" (after `scripts/url-scheme.sh`, the
+  running instance imports it live), or headless: `idnet-desktop --config <link>`;
+- **headless / Docker / a Mac** — `--config <link>` (the client fetches the config over HTTP and burns the link), or
+  the join page's "Download config (.json)" as the file fallback.
+
+"Revoke" later disables that exact device (and any unspent join link of it). An expired/used link is gone — revoke the
+device and add it again. The old raw-config response no longer exists; file/JSON import stays as an offline fallback.
 
 ## Run — node (Linux, needs root or CAP_NET_ADMIN for TUN)
 
-Primary flow — with the config file from the web UI (it carries the key + PSK, so nothing else to distribute):
+Primary flow — from the web UI's one-time join link (it carries the key + PSK, so nothing else to distribute):
 
 ```bash
-sudo idnet-desktop --config office-phone.json --web off
+sudo idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' --web off
+# --config takes the link (http/https) or a saved config FILE; the link burns on fetch.
 # then just use normal IPs, e.g. ping another member's 100.64.x.y address.
 ```
 
@@ -93,7 +107,7 @@ The client registers with the server, gets an overlay IP, and runs `ip addr add 
 
 There is no other join flow: the config must carry `nodeKeyHex` + `clientId` + `network` (the removed legacy form —
 just server + ports + PSK — is refused by both `ClientConfig.Parse` and the server). Old devices are re-minted through
-the web UI (**Add device**) and re-imported.
+the web UI (**Add device**) and re-imported from the fresh link.
 
 Each member is labelled by its **device name** (the config's `name`). On join the client prints every already-connected device, and joins/leaves are announced live on the server and all clients:
 
@@ -112,20 +126,27 @@ connected devices (2):
 session) a tray icon. It speaks the same web-UI config files as everything else:
 
 ```bash
-# interactive: no arguments -> empty profile list; add profiles from a web-UI config file, pick one, Connect
+# interactive: no arguments -> empty profile list; add profiles from a join link (or a config file), pick one, Connect
 idnet-desktop
 # web ui : http://127.0.0.1:8788/?token=<printed at startup>
 
-# or straight from a config (what a service does):
-idnet-desktop --config office.json        # imports the profile AND auto-connects; --full-tunnel works too
+# or straight from a one-time join link (what a service does) — fetches + burns it, imports, auto-connects:
+idnet-desktop --config 'http://vps.example.com:8787/join/AbC…'   # --full-tunnel works too
+# (…or from a saved config FILE: --config office.json)
 
 # headless: no DISPLAY/WAYLAND_DISPLAY -> the tray is skipped automatically; --no-tray forces it off
 ```
 
+**Deep link + single instance.** Run `scripts/url-scheme.sh` once and the join page's "Open in idnet app" button
+(`idnet://join?url=…`) opens the client: a fresh instance imports + connects (like `--config URL`); if an instance is
+already running the URL is handed to it over `~/.config/idnet/ctl.sock` and the fresh process exits (the running
+instance imports into its profile list — it never yanks a live session; the import shows up in its web UI's log tail).
+A second instance without a URL exits with a clear "already running" error instead of a TUN/port clash.
+
 The web UI (bound to **127.0.0.1**, token printed at startup — `--web-token` to pin, `--web off` to disable,
 `--web-host` to expose) has: connection card (profile + full-tunnel switch + connect/disconnect), profile manager
-(import a web-UI config, rename, delete — identity fields come from the config only), live device list, log tail.
-Profiles live in `~/.config/idnet/profiles.json` (mode 600) — a profile is a credential (node key + network PSK).
+(import a join link or a config file, rename, delete — identity fields come from the config only), live device list,
+log tail. Profiles live in `~/.config/idnet/profiles.json` (mode 600) — a profile is a credential (node key + network PSK).
 Needs root or `CAP_NET_ADMIN` (`setcap cap_net_admin+ep artifacts/idnet-desktop`); as a systemd service, root.
 Details: [knowledge-base/desktop-client.md](./knowledge-base/desktop-client.md).
 
@@ -209,7 +230,7 @@ web UI) and starts it:
 ```
 
 The published binaries need **no .NET install** on the target; run them directly, e.g. `artifacts/idnet-server --web` or
-`artifacts/idnet-desktop --config FILE`. A web-UI client carries its own key + PSK in the config, so nothing else is
+`artifacts/idnet-desktop --config FILE|URL`. A web-UI client carries its own key + PSK in the config, so nothing else is
 distributed. All scripts accept `-h`.
 
 For step-by-step deployment (build → server → web UI → config → join → verify), see
@@ -223,8 +244,9 @@ else podman):
 ```bash
 ./scripts/container.sh build                # -> idnet-server:latest + idnet:latest  (--server/--client for one)
 ./scripts/container.sh serve --tcp 7443 --udp 7443     # VPS server (web UI on host loopback); --exit-node for the gateway
-# mesh node in a container (TUN in the container's netns) — the web-UI's one-time config goes on the host first:
-IDNET_NODE_CONFIG=./idnet-node.json docker compose --profile node up -d
+# mesh node in a container (TUN in the container's netns) — IDNET_NODE_CONFIG is a join link or a config file:
+IDNET_NODE_CONFIG='http://vps.example.com:8787/join/AbC…' docker compose --profile node up -d
+# (…or IDNET_NODE_CONFIG=./idnet-node.json for the file fallback)
 ```
 
 | profile | image | what it does | privileges |
@@ -233,9 +255,9 @@ IDNET_NODE_CONFIG=./idnet-node.json docker compose --profile node up -d
 | `exit`   | `idnet-server` | server **and** internet exit gateway | host network, `NET_ADMIN`, `/dev/net/tun`, `ip_forward=1` |
 | `node`   | `idnet`        | mesh node = `idnet-desktop` headless from the web-UI config, TUN in the container's netns | `NET_ADMIN`, `/dev/net/tun` |
 
-Every member is a **per-client record** added in the server's web UI — run `idnet-desktop --config FILE` on the device
-(host or its own container, or the `node` profile). The web UI is published to the **host's loopback only** — reach it
-there or tunnel in.
+Every member is a **per-client record** added in the server's web UI — run `idnet-desktop --config FILE|URL` on the
+device (host or its own container, or the `node` profile). The web UI is published to the **host's loopback only** —
+reach it there or tunnel in.
 Image details, the co-located-server pitfall and podman caveats: [knowledge-base/containerization.md](./knowledge-base/containerization.md).
 
 ## Exit node & full tunnel
@@ -246,8 +268,8 @@ The simplest setup makes **the server itself** the internet exit — one process
 # VPS: coordination server that also advertises as the gateway (root needed; enables forwarding+NAT)
 sudo idnet-server --tcp 7443 --udp 7443 --exit-node
 
-# any member: send everything through it (needs root/CAP_NET_ADMIN)
-sudo idnet-desktop --config office-phone.json --full-tunnel
+# any member: send everything through it (needs root/CAP_NET_ADMIN) — from its one-time join link (or a config FILE):
+sudo idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' --full-tunnel
 ```
 
 How it works & caveats:

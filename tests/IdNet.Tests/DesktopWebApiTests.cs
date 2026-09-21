@@ -266,6 +266,97 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
     }
 
+    // ---- one-time join link import (plan join-links) ------------------------------------------
+
+    private static int FreePort()
+    {
+        var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var port = ((System.Net.IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return port;
+    }
+
+    /// <summary>Loopback HttpListener with a path-driven handler — stands in for the server's /join/… endpoints.</summary>
+    private sealed class LoopbackServer : IDisposable
+    {
+        private readonly System.Net.HttpListener _listener = new();
+        private readonly Func<string, (int Status, string Body)> _handler;
+
+        public string Prefix { get; }
+
+        public LoopbackServer(Func<string, (int Status, string Body)> handler)
+        {
+            _handler = handler;
+            Prefix = $"http://127.0.0.1:{FreePort()}/";
+            _listener.Prefixes.Add(Prefix);
+            _listener.Start();
+            _ = Task.Run(async () =>
+            {
+                while (_listener.IsListening)
+                {
+                    System.Net.HttpListenerContext ctx;
+                    try { ctx = await _listener.GetContextAsync(); }
+                    catch { break; } // Stop() mid-wait
+                    var (status, body) = _handler(ctx.Request.Url!.AbsolutePath);
+                    var bytes = Encoding.UTF8.GetBytes(body);
+                    ctx.Response.StatusCode = status;
+                    await ctx.Response.OutputStream.WriteAsync(bytes);
+                    ctx.Response.Close();
+                }
+            });
+        }
+
+        public void Dispose()
+        {
+            try { _listener.Stop(); } catch { /* already stopped */ }
+            try { _listener.Close(); } catch { /* already closed */ }
+        }
+    }
+
+    [Fact]
+    public async Task Import_Link_Fetches_The_Config_And_Creates_A_Profile()
+    {
+        // the stub serves the config at the /config endpoint (what the server's redemption endpoint would do)
+        using var s = new LoopbackServer(p => p == $"/join/{JoinToken}/config" ? (200, ConfigJson("link-pc", "client-9")) : (404, "{}"));
+        var res = await SendAsync(HttpMethod.Post, "/api/import-link", new { url = s.Prefix + "join/" + JoinToken }); // bare page link: /config is appended client-side
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+        string id;
+        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
+        {
+            var p = doc.RootElement.GetProperty("profile");
+            Assert.Equal("link-pc", p.GetProperty("name").GetString());
+            Assert.Equal("192.0.2.50", p.GetProperty("host").GetString());
+            Assert.Equal(NodeKeyHex, p.GetProperty("nodeKeyHex").GetString()); // the key arrived through the link
+            Assert.Equal("client-9", p.GetProperty("clientId").GetString());
+            id = p.GetProperty("id").GetString()!;
+        }
+
+        var list = await SendAsync(HttpMethod.Get, "/api/profiles");
+        using var ldoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        Assert.Equal(id, ldoc.RootElement.GetProperty("activeId").GetString()); // the imported profile is the active one
+    }
+
+    private const string JoinToken = "AbCdef1234567890123456";
+
+    [Fact]
+    public async Task Import_Link_404_Maps_To_The_Expired_Or_Used_Error()
+    {
+        using var s = new LoopbackServer(_ => (404, """{"error":"the join link has expired"}"""));
+        var res = await SendAsync(HttpMethod.Post, "/api/import-link", new { url = s.Prefix + "join/" + JoinToken });
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        var body = await res.Content.ReadAsStringAsync();
+        Assert.Contains("expired", body);
+        Assert.Contains("generate a new one", body);
+    }
+
+    [Fact]
+    public async Task Import_Link_Requires_A_Url()
+    {
+        var res = await SendAsync(HttpMethod.Post, "/api/import-link", new { url = "" });
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+    }
+
     // ---- connect validation (no TUN needed for these paths) --------------------------------
 
     [Fact]

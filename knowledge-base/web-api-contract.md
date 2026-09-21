@@ -16,6 +16,8 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 - Every request must send `Authorization: Bearer <admin-token>` when a token is configured (serve flag/env — T3).
   Missing/bad token → `401`. **SSE exception:** `EventSource` cannot set headers, so `GET /api/events` also accepts
   `?token=<admin-token>` (checked in constant time); the Bearer header still works there too.
+- **Join endpoints are public**: `GET /join/{token}` and `GET /join/{token}/config` take **no** Bearer token — the
+  token in the URL is the credential (single-use, 10-min TTL). Bearer is not accepted on them.
 - Errors are always JSON: `{ "error": "<human-readable message>" }` with the status code carrying the class.
 
 ## Endpoints
@@ -78,14 +80,50 @@ obfuscation in the generated config), `dns` optional (resolvers to route through
 IPv4 address). `name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the device's DNS label and is unique among
 ACTIVE clients of the network; invalid → `400`, duplicate → `409`, unknown network → `404`.
 
-Response `201 application/json`: a ready [ClientConfig](../src/IdNet.Core/ClientConfig.cs) carrying the client's
-**server-generated X25519 private node key** (`nodeKeyHex` — its per-client identity), the **network's shared PSK**
-(`pskHex` — authorization MAC + stealth key, same for every client of the network), `clientId`, `network`, `name`,
-`server`/ports, `stealth`, `dns`. **This is the only moment the private key leaves the server — the config is
-credential material: never log it, never cache it in proxies.** The UI offers it as copy / file download / QR for
-Android import. The server stores a record (node key fingerprint: `nodeIdHex` + `pubKeyHex`, no secrets) in
-clients.json; the client registers later with a MAC under the network PSK bound to `(network, nodeId, pubkey)`, so a
-leaked config compromises exactly that device and can be revoked (below).
+Response `201 application/json` — a **one-time join link**, not the config (the private key never reaches the admin
+UI or the clipboard anymore):
+
+```json
+{
+  "client": { "clientId": "c-9f2b7c", "name": "office-phone", "networkId": "default" },
+  "joinLink": "http://203.0.113.7:8787/join/AbC…",
+  "joinExpiresAtUtc": "2026-09-21T03:41:00Z"
+}
+```
+
+The link is built server-side: `{request-scheme}://{serverHost}:{web-port}/join/{token}` (same `serverHost`
+resolution as the config — `body.serverHost ?? request Host` — and the resolved web listen port). The UI shows it
+with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../src/IdNet.Core/ClientConfig.cs)
+carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **network's shared PSK**
+`pskHex`, `clientId`, `network`, `name`, `server`/ports, `stealth`, `dns`) now leaves the server only through
+`GET /join/{token}/config` below — **the link is a bearer credential: never log it, never cache it in proxies.**
+The server stores a record (node key fingerprint: `nodeIdHex` + `pubKeyHex`, no secrets) in clients.json; the client
+registers later with a MAC under the network PSK bound to `(network, nodeId, pubkey)`, so a leaked config
+compromises exactly that device and can be revoked (below).
+
+The token is 16 random bytes (base64url, 22 chars), **single-use** (atomic redemption), **valid 10 minutes**
+(injectable; not persisted — a server restart drops all pending links), capped at 1000 pending, and revoked clients
+are rejected at redemption. An expired/used link is gone — no re-issue (revoke the device, add it again).
+
+### GET /join/{token} — join page (public)
+
+Serves the embedded `static/join.html` with the token substituted in. **No admin auth, no config content** — the
+page only offers "Open in idnet app" (`idnet://join?url=<origin>/join/<token>/config`, built client-side from
+`location.origin` so reverse-proxied hosts work), "Download config (.json)" (an `<a href="…/config" download>`) and
+"Copy link". `Cache-Control: no-store`. Viewing the page does **not** consume the token. `404` for an unknown token.
+
+### GET /join/{token}/config — deliver the config (public)
+
+`200 application/json`: the full `ClientConfig` JSON, `Cache-Control: no-store`,
+`Content-Disposition: attachment; filename="idnet-<name>.json"`. **Consumes the token atomically** — the second
+request (or any request after the first) gets `404`, as do unknown/expired tokens and clients revoked since the
+link was minted. `404 { "error": … }` otherwise. The token in the URL is the credential: **no Bearer is accepted**
+on either `/join/…` route, and the token is never logged.
+
+Clients import via `ClientConfig.FetchAsync(url)` (Core): it normalizes a bare page link (`/join/<token>` →
+`/join/<token>/config`) and maps `404` to "join link is expired, already used, or unknown — generate a new one in
+the server web ui". A new client pointed at an old server gets the same `404` — the error reads as a hint to update
+the server or import a config file.
 
 ### GET /api/networks/{id}/clients — configured clients (IClientAdmin.GetClients + live presence)
 
@@ -167,7 +205,8 @@ enough for a toast meanwhile).
 |---|---|
 | GET /api/networks, GET …/{id}, GET …/{id}/devices | `INetworkRegistry` |
 | POST/PATCH/DELETE /api/networks… | `INetworkAdmin` (T2 storage) |
-| POST /api/networks/{id}/clients, GET …/clients, DELETE …/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) |
+| POST /api/networks/{id}/clients, GET …/clients, DELETE …/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) + `JoinLinkStore` (mint/redeem) |
+| GET /join/{token}, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use) + revocation check via `IClientAdmin` |
 | GET/POST /api/updates, DELETE /api/updates/{id} | `IUpdateAdmin` (updates.json store, `UpdateStore`) |
 | GET /api/events | `INetworkRegistry.PresenceChanged` |
 

@@ -66,8 +66,8 @@ cat <<EOF
   control TCP :$TCP_PORT   data UDP :$UDP_PORT   (open BOTH in your firewall)
 
 add a client: open the web ui (address + admin code printed below), "Add device",
-  copy the generated config to the device and run there:  idnet-desktop --config <file>
-(every device is per-client: its config carries the server-minted node key — there is no shared-PSK join)
+  open/scan the one-time join link (or 'Download config'), then on the device:  idnet-desktop --config <link|file>
+(every device is per-client: the link hands over the server-minted node key — there is no shared-PSK join)
 
 Ctrl+C to stop.
 EOF

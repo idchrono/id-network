@@ -2,8 +2,8 @@
 # Two images, selected by profile:
 #   docker compose --profile server      up -d    # coordination + relay server + web UI (VPS)   [Dockerfile.server]
 #   docker compose --profile exit        up -d    # same + acts as internet exit gateway (host net, root)
-#   docker compose --profile node        up -d    # join the mesh from a config file (the server web UI's one-time
-#                                                 #   config for a device — node key + network PSK); TUN in this netns  [Dockerfile]
+#   docker compose --profile node        up -d    # join the mesh from the web UI's one-time join link
+#                                                 #   (IDNET_NODE_CONFIG=<url>) or a config file; TUN in this netns  [Dockerfile]
 # Recommended entry point: ./scripts/container.sh (engine auto-detect + PSK handling).
 # Full guide: knowledge-base/containerization.md
 #
@@ -69,16 +69,19 @@ services:
     init: true
     restart: unless-stopped
 
-  # Mesh node: the desktop client running headless from a config file — the server web UI's one-time config for the
-  # device (node key + network PSK; there is no shared-PSK-only join). TUN lives in this container's netns; sibling
-  # containers join by sharing it: network_mode: "service:node".
+  # Mesh node: the desktop client running headless — joined from the server web UI's one-time join link
+  # (IDNET_NODE_CONFIG as a URL; fetched in-container at startup, which burns the link) or a config file
+  # (mounted from the host; node key + network PSK; there is no shared-PSK-only join). TUN lives in this
+  # container's netns; sibling containers join by sharing it: network_mode: "service:node".
   node:
     profiles: ["node"]
     image: idnet:${IDNET_IMAGE_TAG:-latest}
     build: *client-build
-    command: ["--config", "/etc/idnet/node.json", "--web", "off"]
+    environment:
+      IDNET_NODE_CONFIG: ${IDNET_NODE_CONFIG:-}   # join link URL or container file path (else /etc/idnet/node.json)
+    command: ["--web", "off"]
     volumes:
-      - ${IDNET_NODE_CONFIG:-./idnet-node.json}:/etc/idnet/node.json:ro,z   # credential: keep it secret
+      - ${IDNET_NODE_CONFIG_FILE:-./idnet-node.json}:/etc/idnet/node.json:ro,z   # credential: keep it secret
       - idnet-node-data:/root/.config/idnet  # profiles persist across restarts
     devices:
       - /dev/net/tun

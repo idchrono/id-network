@@ -51,4 +51,49 @@ public sealed record ClientConfig
     }
 
     public static ClientConfig LoadFile(string path) => Parse(File.ReadAllText(path));
+
+    /// <summary>Fetches the config from a URL (plan join-links) — the server's one-time join link
+    /// (<c>…/join/&lt;token&gt;</c> or <c>…/join/&lt;token&gt;/config</c>) or any plain config URL. A bare join-page
+    /// link gets its <c>/config</c> suffix appended automatically. The response body must be the ClientConfig JSON
+    /// (which the redemption endpoint also serves as an attachment). A 404 means the link is unknown, expired or
+    /// already used and maps to a fixed message; other failures get a readable one. Reused by Desktop, Mac and
+    /// Android (Core is referenced by all).</summary>
+    public static async Task<ClientConfig> FetchAsync(string url, TimeSpan? timeout = null, CancellationToken ct = default)
+    {
+        var uri = NormalizeJoinUrl(url);
+        var budget = timeout ?? TimeSpan.FromSeconds(20);
+        using var client = new HttpClient { Timeout = budget };
+        HttpResponseMessage res;
+        try { res = await client.GetAsync(uri, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        { throw new Exception($"fetching the config timed out after {budget.TotalSeconds:0}s from {uri}"); }
+        using (res)
+        {
+            var text = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (res.StatusCode == System.Net.HttpStatusCode.NotFound)
+                throw new Exception("join link is expired, already used, or unknown — generate a new one in the server web ui");
+            if (!res.IsSuccessStatusCode)
+                throw new Exception($"fetching the config failed: HTTP {(int)res.StatusCode} from {uri}");
+            return Parse(text);
+        }
+    }
+
+    /// <summary>Validates the url is absolute http(s) and rewrites a bare join-page link (<c>/join/&lt;token&gt;</c>)
+    /// to its config endpoint (<c>/join/&lt;token&gt;/config</c>); anything else (including direct <c>/config</c>
+    /// urls) passes through untouched.</summary>
+    internal static Uri NormalizeJoinUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) throw new ArgumentException("config url is empty");
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            throw new ArgumentException($"config url '{url}' must be an absolute http(s) url");
+        var path = uri.AbsolutePath.TrimEnd('/');
+        if (path.StartsWith("/join/", StringComparison.Ordinal))
+        {
+            var rest = path["/join/".Length..];
+            if (rest.Length > 0 && !rest.Contains('/')) // /join/<token> (page) -> /join/<token>/config
+                path += "/config";
+        }
+        return new UriBuilder(uri) { Path = path }.Uri;
+    }
 }
