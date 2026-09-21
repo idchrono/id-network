@@ -73,7 +73,10 @@ internal static partial class DarwinSys
 public sealed class MacTun : ITun
 {
     // ---- Darwin constants (apple/darwin-xnu bsd/net/if_utun.h + sys/sockio.h) ----
-    private const int AF_SYSTEM = 14;
+    // macOS 26 renumbered the address families: AF_SYSTEM moved from 14 (macOS ≤15) to 32. The kernel
+    // rejects the other value with EAFNOSUPPORT(47), so one binary must try both — current first, then legacy.
+    private const int AF_SYSTEM_CURRENT = 32;
+    private const int AF_SYSTEM_LEGACY = 14;
     private const int SOCK_DGRAM = 2;
     private const int SYSPROTO_CONTROL = 2;      // the control socket's protocol AND its getsockopt level
     private const int UTUN_OPT_IFNAME = 2;
@@ -92,9 +95,15 @@ public sealed class MacTun : ITun
         if (!OperatingSystem.IsMacOS())
             throw new Exception("utun is macOS-only (is this running on Darwin?)");
 
-        // 1. open the utun control socket
-        int fd = DarwinSys.socket(AF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
-        if (fd < 0) throw new Exception($"cannot create utun control socket (errno={Errno()})");
+        // 1. open the utun control socket — macOS 26 renumbered AF_SYSTEM (14 -> 32): try the current
+        //    value, then the legacy one, so a single binary runs on both old and new macOS.
+        int fd = -1, af = AF_SYSTEM_CURRENT;
+        foreach (var candidate in new[] { AF_SYSTEM_CURRENT, AF_SYSTEM_LEGACY })
+        {
+            fd = DarwinSys.socket(candidate, SOCK_DGRAM, SYSPROTO_CONTROL);
+            if (fd >= 0) { af = candidate; break; }
+        }
+        if (fd < 0) throw new Exception($"cannot create utun control socket (errno={Errno()}; tried AF_SYSTEM {AF_SYSTEM_CURRENT} and {AF_SYSTEM_LEGACY})");
 
         try
         {
@@ -114,9 +123,9 @@ public sealed class MacTun : ITun
             // 3. connect with sc_unit 0 -> the kernel allocates a free utunN; this fd becomes the data path
             var sa = new byte[SockaddrCtlLen];
             sa[0] = (byte)SockaddrCtlLen;         // sc_len
-            sa[1] = (byte)AF_SYSTEM;              // sc_family
-            sa[2] = (byte)(AF_SYSTEM & 0xFF);     // ss_sysaddr (little-endian u16)
-            sa[3] = (byte)((AF_SYSTEM >> 8) & 0xFF);
+            sa[1] = (byte)af;                     // sc_family (the value the kernel accepted above)
+            sa[2] = (byte)(af & 0xFF);            // ss_sysaddr (little-endian u16)
+            sa[3] = (byte)((af >> 8) & 0xFF);
             sa[4] = (byte)ctlId; sa[5] = (byte)(ctlId >> 8); sa[6] = (byte)(ctlId >> 16); sa[7] = (byte)(ctlId >> 24); // sc_id
             // sc_unit (bytes 8..11) = 0 -> auto-allocate; sc_reserved (12..23) = 0
             var saHandle = GCHandle.Alloc(sa);

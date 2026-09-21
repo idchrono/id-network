@@ -23,7 +23,9 @@ macOS has no `/dev/net/tun`; the TUN equivalent is the built-in **`utun`** kerne
 user-space data path through a **BSD system control socket** — the exact mechanism wireguard-go, OpenVPN and
 Cisco ziti use (no NetworkExtension, no kext, no entitlements, no MDM, no consent dialog). The lifecycle:
 
-1. `socket(AF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL)`
+1. `socket(AF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL)` — **macOS 26 renumbered the address families:
+   `AF_SYSTEM` is 32, was 14 on macOS ≤15** (the old value now fails with `EAFNOSUPPORT`/47). `MacTun`
+   tries 32 then 14 at runtime and uses whichever the kernel accepted, so one binary spans both eras.
 2. `ioctl(fd, CTLIOCGINFO, ctl_info)` with `ctl_info.ctl_name = "com.apple.net.utun_control"` → `ctl_id`
 3. `connect(fd, sockaddr_ctl{ sc_id = ctl_id, sc_unit = 0 })` — a successful `connect()` **creates `utunN`** and
    `fd` itself becomes the data path (`sc_unit 0` = the kernel allocates a free unit)
