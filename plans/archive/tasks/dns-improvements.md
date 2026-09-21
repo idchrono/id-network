@@ -1,6 +1,6 @@
 # DNS Improvements
 
-## Status: Planned
+## Status: Completed (2026-09-21 — commit c2e472d, all 7 items)
 
 ## Context
 
