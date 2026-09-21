@@ -1,5 +1,5 @@
 // idnet client web control — vanilla JS, no build step (same conventions as the server admin UI).
-// Talks to the local REST/SSE surface; the token comes from ?token= (the tray link) or localStorage.
+// Talks to the local REST/SSE surface; the token comes from ?token= (the console / launchd log line) or localStorage.
 "use strict";
 
 const state = {
@@ -7,10 +7,34 @@ const state = {
   profiles: [],
   activeId: null,
   st: { state: "idle", status: "idle", peers: [] },
+  stStats: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ---- formatting ---------------------------------------------------------------------------
+function fmtBytes(n) {
+  if (n == null) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  n = Number(n);
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return n.toFixed(n >= 100 || i === 0 ? 0 : 1) + " " + units[i];
+}
+function fmtRate(bps) {
+  if (!bps) return "0 B/s";
+  return fmtBytes(bps) + "/s";
+}
+function fmtDur(sec) {
+  if (sec == null) return "—";
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  if (h) return h + "h " + m + "m";
+  if (m) return m + "m " + s + "s";
+  return s + "s";
+}
+const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString() : "—");
 
 // ---- api --------------------------------------------------------------------------------
 function api(path, opts = {}) {
@@ -29,7 +53,12 @@ let es = null;
 function connectSse() {
   if (es) es.close();
   es = new EventSource("/api/events?token=" + encodeURIComponent(state.token));
-  es.addEventListener("state", (e) => { state.st = JSON.parse(e.data); renderConnection(); renderPeers(); renderHeader(); });
+  es.addEventListener("state", (e) => {
+    state.st = JSON.parse(e.data);
+    renderConnection(); renderUpdate(); renderPeers(); renderHeader();
+    api("/api/stats").then(renderStats).catch(() => {}); // transitions (connect/disconnect) re-baseline the stats card
+  });
+  es.addEventListener("stats", (e) => renderStats(JSON.parse(e.data))); // 1 Hz while a session is live
   es.addEventListener("presence", () => { // peers list changed — pull the fresh state
     api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); }).catch(() => {});
   });
@@ -66,7 +95,7 @@ function renderProfiles() {
       (p) => `<tr${p.id === state.activeId ? ' class="active-prof"' : ""}>
         <td class="name">${esc(p.name)}</td>
         <td class="mono">${esc(p.host)}:${esc(p.tcpPort)}</td>
-        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${(p.dns || []).length ? '<span class="badge">dns ' + p.dns.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
+        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${(p.dns || []).length ? '<span class="badge">dns ' + p.dns.length + "</span>" : ""}${(p.localSubnets || []).length ? '<span class="badge">lan ' + p.localSubnets.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
         <td>${p.nodeKeyHex ? '<span class="badge key">device key</span>' : '<span class="badge">no key</span>'}</td>
         <td class="row-actions">
           <button data-edit="${p.id}">edit</button>
@@ -75,13 +104,14 @@ function renderProfiles() {
       </tr>`
     )
     .join("");
-  syncFtToggle();
+  syncMode();
 }
 
-function syncFtToggle() {
+function syncMode() {
   const p = selectedProfile();
-  const box = $("#ft-toggle");
-  box.checked = !!(p && p.fullTunnel);
+  const mode = p && p.fullTunnel ? "full" : "split"; // proxy is a per-connect choice, never the profile default
+  $(`#mode-${mode}`).checked = true;
+  $("#proxy-port-label").textContent = (p && p.proxyPort) || 1080;
 }
 
 function renderConnection() {
@@ -98,6 +128,8 @@ function renderConnection() {
   if (p) {
     $("#summary").textContent =
       `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
+      (s.exitNode ? " · EXIT NODE" : "") +
+      (s.proxyMode ? ` · SOCKS5 :${s.proxyPort}` : "") +
       (s.fullTunnel || (p.fullTunnel && !up) ? " · full tunnel" : "") +
       ((p.dns || []).length ? ` · dns ${p.dns.length}` : "") +
       (s.overlayIp ? ` · ${s.overlayIp}/${(s.subnet || "").split("/")[1] || 16}` : "");
@@ -106,6 +138,34 @@ function renderConnection() {
   const st = $("#status");
   st.textContent = s.status || (up ? "connected" : "idle");
   st.className = "status " + (up ? "ok" : String(s.status).startsWith("error") ? "err" : "");
+}
+
+// Self-update row: offer (download it, in-band) / progress / verified file (install = binary replace + restart).
+// A verified file stays actionable after a disconnect — applying it needs no tunnel.
+function renderUpdate() {
+  const row = $("#update-row");
+  const u = state.st.update;
+  const btn = $("#update-btn");
+  const txt = $("#update-text");
+  if (!u || (!u.offered && !u.fileReady)) { row.classList.add("hidden"); return; }
+  row.classList.remove("hidden");
+  if (u.fileReady) {
+    txt.textContent = `v${u.version || "?"} downloaded — install to apply (restarts the client)`;
+    btn.textContent = "Install";
+    btn.disabled = false;
+  } else if (u.status && u.status.startsWith("downloading")) {
+    txt.textContent = u.status + " (over the tunnel)";
+    btn.textContent = "…";
+    btn.disabled = true;
+  } else if (u.status && u.status.startsWith("error")) {
+    txt.textContent = u.status;
+    btn.textContent = "retry";
+    btn.disabled = false;
+  } else if (u.offered) {
+    txt.textContent = `update available: v${state.st.appVersion || "?"} → v${u.offered.version} (${Math.max(1, Math.round(u.offered.size / 1048576))} MB)`;
+    btn.textContent = "Update";
+    btn.disabled = false;
+  } else { row.classList.add("hidden"); return; }
 }
 
 function renderPeers() {
@@ -118,6 +178,45 @@ function renderPeers() {
         <td class="mono">${esc(p.overlayIp || "—")}</td>
         <td>${p.gateway ? '<span class="badge key">exit</span>' : ""}</td>
         <td class="dim mono">${p.version ? "v" + esc(p.version) : ""}</td>
+      </tr>`
+    )
+    .join("");
+}
+
+// Statistics: live 6-second-average speed, the session's traffic, the on-disk lifetime totals,
+// and the control-link drop history (reason + how long it was up before / down after).
+function renderStats(s) {
+  state.stStats = s;
+  const sess = s.session;
+  $("#st-rx-rate").textContent = fmtRate(s.rxBps);
+  $("#st-tx-rate").textContent = fmtRate(s.txBps);
+  $("#st-uptime").textContent = sess ? "up " + fmtDur(sess.uptimeSec) : "tunnel down";
+  $("#st-rx-bytes").textContent = sess ? fmtBytes(sess.rxBytes) : "—";
+  $("#st-tx-bytes").textContent = sess ? fmtBytes(sess.txBytes) : "—";
+  $("#st-rx-pkts").textContent = sess ? sess.rxPackets.toLocaleString() : "—";
+  $("#st-tx-pkts").textContent = sess ? sess.txPackets.toLocaleString() : "—";
+
+  const c = s.cumulative;
+  const d = c.drops || {};
+  const loss = [d.noPeer, d.noExit, d.unroutable, d.queueOverflow, d.rxAuthFailed, d.staleSessions].reduce((a, b) => a + (b || 0), 0);
+  $("#cum-line").textContent =
+    `all time: ↓ ${fmtBytes(c.rxBytes)} · ↑ ${fmtBytes(c.txBytes)} · ${((c.rxPackets || 0) + (c.txPackets || 0)).toLocaleString()} pkts` +
+    ` · ${c.sessions || 0} session(s) · ${c.controlDrops || 0} control drop(s) · ${loss.toLocaleString()} lost (local)` +
+    (sess ? ` · wire ↓ ${fmtBytes(sess.udpRxBytes)} / ↑ ${fmtBytes(sess.udpTxBytes)}` : "");
+
+  const drops = s.drops || [];
+  $("#drops").classList.toggle("hidden", drops.length === 0);
+  $("#drops-empty").style.display = drops.length ? "none" : "";
+  $("#drops tbody").innerHTML = drops
+    .slice(-50)
+    .reverse()
+    .map(
+      (x) => `<tr>
+        <td class="mono">${fmtTime(x.atUtc)}</td>
+        <td>${esc(x.reason)}${x.detail ? ` <span class="dim">(${esc(x.detail)})</span>` : ""}</td>
+        <td class="mono">${fmtDur(x.linkUptimeSec)}</td>
+        <td class="mono">${x.downtimeSec != null ? fmtDur(x.downtimeSec) : "…"}</td>
+        <td class="mono mono dim">#${x.reconnectAttempt}</td>
       </tr>`
     )
     .join("");
@@ -157,7 +256,7 @@ async function refreshProfiles() {
 }
 
 function openProfileModal(existing) {
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, stealth: false, dns: [] };
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, proxyPort: 1080, stealth: false, dns: [], localSubnets: ["192.168.1.0/24"] };
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -170,6 +269,10 @@ function openProfileModal(existing) {
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
     <div class="field"><label>dns <span class="dim">(comma-separated IPv4, routed through the tunnel)</span></label>
       <input id="f-dns" value="${esc((p.dns || []).join(", "))}"></div>
+    <div class="field"><label>local subnets <span class="dim">(comma-separated CIDR, bypass tunnel in full-tunnel mode)</span></label>
+      <input id="f-local-subnets" value="${esc((p.localSubnets || []).join(", "))}" placeholder="192.168.1.0/24, 10.0.0.0/8"></div>
+    <div class="field"><label>proxy port <span class="dim">(local SOCKS5 port in proxy mode)</span></label>
+      <input id="f-proxy-port" type="number" value="${p.proxyPort || 1080}"></div>
     <label class="check inline"><input id="f-ft" type="checkbox" class="check"${p.fullTunnel ? " checked" : ""}> full tunnel</label>
     <div class="btns">
       <button id="m-save" class="primary">save</button>
@@ -185,8 +288,10 @@ function openProfileModal(existing) {
       udpPort: parseInt($("#f-udp").value, 10),
       pskHex: existing && existing.nodeKeyHex ? existing.pskHex : $("#f-psk").value.trim(),
       fullTunnel: $("#f-ft").checked,
+      proxyPort: parseInt($("#f-proxy-port").value, 10),
       stealth: true,
       dns: $("#f-dns").value.split(",").map((s) => s.trim()).filter(Boolean),
+      localSubnets: $("#f-local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
     };
     try {
       const saved = existing
@@ -202,10 +307,15 @@ function openProfileModal(existing) {
 
 function openImportModal() {
   showModal(`
-    <h2>Import config</h2>
-    <p class="dim">Paste the one-time config JSON from the server's web UI (Add device → copy), or pick the downloaded file.</p>
-    <textarea id="i-json" placeholder='{"server": "…", "pskHex": "…", "nodeKeyHex": "…"}'></textarea>
-    <div class="field"><input id="i-file" type="file" accept=".json,application/json"></div>
+    <h2>Import device</h2>
+    <p class="dim">Paste the one-time join link from the server's web ui (Add device → copy link), or scan its QR on this machine's browser.</p>
+    <div class="field"><input id="i-link" placeholder="http://server:8787/join/…" spellcheck="false"></div>
+    <details>
+      <summary class="dim">or paste a config JSON (fallback)</summary>
+      <p class="dim">For old servers, offline hand-off or headless channels: the raw config JSON — the "Download .json" of the join page, or a saved file.</p>
+      <textarea id="i-json" placeholder='{"server": "…", "pskHex": "…", "nodeKeyHex": "…"}'></textarea>
+      <div class="field"><input id="i-file" type="file" accept=".json,application/json"></div>
+    </details>
     <div class="btns">
       <button id="i-ok" class="primary">import</button>
       <button id="i-cancel" class="ghost">cancel</button>
@@ -217,11 +327,19 @@ function openImportModal() {
     if (f) $("#i-json").value = await f.text();
   };
   $("#i-ok").onclick = async () => {
+    const link = $("#i-link").value.trim();
     const text = $("#i-json").value.trim();
-    if (!text) { $("#i-error").textContent = "paste the config JSON first"; return; }
+    $("#i-error").textContent = "";
+    if (!link && !text) { $("#i-error").textContent = "paste the one-time link (or a config JSON) first"; return; }
     try {
-      // the body IS the config JSON (the credential) — no wrapper
-      const { profile } = await api("/api/import", { method: "POST", body: text });
+      let profile;
+      if (link) {
+        // the link is the credential — the client fetches the config from the server (single-use: this burns it)
+        ({ profile } = await api("/api/import-link", { method: "POST", body: JSON.stringify({ url: link }) }));
+      } else {
+        // the body IS the config JSON (the credential) — no wrapper
+        ({ profile } = await api("/api/import", { method: "POST", body: text }));
+      }
       closeModal();
       await refreshProfiles();
       state.activeId = profile.id;
@@ -235,7 +353,8 @@ async function doConnect() {
   const p = selectedProfile();
   if (!p) return;
   try {
-    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: p.id, fullTunnel: $("#ft-toggle").checked }) });
+    const mode = document.querySelector('input[name="conn-mode"]:checked').value;
+    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: p.id, fullTunnel: mode === "full", proxyMode: mode === "proxy" }) });
   } catch (e) { toast(e.message, true); }
 }
 
@@ -256,8 +375,9 @@ async function enter(token) {
     await refreshProfiles();
     $("#gate").classList.add("hidden");
     $("#app").classList.remove("hidden");
-    renderConnection(); renderPeers(); renderHeader();
+    renderConnection(); renderUpdate(); renderPeers(); renderHeader();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
+    api("/api/stats").then(renderStats).catch(() => {});
     connectSse();
   } catch (e) {
     localStorage.removeItem("idnet.client.token");
@@ -287,8 +407,22 @@ $("#toggle").onclick = () => {
   else doConnect();
 };
 
+$("#update-btn").onclick = async () => {
+  const u = state.st.update;
+  if (!u) return;
+  try {
+    if (u.fileReady) {
+      if (!confirm("Install the update now? The client binary is replaced and the process restarts.")) return;
+      await api("/api/update/apply", { method: "POST" });
+      toast("installing — the client will restart…");
+    } else {
+      await api("/api/update", { method: "POST" }); // progress arrives over SSE (state events)
+    }
+  } catch (e) { toast(e.message, true); }
+};
+
 $("#profile-select").onchange = (e) => { state.activeId = e.target.value; renderProfiles(); renderConnection(); };
-$("#ft-toggle").onchange = () => renderConnection();
+document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.onchange = () => renderConnection(); });
 
 $("#profiles").addEventListener("click", (e) => {
   const id = e.target.dataset.edit || e.target.dataset.del;

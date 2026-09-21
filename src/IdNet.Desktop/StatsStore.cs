@@ -288,7 +288,10 @@ public sealed class StatsStore : IDisposable
                 if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
                     try { File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { /* best effort */ }
             }
-            catch (IOException) { _dirty = true; /* disk problem — retry next flush; memory is authoritative */ }
+            // Exception, not IOException: .NET 10's UnauthorizedAccessException (e.g. an unwritable stats.json
+            // under a foreign-user home) no longer derives from IOException, and any disk problem must not take
+            // the client down — retry next flush, memory is authoritative.
+            catch (Exception) { _dirty = true; /* disk problem — retry next flush; memory is authoritative */ }
         }
     }
 

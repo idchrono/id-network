@@ -81,9 +81,27 @@ device is (the same `UpsertProfile` rule as the desktop client).
 Embedded Kestrel, **127.0.0.1:8788** by default (`--web [PORT]`, `--web off`, `--web-host HOST`, `--web-token CODE`
 — default token random, printed to the console log at start: `web ui : http://127.0.0.1:8788/?token=…`). Same
 contract as the desktop client: Bearer token with a `?token=` query fallback (for the SSE stream), null JSON
-properties omitted, endpoints `GET /api/state`, `POST /api/connect`, `POST /api/disconnect`, `GET|POST|PUT|DELETE
-/api/profiles[/{id}]`, `POST /api/import`, `GET /api/logs`, `GET /api/events` (SSE). The SPA is served from
-**embedded resources** through a flat catch-all route so the single-file publish stays intact.
+properties omitted. **The SPA is the desktop client's, byte-for-byte** (`Web/static/{index.html,app.js,style.css}` —
+same Connection/Statistics/Devices/Log cards, the three egress modes, the self-update row, join-link import); the
+endpoints below are the full desktop surface, so the two UIs never diverge.
+
+| endpoint | what it does |
+|---|---|
+| `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `proxyMode` (always `false`), `stealth`, `exitNode` (always `false`), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `update` (`offered?` = `{updateId,version,size,sha256,uploadedAtUtc}`, `fileReady`, `version?`, `status`), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
+| `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live counters since session start), `cumulative` (lifetime totals + `controlDrops`, `sessions`, `drops`), `drops[]` (control-link drop history), `sessions[]` — see the desktop doc's `StatsStore` section |
+| `POST /api/connect` | `{profileId?, fullTunnel?, proxyMode?}` → 202 when starting; **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first". `proxyMode: true` on an otherwise-valid profile is **409** "proxy mode (SOCKS5) is not supported on macOS" (no SO_MARK to route only the proxy's sockets through the utun — the shared UI shows the mode, macOS refuses it) |
+| `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
+| `POST /api/update` | start the in-band download of the offered darwin build over the control channel → 202; **409** + `error` when not connected, no offer, or a download is already running; progress rides the SSE `state` stream |
+| `POST /api/update/apply` | replace the running binary with the verified download (atomic `.new` + rename) and restart → 202 `{restarting:true}`; the restart is a clean exit so launchd's `KeepAlive` relaunches the new binary when a LaunchDaemon governs the process (parent PID 1), a plain re-exec otherwise |
+| `GET /api/profiles` | `{profiles:[…], activeId}` |
+| `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; refusal when the tunnel is on it). Profiles carry `proxyPort` + `localSubnets` for UI parity; `localSubnets` is honoured by full-tunnel (LAN bypass routes) |
+| `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
+| `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
+| `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
+| `GET /api/events` | SSE: initial `state` + `stats` snapshots, then `state` on every transition, `presence` on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
+
+Static SPA is served from **embedded resources** through a flat catch-all route (no traversal) so the single-file
+publish stays intact.
 
 ## Service mode (launchd)
 
@@ -116,6 +134,10 @@ notarization is required for a sideloaded root LaunchDaemon, only if distributin
 - Member-only: this client joins and (optionally) full-tunnels its own traffic; it does not act as a mesh exit
   gateway (no NAT/forwarding) — that is the Linux node agent / server's job.
 - No per-app split tunnel (like the Linux desktop client — full-tunnel or split, no allowlist).
+- **No proxy mode** (the desktop client's third egress mode, a local SOCKS5 proxy carrying only its own traffic):
+  it needs SO_MARK/fwmark policy routing, which macOS has no equivalent of — the web UI still shows the mode (the
+  shared SPA), and a connect with it selected returns the platform 409 above.
+- No exit node (`IdNet.Core.ExitNode.SetupNat` is iptables-based; Linux only) — `state.exitNode` stays `false`.
 - No menu-bar status item; management is the web UI.
 - The OS resolver is not rewritten (same as the Linux `idnet-desktop` client); profile DNS servers are registered
   with `MeshNode` and ride through the tunnel to the exit node.
