@@ -31,11 +31,45 @@ internal static class UtunFraming
     }
 }
 
+/// <summary>Darwin C exports for the utun data path, resolved with the standard source-generated interop
+/// (<c>[LibraryImport]</c>) — NOT manual <c>NativeLibrary</c> + <c>GetDelegateForFunctionPointer</c>: on macOS 26 the
+/// hand-rolled stubs were untrustworthy (<c>socket()</c> reported a failure with errno still 0, i.e. the stub
+/// misread the result, and the process later crashed with a memory access violation), while the runtime's own
+/// DllImport path (Kestrel's sockets) worked fine. Callable on Darwin only — <see cref="MacTun"/> guards with
+/// <see cref="OperatingSystem.IsMacOS"/>.</summary>
+internal static partial class DarwinSys
+{
+    [LibraryImport("libSystem.B.dylib")]
+    internal static partial int socket(int domain, int type, int protocol);
+
+    [LibraryImport("libSystem.B.dylib")]
+    internal static partial int connect(int fd, nint address, nuint addressLength);
+
+    [LibraryImport("libSystem.B.dylib")]
+    internal static partial int getsockopt(int fd, int level, int optname, nint optval, nint optlen);
+
+    [LibraryImport("libSystem.B.dylib")]
+    internal static partial long read(int fd, nint buffer, nuint count);
+
+    [LibraryImport("libSystem.B.dylib")]
+    internal static partial long write(int fd, nint buffer, nuint count);
+
+    [LibraryImport("libSystem.B.dylib")]
+    internal static partial int close(int fd);
+
+    [LibraryImport("libSystem.B.dylib")]
+    internal static partial int ioctl(int fd, nuint request, nint arg);
+
+    // __error() -> the address of the thread's errno cell
+    [LibraryImport("libSystem.B.dylib")]
+    internal static partial nint __error();
+}
+
 /// <summary>A real macOS TUN device: a <c>utun</c> unit created through the BSD system control socket
 /// (<c>com.apple.net.utun_control</c>) — the same data path wireguard-go, OpenVPN and ziti use. No
-/// NetworkExtension, no kext: a root process holds one socket whose <c>fd</c> is the tunnel. Compiled
-/// everywhere but only runs on Darwin (the control socket does not exist off-macOS; it throws a clear
-/// error so a non-macOS host degrades to "cannot create TUN" instead of crashing).</summary>
+/// NetworkExtension, no kext: a root process holds one socket whose <c>fd</c> is the tunnel. Darwin-only
+/// (guarded by <see cref="OperatingSystem.IsMacOS"/>): the control socket does not exist off-macOS, so a
+/// non-macOS host gets a clear "cannot create TUN" error instead of crashing.</summary>
 public sealed class MacTun : ITun
 {
     // ---- Darwin constants (apple/darwin-xnu bsd/net/if_utun.h + sys/sockio.h) ----
@@ -49,46 +83,18 @@ public sealed class MacTun : ITun
     private const int SockaddrCtlLen = 24;        // struct sockaddr_ctl
     private const int ReadMtu = 65_535;           // max IPv4 packet; +4 header in the read buffer
 
-    // ---- C ABI (resolved by name so the library name can vary across libc/libSystem — same pattern as the tray) ----
-    private delegate int SocketFn(int domain, int type, int protocol);
-    private delegate int ConnectFn(int fd, nint sockaddr, int addrlen);
-    private delegate int GetSockoptFn(int fd, int level, int optname, nint optval, nint optlen);
-    private delegate int ReadFn(int fd, nint buf, nuint count);
-    private delegate int WriteFn(int fd, nint buf, nuint count);
-    private delegate int CloseFn(int fd);
-    private delegate int IoctlFn(int fd, nuint request, nint arg);
-    private delegate nint ErrnoFn(); // __error() on macOS -> int* (the errno location)
-
-    private static readonly string[] LibCandidates = ["libc", "libSystem", "libSystem.B.dylib"];
-
-    private readonly SocketFn _socket;
-    private readonly ConnectFn _connect;
-    private readonly GetSockoptFn _getsockopt;
-    private readonly ReadFn _read;
-    private readonly WriteFn _write;
-    private readonly CloseFn _close;
-    private readonly IoctlFn _ioctl;
-    private readonly ErrnoFn? _errno;   // null off-Darwin (no __error export) — error text then carries no errno
-
     public string Name { get; }
     private int _fd;                 // -1 once disposed (Interlocked-guarded)
     private readonly object _writeLock = new();
 
     public MacTun()
     {
-        var lib = LoadLib();
-        _socket = Get<SocketFn>(lib, "socket");
-        _connect = Get<ConnectFn>(lib, "connect");
-        _getsockopt = Get<GetSockoptFn>(lib, "getsockopt");
-        _read = Get<ReadFn>(lib, "read");
-        _write = Get<WriteFn>(lib, "write");
-        _close = Get<CloseFn>(lib, "close");
-        _ioctl = Get<IoctlFn>(lib, "ioctl");
-        _errno = TryGet<ErrnoFn>(lib, "__error"); // best effort: the export only exists on Darwin
+        if (!OperatingSystem.IsMacOS())
+            throw new Exception("utun is macOS-only (is this running on Darwin?)");
 
         // 1. open the utun control socket
-        int fd = _socket(AF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
-        if (fd < 0) throw new Exception($"cannot create utun control socket (errno={Errno()}; macOS-only, is this running on Darwin?)");
+        int fd = DarwinSys.socket(AF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
+        if (fd < 0) throw new Exception($"cannot create utun control socket (errno={Errno()})");
 
         try
         {
@@ -99,7 +105,7 @@ public sealed class MacTun : ITun
             {
                 var nameBytes = System.Text.Encoding.ASCII.GetBytes(UtunControlName);
                 Marshal.Copy(nameBytes, 0, info, nameBytes.Length);
-                if (_ioctl(fd, CTLIOCGINFO, info) < 0)
+                if (DarwinSys.ioctl(fd, CTLIOCGINFO, info) < 0)
                     throw new Exception($"CTLIOCGINFO on the utun control failed (errno={Errno()}; need root, or not on macOS)");
                 ctlId = Marshal.ReadInt32(info, CtlNameMax); // little-endian on x86_64 and arm64
             }
@@ -116,7 +122,7 @@ public sealed class MacTun : ITun
             var saHandle = GCHandle.Alloc(sa);
             try
             {
-                if (_connect(fd, saHandle.AddrOfPinnedObject(), SockaddrCtlLen) < 0)
+                if (DarwinSys.connect(fd, saHandle.AddrOfPinnedObject(), (nuint)SockaddrCtlLen) < 0)
                     throw new Exception($"connect() to the utun control failed (errno={Errno()}; need root to create a utun)");
             }
             finally { saHandle.Free(); }
@@ -126,7 +132,7 @@ public sealed class MacTun : ITun
         }
         catch
         {
-            _close(fd);
+            DarwinSys.close(fd);
             throw;
         }
     }
@@ -138,7 +144,7 @@ public sealed class MacTun : ITun
         try
         {
             Marshal.WriteInt32(len, 64);
-            if (_getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, buf, len) < 0)
+            if (DarwinSys.getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, buf, len) < 0)
                 throw new Exception($"cannot read the utun interface name (errno={Errno()}; getsockopt UTUN_OPT_IFNAME failed)");
             return Marshal.PtrToStringAnsi(buf) ?? "";
         }
@@ -159,14 +165,14 @@ public sealed class MacTun : ITun
         {
             while (!ct.IsCancellationRequested && Volatile.Read(ref _fd) >= 0)
             {
-                int n = _read(_fd, ptr, (nuint)buf.Length);
+                long n = DarwinSys.read(_fd, ptr, (nuint)buf.Length);
                 if (n < 0)
                 {
                     if (ct.IsCancellationRequested || Volatile.Read(ref _fd) < 0) break; // device closed -> exit
                     Thread.Sleep(1); // EINTR / transient — keep going until the fd is closed
                     continue;
                 }
-                var (packet, valid) = UtunFraming.Strip(buf, n);
+                var (packet, valid) = UtunFraming.Strip(buf, (int)n);
                 if (!valid) { Thread.Sleep(1); continue; } // 0-byte / short read
                 try { onPacket(packet, packet.Length, ct).AsTask().GetAwaiter().GetResult(); }
                 catch (OperationCanceledException) { break; }
@@ -184,7 +190,7 @@ public sealed class MacTun : ITun
             lock (_writeLock)
             {
                 if (Volatile.Read(ref _fd) < 0) throw new ObjectDisposedException(nameof(MacTun));
-                if (_write(_fd, pinned.AddrOfPinnedObject(), (nuint)framed.Length) != framed.Length)
+                if (DarwinSys.write(_fd, pinned.AddrOfPinnedObject(), (nuint)framed.Length) != framed.Length)
                     throw new Exception("utun write failed (device closed or queue full)");
             }
         }
@@ -194,35 +200,13 @@ public sealed class MacTun : ITun
     public void Dispose()
     {
         int fd = Interlocked.Exchange(ref _fd, -1); // closing unblocks the reader's read()
-        if (fd >= 0) _close(fd);
+        if (fd >= 0) DarwinSys.close(fd);
     }
 
-    private static IntPtr LoadLib()
+    /// <summary>The last native error code ("?" when unreadable) — turns "the syscall failed" into WHICH error.</summary>
+    private static string Errno()
     {
-        foreach (var name in LibCandidates)
-            if (NativeLibrary.TryLoad(name, out var h)) return h;
-        throw new Exception("cannot load the C library to drive a utun (tried: " + string.Join(", ", LibCandidates) + ")");
-    }
-
-    private static T Get<T>(IntPtr lib, string exportName) where T : class
-    {
-        var ptr = NativeLibrary.GetExport(lib, exportName);
-        if (ptr == 0) throw new Exception($"'{exportName}' not found in the C library");
-        return Marshal.GetDelegateForFunctionPointer<T>(ptr);
-    }
-
-    private static T? TryGet<T>(IntPtr lib, string exportName) where T : class
-    {
-        var ptr = NativeLibrary.GetExport(lib, exportName);
-        return ptr == 0 ? null : Marshal.GetDelegateForFunctionPointer<T>(ptr);
-    }
-
-    /// <summary>The last native error code (0 = none / unavailable) — turns "the syscall failed" into WHICH error.</summary>
-    private string Errno()
-    {
-        var e = _errno;
-        if (e is null) return "?";
-        nint p = e();
+        nint p = DarwinSys.__error();
         return p == 0 ? "?" : Marshal.ReadInt32(p).ToString();
     }
 }
