@@ -1,5 +1,14 @@
 # IdNet Plans
 
+## Rules
+
+- An item (feature / task / bug) lives in `plans/<kind>/` while it is open and is listed in the matching table below.
+- When an item is done:
+  1. Mark it in its file: `## Status: Completed (<date> — <commit/PR>)`.
+  2. Move the file to `plans/archive/<kind>/` with `git mv` (so history keeps the rename, not delete+add).
+  3. Remove the item from its table below and add a row to the Archive table.
+- Archived files are frozen — no further edits except history corrections.
+
 ## Features
 
 | Feature | Description | Blockers |
@@ -12,10 +21,16 @@
 
 | Task | Description | Blockers |
 |------|-------------|----------|
-| [DNS Improvements](tasks/dns-improvements.md) | Remaining DNS quality items: response TTL caching, negative caching, EDNS(0), cache cleanup perf, metrics, configurable timeouts, retry/backoff | None |
+| _(none open)_ | | |
 
 ## Bugs
 
 | Bug | Description | Blockers |
 |-----|-------------|----------|
 | _(none yet)_ | | |
+
+## Archive
+
+| Item | Kind | Completed |
+|------|------|-----------|
+| [DNS Improvements](archive/tasks/dns-improvements.md) | task | 2026-09-21 (c2e472d) |
