@@ -19,6 +19,7 @@ OUT="$REPO_ROOT/artifacts"
 VERSION=""                 # computed below if unset
 SELF_CONTAINED=true        # default: fully standalone binary
 TRIM=false                 # optional size reduction (see caveat)
+COMPRESS=true              # single-file compression; disable with --no-compress (see .NET 10.0.13 AV fix, dotnet/runtime#132710)
 RID="${RUNTIME_ID:-}"      # target platform; auto-detected when empty
 ANDROID=auto               # auto | on | off
 MACOS=on                   # on | off — cross-compile the macOS client (osx-arm64 only); needs no special toolchain
@@ -36,6 +37,8 @@ Usage: scripts/build.sh [options]
   --framework-dependent   Emit portable (smaller) output that needs .NET installed on the host.
   -r, --runtime RID       Target runtime identifier (default auto-detected for this machine).
   --trim                  IL-trim to shrink the binaries (CAUTION: verify at runtime; JSON/crypto may need testing).
+  --no-compress           Disable single-file compression (workaround for the sporadic AccessViolation in
+                          compressed single-file apps on Apple Silicon until the .NET 10.0.13 runtime is used).
   --android               Also build the Android APK and fail if its toolchain is missing.
   --no-android            Skip the Android APK even when a toolchain exists.
   --no-macos              Skip the macOS client (idnet-mac, osx-arm64); built by default.
@@ -53,6 +56,7 @@ while [[ $# -gt 0 ]]; do
     --framework-dependent) SELF_CONTAINED=false; shift ;;
     -r|--runtime)          RID="$2"; shift 2 ;;
     --trim)                TRIM=true; shift ;;
+    --no-compress)         COMPRESS=false; shift ;;
     --android)           ANDROID=on; shift ;;
     --no-android)        ANDROID=off; shift ;;
     --no-macos)          MACOS=off; shift ;;
@@ -83,7 +87,7 @@ fi
 extra=()
 if [[ "$SELF_CONTAINED" == true ]]; then
   extra+=(--self-contained -r "$RID" \
-          -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true)
+          -p:PublishSingleFile=true -p:EnableCompressionInSingleFile="$COMPRESS")
   [[ "$TRIM" == true ]] && extra+=(-p:PublishTrimmed=true)
 else
   extra+=(--no-self-contained)
@@ -104,7 +108,7 @@ publish_one() { # $1 = project, $2 = expected output name
 publish_mac() { # -> $OUT/idnet-mac (osx-arm64 only; straight into the artifacts dir, no per-arch subdir)
   local mextra=()
   if [[ "$SELF_CONTAINED" == true ]]; then
-    mextra+=(--self-contained -r osx-arm64 -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true)
+    mextra+=(--self-contained -r osx-arm64 -p:PublishSingleFile=true -p:EnableCompressionInSingleFile="$COMPRESS")
     [[ "$TRIM" == true ]] && mextra+=(-p:PublishTrimmed=true)
   else
     mextra+=(--no-self-contained -r osx-arm64)

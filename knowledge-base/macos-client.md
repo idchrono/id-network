@@ -107,6 +107,20 @@ runtime packs): `artifacts/idnet-mac`, a self-contained single-file Mach-O binar
 unsigned/ad-hoc binary is fine to run after `xattr -d com.apple.quarantine <bin>` (or ad-hoc codesign it) — no
 notarization is required for a sideloaded root LaunchDaemon, only if distributing past the App Store.
 
+## Known pitfalls
+
+- **`CTLIOCGINFO` fails with errno 2 (ENOENT)**: the kernel control `com.apple.net.utun_control` is only
+  registered once the utun IOKit driver has attached (`utun_register_control()` in `bsd/net/if_utun.c`).
+  ENOENT means the driver is NOT loaded on that Mac — check `ifconfig utun0` (healthy Macs always have
+  utun0-3), then reboot; if it persists, `log show --predicate 'eventMessage CONTAINS "utun"'` will show a
+  boot-time `utun_register_control - ctl_register failed: N`. (errno 45, by contrast, was our own wrong
+  `CTLIOCGINFO` constant/layout — fixed; see the constants above.)
+- **Sporadic `AccessViolationException` crash (AV in Kestrel/JITed code) on Apple Silicon**: a .NET runtime
+  bug in **compressed single-file** apps on macOS 26 (the single-file image's `RW→RWX` `mprotect` on `MAP_JIT`
+  pages intermittently leaves pages non-executable) — dotnet/runtime#132627 / #132710, fixed in the
+  **.NET 10.0.13** runtime. Until the binary is built with that runtime: run with `DOTNET_TieredCompilation=0`,
+  or rebuild with `scripts/build.sh --no-compress` (disables `EnableCompressionInSingleFile`).
+
 ## MVP limits
 
 - **Needs root** (creates a utun + edits routes). Run as a root LaunchDaemon, or `sudo`.
