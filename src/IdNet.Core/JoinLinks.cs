@@ -74,6 +74,14 @@ public sealed class JoinLinkStore
         return (p.Cfg, null);
     }
 
+    /// <summary>Non-consuming liveness probe: true while the link is pending and unexpired. The public join page
+    /// uses it to 404 dead links (viewing must never redeem) — <see cref="Redeem"/> stays the only consuming path.</summary>
+    public bool IsLive(string token)
+    {
+        lock (_gate)
+            return _pending.TryGetValue(token, out var p) && DateTime.UtcNow < p.ExpiresAtUtc;
+    }
+
     /// <summary>Drops expired entries (frees the keys from RAM). Runs on the 60 s timer and opportunistically
     /// in <see cref="Create"/>/<see cref="Redeem"/> — public so callers (and tests) can force it.</summary>
     public void Sweep() { lock (_gate) SweepLocked(); }

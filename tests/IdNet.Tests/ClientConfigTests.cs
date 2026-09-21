@@ -188,6 +188,15 @@ public class ClientConfigTests
         await Assert.ThrowsAsync<ArgumentException>(() => ClientConfig.FetchAsync(s.Prefix + "join/x"));
     }
 
+    [Fact]
+    public async Task Fetch_Times_Out_When_The_Server_Hangs()
+    {
+        using var s = new LoopbackServer(_ => { Thread.Sleep(800); return (200, JoinCfgJson()); });
+        var ex = await Assert.ThrowsAsync<Exception>(() =>
+            ClientConfig.FetchAsync(s.Prefix + "join/x", timeout: TimeSpan.FromMilliseconds(200)));
+        Assert.Contains("timed out", ex.Message);
+    }
+
     [Theory]
     [InlineData("http://h:8787/join/abc", "http://h:8787/join/abc/config")]       // bare join page -> its config endpoint
     [InlineData("http://h:8787/join/abc/", "http://h:8787/join/abc/config")]       // trailing slash is harmless

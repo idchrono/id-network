@@ -116,4 +116,35 @@ public class JoinLinkTests
             Assert.True(tokens.Add(token), "token collision");
         }
     }
+
+    [Fact]
+    public async Task Concurrent_Redeems_Deliver_The_Key_Exactly_Once()
+    {
+        // The token hands over a PRIVATE key — "single-use (atomic)" is a security property, not a nicety:
+        // no interleaving may let two importers (phone + desktop, two tabs) both receive the config.
+        var store = new JoinLinkStore();
+        var (token, _) = store.Create(Cfg());
+        var results = await Task.WhenAll(Enumerable.Range(0, 32).Select(_ => Task.Run(() => store.Redeem(token, AlwaysUsable))));
+        var winners = results.Count(r => r.Cfg is not null);
+        Assert.Equal(1, winners);
+        Assert.All(results.Where(r => r.Cfg is null), r => Assert.NotNull(r.Error));
+        Assert.Equal(0, store.Count); // the key is gone from RAM after the race, whoever won it
+    }
+
+    [Fact]
+    public void IsLive_Is_Non_Consuming_And_Tracks_Expiry()
+    {
+        var store = new JoinLinkStore();
+        var (token, _) = store.Create(Cfg(), ttl: TimeSpan.FromMilliseconds(80));
+        Assert.True(store.IsLive(token));
+        Assert.True(store.IsLive(token)); // probing must not burn the link
+        var (cfg, error) = store.Redeem(token, AlwaysUsable); // still redeemable after probing
+        Assert.NotNull(cfg);
+        Assert.Null(error);
+        Assert.False(store.IsLive(token)); // redeemed -> dead
+        Thread.Sleep(120);
+        var (expired, _) = store.Create(Cfg("c-late"), ttl: TimeSpan.FromMilliseconds(10));
+        Thread.Sleep(120);
+        Assert.False(store.IsLive(expired)); // expired -> dead (without consuming)
+    }
 }
