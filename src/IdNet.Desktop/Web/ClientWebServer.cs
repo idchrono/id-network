@@ -54,6 +54,7 @@ public sealed class ClientWebServer : IAsyncDisposable
     };
 
     private sealed record ConnectBody(string? ProfileId, bool? FullTunnel, bool? ProxyMode);
+    private sealed record ImportLinkBody(string? Url);
     private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex,
         bool? FullTunnel, int? ProxyPort, bool? Stealth, string[]? Dns, string[]? LocalSubnets);
 
@@ -192,6 +193,21 @@ public sealed class ClientWebServer : IAsyncDisposable
             try
             {
                 var profile = o.App.ImportConfig(text);
+                return Ok(ctx, new { profile }, StatusCodes.Status201Created);
+            }
+            catch (Exception e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+        });
+
+        // ---- one-time join link import (plan join-links): the link is the credential — the server burns it
+        // on this fetch, so a failed import (bad/expired link) has already cost the admin a re-add ----
+        _app.MapPost("/api/import-link", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var body = await ctx.Request.ReadFromJsonAsync<ImportLinkBody>(Json);
+            if (string.IsNullOrWhiteSpace(body?.Url)) return Err(ctx, "'url' (the one-time join link) is required", StatusCodes.Status400BadRequest);
+            try
+            {
+                var profile = await o.App.ImportFromUrlAsync(body!.Url!);
                 return Ok(ctx, new { profile }, StatusCodes.Status201Created);
             }
             catch (Exception e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }

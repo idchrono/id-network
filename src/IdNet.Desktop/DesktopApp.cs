@@ -175,6 +175,16 @@ public sealed class DesktopApp
         return result;
     }
 
+    /// <summary>Imports a one-time join link (plan join-links): fetches the config over HTTP from the server
+    /// (the link IS the credential — the server burns it on this fetch) and imports it with the same
+    /// re-import-updates-in-place semantics as <see cref="ImportConfig"/>. Throws with a human-readable reason on
+    /// fetch failure (expired/used/unknown link, unreachable server) — the web API maps it to a 400.</summary>
+    public async Task<Profile> ImportFromUrlAsync(string url)
+    {
+        var cfg = await ClientConfig.FetchAsync(url);
+        return ImportConfig(cfg.ToJson());
+    }
+
     /// <summary>Connect using the active (or given) profile. <paramref name="fullTunnelOverride"/> is the UI's
     /// quick-toggle; absent = the profile's stored value. <paramref name="proxyMode"/> selects the third egress
     /// mode: a local SOCKS5 proxy on the profile's port instead of host-wide routing.

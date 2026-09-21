@@ -230,7 +230,7 @@ function modal(card) {
   if (first) first.focus();
 }
 
-function closeModal() { $("#modal").classList.add("hidden"); }
+function closeModal() { clearInterval(linkTimer); $("#modal").classList.add("hidden"); }
 
 function actionCard(title, ...bodyNodes) {
   const card = el("div", "card");
@@ -354,42 +354,68 @@ $("#add-device").onclick = () => {
     const resolvers = dns.value.split(",").map((s) => s.trim()).filter(Boolean);
     if (resolvers.length) body.dns = resolvers;
     if (host.value.trim()) body.serverHost = host.value.trim();
-    const cfg = await api(`/api/networks/${encodeURIComponent(net.networkId)}/clients`, {
+    const data = await api(`/api/networks/${encodeURIComponent(net.networkId)}/clients`, {
       method: "POST",
       body: JSON.stringify(body),
     });
-    showConfig(cfg);
-    loadClients(net.networkId); // the new row appears behind the config dialog
-    return () => {}; // keep the modal open — it now shows the one-time config (runAction closes on undefined)
+    showLink(data);
+    loadClients(net.networkId); // the new row appears behind the link dialog
+    return () => {}; // keep the modal open — it now shows the one-time link (runAction closes on undefined)
   });
   modal(card);
 };
 
-function showConfig(cfg) {
-  const text = JSON.stringify(cfg, null, 2);
-  const pre = el("pre", "cfg", text);
-  const btns = el("div", "btns");
-  const download = el("button", "primary", "download .json");
-  const copy = el("button", "ghost", "copy");
-  const close = el("button", "ghost", "close");
-  close.onclick = closeModal;
-  download.onclick = () => {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([text + "\n"], { type: "application/json" }));
-    a.download = "idnet-" + (cfg.name || "device") + ".json";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
-  copy.onclick = () => navigator.clipboard.writeText(text).then(() => toast("copied to clipboard"));
-  btns.append(copy, download, close);
+// The "Add device" result (plan join-links): the one-time link + its QR + a live expiry countdown.
+// The config (and the device's private key) is NOT shown here anymore — the link is the credential.
+let linkTimer = null;
+
+function showLink({ client, joinLink, joinExpiresAtUtc }) {
+  clearInterval(linkTimer);
+  const name = (client && client.name) || "device";
+
+  const linkText = el("pre", "cfg", joinLink); // monospace + selectable: tap to copy on mobile
+  const qr = el("canvas");
+  qr.width = 240; qr.height = 240; qr.className = "qr";
+  const qrWrap = el("div", "qr-wrap", qr);
+  const countdown = el("p", "dim");
 
   const card = el("div", "card");
   card.append(
-    el("h2", null, "client config — " + (cfg.name || "device")),
-    p("Contains this device's private key and PSK. Hand it over a private channel (scp, password manager) or paste it in the Android app. It is never shown again."),
-    pre,
-    btns,
+    el("h2", null, "device added — " + name),
+    p("One-time join link: the first import consumes it, and it expires 10 minutes after creation. Scan the QR with the phone's camera, or open the link on the device. Its private key is no longer shown in this ui."),
+    linkText,
+    qrWrap,
+    countdown,
   );
+
+  try {
+    qrcodegen.QrCode.encodeText(joinLink, qrcodegen.QrCode.Ecc.MEDIUM).drawCanvas(4, 2, qr);
+  } catch (e) {
+    qrWrap.replaceChildren(p("QR unavailable: " + e.message));
+  }
+
+  const deadline = Date.parse(joinExpiresAtUtc);
+  const tick = () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) {
+      countdown.textContent = "expired — add the device again";
+      countdown.className = "error";
+      clearInterval(linkTimer);
+      return;
+    }
+    const s = Math.ceil(ms / 1000);
+    countdown.textContent = "expires in " + String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+  };
+  tick();
+  linkTimer = setInterval(tick, 1000);
+
+  const btns = el("div", "btns");
+  const copy = el("button", "primary", "copy link");
+  const close = el("button", "ghost", "close");
+  copy.onclick = () => navigator.clipboard.writeText(joinLink).then(() => toast("copied to clipboard"));
+  close.onclick = closeModal;
+  btns.append(copy, close);
+  card.append(btns);
   modal(card);
 }
 

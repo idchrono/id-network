@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using IdNet.Core;
 using Xunit;
 
@@ -85,4 +88,119 @@ public class ClientConfigTests
     [Fact]
     public void Compact_Output_Is_Single_Line() // pasted into the Android dialog / QR codes — no newlines allowed
         => Assert.DoesNotContain('\n', new ClientConfig { Server = "h", PskHex = "aa", Network = "default", ClientId = "c-1", NodeKeyHex = Key32 }.ToJson());
+
+    // ---- FetchAsync (plan join-links): URL normalization + error mapping over a local HttpListener ----
+
+    private const string FetchMessage_404 = "join link is expired, already used, or unknown — generate a new one in the server web ui";
+
+    private static string JoinCfgJson() => new ClientConfig
+    {
+        Server = "203.0.113.7", PskHex = "ab", Name = "phone", Network = "default", ClientId = "c-abc123", NodeKeyHex = Key32,
+    }.ToJson();
+
+    private static int FreePort()
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var port = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return port;
+    }
+
+    /// <summary>Loopback HttpListener with a path-driven handler; records the request paths for assertions.</summary>
+    private sealed class LoopbackServer : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly Func<string, (int Status, string Body)> _handler;
+
+        public string Prefix { get; }
+        public List<string> RequestPaths { get; } = new();
+
+        public LoopbackServer(Func<string, (int Status, string Body)> handler)
+        {
+            _handler = handler;
+            Prefix = $"http://127.0.0.1:{FreePort()}/";
+            _listener.Prefixes.Add(Prefix);
+            _listener.Start();
+            _ = Task.Run(async () =>
+            {
+                while (_listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = await _listener.GetContextAsync(); }
+                    catch { break; } // Stop() mid-wait
+                    var (status, body) = _handler(ctx.Request.Url!.AbsolutePath);
+                    lock (RequestPaths) RequestPaths.Add(ctx.Request.Url!.AbsolutePath);
+                    var bytes = Encoding.UTF8.GetBytes(body);
+                    ctx.Response.StatusCode = status;
+                    await ctx.Response.OutputStream.WriteAsync(bytes);
+                    ctx.Response.Close();
+                }
+            });
+        }
+
+        public void Dispose()
+        {
+            try { _listener.Stop(); } catch { /* already stopped */ }
+            try { _listener.Close(); } catch { /* already closed */ }
+        }
+    }
+
+    [Fact]
+    public async Task Fetch_Absolute_Config_Url_Parses_The_Body()
+    {
+        using var s = new LoopbackServer(_ => (200, JoinCfgJson()));
+        var cfg = await ClientConfig.FetchAsync(s.Prefix + "cfg.json");
+        Assert.Equal("203.0.113.7", cfg.Server);
+        Assert.Equal("c-abc123", cfg.ClientId);
+        Assert.Contains("/cfg.json", s.RequestPaths);
+    }
+
+    [Fact]
+    public async Task Fetch_Bare_Join_Page_Link_Appends_Config()
+    {
+        using var s = new LoopbackServer(p => p == "/join/AbCdef1234567890123456/config" ? (200, JoinCfgJson()) : (404, "{}"));
+        var cfg = await ClientConfig.FetchAsync(s.Prefix + "join/AbCdef1234567890123456"); // bare page link
+        Assert.Equal("c-abc123", cfg.ClientId);
+        Assert.Contains("/join/AbCdef1234567890123456/config", s.RequestPaths); // the /config suffix was added client-side
+    }
+
+    [Fact]
+    public async Task Fetch_404_Maps_To_The_Link_Gone_Message()
+    {
+        using var s = new LoopbackServer(_ => (404, """{"error":"the join link has expired"}"""));
+        var ex = await Assert.ThrowsAsync<Exception>(() => ClientConfig.FetchAsync(s.Prefix + "join/deadbeef"));
+        Assert.Equal(FetchMessage_404, ex.Message);
+    }
+
+    [Fact]
+    public async Task Fetch_Other_Non200_Gets_A_Readable_Error()
+    {
+        using var s = new LoopbackServer(_ => (500, "boom"));
+        var ex = await Assert.ThrowsAsync<Exception>(() => ClientConfig.FetchAsync(s.Prefix + "join/x"));
+        Assert.Contains("HTTP 500", ex.Message);
+    }
+
+    [Fact]
+    public async Task Fetch_Rejects_A_Malformed_Body()
+    {
+        using var s = new LoopbackServer(_ => (200, "{ not json"));
+        await Assert.ThrowsAsync<ArgumentException>(() => ClientConfig.FetchAsync(s.Prefix + "join/x"));
+    }
+
+    [Theory]
+    [InlineData("http://h:8787/join/abc", "http://h:8787/join/abc/config")]       // bare join page -> its config endpoint
+    [InlineData("http://h:8787/join/abc/", "http://h:8787/join/abc/config")]       // trailing slash is harmless
+    [InlineData("http://h:8787/join/abc/config", "http://h:8787/join/abc/config")] // direct config url passes through
+    [InlineData("http://h:8787/cfg.json", "http://h:8787/cfg.json")]               // non-join urls pass through
+    public void NormalizeJoinUrl_Rewrites_Bare_Join_Pages(string url, string expected)
+        => Assert.Equal(expected, ClientConfig.NormalizeJoinUrl(url).ToString());
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("ftp://h/x")]
+    [InlineData("localhost:8787/join/abc")] // no scheme — the dispatch happens in the CLI, not here
+    [InlineData("not a url")]
+    public void NormalizeJoinUrl_Rejects_Non_Http_Urls(string url)
+        => Assert.Throws<ArgumentException>(() => ClientConfig.NormalizeJoinUrl(url));
 }

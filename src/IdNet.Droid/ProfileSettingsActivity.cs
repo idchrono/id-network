@@ -39,6 +39,7 @@ public sealed class ProfileSettingsActivity : Activity
         lpRow.TopMargin = 16; col.AddView(row, lpRow);
         AddButton(row, "New", (_, _) => NewProfile());
         AddButton(row, "Import", (_, _) => ImportConfig());
+        AddButton(row, "Paste", (_, _) => PasteLink());
         AddButton(row, "Edit", (_, _) => OpenEditor(_list.CheckedItemPosition >= 0 ? _list.CheckedItemPosition : _active));
         AddButton(row, "Delete", (_, _) => ConfirmDelete(_list.CheckedItemPosition >= 0 ? _list.CheckedItemPosition : _active));
 
@@ -108,27 +109,80 @@ public sealed class ProfileSettingsActivity : Activity
 
     private void ImportFromUri(global::Android.Net.Uri uri) // System.Uri vs Android.Net.Uri — both namespaces are imported
     {
+        string json;
         try
         {
             using var stream = ContentResolver!.OpenInputStream(uri)!; // SAF content:// grant lives only for this read
-            var cfg = ClientConfig.Parse(new System.IO.StreamReader(stream).ReadToEnd());
-            var name = ProfileStore.UniqueName(_profiles, string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Server : cfg.Name!);
-            _profiles.Add(new Profile
-            {
-                Name = name, Host = cfg.Server, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort,
-                PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth, Dns = cfg.Dns?.ToList() ?? [],
-                // Per-client identity (plan SPLIT T8): carried verbatim from the config.
-                NodeKeyHex = cfg.NodeKeyHex, ClientId = cfg.ClientId, Network = cfg.Network, DeviceName = cfg.Name ?? "",
-            });
-            ProfileStore.Save(this, _profiles, _active);
-            Refresh();
-            AppLog.Add($"imported config for {cfg.Server} (stealth={cfg.Stealth}, network={cfg.Network})");
+            json = new System.IO.StreamReader(stream).ReadToEnd();
         }
-        catch (Exception ex) // unreadable or malformed file — report, never crash the picker flow
+        catch (Exception ex) // unreadable file — report, never crash the picker flow
         {
             AppLog.Add($"config import error: {ex}");
             Toast.MakeText(this, "bad config file", ToastLength.Long)?.Show();
+            return;
         }
+        // Parse + import off the UI thread: the import's hostname fix does a DNS lookup.
+        _ = Task.Run(() =>
+        {
+            ClientConfig cfg;
+            try { cfg = ClientConfig.Parse(json); }
+            catch (Exception ex) { AppLog.Add($"config import error: {ex}"); RunOnUiThread(() => Toast.MakeText(this, "bad config file", ToastLength.Long)?.Show()); return; }
+            var imp = ProfileImport.FromConfig(this, _profiles, cfg);
+            RunOnUiThread(() => ApplyImport(imp));
+        });
+    }
+
+    /// <summary>"Paste": a one-time link (…/join/…) or a raw config JSON typed/pasted (usually copied from a
+    /// messenger) — the copy-paste twin of the file Import. A link is fetched (and thereby consumed) first; the
+    /// import itself runs off the UI thread (the hostname fix inside it does a DNS lookup).</summary>
+    private void PasteLink()
+    {
+        var clip = (GetSystemService(Context.ClipboardService) as global::Android.Content.ClipboardManager) // not the Android.Text one (IME)
+            ?.PrimaryClip?.GetItemAt(0)?.CoerceToText(this)?.Trim();
+        var input = new EditText(this) { InputType = InputTypes.ClassText | InputTypes.TextFlagMultiLine };
+        if (clip is not null) input.Text = clip;
+        var dlg = new AlertDialog.Builder(this); // statement-per-call: the fluent setters are nullable-annotated
+        dlg.SetTitle("Paste a one-time link or config JSON");
+        dlg.SetView(input);
+        dlg.SetPositiveButton("Import", (_, _) => _ = ImportPastedAsync(input.Text?.ToString()));
+        dlg.SetNegativeButton("Cancel", (_, _) => { });
+        dlg.Show();
+    }
+
+    private async Task ImportPastedAsync(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) { Toast.MakeText(this, "nothing to import", ToastLength.Short)?.Show(); return; }
+        var value = text.Trim();
+        ClientConfig cfg;
+        try
+        {
+            cfg = value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                ? await ClientConfig.FetchAsync(value) // the fetch consumes the one-time token on the server
+                : ClientConfig.Parse(value);
+        }
+        catch (Exception ex) // bad url, 404 (expired/used), unreachable server, or malformed JSON
+        {
+            AppLog.Add($"paste import: {ex.Message}");
+            Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show();
+            return;
+        }
+        var imp = await Task.Run(() => ProfileImport.FromConfig(this, _profiles, cfg));
+        ApplyImport(imp);
+    }
+
+    /// <summary>Shared tail of every import path (file / paste / deep link): make the new profile active,
+    /// refresh, toast — or surface the import's error (e.g. an unresolvable hostname).</summary>
+    private void ApplyImport(ProfileImport imp)
+    {
+        if (imp.Error is not null)
+        {
+            AppLog.Add($"import: {imp.Error}");
+            Toast.MakeText(this, imp.Error, ToastLength.Long)?.Show();
+            return;
+        }
+        _active = imp.Index;
+        Refresh();
+        Toast.MakeText(this, $"'{imp.Profile!.Name}' imported — press Connect on the main screen", ToastLength.Long)?.Show();
     }
 
     private int _editTarget; // which list slot the open editor belongs to — CheckedItemPosition alone is unreliable after New

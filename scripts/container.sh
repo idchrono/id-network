@@ -12,8 +12,9 @@
 # docker-compose / podman-compose binaries. Image tags also via $IDNET_IMAGE_TAG (idnet / idnet-server).
 # The SERVER needs no shared secret — clients are added in its web UI (each gets a server-minted node key).
 # The --exit-node flow uses the default network's PSK: --psk-file or ./idnet-psk.hex (auto-generated if
-# absent; IDNET_PSK_HEX is honored too). A containerized mesh node runs the desktop client on a web-UI
-# config: point IDNET_NODE_CONFIG at it and `up --profile node`.
+# absent; IDNET_PSK_HEX is honored too). A containerized mesh node runs the desktop client joined from the
+# web-UI's one-time join link: IDNET_NODE_CONFIG=<url> IDNET_NODE_CONFIG_FILE=/dev/null, then `up --profile node`
+# (a config file works too: IDNET_NODE_CONFIG_FILE=<host file>).
 
 set -euo pipefail
 
@@ -88,7 +89,7 @@ cmd_serve() {
 $( [[ "$profile" == exit ]] \
    && echo "  (exit gateway on the default network — PSK from ${PSK_FILE})" \
     || echo "add a client: open the web ui at http://127.0.0.1:${IDNET_WEB_PORT:-8787} (admin code: ./scripts/container.sh logs),"
-    echo "  choose 'Add device', copy the generated config to the device, then run:  idnet-desktop --config <file>" )
+     echo "  choose 'Add device', open/scan the one-time join link (or 'Download config'), then on the device:  idnet-desktop --config <link|file>" )
 logs:  ./scripts/container.sh logs
 EOF
 }

@@ -5,9 +5,10 @@ How to start the server, add clients, and join nodes using the **self-contained 
 runtime, so target hosts need no dependencies installed. There are now **two binaries** — the server and the client —
 and clients are added through the server's **web UI** rather than by distributing a shared secret. Linux only.
 
-> **TL;DR flow:** build → run `idnet-server` on the VPS (no PSK needed) → open the web UI → **Add device** → copy the
-> generated config to the device → `idnet-desktop --config FILE`. This is the ONLY join flow — every device is a
-> per-client record (the removed legacy shared-PSK/local-keypair form is refused by the server).
+> **TL;DR flow:** build → run `idnet-server` on the VPS (no PSK needed) → open the web UI → **Add device** → a
+> **one-time join link** + QR appear → open/scan the link (phone: "Open in idnet app"; Linux: `idnet-desktop --config
+> <link>`). This is the ONLY join flow — every device is a per-client record (the removed legacy
+> shared-PSK/local-keypair form is refused by the server).
 
 ## 0. Build once (any dev machine)
 
@@ -48,18 +49,29 @@ deliberately). The admin token is the only guard; pin it with `--web-token` or e
 ## 3. Add a client (in the web UI)
 
 In the browser: pick a network → **Add device** → enter a name (+ optional DNS resolvers, server host, stealth) → the
-server mints the device's X25519 node key, stores the record, and shows the **one-time config** (copy / file download /
-QR for Android). It contains `nodeKeyHex` (the device's private key), the network PSK, and the connection params.
+server mints the device's X25519 node key, stores the record, and shows a **one-time join link**
+(`http://<server>:<web-port>/join/<token>`) with a **QR code** and a live expiry countdown. The link is the credential
+(it hands over the device's private key): 128-bit random token, **single-use** (the first import burns it), **valid
+10 minutes**, never persisted or logged. The admin UI no longer shows the key itself — only the link.
 
-Deliver that file over a **private channel** — it is credential material (a private key), never log it.
+- **phone**: scan the QR (camera → browser → join page) → tap **"Open in idnet app"** → the profile is imported; press
+  Connect.
+- **Linux desktop**: open the link in a browser → "Open in idnet app" (after `scripts/url-scheme.sh`), or headless:
+  `idnet-desktop --config <link>`.
+- **headless / Docker / Mac**: `--config <link>` (fetches the config over HTTP and burns the link), or the join page's
+  "Download config (.json)" as the file fallback.
+
+Treat the link like the old config file — credential material, never log it. An expired/used link is gone: revoke the
+device and add it again.
 
 ## 4. Join a node (on each device, Linux)
 
 Needs **root or CAP_NET_ADMIN** — the agent creates the TUN interface and edits routes itself (`ip addr/link/route`).
-The config file carries the key + PSK, so nothing else is needed:
+`--config` takes the one-time **join link** (or a saved config FILE); the link carries the key + PSK, so nothing else
+is needed:
 
 ```bash
-sudo idnet-desktop --config ~/office-phone.json --web off
+sudo idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' --web off
 # log shows, e.g.: mesh up: idnet0 = 100.64.x.y/16
 ```
 
@@ -81,8 +93,8 @@ ip addr show idnetN    # this host's mesh IP
 ## Revoke a client
 
 In the web UI, **Revoke** on a client row: the server marks the record revoked, drops the live session, and refuses the
-device's next (re)registration (`client revoked`). The config file stops working; the record stays for the audit trail
-(and its name can be re-minted).
+device's next (re)registration (`client revoked`). Any **unspent join link** of the device dies with it (revocation is
+checked when the link is redeemed); the record stays for the audit trail (and its name can be re-minted).
 
 ## Multi-network, web UI and DNS (optional)
 
@@ -117,9 +129,9 @@ The old shared-PSK + local-keypair join (a config with just `server`/`ports`/`ps
 exists: the server requires `Register.Network` on every join and a per-client `clients.json` record on **every**
 network (the `default` network included), and client configs must carry `nodeKeyHex`/`clientId`/`network`
 (`ClientConfig.Parse` rejects the old form). Old deployments' devices must be re-minted through the web UI
-(**Add device**) and re-imported; their old configs/profiles stop working at connect time with a hint to import a
-fresh config. The default network's PSK still exists (the built-in exit node registers into it), but it alone no
-longer admits a device.
+(**Add device**) and re-imported from the fresh join link; their old configs/profiles stop working at connect time
+with a hint to import a fresh config. The default network's PSK still exists (the built-in exit node registers into
+it), but it alone no longer admits a device.
 
 ## Notes & troubleshooting
 
@@ -144,7 +156,7 @@ Re-running updates the service; `-n/--dry-run` previews everything without touch
 
 ```bash
 sudo ./scripts/install-service.sh server                       # -> idnet-server.service (VPS)
-sudo ./scripts/install-service.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-desktop.service (the mesh client)
+sudo ./scripts/install-service.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-desktop.service (the mesh client; --config also takes a one-time join link URL)
 # sudo ./scripts/install-service.sh <role> --remove             # stop/disable/remove the unit (--purge-data also deletes data)
 ```
 

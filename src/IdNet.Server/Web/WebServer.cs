@@ -17,8 +17,11 @@ namespace IdNet.Server.Web;
 /// by default; exposing it elsewhere is an explicit operator choice (--web-host) and the token then matters.
 /// <see cref="Clients"/> is the clients.json admin (plan SPLIT) — "Add device" / "Revoke" live here, not in the
 /// CLI; <see cref="Admin"/> is the networks.json admin; <see cref="Updates"/> is the updates.json admin
-/// (client-update artifacts — null only in tests that don't wire the store).</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null);
+/// (client-update artifacts — null only in tests that don't wire the store); <see cref="JoinLinks"/> is the
+/// one-time join-link store (plan join-links) — the "Add device" response carries a link into it instead of the
+/// config, and the public <c>/join/…</c> endpoints redeem from it (null only in tests that don't wire it).
+/// <see cref="JoinLinkTtl"/> is null by default = the store's own default (10 minutes).</summary>
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE, coded exclusively against the management contracts (INetworkRegistry /
@@ -88,6 +91,8 @@ public sealed class WebServer : IAsyncDisposable
 
     private void MapApi(WebOptions o)
     {
+        var ui = EmbeddedUi.Load(typeof(WebServer).Assembly); // the join page and the catch-all static UI both serve from it
+
         // ---- networks (reads: INetworkRegistry; writes: INetworkAdmin — the data-dir networks.json store) ----
         _app.MapGet("/api/networks", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, new { networks = o.Registry.GetNetworks() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
@@ -140,23 +145,60 @@ public sealed class WebServer : IAsyncDisposable
             return Ok(ctx, new { devices = o.Registry.GetDevices(id) });
         });
 
-        // "Add device": mints the client's node keypair (its identity) server-side, stores the record, and returns the
-        // one-time client config (201), stamped with the network's shared PSK. The config is credential material —
-        // the UI offers copy/download/QR, never logs it.
+        // "Add device": mints the client's node keypair (its identity) server-side, stores the record, and returns
+        // a ONE-TIME JOIN LINK (201, plan join-links) — the link is the credential now; the response no longer
+        // carries the config, so the device's private key never reaches the admin UI or the clipboard.
         _app.MapPost("/api/networks/{id}/clients", async (HttpContext ctx, string id) =>
         {
             if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            if (o.JoinLinks is null) return Err(ctx, "join links are not wired on this server", StatusCodes.Status503ServiceUnavailable);
             var body = await ctx.Request.ReadFromJsonAsync<ClientBody>(Json);
             var name = body?.Name?.Trim() ?? "";
             if (!NetworkInfo.IsSafeLabel(name))
                 return Err(ctx, "'name' must be a DNS-safe label: a-z, 0-9 and '-' (1..32 chars, no leading/trailing '-')", StatusCodes.Status400BadRequest);
             // The UI may be reached through a tunnel where the Host header is a loopback; the request body wins in that case.
             var serverHost = string.IsNullOrWhiteSpace(body?.ServerHost) ? ctx.Request.Host.Host : body!.ServerHost!.Trim();
-            try { return Ok(ctx, o.Clients.CreateClient(id, name, body!.Stealth, body.Dns, serverHost), StatusCodes.Status201Created); }
+            ClientConfig cfg;
+            try { cfg = o.Clients.CreateClient(id, name, body!.Stealth, body.Dns, serverHost); }
             catch (KeyNotFoundException e) { return Err(ctx, e.Message, StatusCodes.Status404NotFound); }
             catch (ArgumentException e) { return Err(ctx, e.Message, e.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase) ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest); }
+            (string Token, DateTime ExpiresAtUtc) link;
+            try { link = o.JoinLinks.Create(cfg, o.JoinLinkTtl); }
+            catch (InvalidOperationException e) { return Err(ctx, e.Message, StatusCodes.Status503ServiceUnavailable); }
+            var webPort = Uri.TryCreate(BaseUrl, UriKind.Absolute, out var listen) ? listen.Port : o.Port; // resolved listen port (port 0 is real after Start)
+            var linkUrl = $"{ctx.Request.Scheme}://{serverHost}:{webPort}/join/{link.Token}";
+            return Ok(ctx, new
+            {
+                client = new { cfg.ClientId, name = cfg.Name ?? name, networkId = cfg.Network },
+                joinLink = linkUrl,
+                joinExpiresAtUtc = link.ExpiresAtUtc,
+            }, StatusCodes.Status201Created);
         });
+
+        // ---- one-time join links (plan join-links; PUBLIC — the URL token IS the credential, Bearer not accepted) ----
+        // The page never contains config and viewing it does not consume the link; the redemption endpoint below
+        // burns the token atomically. Both are no-store (the token is a bearer credential in the url).
+        _app.MapGet("/join/{token}", (HttpContext ctx, string token) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            if (ui.TryGet("join.html") is not { } template) return Results.NotFound();
+            var page = System.Text.Encoding.UTF8.GetString(template).Replace("{{TOKEN}}", EscapeHtml(token));
+            return Results.Content(page, "text/html; charset=utf-8");
+        });
+
+        _app.MapGet("/join/{token}/config", (HttpContext ctx, string token) =>
+        {
+            if (o.JoinLinks is null) return Err(ctx, "join links are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            // Revocation check at redemption: the record must exist and not be revoked (over IClientAdmin — no interface change).
+            var (cfg, error) = o.JoinLinks.Redeem(token, (net, cid) => o.Clients.GetClients(net).Any(c => c.ClientId == cid && !c.Revoked));
+            if (cfg is null) return Err(ctx, error!, StatusCodes.Status404NotFound); // never logged: the token is the credential
+            ctx.Response.Headers.CacheControl = "no-store";
+            ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"idnet-{cfg.Name ?? "device"}.json\"";
+            return Results.File(System.Text.Encoding.UTF8.GetBytes(cfg.ToJson()), "application/json");
+        });
+
+        static string EscapeHtml(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
 
         // Configured clients merged with live presence (joined by nodeIdHex): the UI's clients table.
         _app.MapGet("/api/networks/{id}/clients", (HttpContext ctx, string id) =>
@@ -247,8 +289,7 @@ public sealed class WebServer : IAsyncDisposable
             finally { o.Registry.PresenceChanged -= onPresence; }
         });
 
-        // ---- Static UI (embedded; the catch-all loses to the more specific /api routes) ----
-        var ui = EmbeddedUi.Load(typeof(WebServer).Assembly);
+        // ---- Static UI (embedded; the catch-all loses to the more specific /api and /join routes) ----
         _app.MapGet("/", () => ui.Serve("index.html"));
         _app.MapGet("/{*file}", (string file) => ui.Serve(file));
 
@@ -299,5 +340,13 @@ internal sealed class EmbeddedUi
         if (file.Length == 0 || file.Contains('/') || file.Contains('\\') || file.Contains("..")) return Results.NotFound(); // flat layout, no traversal
         if (!_files.TryGetValue(file, out var data)) return Results.NotFound();
         return Results.File(data, Types.TryGetContentType(file, out var ct) ? ct : "application/octet-stream");
+    }
+
+    /// <summary>Raw bytes of an embedded file (the join page template is substituted before serving).</summary>
+    public byte[]? TryGet(string path)
+    {
+        var file = path.TrimStart('/');
+        if (file.Length == 0 || file.Contains('/') || file.Contains('\\') || file.Contains("..")) return null; // flat layout, no traversal
+        return _files.TryGetValue(file, out var data) ? data : null;
     }
 }

@@ -4,8 +4,8 @@ idnet ships **two images** — `Dockerfile` (the client `idnet`, contains `idnet
 `Dockerfile.server` (the server `idnet-server`) — plus a `compose.yaml`, so the server and mesh nodes can run in
 containers with **either Docker or Podman** (same compose file). The wrapper `scripts/container.sh` auto-detects the
 engine. The server needs **no shared secret** to admit clients: they are added in its web UI (each gets a server-minted
-node key); the `node` profile's config file carries the device's node key + network PSK, and only the exit gateway
-mounts the default network's PSK (it registers into that network).
+node key); the `node` profile joins from the device's **one-time join link** (or a config file) — the link carries the
+node key + network PSK — and only the exit gateway mounts the default network's PSK (it registers into that network).
 
 ## Images
 
@@ -20,14 +20,17 @@ web UI):
 - `iproute2`/`iptables`/`procps` are installed only for the `--exit-node` variant (embedded gateway TUN + NAT); harmless
   otherwise.
 
-**`idnet`** (`Dockerfile`, from `mcr.microsoft.com/dotnet/runtime`): the `idnet-desktop` binary run headless from a
-config file; runs as **root inside the container** because TUN creation and `ip` calls need `CAP_NET_ADMIN`, which is
-granted per-container (compose), so no host privileges are implied. `iproute2` for TUN addressing/routes.
+**`idnet`** (`Dockerfile`, from `mcr.microsoft.com/dotnet/runtime`): the `idnet-desktop` binary run headless, joined
+via the entrypoint (`docker/entrypoint-node.sh`): `IDNET_NODE_CONFIG` is either a **one-time join link URL** (fetched
+inside the container at startup — which burns the link) or a container config-file path (default
+`/etc/idnet/node.json`, the file compose mounts). Runs as **root inside the container** because TUN creation and `ip`
+calls need `CAP_NET_ADMIN`, which is granted per-container (compose), so no host privileges are implied. `iproute2`
+for TUN addressing/routes.
 
 Secrets are **never baked into an image**: `.dockerignore` excludes `idnet-psk*.hex`/`*.psk`. The exit profile
-bind-mounts the default network's PSK read-only at `/etc/idnet/psk.hex`; the `node` profile bind-mounts the device's
-config file (node key + network PSK) at `/etc/idnet/node.json`. The version stamp (`YYYY.MM.DD.HHMMSS`) is passed via
-`--build-arg BUILD_VERSION`, same convention as `scripts/build.sh`.
+bind-mounts the default network's PSK read-only at `/etc/idnet/psk.hex`; the `node` profile bind-mounts the host file
+named by `IDNET_NODE_CONFIG_FILE` (default `./idnet-node.json`) at `/etc/idnet/node.json`. The version stamp
+(`YYYY.MM.DD.HHMMSS`) is passed via `--build-arg BUILD_VERSION`, same convention as `scripts/build.sh`.
 
 ## Quick start — wrapper script
 
@@ -36,8 +39,10 @@ config file (node key + network PSK) at `/etc/idnet/node.json`. The version stam
 # VPS: coordination server + web UI (non-root, /data volume):
 ./scripts/container.sh serve --tcp 7443 --udp 7443            # add --exit-node for the gateway variant
 #   admin code: ./scripts/container.sh logs  — then add clients in the web UI (http://127.0.0.1:8787)
-# mesh member in a container: put the web-UI's one-time config on the host, then
-IDNET_NODE_CONFIG=./idnet-node.json docker compose --profile node up -d
+# mesh member in a container — from the one-time join link (no host file needed):
+IDNET_NODE_CONFIG='http://<server>:8787/join/AbC…' IDNET_NODE_CONFIG_FILE=/dev/null docker compose --profile node up -d
+# …or from a config file on the host (the join page's "Download config (.json)"):
+IDNET_NODE_CONFIG_FILE=./idnet-node.json docker compose --profile node up -d
 ./scripts/container.sh logs        # ps / down also available
 ```
 
@@ -61,22 +66,27 @@ Two images, three roles selected by profile:
 |---|---|---|---|
 | `server` | `idnet-server` | coordination + relay + web UI; data in the `/data` volume | none — non-root; publishes TCP/UDP 7443 and the web port **on the host's loopback only** |
 | `exit`   | `idnet-server` | server **and** internet exit gateway (`--exit-node`) | host network, `NET_ADMIN`, `/dev/net/tun`, `net.ipv4.ip_forward=1`; default-network PSK mounted |
-| `node`   | `idnet`        | mesh node = `idnet-desktop` headless from the web-UI config (node key + network PSK), TUN in the container's netns | `NET_ADMIN`, `/dev/net/tun` |
+| `node`   | `idnet`        | mesh node = `idnet-desktop` headless from the web-UI **join link** (or a config file), TUN in the container's netns | `NET_ADMIN`, `/dev/net/tun` |
 
 ```bash
 docker compose --profile server up -d                       # or: podman-compose …
-# node profile: the web-UI's one-time config file must exist on the host first:
-IDNET_NODE_CONFIG=./idnet-node.json docker compose --profile node up -d
+# node profile — from the one-time join link (no host file needed):
+IDNET_NODE_CONFIG='http://<server>:8787/join/AbC…' IDNET_NODE_CONFIG_FILE=/dev/null docker compose --profile node up -d
+# …or from a config file on the host (the join page's "Download config (.json)"; default path ./idnet-node.json):
+docker compose --profile node up -d
 ```
 
 Compose variables (all optional except as noted): `IDNET_IMAGE_TAG`, `IDNET_TCP_PORT`/`IDNET_UDP_PORT` (server
 publishing), `IDNET_WEB_PORT` (default 8787, host-side), `IDNET_WEB_TOKEN` (else a code is generated and printed to the
-logs), `IDNET_NODE_CONFIG` (host path of the node's config file, default `./idnet-node.json`; `node` profile),
+logs), `IDNET_NODE_CONFIG` (the node's one-time **join link URL** or a container config-file path, default
+`/etc/idnet/node.json`; `node` profile — a `http://`/`https://` value is fetched inside the container at startup,
+which burns the link), `IDNET_NODE_CONFIG_FILE` (host file bind-mounted at `/etc/idnet/node.json` for the file flow,
+default `./idnet-node.json`; set it to `/dev/null` when joining from a link so no host file is needed),
 `IDNET_PSK_HOST_FILE` (host PSK path, default `./idnet-psk.hex`; exit profile only).
 
-New clients are **not** a profile: add them in the server's web UI and run `idnet-desktop --config FILE` on the device —
-either on the host, or in your own container (build `idnet`, mount the config, `--device /dev/net/tun --cap-add
-NET_ADMIN`). The `node` profile is the containerized form of the same thing.
+New clients are **not** a profile: add them in the server's web UI and run `idnet-desktop --config FILE|URL` on the
+device — either on the host, or in your own container (build `idnet`, mount the config / pass the link,
+`--device /dev/net/tun --cap-add NET_ADMIN`). The `node` profile is the containerized form of the same thing.
 
 ## How TUN-in-a-container behaves
 
@@ -119,13 +129,14 @@ The fix is addressing, not firewalling:
 ```bash
 # same compose project — all services share the project network; "server" is a DNS name.
 # The node's config file points at it ("server": "server", container port 7443 — not the host-published one):
-IDNET_NODE_CONFIG=./idnet-node.json docker compose --profile node up -d
+IDNET_NODE_CONFIG_FILE=./idnet-node.json docker compose --profile node up -d
+# (…or IDNET_NODE_CONFIG='http://server:8787/join/AbC…' IDNET_NODE_CONFIG_FILE=/dev/null for the link)
 
 # or with raw docker, on a shared user-defined network, by the server container's IP:
 docker network create idnet
 docker run -d --network idnet … idnet-server
-docker run -d --network idnet --device /dev/net/tun --cap-add NET_ADMIN … \
-    idnet-desktop --config node.json --web off        # node.json's "server" = the server container's IP
+docker run -d --network idnet --device /dev/net/tun --cap-add NET_ADMIN -e IDNET_NODE_CONFIG=node.json … \
+    idnet --web off                                     # node.json's "server" = the server container's IP
 ```
 
 A node reaching the server container directly is L2-delivered on the bridge with no host in the path, so the server
@@ -182,11 +193,14 @@ record.
 With Docker on Linux, using `docker run` invocations equivalent to the compose services:
 
 - **Server image** — non-root, data in `/data`, web UI on the published loopback port, admin code in `docker logs`,
-  401 without the token, **Add device → 201** with a one-time config, `clients.json` + `networks.json` persist across a
+  401 without the token, **Add device → 201** with a one-time join link, `clients.json` + `networks.json` persist across a
   container restart, healthcheck `healthy`.
 - **Client data plane** — two `idnet` nodes with `--cap-add NET_ADMIN --device /dev/net/tun`: registration, overlay-IP
   assignment, full XK handshake over UDP and encrypted Data frames in both directions (direct path), plus the in-process
   integration tests (`dotnet test`) covering forced-relay delivery.
+- **Join link in the container** (plan join-links) — a node started with
+  `IDNET_NODE_CONFIG=<join link>` (compose and raw `docker run`) fetches the config in-container, joins the mesh, and
+  the link 404s on any second fetch (single-use); the file flow (mount via `IDNET_NODE_CONFIG_FILE`) is unchanged.
 - **Server restart** — nodes re-registered on their own and traffic kept flowing (see Persistence & lifecycle).
 - **Co-location pitfall** — reproduced and root-caused (see above): nodes reaching the server through a host-published
   port get their endpoints recorded as the host bridge IP; node-to-node data then doesn't flow. Addressing via the shared

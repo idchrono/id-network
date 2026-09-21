@@ -5,12 +5,15 @@ reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `Linux
 with three front doors:
 
 1. **Profiles + embedded local web UI** (Kestrel, the same token-gated pattern as the server's admin UI) — the
-   primary way to manage the client: import a web-UI one-time config, switch profiles, connect/disconnect, watch
-   devices and logs.
+   primary way to manage the client: import a web-UI one-time join link (or a config file), switch profiles,
+   connect/disconnect, watch devices and logs.
 2. **Optional tray icon** (`libappindicator3` via P/Invoke) — open web UI / connect-toggle / quit; icon state
    mirrors the tunnel state. Skipped automatically when there is no `DISPLAY`/`WAYLAND_DISPLAY` (headless).
-3. **Service mode** — `idnet-desktop --config FILE` imports the config and connects immediately; the same binary
-   then runs unattended as a systemd service with nothing else to configure.
+3. **Service mode** — `idnet-desktop --config FILE|URL` imports the config (fetching the link over HTTP, burning it
+   on the server) and connects immediately; the same binary then runs unattended as a systemd service with nothing
+   else to configure.
+4. **`idnet://` deep link** (URL scheme) — the join page's "Open in idnet app" button; single-instance via
+   `~/.config/idnet/ctl.sock` (see below).
 
 No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
 exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →
@@ -36,12 +39,15 @@ equivalent) plus a stable `Id` the API addresses it by:
   left on disk) can no longer connect — Connect refuses it with a hint to re-import a fresh config (the local
   keypair at `~/.config/idnet/key.json` is gone with the legacy flow).
 
-**Import** (`POST /api/import`, body = the "Add device" JSON verbatim) parses via `ClientConfig.Parse` (same
-validation as the CLI — the config must carry `nodeKeyHex` + `clientId` + `network`, the removed legacy form
-fails), copies everything, and makes the imported profile the active one. Re-importing the same device — matched
-by `ClientId`, else by `NodeKeyHex` — **updates the existing profile in place** (same `Id`), so a re-issued config
-for a device never accumulates duplicates. New names get `-2`, `-3`… suffixes on
-collision. Deleting a profile that the live tunnel is using is refused (disconnect first).
+**Import** comes in two shapes and both end in the same path: `POST /api/import` (raw body = a config JSON
+verbatim) or `POST /api/import-link { "url": "http://…/join/…" }` (the one-time link — the server's web UI is the
+primary path; the link is fetched via Core's `ClientConfig.FetchAsync`, which burns it on the server). The config is
+parsed via `ClientConfig.Parse` (same validation as the CLI — it must carry `nodeKeyHex` + `clientId` + `network`,
+the removed legacy form fails), copied, and the imported profile is made the active one. Re-importing the same
+device — matched by `ClientId`, else by `NodeKeyHex` — **updates the existing profile in place** (same `Id`), so a
+re-issued config for a device never accumulates duplicates. New names get `-2`, `-3`… suffixes on collision.
+Deleting a profile that the live tunnel is using is refused (disconnect first). A 404 link fetch maps to
+"join link is expired, already used, or unknown — generate a new one in the server web ui" (HTTP 400).
 
 ## The local web API (token-gated)
 
@@ -61,6 +67,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | `GET /api/profiles` | `{profiles:[…], activeId}` |
 | `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it) |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
+| `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
 | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
@@ -102,12 +109,35 @@ Counted (`TrafficStats`, raised by `MeshNode`):
 
 ```
 idnet-desktop --config /etc/idnet/office.json [--full-tunnel] [--stealth] [--web off] [--no-tray]
+idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' [--full-tunnel]   # the one-time join link
 ```
 
-`--config` (a bare positional path works too) is the whole setup: it imports the profile, connects, and on a
-failed initial connect **stays up** — the web UI can fix the profile (bad PSK/host) and retry without restarting
-the service. Without a display the tray simply doesn't start. `cleanup-routing` subcommand = crash recovery for
-leftover full-tunnel rules (also wired as the systemd `ExecStopPost`).
+`--config FILE|URL` (a bare positional path/url works too) is the whole setup: it imports the profile, connects,
+and on a failed initial connect **stays up** — the web UI can fix the profile (bad PSK/host) and retry without
+restarting the service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP;
+anything else is a config file. Without a display the tray simply doesn't start. `cleanup-routing` subcommand =
+crash recovery for leftover full-tunnel rules (also wired as the systemd `ExecStopPost`).
+
+## Deep link (`idnet://`) + single instance
+
+The join page's "Open in idnet app" button fires `idnet://join?url=<…/join/<token>/config>`. The desktop client is
+the URL-scheme handler, but the scheme handler **spawns a fresh process** — so the client enforces one owner:
+
+- On start it tries to bind **`~/.config/idnet/ctl.sock`** (honors `XDG_CONFIG_HOME`). Bound = this process owns the
+  instance. A stale socket from a crash is probed (a live listener accepts the probe) and replaced.
+- A second process **carrying a URL** (deep link / `--config URL`) sends the URL over the socket (one UTF-8 line,
+  ≤4 KB) and exits 0; the owning instance fetches + imports it and logs the result (visible live in its web UI's log
+  tail over SSE). A running instance **only imports — it never auto-connects**, so a hand-off can't yank a live
+  session. A second process **without** a URL exits with a clear "already running" error (instead of a TUN/port
+  clash).
+- A **fresh** instance with a URL imports **and auto-connects** (the `--config URL` semantics) — that's the
+  "open the link on a machine with nothing running" path.
+- The socket is unlinked on shutdown.
+
+**URL-scheme registration (Linux)** — `scripts/url-scheme.sh`: writes
+`~/.local/share/applications/idnet.desktop` (`Exec=idnet-desktop %u`, `MimeType=x-scheme-handler/idnet;`,
+`NoDisplay=true`), then `update-desktop-database` + `xdg-mime default`. `--remove` unregisters. After that, a
+browser link tap routes straight to the running (or fresh) client.
 
 `scripts/install-service.sh desktop --config FILE` installs it: unit `idnet-desktop.service`, `User=root` (TUN +
 routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the binary is the unprivileged alternative for

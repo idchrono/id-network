@@ -32,9 +32,11 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build /app/publish ./
+COPY docker/entrypoint-node.sh /entrypoint-node.sh
+RUN chmod +x /entrypoint-node.sh
 # Runs as root inside the container: TUN creation and `ip` calls need CAP_NET_ADMIN, which is
 # granted per-container (compose.yaml), so no host privileges are implied by this image.
-# Legacy shared-PSK nodes: mount a config file (server + ports + pskHex, no nodeKeyHex) — the local
-# keypair then lives in /root/.config/idnet; persist that path with a volume across restarts.
-ENTRYPOINT ["/app/idnet-desktop"]
+# The entrypoint resolves IDNET_NODE_CONFIG (a one-time join link URL or a container config-file path)
+# into --config; the profiles volume (/root/.config/idnet) persists across restarts.
+ENTRYPOINT ["/entrypoint-node.sh"]
 CMD ["--help"]

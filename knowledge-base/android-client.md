@@ -23,13 +23,33 @@
 Multiple named profiles live as one JSON array in SharedPreferences; a spinner switches between them, New/Import/Edit/Delete manage the list, and the active index persists so an always-on restart reopens on the same profile. A config saved by a pre-profiles build (flat `host`/`tcp`/... keys) is imported once under its host name. The UI wraps everything in a ScrollView with `AdjustResize`; without it the soft keyboard pushes fields off-screen.
 - Network handover: a `ConnectivityManager` default-network callback invokes `MeshNode.ForceReconnect()` — closes the control socket so Core's supervisor reconnects on the new network immediately instead of waiting out its 60 s dead-link deadline. Teardown cancels the node's CTS (server observes PeerLeft) and disposes through DeferredTun ownership.
 
-## Joining a mesh (web-UI config import — the primary flow)
+## Joining a mesh (the one-time join link — the primary flow)
 
-1. On the server's web UI, **Add device** (name, optional DNS/stealth) → the one-time config is shown with a **QR code** (or copy / file download).
-2. In the app, open **Profiles → Import** and point the system document picker at the config JSON file (transferred however you like — file share, email, download). The app parses it (`ClientConfig.Parse`) and creates a profile carrying `Host`/ports/PSK/stealth/DNS **plus the per-client identity** `NodeKeyHex`/`ClientId`/`Network`/`DeviceName`.
-3. Tap the profile to make it active, then **Connect** → accept the system VPN dialog. The app connects with the imported node key, so the server admits it from its `clients.json` record (and "Revoke" later disables exactly this device).
+1. On the server's web UI, **Add device** (name, optional DNS/stealth) → a **one-time join link**
+   (`http://<server>:<web-port>/join/<token>`) is shown with a **QR code** and a live expiry countdown
+   (single-use, 10 minutes — the first import burns it; the admin UI never sees the key itself).
+2. **Scan the QR** (phone camera → browser → the join page) and tap **"Open in idnet app"**. The browser fires
+   `idnet://join?url=<…/join/<token>/config>`, which the app's intent filter routes to **`JoinActivity`**
+   (`AndroidManifest`: `VIEW` + `BROWSABLE`/`DEFAULT` + `scheme=idnet host=join`): a near-transparent activity that
+   fetches the config on a worker thread (Core's `ClientConfig.FetchAsync` — this is what consumes the token),
+   imports it, toasts "profile '<name>' imported — press Connect", and hands the user back to the main screen.
+   Every outcome (imported / expired / used / offline) ends in a toast + main screen.
+3. **Connect** → accept the system VPN dialog. The app connects with the imported node key, so the server admits it
+   from its `clients.json` record (and "Revoke" later disables exactly this device — and kills any unspent link of it).
 
-The imported profile's node key is **not editable** in the profile editor (it is the per-client identity the server minted); the PSK field is shown as "from imported config". There is no other join flow: a profile without an imported config (no node key / network) cannot connect — Connect refuses it with a hint to import a fresh config. (The removed legacy form — manual `Host` + `PSK` + a locally generated keypair — is no longer accepted by the server.)
+Copy-paste twin: **Profiles → Paste** opens a dialog pre-filled from the clipboard for a link or a raw config JSON
+(links are fetched + burned, JSON parsed in place). File fallback: **Profiles → Import** points the system document
+picker at a config JSON (the join page also offers "Download config (.json)") — for old servers, offline transfer or
+headless channels. All three paths share **`ProfileImport`**: unique name, the per-client identity
+`NodeKeyHex`/`ClientId`/`Network`/`DeviceName` carried verbatim, and a **hostname fix** — the phone connects by IPv4
+literal only, so a config whose `server` is a hostname is resolved (first A record) at import and the IP stored; an
+unresolvable host fails the import with "cannot resolve '<host>' — enter the IPv4 address in ⚙ Settings → Edit"
+instead of saving a profile that could never connect.
+
+The imported profile's node key is **not editable** in the profile editor (it is the per-client identity the server
+minted); the PSK field is shown as "from imported config". There is no other join flow: a profile without an
+imported config (no node key / network) cannot connect — Connect refuses it with a hint to import a fresh config.
+(The removed legacy form — manual `Host` + `PSK` + a locally generated keypair — is no longer accepted by the server.)
 
 ## In-band self-update (plan SELF-UPDATE)
 

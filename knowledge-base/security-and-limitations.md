@@ -20,7 +20,7 @@ Between two nodes that completed a handshake:
 ## Known limitations & attack surface (MVP)
 
 ### Membership / access control
-- **Web-UI clients: per-device identity + revocation.** Each device added in the UI is bound to a server-minted node key; "Revoke" marks the record revoked, evicts the live session, and refuses further (re)registration — the leaked/lost config stops working **without** touching any other device or rotating the network PSK. The node key's private half never leaves the one-time config, and the record stores only the fingerprint.
+- **Web-UI clients: per-device identity + revocation.** Each device added in the UI is bound to a server-minted node key; "Revoke" marks the record revoked, evicts the live session, and refuses further (re)registration — the leaked/lost config stops working **without** touching any other device or rotating the network PSK. The node key's private half leaves only through the device's one-time join link (the config behind it), and the record stores only the fingerprint.
 - **The network PSK is still the root secret.** Anyone holding a network's PSK can MAC a join for a keypair they know — but with the removed legacy path, that keypair must also have an unrevoked record, and a determined PSK-holder cannot mint one (that needs the web admin token). Impersonating a *recorded* device id is blocked (the pubkey must match the minted key), and a *new* keypair is refused on every network (`default` included). The PSK remains the authorization + stealth root, so its compromise still exposes the network's stealth keys and enables offline analysis — it just no longer admits unrecorded devices. *Path forward:* Ed25519 device certs signed by a network CA + per-peer access rules in the directory.
 - **No ACLs between members.** Every member of a network can reach every other member of that network; revocation removes a device, it does not scope what the remaining devices may talk to.
 
@@ -50,6 +50,25 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
 
 - The UI/API is plain HTTP guarded by a **single bearer token**, bound to 127.0.0.1 by default. If you expose it beyond localhost (`--web-host`, reverse proxy), anyone who obtains the token can read device names + overlay IPs, revoke devices, and mint new client configs — each of which carries a **fresh private node key** plus the network PSK, i.e. full join capability for as many devices as the attacker mints. There is no rate limiting, no audit log, no per-admin sessions.
 - Prefer access over an SSH local-forward / VPN; pin the token (`--web-token` / `IDNET_WEB_TOKEN`) and treat it like a credential. Rotation = restart with a new value. Revoking a minted device is the remediation for a leaked *config*; rotating the token is the remediation for a leaked *admin code*.
+
+### One-time join links (`/join/<token>`)
+
+- The join link is a **bearer credential**: it delivers the device's private node key + the network PSK to whoever
+  redeems it. Mitigations: ≥128 bits of entropy (16 random bytes), **single-use** (atomic redemption — the first
+  import burns it, even within the window), **10-minute TTL**, revocation check at redeem (revoking the device kills
+  its unspent link), in-memory only (never persisted, dropped on server restart), never logged,
+  `Cache-Control: no-store`, pending-link cap (1000). Brute force is infeasible at 128 bits; there is no rate limiting
+  (same as the rest of the API).
+- **Transport caveat (the big one)**: like the admin UI, the join endpoints are **plain HTTP by default**. On an
+  exposed server the key hand-over is readable by an on-path attacker unless the web UI sits behind TLS (a reverse
+  proxy). The admin UI no longer displaying the key does **not** change the in-flight exposure of
+  `GET /join/{token}/config`. Until the roadmap's optional HTTPS lands, treat a join link like a password in
+  transit: scan the QR over a trusted connection, or tunnel the web UI.
+- The key is held in server RAM for at most 10 minutes per pending link (freed on redeem/sweep/expiry) — vs. leaving
+  the server immediately in the old copy-the-file flow; accepted for the link UX.
+- The `idnet://` deep link (desktop) and Android intent carry the *config URL*, not the config — the fetch still goes
+  to the server, so the mitigations above apply unchanged. A running desktop instance only imports a handed-off link
+  (no auto-connect), so a link tap can never yank a live session.
 
 ### DNS by name
 

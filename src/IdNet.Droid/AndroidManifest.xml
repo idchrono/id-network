@@ -21,7 +21,9 @@
   </queries>
 
   <application android:label="idnet" android:allowBackup="false">
-    <!-- MainActivity is declared via [Activity(MainLauncher=true)]; IdNetVpnService via its [Service]/[IntentFilter] attributes. -->
+    <!-- Activities are declared via their [Activity] attributes: MainActivity (MainLauncher), ProfileSettingsActivity,
+         ProfileEditActivity, AppPickerActivity, LogActivity, and JoinActivity (the exported idnet://join?url=… deep-link
+         target of the server web ui's join page — see JoinActivity.cs for its [IntentFilter]). -->
   </application>
 
 </manifest>
