@@ -14,13 +14,24 @@ public sealed class MacApp
 
     public Engine Engine { get; }
 
-    public MacApp(string? profilesPath = null)
+    /// <summary>Traffic/drop statistics: live 6-second speeds, session + lifetime totals, control-link drops,
+    /// persisted to <c>~/.config/idnet/stats.json</c> (see <see cref="StatsStore"/>).</summary>
+    public StatsStore Stats { get; }
+
+    public MacApp(string? profilesPath = null, string? statsPath = null)
     {
         Engine = new Engine();
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
+
+        Stats = new StatsStore(statsPath);
+        Stats.SetCounterSource(() => Engine.Traffic);
+        Engine.SessionStarted += Stats.BeginSession;
+        Engine.SessionEnded += e => Stats.EndSession(e.Reason, e.Traffic);
+        Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);
+        Engine.LinkRestored += d => Stats.RecordLinkRestored(d.At, d.Downtime.TotalSeconds);
     }
 
     /// <summary>Raised on every tunnel state/status transition (marshalled from the engine's threads).</summary>
@@ -33,18 +44,30 @@ public sealed class MacApp
     public object GetState()
     {
         var e = Engine;
+        // proxyMode/proxyPort and exitNode mirror the desktop state shape for the shared UI: the macOS client
+        // never runs either (proxy mode needs SO_MARK, exit-node NAT needs iptables), so both stay false/null.
         return new
         {
             state = e.State.ToString().ToLowerInvariant(),
             status = e.Status,
             profile = e.ProfileLabel,
             fullTunnel = e.FullTunnel,
+            proxyMode = false,
+            proxyPort = (int?)null,
             stealth = e.Stealth,
+            exitNode = false,
             overlayIp = e.OverlayIp?.ToString(),
             subnet = e.Subnet,
             serverVersion = e.ServerVersion,
             nodeId = e.NodeIdHex.Length > 0 ? e.NodeIdHex : null,
             appVersion = AppVersion.Current,
+            update = new
+            {
+                offered = e.UpdateOffer is { } o ? new { o.UpdateId, o.Version, o.Size, o.Sha256, o.UploadedAtUtc } : null,
+                fileReady = e.UpdateFile is { } f && System.IO.File.Exists(f),
+                version = e.UpdateVersion,
+                status = e.UpdateStatus,
+            },
             peers = e.Peers.Select(p => new
             {
                 nodeId = p.NodeIdHex,
@@ -150,9 +173,22 @@ public sealed class MacApp
         return result;
     }
 
+    /// <summary>Imports a one-time join link (plan join-links): fetches the config over HTTP from the server
+    /// (the link IS the credential — the server burns it on this fetch) and imports it with the same
+    /// re-import-updates-in-place semantics as <see cref="ImportConfig"/>. Throws with a human-readable reason on
+    /// fetch failure (expired/used/unknown link, unreachable server) — the web API maps it to a 400.</summary>
+    public async Task<Profile> ImportFromUrlAsync(string url)
+    {
+        var cfg = await ClientConfig.FetchAsync(url);
+        return ImportConfig(cfg.ToJson());
+    }
+
     /// <summary>Connect using the active (or given) profile. <paramref name="fullTunnelOverride"/> is the UI's
-    /// quick-toggle; absent = the profile's stored value. Returns an error message or null when connecting.</summary>
-    public string? RequestConnect(string? profileId, bool? fullTunnelOverride = null)
+    /// quick-toggle; absent = the profile's stored value. <paramref name="proxyMode"/> is the third egress mode
+    /// the shared web UI offers; macOS cannot do it (no SO_MARK to route only the proxy's sockets through the
+    /// utun), so it is rejected after the profile validation — a bad profile still reports its own error first.
+    /// Returns an error message or null when connecting.</summary>
+    public string? RequestConnect(string? profileId, bool? fullTunnelOverride = null, bool proxyMode = false)
     {
         Profile? p;
         lock (_gate)
@@ -163,10 +199,10 @@ public sealed class MacApp
         }
         if (p is null)
             return profileId is null || profileId.Length == 0 ? "no profile available" : $"unknown profile '{profileId}'";
-        return RequestConnect(p, fullTunnelOverride);
+        return RequestConnect(p, fullTunnelOverride, proxyMode);
     }
 
-    public string? RequestConnect(Profile p, bool? fullTunnelOverride = null)
+    public string? RequestConnect(Profile p, bool? fullTunnelOverride = null, bool proxyMode = false)
     {
         if (string.IsNullOrWhiteSpace(p.Host))
             return $"profile '{p.Name}' has no server host — edit it first";
@@ -177,12 +213,14 @@ public sealed class MacApp
         catch (FormatException) { return $"profile '{p.Name}': PSK is not valid hex — edit the profile"; }
         if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network))
             return $"profile '{p.Name}': missing node key or network — import a fresh config from the server's web ui";
+        if (proxyMode)
+            return $"profile '{p.Name}': proxy mode (SOCKS5) is not supported on macOS — no SO_MARK for policy routing; use split or full tunnel";
 
         var err = Engine.Connect(new ConnectParams(
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns));
+            fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns, p.LocalSubnets));
         if (err is null)
         {
             lock (_gate)
@@ -203,6 +241,12 @@ public sealed class MacApp
             try { await Engine.DisconnectAsync(); }
             catch (Exception e) { AppLog.Add($"disconnect: {e.Message}"); }
         });
+
+    /// <summary>Download the server-offered build in-band (see <see cref="Engine.RequestUpdateDownload"/>).</summary>
+    public string? RequestUpdateDownload() => Engine.RequestUpdateDownload();
+
+    /// <summary>Replace the running binary with the verified download and restart the process.</summary>
+    public string? RequestUpdateApply() => Engine.ApplyUpdate();
 
     public string? GetActiveProfileId() { lock (_gate) return _activeId; }
 }

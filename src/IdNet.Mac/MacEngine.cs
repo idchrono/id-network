@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using IdNet.Core;
 
 namespace IdNet.Mac;
@@ -6,11 +9,13 @@ namespace IdNet.Mac;
 public enum TunnelState { Idle, Connecting, Connected }
 
 /// <summary>Everything needed to join a mesh, resolved from a profile (or a one-time config): the same inputs the
-/// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.</summary>
+/// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.
+/// <see cref="LocalSubnets"/> are CIDRs that bypass the tunnel even in full-tunnel mode (LAN).</summary>
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
-    bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns);
+    bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns,
+    IReadOnlyList<string>? LocalSubnets = null);
 
 /// <summary>The macOS client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (utun create, register,
 /// address the interface, optional full-tunnel /1 routing, overlay-IP reassignment watch, teardown on stop),
@@ -25,6 +30,7 @@ public sealed class Engine
         public required MeshNode Node;
         public required CancellationTokenSource Cts;
         public required ConnectParams Params;
+        public required DateTime StartedUtc;
         public required IPAddress ServerIp;   // resolved server endpoint — the full-tunnel escape-route target on macOS
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
@@ -33,11 +39,36 @@ public sealed class Engine
     private readonly object _gate = new();
     private Session? _session;
 
+    /// <summary>A tunnel session's identity + start time — for the stats session record.</summary>
+    public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel, bool Stealth);
+
+    /// <summary>The session ended: the final status text IS the end reason
+    /// ("disconnected" / "stopped" / "error: …"), plus the node's FINAL traffic counters (read while the node is
+    /// still alive — the session is a fresh MeshNode, so these ARE the session totals).</summary>
+    public sealed record SessionEndInfo(string Reason, TrafficStats Traffic);
+
     /// <summary>Raised on every state/status transition (from engine worker threads — subscribers must marshal).</summary>
     public event Action? StateChanged;
 
     /// <summary>Peers joining/leaving the mesh, forwarded from <see cref="MeshNode.PeerPresenceChanged"/>.</summary>
     public event Action<MeshPresence>? PresenceChanged;
+
+    /// <summary>A session started (right after the TUN + node exist and the pump is running).</summary>
+    public event Action<SessionInfo>? SessionStarted;
+
+    /// <summary>A session ended, with the final traffic counters — fires before the node is disposed.</summary>
+    public event Action<SessionEndInfo>? SessionEnded;
+
+    /// <summary>Control-link drops/restores, forwarded from <see cref="MeshNode.LinkLost"/>/<see cref="MeshNode.LinkRestored"/>.</summary>
+    public event Action<ControlLinkLost>? LinkLost;
+
+    public event Action<ControlLinkRestored>? LinkRestored;
+
+    /// <summary>The active session's live traffic/loss counters (null when idle) — the stats sampler's tick source.</summary>
+    public TrafficStats? Traffic
+    {
+        get { var s = _session; return s is null ? null : s.Node.GetTrafficStats(); }
+    }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
     public string Status { get; private set; } = "idle";
@@ -48,6 +79,21 @@ public sealed class Engine
     public string Subnet => _session?.Node.OverlaySubnet ?? "100.64.0.0/16";
     public string? ServerVersion => _session?.Node.ServerVersion;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
+
+    // ---- self-update state --------------------------------------------------------------
+    // The offer and the verified file are ENGINE-level state, not session state: a downloaded, hash-verified
+    // binary stays installable after the tunnel drops (installing it needs no mesh). The offer itself is
+    // refreshed on every (re)registration by the server.
+    private UpdateOffer? _updateOffer;
+    private string? _updateFile;
+    private string? _updateVersion;
+    private string _updateStatus = "";
+    private CancellationTokenSource? _downloadCts;
+
+    public UpdateOffer? UpdateOffer => _updateOffer;
+    public string? UpdateFile => _updateFile;
+    public string? UpdateVersion => _updateVersion;
+    public string UpdateStatus => _updateStatus;
 
     public IReadOnlyList<MeshPeer> Peers
     {
@@ -91,12 +137,25 @@ public sealed class Engine
                 DnsServers: dns.Length > 0 ? dns : null,
                 NetworkId: p.NetworkId, Name: p.DeviceName));
             node.PeerPresenceChanged += ForwardPresence;
+            node.UpdateAvailable += OnNodeUpdateOffer; // server offers a newer build for our platform (in-band)
+            node.LinkLost += ForwardLinkLost;
+            node.LinkRestored += ForwardLinkRestored;
 
             Session? session = null;
             lock (_gate)
             {
-                if (_session is not null) node.PeerPresenceChanged -= ForwardPresence; // lost a race: tear down below
-                else { session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address }; _session = session; }
+                if (_session is not null)
+                {
+                    node.PeerPresenceChanged -= ForwardPresence; // lost a race: tear down below
+                    node.UpdateAvailable -= OnNodeUpdateOffer;
+                    node.LinkLost -= ForwardLinkLost;
+                    node.LinkRestored -= ForwardLinkRestored;
+                }
+                else
+                {
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow };
+                    _session = session;
+                }
             }
             if (session is null)
             {
@@ -112,6 +171,7 @@ public sealed class Engine
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
             FireStateChanged();
+            SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, p.FullTunnel, p.Stealth));
             _ = Task.Run(() => PumpAsync(session));
             return null;
         }
@@ -145,10 +205,138 @@ public sealed class Engine
         _ = Task.Run(async () => await TeardownAsync(session, "stopped", logFinal: false));
     }
 
+    /// <summary>Starts downloading the offered artifact IN-BAND (UpdateRequest over the control channel — the
+    /// artifact travels through the tunnel's own encrypted stream, no extra ports). The server already filtered
+    /// the offer to our platform; exactly one download at a time. The verified file lands in the temp dir and
+    /// stays after a disconnect — <see cref="ApplyUpdate"/> installs it whenever. Returns an error message or null.</summary>
+    public string? RequestUpdateDownload()
+    {
+        Session? s;
+        lock (_gate) { s = _session; }
+        if (s is null) { SetUpdateStatus("error: connect to the mesh first"); return "connect to the mesh first"; }
+        var offer = s.Node.PendingUpdate;
+        if (offer is null) { SetUpdateStatus("error: the server offers no newer build"); return "the server offers no newer build"; }
+        if (_downloadCts is not null) return "an update download is already in progress";
+
+        var cts = new CancellationTokenSource();
+        _downloadCts = cts;
+        SetUpdateStatus("downloading 0%…");
+        AppLog.Add($"update: downloading v{offer.Version} ({offer.Size / 1024 / 1024} MB, sha256 {offer.Sha256[..Math.Min(12, offer.Sha256.Length)]}…) over the control channel");
+        _ = Task.Run(async () =>
+        {
+            int lastPct = -1; // progress arrives per chunk from the control thread — surface it only when the integer percent moves
+            try
+            {
+                var dest = Path.Combine(Path.GetTempPath(), $"idnet-update-{offer.Version}.bin");
+                var path = await s.Node.DownloadUpdateAsync(offer, dest,
+                    pct => { if (pct != lastPct) { lastPct = pct; SetUpdateStatus($"downloading {pct}%…"); } }, cts.Token);
+                _updateFile = path;
+                _updateVersion = offer.Version;
+                AppLog.Add($"update: v{offer.Version} verified (size + sha256) — saved to {path}");
+                SetUpdateStatus("download complete — apply to install");
+            }
+            catch (OperationCanceledException) { SetUpdateStatus("download cancelled"); }
+            catch (Exception ex)
+            {
+                AppLog.Add($"update: download failed: {ex.Message}");
+                SetUpdateStatus($"error: {ex.Message}");
+            }
+            finally { if (ReferenceEquals(_downloadCts, cts)) _downloadCts = null; }
+        });
+        return null;
+    }
+
+    /// <summary>Replaces the running binary with the verified update file and restarts the process:
+    /// copy to <c>&lt;binary&gt;.new</c> (same directory — same filesystem, so the rename is atomic) → rename over
+    /// the live path (the running inode stays alive) → restore the exec bit → exit so launchd's <c>KeepAlive</c>
+    /// restarts us with the new binary when a LaunchDaemon governs us (scripts/install-service-macos.sh), plain
+    /// re-exec otherwise. The TUN device dies with the old process; the new one starts idle (connect again after
+    /// the restart). Returns an error message or null when restarting.</summary>
+    public string? ApplyUpdate()
+    {
+        var file = _updateFile;
+        if (file is null || !File.Exists(file)) { SetUpdateStatus("error: no downloaded update — download it first"); return "no downloaded update — download it first"; }
+        var target = Environment.ProcessPath;
+        if (target is null) { SetUpdateStatus("error: cannot resolve the running binary path"); return "cannot resolve the running binary path"; }
+        try
+        {
+            var tmp = target + ".new";
+            File.Copy(file, tmp, overwrite: true);
+            File.Move(tmp, target, overwrite: true);
+            File.SetUnixFileMode(target, File.GetUnixFileMode(target) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+            AppLog.Add($"update: replaced {target} with v{(_updateVersion ?? "?")} — restarting");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Add($"update: replace failed: {ex.Message}");
+            SetUpdateStatus($"error: replace failed: {ex.Message}");
+            return $"replace failed: {ex.Message}";
+        }
+        _ = Task.Run(() => RestartProcess(target));
+        SetUpdateStatus("restarting…");
+        return null;
+    }
+
+    private static void RestartProcess(string target)
+    {
+        try
+        {
+            if (UnderLaunchd())
+            {
+                // launchd governs this process: a clean exit + KeepAlive is the restart (the new binary is already
+                // in place — the rename over the live path happened above).
+                AppLog.Add("update: launchd is the parent — exiting so KeepAlive restarts the service with the new binary");
+            }
+            else
+            {
+                var psi = new ProcessStartInfo { FileName = target, UseShellExecute = false };
+                foreach (var a in Environment.GetCommandLineArgs()[1..]) psi.ArgumentList.Add(a);
+                Process.Start(psi);
+                AppLog.Add("update: re-exec started");
+            }
+        }
+        catch (Exception ex) { AppLog.Add($"update: restart failed: {ex.Message} — start the client manually"); }
+        Task.Delay(TimeSpan.FromMilliseconds(300)).Wait(); // head start for the new process + log flush
+        Environment.Exit(0);
+    }
+
+    /// <summary>A launchd job's parent is launchd (PID 1) — with <c>KeepAlive</c>, exiting restarts it with the
+    /// replaced binary. Off-macOS (tests) there is no launchd, so the re-exec path applies.</summary>
+    private static bool UnderLaunchd() =>
+        OperatingSystem.IsMacOS() && DarwinProc.Getppid() == 1;
+
+    /// <summary>Fires when the server's registration response carries an offer newer than our build stamp
+    /// (MeshNode re-checks the comparison, so a server holding an OLDER build never offers).</summary>
+    private void OnNodeUpdateOffer(UpdateOffer offer)
+    {
+        _updateOffer = offer;
+        _updateVersion = offer.Version;
+        AppLog.Add($"update: server offers v{offer.Version} ({offer.Size / 1024 / 1024} MB) for {MeshNode.PlatformName()}");
+        SetUpdateStatus("update available");
+    }
+
+    private void SetUpdateStatus(string status)
+    {
+        _updateStatus = status;
+        FireStateChanged(); // update state rides the same StateChanged/SSE channel as the tunnel state
+    }
+
     private void ForwardPresence(MeshPresence p)
     {
         AppLog.Add(p.Joined ? $"[mesh] + {p.Name} joined  ({p.OverlayIp})" : $"[mesh] - {p.Name} left");
         PresenceChanged?.Invoke(p);
+    }
+
+    private void ForwardLinkLost(ControlLinkLost d)
+    {
+        AppLog.Add($"control link lost ({d.Reason}: {d.Detail}) after {d.LinkUptime:hh\\:mm\\:ss} — reconnecting (attempt #{d.ReconnectAttempt})");
+        LinkLost?.Invoke(d);
+    }
+
+    private void ForwardLinkRestored(ControlLinkRestored d)
+    {
+        AppLog.Add($"control link restored after {d.Downtime.TotalSeconds:0.#}s down");
+        LinkRestored?.Invoke(d);
     }
 
     private async Task PumpAsync(Session s)
@@ -177,14 +365,16 @@ public sealed class Engine
             {
                 try
                 {
-                    NetConfig.SetupFullTunnel(s.Tun.Name, s.ServerIp);
+                    NetConfig.SetupFullTunnel(s.Tun.Name, s.ServerIp, localSubnets: s.Params.LocalSubnets);
                     AppLog.Add(s.Node.HasGateway
                         ? "full-tunnel ON: default route via exit gateway"
                         : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");
+                    if (s.Params.LocalSubnets is { Count: > 0 } ls)
+                        AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
                 }
                 catch (Exception ex)
                 {
-                    NetConfig.TeardownFullTunnel(s.ServerIp);
+                    NetConfig.TeardownFullTunnel(s.ServerIp, localSubnets: s.Params.LocalSubnets);
                     AppLog.Add($"could not enable full tunnel: {ex.Message} (tunnel kept up in split mode)");
                 }
             }
@@ -242,11 +432,22 @@ public sealed class Engine
         if (s.TornDown) return;
         s.TornDown = true;
         bool wasFullTunnel = s.Params.FullTunnel;
+        var localSubnets = s.Params.LocalSubnets;
         lock (_gate) if (ReferenceEquals(_session, s)) _session = null;
+        // Session stats BEFORE the node dies: the counters are final and the node object is still ours.
+        SessionEnded?.Invoke(new SessionEndInfo(finalStatus, s.Node.GetTrafficStats()));
+        _downloadCts?.Cancel(); // the control link is going away — an in-flight download can only die with it
         try
         {
             s.Cts.Cancel();
-            if (wasFullTunnel) NetConfig.TeardownFullTunnel(s.ServerIp);
+            if (wasFullTunnel) NetConfig.TeardownFullTunnel(s.ServerIp, localSubnets: localSubnets);
+            try
+            {
+                s.Node.UpdateAvailable -= OnNodeUpdateOffer;
+                s.Node.LinkLost -= ForwardLinkLost;
+                s.Node.LinkRestored -= ForwardLinkRestored;
+            }
+            catch { /* never subscribed */ }
             await s.Node.DisposeAsync();
         }
         catch (Exception e) { AppLog.Add($"teardown: {e.Message}"); }
@@ -260,4 +461,13 @@ public sealed class Engine
     }
 
     private void FireStateChanged() => StateChanged?.Invoke();
+}
+
+/// <summary>Darwin C exports for the self-update restart: <c>getppid()</c> tells us whether launchd (PID 1)
+/// governs this process. Callable on Darwin only — <see cref="Engine.UnderLaunchd"/> guards with
+/// <see cref="OperatingSystem.IsMacOS"/>.</summary>
+internal static partial class DarwinProc
+{
+    [LibraryImport("libSystem.B.dylib")]
+    internal static partial int Getppid();
 }

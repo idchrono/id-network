@@ -16,6 +16,10 @@ public sealed record Profile
     public string PskHex { get; init; } = "";
     public bool FullTunnel { get; init; }
 
+    /// <summary>The local SOCKS5 port used when connecting in proxy mode (default 1080, the SOCKS5 standard).
+    /// Stored for web-UI parity with the desktop client; proxy mode itself is Linux-only (no SO_MARK on macOS).</summary>
+    public int ProxyPort { get; init; } = 1080;
+
     /// <summary>Obfuscate both planes against Deep Packet Inspection (ChaCha20-Poly1305 + random padding). The server
     /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
     public bool Stealth { get; init; }
@@ -23,6 +27,11 @@ public sealed record Profile
     /// <summary>IPv4 resolvers whose traffic must go THROUGH the tunnel (needs an exit node). Empty = provider-default
     /// (queries may leak to the local network).</summary>
     public List<string> Dns { get; init; } = [];
+
+    /// <summary>CIDR subnets that must bypass the tunnel even in full-tunnel mode (LAN, printer, NAS…). Traffic to
+    /// these destinations stays on the physical interface. Default is 192.168.1.0/24 so the common home LAN is
+    /// always reachable.</summary>
+    public List<string> LocalSubnets { get; init; } = ["192.168.1.0/24"];
 
     // Per-client identity: set ONLY by importing a server-generated config — never hand-editable.
     // The imported node key IS the device's identity and the PSK is its own.

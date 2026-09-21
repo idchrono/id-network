@@ -53,9 +53,10 @@ public sealed class ClientWebServer : IAsyncDisposable
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, // contract: null properties are omitted
     };
 
-    private sealed record ConnectBody(string? ProfileId, bool? FullTunnel);
+    private sealed record ConnectBody(string? ProfileId, bool? FullTunnel, bool? ProxyMode);
+    private sealed record ImportLinkBody(string? Url);
     private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex,
-        bool? FullTunnel, bool? Stealth, string[]? Dns);
+        bool? FullTunnel, int? ProxyPort, bool? Stealth, string[]? Dns, string[]? LocalSubnets);
 
     private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -89,7 +90,7 @@ public sealed class ClientWebServer : IAsyncDisposable
         {
             if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             var body = await ctx.Request.ReadFromJsonAsync<ConnectBody>(Json);
-            var err = o.App.RequestConnect(body?.ProfileId, body?.FullTunnel);
+            var err = o.App.RequestConnect(body?.ProfileId, body?.FullTunnel, body?.ProxyMode ?? false);
             return err is null ? Ok(ctx, new { ok = true }, StatusCodes.Status202Accepted) : Err(ctx, err, StatusCodes.Status409Conflict);
         });
 
@@ -98,6 +99,21 @@ public sealed class ClientWebServer : IAsyncDisposable
             if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             _ = Task.Run(() => o.App.RequestDisconnect()); // teardown is async (cancellation + dispose); the UI follows state via SSE
             return Ok(ctx, new { ok = true }, StatusCodes.Status202Accepted);
+        });
+
+        // ---- self-update (the artifact arrives IN-BAND over the tunnel's control channel — no extra ports) ----
+        _app.MapPost("/api/update", (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var err = o.App.RequestUpdateDownload();
+            return err is null ? Ok(ctx, new { ok = true }, StatusCodes.Status202Accepted) : Err(ctx, err, StatusCodes.Status409Conflict);
+        });
+
+        _app.MapPost("/api/update/apply", (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var err = o.App.RequestUpdateApply();
+            return err is null ? Ok(ctx, new { ok = true, restarting = true }, StatusCodes.Status202Accepted) : Err(ctx, err, StatusCodes.Status409Conflict);
         });
 
         // ---- profiles --------------------------------------------------------------------
@@ -120,8 +136,12 @@ public sealed class ClientWebServer : IAsyncDisposable
                     UdpPort = b.UdpPort is > 0 and < 65536 ? b.UdpPort.Value : 7443,
                     PskHex = (b.PskHex ?? "").Trim(),
                     FullTunnel = b.FullTunnel ?? false,
+                    ProxyPort = b.ProxyPort is > 0 and < 65536 ? b.ProxyPort.Value : 1080,
                     Stealth = true,
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
+                    LocalSubnets = b.LocalSubnets is not null
+                        ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]
+                        : ["192.168.1.0/24"],
                 };
                 return Ok(ctx, new { profile = o.App.UpsertProfile(p) }, StatusCodes.Status201Created);
             }
@@ -147,8 +167,12 @@ public sealed class ClientWebServer : IAsyncDisposable
                     UdpPort = b.UdpPort is > 0 and < 65536 ? b.UdpPort.Value : 7443,
                     PskHex = (b.PskHex ?? "").Trim(),
                     FullTunnel = b.FullTunnel ?? false,
+                    ProxyPort = b.ProxyPort is > 0 and < 65536 ? b.ProxyPort.Value : 1080,
                     Stealth = true,
                     Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
+                    LocalSubnets = b.LocalSubnets is not null
+                        ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]
+                        : ["192.168.1.0/24"],
                 };
                 return o.App.UpsertProfile(p) is { } up ? Ok(ctx, new { profile = up }) : Err(ctx, $"unknown profile '{id}'", StatusCodes.Status404NotFound);
             }
@@ -174,6 +198,25 @@ public sealed class ClientWebServer : IAsyncDisposable
             catch (Exception e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
         });
 
+        // ---- one-time join link import (plan join-links): the link is the credential — the server burns it
+        // on this fetch, so a failed import (bad/expired link) has already cost the admin a re-add ----
+        _app.MapPost("/api/import-link", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var body = await ctx.Request.ReadFromJsonAsync<ImportLinkBody>(Json);
+            if (string.IsNullOrWhiteSpace(body?.Url)) return Err(ctx, "'url' (the one-time join link) is required", StatusCodes.Status400BadRequest);
+            try
+            {
+                var profile = await o.App.ImportFromUrlAsync(body!.Url!);
+                return Ok(ctx, new { profile }, StatusCodes.Status201Created);
+            }
+            catch (Exception e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+        });
+
+        // ---- statistics (traffic, speed, drops — persisted by the StatsStore) ---------------
+        _app.MapGet("/api/stats", (HttpContext ctx) =>
+            Authorized(ctx, o.Token) ? Ok(ctx, o.App.Stats.Snapshot()) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
         // ---- log tail ----------------------------------------------------------------------
         _app.MapGet("/api/logs", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, new { lines = AppLog.Snapshot() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
@@ -193,10 +236,13 @@ public sealed class ClientWebServer : IAsyncDisposable
             o.App.PresenceChanged += onPresence;
             var onLog = new Action(() => onFrame("log", JsonSerializer.SerializeToElement(new { line = LastLine() }, Json).GetRawText()));
             AppLog.Changed += onLog;
+            var onStats = new Action<StatsSnapshot>(s => onFrame("stats", JsonSerializer.SerializeToElement(s, Json).GetRawText()));
+            o.App.Stats.Updated += onStats;
             try
             {
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so the stream opens visibly
                 await Raw(ctx, gate, $"event: state\ndata: {StateJson(o.App)}\n\n"); // initial snapshot
+                await Raw(ctx, gate, $"event: stats\ndata: {JsonSerializer.SerializeToElement(o.App.Stats.Snapshot(), Json).GetRawText()}\n\n");
                 while (!ctx.RequestAborted.IsCancellationRequested)
                 {
                     await Task.Delay(15_000, ctx.RequestAborted); // the contract pins a 15 s ping so proxies don't drop idle streams
@@ -210,6 +256,7 @@ public sealed class ClientWebServer : IAsyncDisposable
                 o.App.StateChanged -= onState;
                 o.App.PresenceChanged -= onPresence;
                 AppLog.Changed -= onLog;
+                o.App.Stats.Updated -= onStats;
             }
 
             static string LastLine()
