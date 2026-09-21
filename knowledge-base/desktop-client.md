@@ -105,10 +105,14 @@ pooled connections keep the mark they were created with). A DoH failure (HTTP er
 unparseable reply) **falls back to plain-UDP forwarding** for that query; no upstreams left → **SERVFAIL** (a
 DoH-only profile with no `Dns` upstreams). A caller-side cancellation is not counted as an error.
 
-**Config**: the profile's `DohEnabled`/`DohUrl`/`DohRoute` (web form + `POST`/`PUT /api/profiles`, 400 on a bad
-route) plus process-wide overrides `--dns-doh-url URL` / `IDNET_DNS_DOH_URL` and `--dns-doh-route direct|tunnel` /
-`IDNET_DNS_DOH_ROUTE` (a typo in the route is a start-time error, exit 2; the override wins over the profile).
-Connecting with DoH on but an empty/non-`http(s)` URL is refused with a hint.
+**Config**: the profile's `Dns`/`DohEnabled`/`DohUrl`/`DohRoute`, edited in the web UI's **DNS section** (its own
+card below **Connection** — it applies to the *selected* profile, re-renders on profile switch, and saves through
+`PUT /api/profiles`, 400 on a bad route; the profile edit modal no longer carries the DNS fields, but its PUT is a
+full replace so it carries the stored DNS values through untouched). Save is disabled for a profile that has no
+server host yet (the server refuses a hostless PUT). Plus process-wide overrides `--dns-doh-url URL` /
+`IDNET_DNS_DOH_URL` and `--dns-doh-route direct|tunnel` / `IDNET_DNS_DOH_ROUTE` (a typo in the route is a start-time
+error, exit 2; the override wins over the profile). Connecting with DoH on but an empty/non-`http(s)` URL is
+refused with a hint.
 
 **Observability is error-only by design** — `record DohStats(LastErrorAtUtc?, ErrorCount, LastErrorMessage)` has no
 success metrics: it feeds `GET /api/dns/stats` (resolved config + live stats + resolver port) and an SSE

@@ -113,6 +113,7 @@ function renderProfiles() {
     )
     .join("");
   syncMode();
+  renderDns(); // the DNS section edits the selected profile — it follows the selection
 }
 
 function syncMode() {
@@ -245,6 +246,26 @@ function renderDoh(d) {
   el.textContent = txt;
 }
 
+// The DNS section (below Connection) edits the SELECTED profile's resolver settings — the profile modal
+// no longer carries them. Re-rendered from renderProfiles() (selection change / refresh / save), never on
+// SSE ticks, so a re-render cannot clobber a half-typed value.
+function renderDns() {
+  const p = selectedProfile();
+  if (!p) return;
+  $("#dns-profile").textContent = "profile: " + p.name;
+  $("#dns-upstreams").value = (p.dns || []).join(", ");
+  $("#doh-enabled").checked = !!p.dohEnabled;
+  $("#doh-fields").style.display = p.dohEnabled ? "" : "none";
+  const known = DOH_PROVIDERS.some(([u]) => u === (p.dohUrl || ""));
+  $("#doh-provider").value = p.dohUrl && known ? p.dohUrl : p.dohUrl ? "custom" : DOH_PROVIDERS[0][0];
+  $("#doh-url").value = p.dohUrl || "";
+  $("#doh-route").value = p.dohRoute || "direct";
+  // the server refuses a PUT for a profile without a host ('name' and 'host' are required) — say so up front
+  const needsHost = !p.host;
+  $("#dns-save").disabled = needsHost;
+  $("#dns-error").textContent = needsHost ? "this profile has no server host yet — set it in the profile's edit form first (DNS is stored per profile)" : "";
+}
+
 // ---- log --------------------------------------------------------------------------------
 function appendLog(line) {
   const el = $("#log");
@@ -273,7 +294,8 @@ $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") clos
 async function refreshProfiles() {
   const data = await api("/api/profiles");
   state.profiles = data.profiles || [];
-  state.activeId = data.activeId;
+  if (!(state.activeId && data.profiles.some((p) => p.id === state.activeId)))
+    state.activeId = data.activeId; // first load — or the selected profile was deleted
   renderProfiles();
   renderConnection();
   api("/api/dns/stats").then(renderDoh).catch(() => {}); // the DoH line follows the ACTIVE profile
@@ -284,15 +306,8 @@ const DOH_PROVIDERS = [
   ["https://dns.google/dns-query", "Google (8.8.8.8)"],
   ["https://dns.adguard-dns.com/dns-query", "AdGuard DNS"],
 ];
-const dohProviderLabel = (url) => {
-  const hit = DOH_PROVIDERS.find(([u]) => u === url);
-  return hit ? hit[1] : "custom";
-};
-
 function openProfileModal(existing) {
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, proxyPort: 1080, stealth: false, dns: [], localSubnets: ["192.168.1.0/24"], dohEnabled: false, dohUrl: "", dohRoute: "direct" };
-  const dohOn = p.dohEnabled ? "" : "none";
-  const knownProvider = DOH_PROVIDERS.some(([u]) => u === (p.dohUrl || ""));
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, proxyPort: 1080, stealth: false, localSubnets: ["192.168.1.0/24"] };
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -303,40 +318,19 @@ function openProfileModal(existing) {
     </div>
     <div class="field"><label>network PSK <span class="dim">(hex — from the server or an imported config)</span></label>
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
-    <div class="field"><label>dns <span class="dim">(comma-separated IPv4, plain-UDP fallback upstreams)</span></label>
-      <input id="f-dns" value="${esc((p.dns || []).join(", "))}"></div>
-    <label class="check inline"><input id="f-doh-enabled" type="checkbox" class="check"${p.dohEnabled ? " checked" : ""}> DNS-over-HTTPS <span class="dim">(foreign names via HTTPS instead of plain UDP)</span></label>
-    <div id="f-doh-fields" style="display:${dohOn};margin:8px 0 8px 18px;border-left:2px solid #2c3550;padding-left:12px">
-      <div class="field" style="display:flex;gap:10px">
-        <div style="flex:1"><label>provider</label>
-          <select id="f-doh-provider">
-            ${DOH_PROVIDERS.map(([u, label]) => `<option value="${u}"${(p.dohUrl || "") === u ? " selected" : ""}>${label}</option>`).join("")}
-            <option value="custom"${knownProvider ? "" : " selected"}>custom…</option>
-          </select></div>
-        <div style="flex:2"><label>endpoint <span class="dim">(POST application/dns-message)</span></label>
-          <input id="f-doh-url" value="${esc(p.dohUrl)}" placeholder="https://…/dns-query"></div>
-      </div>
-      <div class="field" style="max-width:420px"><label>route <span class="dim">— where the DoH traffic exits</span></label>
-        <select id="f-doh-route">
-          <option value="direct"${(p.dohRoute || "direct") === "direct" ? " selected" : ""}>direct — local connection (marked around the tunnel)</option>
-          <option value="tunnel"${p.dohRoute === "tunnel" ? " selected" : ""}>tunnel — through the mesh's exit node (private, slower)</option>
-        </select></div>
-    </div>
     <div class="field"><label>local subnets <span class="dim">(comma-separated CIDR, bypass tunnel in full-tunnel mode)</span></label>
       <input id="f-local-subnets" value="${esc((p.localSubnets || []).join(", "))}" placeholder="192.168.1.0/24, 10.0.0.0/8"></div>
     <div class="field"><label>proxy port <span class="dim">(local SOCKS5 port in proxy mode)</span></label>
       <input id="f-proxy-port" type="number" value="${p.proxyPort || 1080}"></div>
     <label class="check inline"><input id="f-ft" type="checkbox" class="check"${p.fullTunnel ? " checked" : ""}> full tunnel</label>
+    <p class="dim hint">DNS (upstreams + DoH) is edited in the DNS section below Connection — it applies per profile.</p>
     <div class="btns">
       <button id="m-save" class="primary">save</button>
       <button id="m-cancel" class="ghost">cancel</button>
       <p id="m-error" class="error"></p>
     </div>`);
   $("#m-cancel").onclick = closeModal;
-  $("#f-doh-enabled").onchange = (e) => { $("#f-doh-fields").style.display = e.target.checked ? "" : "none"; };
-  $("#f-doh-provider").onchange = (e) => { if (e.target.value !== "custom") $("#f-doh-url").value = e.target.value; };
   $("#m-save").onclick = async () => {
-    const dohUrl = $("#f-doh-url").value.trim();
     const body = {
       name: $("#f-name").value.trim(),
       host: $("#f-host").value.trim(),
@@ -346,16 +340,14 @@ function openProfileModal(existing) {
       fullTunnel: $("#f-ft").checked,
       proxyPort: parseInt($("#f-proxy-port").value, 10),
       stealth: true,
-      dns: $("#f-dns").value.split(",").map((s) => s.trim()).filter(Boolean),
       localSubnets: $("#f-local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
-      dohEnabled: $("#f-doh-enabled").checked,
-      dohUrl: dohUrl, // kept even while disabled — re-enabling shouldn't force a re-type
-      dohRoute: $("#f-doh-route").value,
+      // DNS is edited in the DNS section, but PUT is a full replace — carry the stored values through
+      // untouched, or saving name/host would silently wipe the profile's DNS settings.
+      dns: existing ? (existing.dns || []) : [],
+      dohEnabled: existing ? !!existing.dohEnabled : false,
+      dohUrl: existing ? (existing.dohUrl || "") : "",
+      dohRoute: existing ? (existing.dohRoute || "direct") : "direct",
     };
-    if (body.dohEnabled && !/^https?:\/\/.+/i.test(dohUrl)) {
-      $("#m-error").textContent = "DoH is enabled but the endpoint URL is empty";
-      return;
-    }
     try {
       const saved = existing
         ? (await api("/api/profiles/" + existing.id, { method: "PUT", body: JSON.stringify(body) })).profile
@@ -487,6 +479,41 @@ $("#update-btn").onclick = async () => {
 
 $("#profile-select").onchange = (e) => { state.activeId = e.target.value; renderProfiles(); renderConnection(); };
 document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.onchange = () => renderConnection(); });
+
+// ---- DNS section ---------------------------------------------------------------------------
+$("#doh-provider").innerHTML =
+  DOH_PROVIDERS.map(([u, label]) => `<option value="${u}">${label}</option>`).join("") +
+  '<option value="custom">custom…</option>';
+$("#doh-enabled").onchange = (e) => { $("#doh-fields").style.display = e.target.checked ? "" : "none"; };
+$("#doh-provider").onchange = (e) => { if (e.target.value !== "custom") $("#doh-url").value = e.target.value; };
+
+$("#dns-save").onclick = async () => {
+  const p = selectedProfile();
+  if (!p) return;
+  const dohUrl = $("#doh-url").value.trim();
+  if ($("#doh-enabled").checked && !/^https?:\/\/.+/i.test(dohUrl)) {
+    $("#dns-error").textContent = "DoH is enabled but the endpoint URL is empty";
+    return;
+  }
+  // PUT is a full replace (the import-only identity fields excepted) — send the profile back whole,
+  // with only the DNS fields taken from this form.
+  const body = {
+    name: p.name, host: p.host, tcpPort: p.tcpPort, udpPort: p.udpPort, pskHex: p.pskHex,
+    fullTunnel: p.fullTunnel, proxyPort: p.proxyPort, stealth: true,
+    dns: $("#dns-upstreams").value.split(",").map((s) => s.trim()).filter(Boolean),
+    localSubnets: p.localSubnets || [],
+    dohEnabled: $("#doh-enabled").checked,
+    dohUrl: dohUrl, // kept even while disabled — re-enabling shouldn't force a re-type
+    dohRoute: $("#doh-route").value,
+  };
+  try {
+    const { profile } = await api("/api/profiles/" + p.id, { method: "PUT", body: JSON.stringify(body) });
+    await refreshProfiles();
+    state.activeId = profile.id; // keep the edited profile selected
+    renderProfiles();
+    toast("DNS settings saved for “" + profile.name + "”");
+  } catch (e) { $("#dns-error").textContent = e.message; }
+};
 
 $("#profiles").addEventListener("click", (e) => {
   const id = e.target.dataset.edit || e.target.dataset.del;
