@@ -32,12 +32,15 @@ Cisco ziti use (no NetworkExtension, no kext, no entitlements, no MDM, no consen
 5. Interface name via `getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME)`
 
 Constants come from Apple's public XNU header `bsd/net/if_utun.h` (`UTUN_CONTROL_NAME`, `UTUN_OPT_IFNAME`) and
-`sys/sockio.h` (`CTLIOCGINFO = 0xC0404106`). The C exports are resolved by name through
-`NativeLibrary.TryLoad` over `["libc", "libSystem", "libSystem.B.dylib"]` (the same pattern as the Linux tray
-P/Invoke), so the library-name difference is absorbed. **Root is required** — a non-root `connect()` fails, and
-off-macOS the control socket does not exist, so the constructor throws a clear "cannot create utun" error that
-surfaces as a connect error (the service stays up for the web UI to retry). The 4-byte framing is pure logic
-(`UtunFraming`) and unit-tested off-macOS.
+`sys/sockio.h` (`CTLIOCGINFO = 0xC0404106`). The C exports are standard source-generated interop
+(`[Library("libSystem.B.dylib")]` partials in `DarwinSys`) — deliberately NOT manual
+`NativeLibrary` + `GetDelegateForFunctionPointer`: on macOS 26 the hand-rolled stubs were untrustworthy
+(`socket()` reported failure with errno still 0, plus a later access-violation crash), while the runtime's own
+DllImport path (Kestrel's sockets) worked. Every failure message carries the kernel `errno` (via `__error()`)
+so platform regressions are diagnosable. **Root is required** — a non-root `connect()` fails, and off-macOS the
+constructor throws a clear "utun is macOS-only" error (guarded by `OperatingSystem.IsMacOS()`) that surfaces as
+a connect error (the service stays up for the web UI to retry). The 4-byte framing is pure logic (`UtunFraming`)
+and unit-tested off-macOS.
 
 ## Routing (`MacNetConfig`)
 
