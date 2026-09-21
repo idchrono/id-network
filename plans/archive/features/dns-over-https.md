@@ -1,6 +1,6 @@
 # DNS-over-HTTPS in IdNet.Desktop
 
-## Status: Completed (2026-09-21)
+## Status: Completed (2026-09-21 — commit 5245094)
 
 Replace plain-UDP upstream forwarding in the Desktop client with DNS-over-HTTPS (DoH), with a toggle to route DoH traffic directly through the local internet connection or through the idnet tunnel, and expose error-only statistics.
 
