@@ -57,7 +57,13 @@ internal static partial class DarwinSys
     [LibraryImport("libSystem.B.dylib")]
     internal static partial int close(int fd);
 
-    [LibraryImport("libSystem.B.dylib")]
+    // `ioctl` in libSystem is VARIADIC (`int ioctl(int, u_long, ...)`), and the source-generated
+    // interop stub cannot call variadic C functions: it emits a fixed-arity call, so on arm64 the
+    // callee's va_list comes out misaligned and the `...` pointer argument arrives corrupted (the
+    // kernel then looks up a garbage kext-control name and fails with ENOENT). `__ioctl` is the
+    // fixed-arity implementation the variadic wrapper delegates to (same kernel path, SYS_ioctl) —
+    // verified on macOS 26: `ioctl` via [LibraryImport] -> ENOENT, `__ioctl` -> OK.
+    [LibraryImport("libSystem.B.dylib", EntryPoint = "__ioctl")]
     internal static partial int ioctl(int fd, nuint request, nint arg);
 
     // __error() -> the address of the thread's errno cell
@@ -85,7 +91,9 @@ public sealed class MacTun : ITun
     private const string UtunControlName = "com.apple.net.utun_control";
     private const int CtlNameMax = 96;           // MAX_KCTL_NAME
     private const int CtlInfoSize = 4 + CtlNameMax; // struct ctl_info = { u32 ctl_id; char ctl_name[96]; }
-    private const int SockaddrCtlLen = 24;        // struct sockaddr_ctl
+    // sizeof(struct sockaddr_ctl) on current macOS: sc_len(1)+sc_family(1)+ss_sysaddr(2)+sc_id(4)+sc_unit(4)+sc_reserved[5](20) = 32.
+    // (The classic 24-byte layout with sc_reserved[3] is rejected by connect() with EINVAL — the kernel checks sc_len.)
+    private const int SockaddrCtlLen = 32;        // struct sockaddr_ctl
     private const int ReadMtu = 65_535;           // max IPv4 packet; +4 header in the read buffer
 
     public string Name { get; }
@@ -131,8 +139,8 @@ public sealed class MacTun : ITun
             sa[2] = (byte)(af & 0xFF);            // ss_sysaddr (little-endian u16)
             sa[3] = (byte)((af >> 8) & 0xFF);
             sa[4] = (byte)ctlId; sa[5] = (byte)(ctlId >> 8); sa[6] = (byte)(ctlId >> 16); sa[7] = (byte)(ctlId >> 24); // sc_id
-            // sc_unit (bytes 8..11) = 0 -> auto-allocate; sc_reserved (12..23) = 0
-            var saHandle = GCHandle.Alloc(sa);
+            // sc_unit (bytes 8..11) = 0 -> auto-allocate; sc_reserved (12..31) = 0
+            var saHandle = GCHandle.Alloc(sa, GCHandleType.Pinned);
             try
             {
                 if (DarwinSys.connect(fd, saHandle.AddrOfPinnedObject(), (nuint)SockaddrCtlLen) < 0)

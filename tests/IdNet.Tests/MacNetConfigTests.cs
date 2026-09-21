@@ -20,30 +20,30 @@ public class MacNetConfigTests
         Assert.Equal(expected, MacNetConfig.Netmask(prefix));
 
     [Fact]
-    public void ConfigureInterface_Address_Mtu_Up_SubnetRoute()
+    public void ConfigureInterface_Address_Mtu_Up()
     {
         var cmds = MacNetConfig.ConfigureCommands("utun7", IPAddress.Parse("100.64.3.4"), "100.64.0.0/16");
-        Assert.Equal(4, cmds.Count);
+        Assert.Equal(3, cmds.Count);
         Assert.Equal(("ifconfig", "utun7 inet 100.64.3.4 255.255.0.0"), cmds[0]);
         Assert.Equal(("ifconfig", "utun7 mtu 1400"), cmds[1]);
         Assert.Equal(("ifconfig", "utun7 up"), cmds[2]);
-        Assert.Equal(("route", "add -net 100.64.0.0/16 utun7"), cmds[3]);
     }
 
     [Fact]
     public void FullTunnel_Is_The_1_Split_Plus_A_Server_Escape_Route()
     {
-        var cmds = MacNetConfig.FullTunnelCommands("utun7", IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"));
+        var overlayIp = IPAddress.Parse("100.64.3.4");
+        var cmds = MacNetConfig.FullTunnelCommands("utun7", IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"), overlayIp);
         Assert.Equal(3, cmds.Count);
-        Assert.Equal(("route", "add -net 0.0.0.0/1 utun7"), cmds[0]);
-        Assert.Equal(("route", "add -net 128.0.0.0/1 utun7"), cmds[1]);
+        Assert.Equal(("route", "add -net 0.0.0.0/1 100.64.3.4"), cmds[0]);
+        Assert.Equal(("route", "add -net 128.0.0.0/1 100.64.3.4"), cmds[1]);
         Assert.Equal(("route", "add -host 203.0.113.10 192.168.1.1"), cmds[2]);
     }
 
     [Fact]
     public void FullTunnel_Without_A_Gateway_Skips_The_Escape_Route()
     {
-        var cmds = MacNetConfig.FullTunnelCommands("utun7", IPAddress.Parse("203.0.113.10"), gw: null);
+        var cmds = MacNetConfig.FullTunnelCommands("utun7", IPAddress.Parse("203.0.113.10"), gw: null, IPAddress.Parse("100.64.3.4"));
         Assert.Equal(2, cmds.Count);
     }
 

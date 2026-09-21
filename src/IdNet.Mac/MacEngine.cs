@@ -365,7 +365,7 @@ public sealed class Engine
             {
                 try
                 {
-                    NetConfig.SetupFullTunnel(s.Tun.Name, s.ServerIp, localSubnets: s.Params.LocalSubnets);
+                    NetConfig.SetupFullTunnel(s.Tun.Name, s.ServerIp, localSubnets: s.Params.LocalSubnets, overlayIp: s.ConfiguredIp);
                     AppLog.Add(s.Node.HasGateway
                         ? "full-tunnel ON: default route via exit gateway"
                         : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");

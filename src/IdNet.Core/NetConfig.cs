@@ -49,12 +49,13 @@ public static class NetConfig
     /// instead of looping. Idempotent — clears any rules left by a previous run first. On macOS (no fwmark) the
     /// resolved <paramref name="serverIp"/> is required so the server can be carved back out of the tunnel.
     /// <paramref name="localSubnets"/> are CIDRs that must stay on the physical interface (LAN bypass).</summary>
-    public static void SetupFullTunnel(string iface, IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
+    public static void SetupFullTunnel(string iface, IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null, IPAddress? overlayIp = null)
     {
         if (OperatingSystem.IsMacOS())
         {
             if (serverIp is null) throw new Exception("full tunnel on macOS needs the resolved server IP (for the loop-avoidance escape route)");
-            MacNetConfig.SetupFullTunnel(iface, serverIp, localSubnets);
+            if (overlayIp is null) throw new Exception("full tunnel on macOS needs the overlay IP (macOS 26 route(8) no longer accepts interface names as gateways)");
+            MacNetConfig.SetupFullTunnel(iface, serverIp, overlayIp, localSubnets);
             return;
         }
         TeardownFullTunnel(); // so 'add' is idempotent after a crashed run

@@ -9,7 +9,9 @@ namespace IdNet.Core;
 /// Shells out to <c>ifconfig</c>/<c>route</c> — the same "one helper, same errors" approach as <see cref="NetConfig"/>.</summary>
 public static class MacNetConfig
 {
-    /// <summary>Address the utun, bring it up, and route the joined network's overlay subnet through it.</summary>
+    /// <summary>Address the utun, bring it up. The connected subnet route is created automatically by
+    /// <c>ifconfig</c> when the address/netmask is applied — no explicit <c>route add</c> needed (macOS 26's
+    /// rewritten <c>route(8)</c> no longer resolves interface names as gateways via gethostbyname).</summary>
     public static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16")
     {
         foreach (var (cmd, args) in ConfigureCommands(iface, ip, subnet)) RunIpc(cmd, args);
@@ -24,24 +26,25 @@ public static class MacNetConfig
             ("ifconfig", $"{iface} inet {ip} {Netmask(prefix)}"),
             ("ifconfig", $"{iface} mtu 1400"),
             ("ifconfig", $"{iface} up"),
-            ("route", $"add -net {subnet} {iface}"),
         ];
     }
 
     /// <summary>Full tunnel: two /1 default routes via the utun (all of IPv4, without touching the real default
     /// route) plus a host route for the server out the physical gateway, so idnet's own control/data traffic
     /// escapes instead of looping back into the tunnel. <paramref name="localSubnets"/> are CIDRs that must stay
-    /// on the physical interface (LAN bypass).</summary>
-    public static void SetupFullTunnel(string iface, IPAddress serverIp, IReadOnlyList<string>? localSubnets = null)
+    /// on the physical interface (LAN bypass). On macOS 26 the rewritten <c>route(8)</c> no longer resolves
+    /// interface names as gateways, so the utun's own <paramref name="overlayIp"/> is used instead.</summary>
+    public static void SetupFullTunnel(string iface, IPAddress serverIp, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null)
     {
-        TeardownFullTunnel(serverIp, localSubnets); // idempotent after a crashed run
-        var gw = ResolveGateway(serverIp); // BEFORE the /1 routes steal the default path
-        foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw, localSubnets)) RunIpc(cmd, args);
+        TeardownFullTunnel(serverIp, localSubnets);
+        var gw = ResolveGateway(serverIp);
+        foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw, overlayIp, localSubnets)) RunIpc(cmd, args);
     }
 
     /// <summary>The ordered commands for <see cref="SetupFullTunnel"/> (exposed for tests; no execution).</summary>
-    internal static IReadOnlyList<(string Cmd, string Args)> FullTunnelCommands(string iface, IPAddress serverIp, IPAddress? gw, IReadOnlyList<string>? localSubnets = null)
+    internal static IReadOnlyList<(string Cmd, string Args)> FullTunnelCommands(string iface, IPAddress serverIp, IPAddress? gw, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null)
     {
+        var tunGw = overlayIp.ToString();
         var list = new List<(string, string)>();
         if (localSubnets is not null)
         {
@@ -52,8 +55,8 @@ public static class MacNetConfig
                 if (gw is not null) list.Add(("route", $"add -net {trimmed} {gw}"));
             }
         }
-        list.Add(("route", $"add -net 0.0.0.0/1 {iface}"));
-        list.Add(("route", $"add -net 128.0.0.0/1 {iface}"));
+        list.Add(("route", $"add -net 0.0.0.0/1 {tunGw}"));
+        list.Add(("route", $"add -net 128.0.0.0/1 {tunGw}"));
         if (gw is not null) list.Add(("route", $"add -host {serverIp} {gw}"));
         return list;
     }
