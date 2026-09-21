@@ -38,9 +38,14 @@ const string Usage = """
                           network and enables forwarding + MASQUERADE for the overlay range, so other devices'
                           traffic can leave the mesh through it (the network's routing rules in the server UI
                           pick who uses it; with no policy it becomes the default exit). Needs root/CAP_NET_ADMIN.
-       --no-tray          don't create a tray icon even when a desktop is available
-      -v, --version      print the version and exit
-      -h, --help         show this help
+        --no-tray          don't create a tray icon even when a desktop is available
+        --dns-doh-url URL  DNS-over-HTTPS provider endpoint for the session's local resolver (e.g.
+        --dns-doh-route    https://cloudflare-dns.com/dns-query); overrides the active profile's doh.url
+                           direct|tunnel — where the DoH traffic exits: direct (local connection, marked
+                           around the tunnel) or tunnel (through the mesh's exit node); overrides doh.route.
+                           Env: IDNET_DNS_DOH_URL / IDNET_DNS_DOH_ROUTE
+       -v, --version      print the version and exit
+       -h, --help         show this help
 
     Needs root or CAP_NET_ADMIN (TUN + routing): run with sudo, or `setcap cap_net_admin+ep` the binary.
     """;
@@ -79,6 +84,8 @@ var proxyPort = 1080;
 var stealthFlag = false;
 var exitNodeFlag = false;
 var noTray = false;
+string? dohUrlFlag = null;
+string? dohRouteFlag = null;
 
 for (var i = 0; i < args.Length; i++)
 {
@@ -111,6 +118,14 @@ for (var i = 0; i < args.Length; i++)
         case "--stealth": stealthFlag = true; break;
         case "--exit-node": exitNodeFlag = true; break;
         case "--no-tray": noTray = true; break;
+        case "--dns-doh-url":
+            if (++i >= args.Length) { Console.Error.WriteLine("error: --dns-doh-url needs a URL argument"); return 2; }
+            dohUrlFlag = args[i];
+            break;
+        case "--dns-doh-route":
+            if (++i >= args.Length) { Console.Error.WriteLine("error: --dns-doh-route needs a direct|tunnel argument"); return 2; }
+            dohRouteFlag = args[i];
+            break;
         default:
             if (args[i].StartsWith('-')) { Console.Error.WriteLine($"unknown option: {args[i]}\n{Usage}"); return 2; }
             configPath ??= args[i]; // a bare path = the config file
@@ -160,6 +175,18 @@ if (!instance.OwnsInstance)
 AppLog.Add($"idnet-desktop v{AppVersion.Current} starting");
 var app = new DesktopApp();
 app.ExitNode = exitNodeFlag || Environment.GetEnvironmentVariable("IDNET_EXIT_NODE") == "1";
+
+// DoH (plan dns-over-https): CLI wins, then env, then the profile's stored doh.* fields. The route must be
+// valid up front — a typo here would silently pick a different egress for every query.
+app.DohUrlOverride = dohUrlFlag ?? Environment.GetEnvironmentVariable("IDNET_DNS_DOH_URL");
+var dohRoute = dohRouteFlag ?? Environment.GetEnvironmentVariable("IDNET_DNS_DOH_ROUTE");
+if (dohRoute is not null && !dohRoute.Equals("direct", StringComparison.OrdinalIgnoreCase)
+    && !dohRoute.Equals("tunnel", StringComparison.OrdinalIgnoreCase))
+{
+    Console.Error.WriteLine("error: --dns-doh-route / IDNET_DNS_DOH_ROUTE must be 'direct' or 'tunnel'");
+    return 2;
+}
+app.DohRouteOverride = dohRoute;
 
 // The running instance's side of a deep link: fetch + import only (no auto-connect), and the AppLog line is
 // visible live in the web ui's log tail over SSE.

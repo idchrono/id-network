@@ -524,6 +524,9 @@ public class IntegrationTests
         await using var node = fx.Node(tunA);
         await node.StartAsync(cts.Token);
 
+        // The server fires PresenceChanged (the join) only AFTER it sends the register reply, so StartAsync
+        // returning does not order the event — wait for it instead of racing it.
+        await WaitUntilAsync(() => Count(joins, p => p.NodeIdHex == node.NodeIdHex) >= 1);
         Assert.Equal(1, Count(joins, p => p.NodeIdHex == node.NodeIdHex)); // initial join
 
         node.ForceReconnect(); // simulates a Wi-Fi -> LTE handover: the supervisor must not wait for its 60 s deadline

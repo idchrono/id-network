@@ -16,7 +16,44 @@ public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns, bool ExitNode = false,
-    IReadOnlyList<string>? LocalSubnets = null, bool ProxyMode = false, int ProxyPort = 1080);
+    IReadOnlyList<string>? LocalSubnets = null, bool ProxyMode = false, int ProxyPort = 1080,
+    DohOptions? Doh = null);
+
+/// <summary>The resolved DoH settings for one session (plan dns-over-https): the profile's doh.* fields with the
+/// process-wide CLI/env overrides applied (see <see cref="DesktopApp"/>). Null on the params = DoH off for the run.</summary>
+public sealed record DohOptions(bool Enabled, string Url, Core.DohRoute Route);
+
+/// <summary>A client-side <see cref="IDeviceDirectory"/> over the live mesh peer list: answers
+/// <c>&lt;device&gt;.&lt;network&gt;.idnet</c> from what the mesh told us (the peers we can actually reach — a
+/// client has no server-side registry to read). Names are matched through <see cref="DnsServer.NormalizeName"/>
+/// on both sides, so the raw registration hostnames resolve the same way the server's directory does (the server's
+/// collision suffix, if one was needed, is not visible to a client).</summary>
+public sealed class MeshDeviceDirectory : IDeviceDirectory
+{
+    private readonly Func<IReadOnlyList<MeshPeer>> _peers;
+    private readonly string _networkId;
+
+    public MeshDeviceDirectory(Func<IReadOnlyList<MeshPeer>> peers, string networkId)
+    {
+        _peers = peers;
+        _networkId = networkId;
+    }
+
+    public bool TryResolve(string networkId, string deviceName, out string? overlayIp)
+    {
+        overlayIp = null;
+        if (string.IsNullOrEmpty(deviceName) || !string.Equals(networkId, _networkId, StringComparison.OrdinalIgnoreCase)) return false;
+        var name = DnsServer.NormalizeName(deviceName);
+        if (name.Length == 0) return false;
+        foreach (var p in _peers())
+            if (p.OverlayIp is not null && DnsServer.NormalizeName(p.Name) == name)
+            {
+                overlayIp = p.OverlayIp;
+                return true;
+            }
+        return false;
+    }
+}
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
@@ -30,6 +67,8 @@ public sealed class Engine
         public required CancellationTokenSource Cts;
         public required ConnectParams Params;
         public Socks5Proxy? Proxy; // proxy mode: started after the overlay IP lands, stopped on teardown
+        public DnsServer? Dns;    // local resolver (plan dns-over-https): 127.0.0.1:5353, stopped before the node
+        public DohClient? Doh;    // the DoH client behind the resolver (its stats feed /api/dns/stats); owned by Dns
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
@@ -82,6 +121,26 @@ public sealed class Engine
     public string Subnet => _session?.Node.OverlaySubnet ?? "100.64.0.0/16";
     public string? ServerVersion => _session?.Node.ServerVersion;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
+
+    /// <summary>The local DNS resolver's loopback port (plan dns-over-https) — point the host's resolver at
+    /// <c>127.0.0.1:&lt;port&gt;</c> to use it. Null while no session is up or the bind failed.</summary>
+    public const int LocalDnsPort = 5353;
+
+    /// <summary>The live session's DoH error-only stats (null while idle or when DoH is off) — feeds /api/dns/stats.</summary>
+    public DohStats? DohStats
+    {
+        get { var s = _session; return s?.Doh?.Stats; }
+    }
+
+    /// <summary>The live session's local resolver port (null when the resolver is not running) — shown in the UI.</summary>
+    public int? LocalResolverPort
+    {
+        get { var s = _session; return s?.Dns?.Port; }
+    }
+
+    /// <summary>Every DoH failure of the live session (plan dns-over-https) — the web server pushes it over SSE
+    /// as a <c>doh-error</c> event. Subscribers must marshal (it fires from the resolver's worker threads).</summary>
+    public event Action<DohStats>? DohError;
 
     // ---- self-update state --------------------------------------------------------------
     // The offer and the verified file are ENGINE-level state, not session state: a downloaded, hash-verified
@@ -358,6 +417,53 @@ public sealed class Engine
         LinkRestored?.Invoke(d);
     }
 
+    /// <summary>The session's local DNS resolver (plan dns-over-https): a <see cref="DnsServer"/> bound to
+    /// 127.0.0.1:<see cref="LocalDnsPort"/> that answers <c>*.idnet</c> from the live mesh peers and forwards
+    /// foreign names over DoH when the profile enables it (the provider's route per <see cref="DohOptions.Route"/>),
+    /// with a plain-UDP fallback to the profile's resolvers. Best effort — a bind failure (the port is taken) logs
+    /// and continues without it, never taking the tunnel down. The UDP fallback socket is UNMARKED on purpose: in
+    /// full-tunnel mode that is how it reaches the profile's resolvers through the exit, and in split mode it is
+    /// the documented leak the DoH mode exists to replace.</summary>
+    private void StartLocalDns(Session s)
+    {
+        try
+        {
+            var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
+            var upstreams = s.Params.Dns
+                .Select(d => { try { return new IPEndPoint(IPAddress.Parse(d), 53); } catch { return null; } })
+                .Where(x => x is not null)
+                .Select(x => x!)
+                .ToList();
+            DohClient? doh = null;
+            string dohRoute = "";
+            if (s.Params.Doh is { Enabled: true, Url: { Length: > 0 } } cfg)
+            {
+                doh = new DohClient(cfg.Url, TimeSpan.FromSeconds(5), retries: 2,
+                    useSocketMark: OperatingSystem.IsLinux(), m => AppLog.Add($"[doh] {m}"));
+                doh.UpdateRoute(cfg.Route);
+                dohRoute = cfg.Route.ToString().ToLowerInvariant();
+                doh.Error += st => DohError?.Invoke(st);
+            }
+            var mode = doh is not null ? DnsServer.ForwardMode.Doh : DnsServer.ForwardMode.Direct;
+            var dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"),
+                upstreams: upstreams, forwardMode: mode, socketMark: 0, doh: doh, bind: IPAddress.Loopback);
+            dns.Start();
+            s.Dns = dns;
+            s.Doh = doh;
+            if (doh is not null)
+                AppLog.Add($"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via DoH {doh.Url}" +
+                    $" ({dohRoute})" +
+                    (upstreams.Count > 0 ? $" (UDP fallback: {string.Join(", ", s.Params.Dns)})" : " (no UDP fallback)"));
+            else
+                AppLog.Add($"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via plain UDP" +
+                    (upstreams.Count > 0 ? $" ({string.Join(", ", s.Params.Dns)})" : " (none configured — REFUSED)"));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Add($"local dns: could not bind udp 127.0.0.1:{LocalDnsPort}: {ex.Message} — continuing without the local resolver");
+        }
+    }
+
     private async Task PumpAsync(Session s)
     {
         var ct = s.Cts.Token;
@@ -438,6 +544,8 @@ public sealed class Engine
                 }
             }
 
+            StartLocalDns(s);
+
             State = TunnelState.Connected;
             Status = $"connected — {ip}";
             FireStateChanged();
@@ -501,6 +609,7 @@ public sealed class Engine
         {
             s.Cts.Cancel();
             if (s.Proxy is { } proxy) { try { await proxy.DisposeAsync(); } catch { /* best effort */ } } // stop the proxy FIRST: its sockets are the mesh's customers
+            if (s.Dns is { } dns) { try { await dns.DisposeAsync(); } catch { /* best effort */ } } // stops the DoH client too (it disposes it); before the node the directory reads
             if (wasProxy) NetConfig.TeardownProxyRouting(localSubnets: localSubnets);
             else if (wasFullTunnel) NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
             try

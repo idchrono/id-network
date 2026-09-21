@@ -57,8 +57,16 @@ function connectSse() {
     state.st = JSON.parse(e.data);
     renderConnection(); renderUpdate(); renderPeers(); renderHeader();
     api("/api/stats").then(renderStats).catch(() => {}); // transitions (connect/disconnect) re-baseline the stats card
+    api("/api/dns/stats").then(renderDoh).catch(() => {}); // resolver comes up / goes down with the session
   });
   es.addEventListener("stats", (e) => renderStats(JSON.parse(e.data))); // 1 Hz while a session is live
+  es.addEventListener("doh-error", (e) => { // a DoH failure just happened — refresh the indicator's error fields
+    const err = JSON.parse(e.data);
+    if (state.doh) {
+      state.doh = Object.assign({}, state.doh, err);
+      renderDoh(state.doh);
+    } else api("/api/dns/stats").then(renderDoh).catch(() => {});
+  });
   es.addEventListener("presence", () => { // peers list changed — pull the fresh state
     api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); }).catch(() => {});
   });
@@ -95,7 +103,7 @@ function renderProfiles() {
       (p) => `<tr${p.id === state.activeId ? ' class="active-prof"' : ""}>
         <td class="name">${esc(p.name)}</td>
         <td class="mono">${esc(p.host)}:${esc(p.tcpPort)}</td>
-        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${(p.dns || []).length ? '<span class="badge">dns ' + p.dns.length + "</span>" : ""}${(p.localSubnets || []).length ? '<span class="badge">lan ' + p.localSubnets.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
+        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${(p.dns || []).length ? '<span class="badge">dns ' + p.dns.length + "</span>" : ""}${p.dohEnabled ? '<span class="badge">doh</span> ' : ""}${(p.localSubnets || []).length ? '<span class="badge">lan ' + p.localSubnets.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
         <td>${p.nodeKeyHex ? '<span class="badge key">device key</span>' : '<span class="badge">no key</span>'}</td>
         <td class="row-actions">
           <button data-edit="${p.id}">edit</button>
@@ -132,6 +140,7 @@ function renderConnection() {
       (s.proxyMode ? ` · SOCKS5 :${s.proxyPort}` : "") +
       (s.fullTunnel || (p.fullTunnel && !up) ? " · full tunnel" : "") +
       ((p.dns || []).length ? ` · dns ${p.dns.length}` : "") +
+      (p.dohEnabled ? ` · doh (${p.dohRoute || "direct"})` : "") +
       (s.overlayIp ? ` · ${s.overlayIp}/${(s.subnet || "").split("/")[1] || 16}` : "");
   }
 
@@ -222,6 +231,20 @@ function renderStats(s) {
     .join("");
 }
 
+// DoH (plan dns-over-https): the active profile's config + the live session's error-only stats.
+// The line is hidden while DoH is off; errors show the last failure (time + message) and the running count.
+function renderDoh(d) {
+  state.doh = d;
+  const el = $("#doh-line");
+  if (!d || !d.enabled) { el.classList.add("hidden"); return; }
+  el.classList.remove("hidden");
+  let txt = `DoH: ${d.url || "?"} · ${d.route}` + (d.resolverPort ? ` · resolver 127.0.0.1:${d.resolverPort}` : "");
+  txt += (d.errorCount || 0) > 0
+    ? ` · ${d.errorCount} error(s) — last ${fmtTime(d.lastErrorAtUtc)}: ${d.lastErrorMessage || "?"}`
+    : " · ok";
+  el.textContent = txt;
+}
+
 // ---- log --------------------------------------------------------------------------------
 function appendLog(line) {
   const el = $("#log");
@@ -253,10 +276,23 @@ async function refreshProfiles() {
   state.activeId = data.activeId;
   renderProfiles();
   renderConnection();
+  api("/api/dns/stats").then(renderDoh).catch(() => {}); // the DoH line follows the ACTIVE profile
 }
 
+const DOH_PROVIDERS = [
+  ["https://cloudflare-dns.com/dns-query", "Cloudflare (1.1.1.1)"],
+  ["https://dns.google/dns-query", "Google (8.8.8.8)"],
+  ["https://dns.adguard-dns.com/dns-query", "AdGuard DNS"],
+];
+const dohProviderLabel = (url) => {
+  const hit = DOH_PROVIDERS.find(([u]) => u === url);
+  return hit ? hit[1] : "custom";
+};
+
 function openProfileModal(existing) {
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, proxyPort: 1080, stealth: false, dns: [], localSubnets: ["192.168.1.0/24"] };
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, proxyPort: 1080, stealth: false, dns: [], localSubnets: ["192.168.1.0/24"], dohEnabled: false, dohUrl: "", dohRoute: "direct" };
+  const dohOn = p.dohEnabled ? "" : "none";
+  const knownProvider = DOH_PROVIDERS.some(([u]) => u === (p.dohUrl || ""));
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -267,8 +303,25 @@ function openProfileModal(existing) {
     </div>
     <div class="field"><label>network PSK <span class="dim">(hex — from the server or an imported config)</span></label>
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
-    <div class="field"><label>dns <span class="dim">(comma-separated IPv4, routed through the tunnel)</span></label>
+    <div class="field"><label>dns <span class="dim">(comma-separated IPv4, plain-UDP fallback upstreams)</span></label>
       <input id="f-dns" value="${esc((p.dns || []).join(", "))}"></div>
+    <label class="check inline"><input id="f-doh-enabled" type="checkbox" class="check"${p.dohEnabled ? " checked" : ""}> DNS-over-HTTPS <span class="dim">(foreign names via HTTPS instead of plain UDP)</span></label>
+    <div id="f-doh-fields" style="display:${dohOn};margin:8px 0 8px 18px;border-left:2px solid #2c3550;padding-left:12px">
+      <div class="field" style="display:flex;gap:10px">
+        <div style="flex:1"><label>provider</label>
+          <select id="f-doh-provider">
+            ${DOH_PROVIDERS.map(([u, label]) => `<option value="${u}"${(p.dohUrl || "") === u ? " selected" : ""}>${label}</option>`).join("")}
+            <option value="custom"${knownProvider ? "" : " selected"}>custom…</option>
+          </select></div>
+        <div style="flex:2"><label>endpoint <span class="dim">(POST application/dns-message)</span></label>
+          <input id="f-doh-url" value="${esc(p.dohUrl)}" placeholder="https://…/dns-query"></div>
+      </div>
+      <div class="field" style="max-width:420px"><label>route <span class="dim">— where the DoH traffic exits</span></label>
+        <select id="f-doh-route">
+          <option value="direct"${(p.dohRoute || "direct") === "direct" ? " selected" : ""}>direct — local connection (marked around the tunnel)</option>
+          <option value="tunnel"${p.dohRoute === "tunnel" ? " selected" : ""}>tunnel — through the mesh's exit node (private, slower)</option>
+        </select></div>
+    </div>
     <div class="field"><label>local subnets <span class="dim">(comma-separated CIDR, bypass tunnel in full-tunnel mode)</span></label>
       <input id="f-local-subnets" value="${esc((p.localSubnets || []).join(", "))}" placeholder="192.168.1.0/24, 10.0.0.0/8"></div>
     <div class="field"><label>proxy port <span class="dim">(local SOCKS5 port in proxy mode)</span></label>
@@ -280,7 +333,10 @@ function openProfileModal(existing) {
       <p id="m-error" class="error"></p>
     </div>`);
   $("#m-cancel").onclick = closeModal;
+  $("#f-doh-enabled").onchange = (e) => { $("#f-doh-fields").style.display = e.target.checked ? "" : "none"; };
+  $("#f-doh-provider").onchange = (e) => { if (e.target.value !== "custom") $("#f-doh-url").value = e.target.value; };
   $("#m-save").onclick = async () => {
+    const dohUrl = $("#f-doh-url").value.trim();
     const body = {
       name: $("#f-name").value.trim(),
       host: $("#f-host").value.trim(),
@@ -292,7 +348,14 @@ function openProfileModal(existing) {
       stealth: true,
       dns: $("#f-dns").value.split(",").map((s) => s.trim()).filter(Boolean),
       localSubnets: $("#f-local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
+      dohEnabled: $("#f-doh-enabled").checked,
+      dohUrl: dohUrl, // kept even while disabled — re-enabling shouldn't force a re-type
+      dohRoute: $("#f-doh-route").value,
     };
+    if (body.dohEnabled && !/^https?:\/\/.+/i.test(dohUrl)) {
+      $("#m-error").textContent = "DoH is enabled but the endpoint URL is empty";
+      return;
+    }
     try {
       const saved = existing
         ? (await api("/api/profiles/" + existing.id, { method: "PUT", body: JSON.stringify(body) })).profile
@@ -378,6 +441,7 @@ async function enter(token) {
     renderConnection(); renderUpdate(); renderPeers(); renderHeader();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
     api("/api/stats").then(renderStats).catch(() => {});
+    api("/api/dns/stats").then(renderDoh).catch(() => {});
     connectSse();
   } catch (e) {
     localStorage.removeItem("idnet.client.token");

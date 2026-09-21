@@ -227,9 +227,11 @@ public static class DnsWire
 
 /// <summary>The embedded DNS resolver for the mesh (plan T6): answers <c>&lt;device&gt;.&lt;network&gt;.idnet</c>
 /// A-queries from the live member directory, so mesh nodes reach each other by name. When upstream resolvers are
-/// configured, queries outside <c>*.idnet</c> are forwarded instead of REFUSED — two modes: <c>direct</c> sends
+/// configured, queries outside <c>*.idnet</c> are forwarded instead of REFUSED — three modes: <c>direct</c> sends
 /// UDP straight to the upstream (needs SO_MARK to escape a full-tunnel), <c>tunnel</c> hands the query to the
-/// local MeshNode which ships it through an exit gateway (DNS stays inside the encrypted mesh). Without upstreams
+/// local MeshNode which ships it through an exit gateway (DNS stays inside the encrypted mesh), and <c>doh</c>
+/// (plan dns-over-https) posts the query to a DoH provider over HTTPS first and falls back to the direct-UDP
+/// path. The desktop client runs one bound to loopback per session; without upstreams
 /// the old REFUSED behaviour is preserved. Device names are matched through <see cref="NormalizeName"/>, the same
 /// normalization the server applies at registration, so a hostname like "Alice Laptop" resolves as "alice-laptop".
 /// TTL is short on purpose: overlay IPs are leases and move on re-registration.</summary>
@@ -242,8 +244,9 @@ public sealed class DnsServer : IAsyncDisposable
     /// right after it leaves; long because re-resolving on every lookup is pointless.</summary>
     public const int TtlSeconds = 5;
 
-    /// <summary>How foreign-name queries are forwarded to upstream resolvers.</summary>
-    public enum ForwardMode { Direct, Tunnel }
+    /// <summary>How foreign-name queries are forwarded to upstream resolvers. <see cref="Doh"/> tries the
+    /// <see cref="DohClient"/> first and falls back to plain UDP (the Direct path) before giving up with SERVFAIL.</summary>
+    public enum ForwardMode { Direct, Tunnel, Doh }
 
     private readonly IDeviceDirectory _directory;
     private readonly UdpClient _udp;
@@ -256,6 +259,7 @@ public sealed class DnsServer : IAsyncDisposable
     private readonly Func<byte[], Task<byte[]?>>? _tunnelForwarder;
     private readonly UdpClient? _directUpstream;
     private readonly TimeSpan _forwardTimeout;
+    private readonly DohClient? _doh;
 
     /// <summary>Actual bound port (the real value when constructed with port 0 — tests use that).</summary>
     public int Port { get; }
@@ -270,21 +274,28 @@ public sealed class DnsServer : IAsyncDisposable
     /// <param name="socketMark">SO_MARK stamped on the direct-mode upstream socket so ip rules route it out the
     /// real gateway instead of looping back into the TUN. Ignored in tunnel mode and on non-Linux.</param>
     /// <param name="forwardTimeout">Per-upstream timeout for direct-mode queries (default 5s).</param>
+    /// <param name="doh">The DNS-over-HTTPS client (plan dns-over-https) — required for <see cref="ForwardMode.Doh"/>;
+    /// this server disposes it on <see cref="DisposeAsync"/>.</param>
+    /// <param name="bind">Interface to listen on (null = any). Clients pass loopback so the local resolver is not
+    /// reachable from the LAN; the server keeps the default.</param>
     public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null,
         IReadOnlyList<IPEndPoint>? upstreams = null, ForwardMode forwardMode = ForwardMode.Direct,
         Func<byte[], Task<byte[]?>>? tunnelForwarder = null, int socketMark = 0,
-        TimeSpan? forwardTimeout = null)
+        TimeSpan? forwardTimeout = null, DohClient? doh = null, IPAddress? bind = null)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _diag = diag;
         _upstreams = upstreams ?? [];
         _forwardMode = forwardMode;
         _tunnelForwarder = tunnelForwarder;
+        _doh = doh;
+        if (forwardMode == ForwardMode.Doh && doh is null)
+            throw new ArgumentNullException(nameof(doh), "ForwardMode.Doh needs a DohClient");
         _forwardTimeout = forwardTimeout ?? TimeSpan.FromSeconds(5);
-        _udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
+        _udp = new UdpClient(new IPEndPoint(bind ?? IPAddress.Any, port));
         Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
 
-        if (_upstreams.Count > 0 && forwardMode == ForwardMode.Direct)
+        if (_upstreams.Count > 0 && forwardMode is ForwardMode.Direct or ForwardMode.Doh)
         {
             _directUpstream = new UdpClient(AddressFamily.InterNetwork);
             _directUpstream.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
@@ -342,7 +353,8 @@ public sealed class DnsServer : IAsyncDisposable
         // Parsed names carry no trailing dot, so the zone match is on the bare zone label.
         if (!name.EndsWith(Zone, StringComparison.OrdinalIgnoreCase))
         {
-            if (_upstreams.Count > 0)
+            // Doh mode counts as having an upstream: the provider is one even when no plain-UDP upstreams are configured.
+            if (_upstreams.Count > 0 || _forwardMode == ForwardMode.Doh)
             {
                 var forwarded = await ForwardQueryAsync(r.Buffer).ConfigureAwait(false);
                 if (forwarded is not null)
@@ -388,7 +400,8 @@ public sealed class DnsServer : IAsyncDisposable
 
     /// <summary>Forward a raw DNS query to an upstream resolver. Direct mode: round-robin over configured
     /// endpoints with a per-query timeout and bounded retry for transient failures. Tunnel mode: hand the bytes
-    /// to the mesh forwarder (which ships them through an exit gateway). Returns null when every attempt fails —
+    /// to the mesh forwarder (which ships them through an exit gateway). Doh mode: the <see cref="DohClient"/>
+    /// first, falling back to the direct-UDP path before giving up. Returns null when every attempt fails —
     /// caller maps that to SERVFAIL.</summary>
     private async Task<byte[]?> ForwardQueryAsync(byte[] query)
     {
@@ -396,6 +409,17 @@ public sealed class DnsServer : IAsyncDisposable
         {
             try { return await _tunnelForwarder(query).ConfigureAwait(false); }
             catch (Exception ex) { _diag?.Invoke($"dns: tunnel forward failed: {ex.Message}"); return null; }
+        }
+
+        if (_forwardMode == ForwardMode.Doh && _doh is not null)
+        {
+            try
+            {
+                var viaDoh = await _doh.ResolveAsync(query, CancellationToken.None).ConfigureAwait(false);
+                if (viaDoh is not null) return viaDoh;
+            }
+            catch (Exception ex) { _diag?.Invoke($"dns: DoH forward failed: {ex.Message}"); }
+            _diag?.Invoke("dns: DoH failed — falling back to direct UDP");
         }
 
         if (_directUpstream is null || _upstreams.Count == 0) return null;
@@ -454,5 +478,6 @@ public sealed class DnsServer : IAsyncDisposable
         await _cts.CancelAsync().ConfigureAwait(false);
         try { _udp.Dispose(); } catch { /* already gone */ }
         try { _directUpstream?.Dispose(); } catch { /* already gone */ }
+        try { _doh?.Dispose(); } catch { /* already gone — DohClient.Dispose is idempotent */ }
     }
 }

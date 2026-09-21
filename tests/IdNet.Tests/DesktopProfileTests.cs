@@ -54,6 +54,40 @@ public class DesktopProfileTests
     }
 
     [Fact]
+    public void New_Profile_Has_DoH_Off_With_A_Direct_Route()
+    {
+        var p = new Profile();
+        Assert.False(p.DohEnabled);
+        Assert.Equal("", p.DohUrl);
+        Assert.Equal("direct", p.DohRoute);
+    }
+
+    [Fact]
+    public void DoH_Fields_Roundtrip_Through_The_Store()
+    {
+        var path = TempPath();
+        try
+        {
+            var p = new Profile
+            {
+                Name = "doh",
+                Host = "192.0.2.3",
+                PskHex = "00",
+                DohEnabled = true,
+                DohUrl = "https://cloudflare-dns.com/dns-query",
+                DohRoute = "tunnel",
+            };
+            ProfileStore.Save([p], p.Id, path);
+
+            var (loaded, _) = ProfileStore.Load(path);
+            Assert.True(loaded[0].DohEnabled);
+            Assert.Equal("https://cloudflare-dns.com/dns-query", loaded[0].DohUrl);
+            Assert.Equal("tunnel", loaded[0].DohRoute);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Corrupt_File_Reseed_To_A_Fresh_Default()
     {
         var path = TempPath();

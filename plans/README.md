@@ -34,3 +34,4 @@
 | Item | Kind | Completed |
 |------|------|-----------|
 | [DNS Improvements](archive/tasks/dns-improvements.md) | task | 2026-09-21 (c2e472d) |
+| [DNS-over-HTTPS](archive/features/dns-over-https.md) | feature | 2026-09-21 |

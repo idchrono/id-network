@@ -28,6 +28,20 @@ public sealed record Profile
     /// (queries may leak to the local network).</summary>
     public List<string> Dns { get; init; } = [];
 
+    /// <summary>DNS-over-HTTPS (plan dns-over-https): foreign names are POSTed to this provider endpoint as binary
+    /// <c>application/dns-message</c> instead of plain UDP. Empty = DoH off for this profile (the local resolver
+    /// falls back to plain-UDP forwarding to <see cref="Dns"/>). E.g. <c>https://cloudflare-dns.com/dns-query</c>.</summary>
+    public string DohUrl { get; init; } = "";
+
+    /// <summary>DoH egress route: <c>direct</c> — straight through the local connection (SO_MARK 0x4944 bypasses the
+    /// full tunnel, so it never loops back into the TUN) — or <c>tunnel</c> — through the mesh's exit node (DNS stays
+    /// private at the cost of latency). Ignored while DoH is off.</summary>
+    public string DohRoute { get; init; } = "direct";
+
+    /// <summary>Route this profile's foreign-name DNS through <see cref="DohUrl"/> (needs a non-empty url); when
+    /// false the local resolver uses the existing plain-UDP forwarding.</summary>
+    public bool DohEnabled { get; init; }
+
     // Per-client identity: set ONLY by importing a server-generated config — never hand-editable.
     // The imported node key IS the device's identity and the PSK is its own.
     // Empty = a pre-per-client profile on disk — it can no longer connect; re-import a fresh config.
