@@ -35,7 +35,7 @@
 
 | Item | Kind | Completed |
 |------|------|-----------|
-| [Auto Server Address](archive/features/auto-server-address.md) | feature | 2026-09-22 |
+| [Auto Server Address](archive/features/auto-server-address.md) | feature | 2026-09-22 (d0ecd15) |
 | [DNS Improvements](archive/tasks/dns-improvements.md) | task | 2026-09-21 (c2e472d) |
 | [DNS-over-HTTPS](archive/features/dns-over-https.md) | feature | 2026-09-21 (5245094) |
 | [Android DNS-over-HTTPS](archive/tasks/android-dns-over-https.md) | task | 2026-09-22 (c34e51f) |
