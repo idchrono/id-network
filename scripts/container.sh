@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run idnet in a container — works with EITHER Docker or Podman (auto-detected).
-# Thin wrapper over compose.yaml so the PSK handling matches run-server.sh.
+# Thin wrapper over compose.yaml (engine + PSK handling in one place).
 #
 #   ./scripts/container.sh build  [--tag TAG] [--server|--client]    build image(s) (default: both)
 #   ./scripts/container.sh serve  [--tcp P] [--udp P] [--exit-node]  run the coordination server (+ web UI)
@@ -36,7 +36,7 @@ detect_engine() {
   else echo "error: '$ENGINE' found but no compose plugin/binary (need '$ENGINE compose', ${ENGINE}-compose, or docker-compose)." >&2; exit 1; fi
 }
 
-# --- PSK resolution (mirrors run-server.sh) ------------------------------------------------------
+# --- PSK resolution (exit profile only: the default network's PSK) ------------------------------
 require_psk() { # leaves absolute $PSK_FILE ready for the bind-mount (the default network's PSK)
   if [[ -n "${IDNET_PSK_HEX:-}" && ! -s "$PSK_FILE" ]]; then
     echo "materializing IDNET_PSK_HEX into $PSK_FILE (keep it secret!)" >&2

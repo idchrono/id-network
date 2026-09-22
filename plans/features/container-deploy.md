@@ -1,8 +1,8 @@
 # Container Deploy — the server runs as a container, installed over SSH in one step
 
-Today the server can run as a container **locally** (`Dockerfile.server` + `compose.yaml`, `scripts/container.sh`), but the
-remote deploy path (`scripts/deploy-server.sh`) ships the standalone **binary** + a systemd unit. Getting the *container*
-onto a VPS means building, transferring and wiring everything by hand.
+Today the server can run as a container **locally** (`Dockerfile.server` + `compose.yaml`, `scripts/container.sh`) —
+it is the only supported server deployment (the standalone-binary deploy scripts were removed). Getting the
+*container* onto a VPS still means building, transferring and wiring everything by hand.
 
 **Goal**: `scripts/deploy-container.sh <host>` does the whole trip over SSH — builds the version-stamped `idnet-server`
 image, transfers it to the target, installs the container engine if missing, runs the server as a **systemd service**
@@ -68,7 +68,7 @@ The install opens the ports by default (`--no-firewall` to skip) — the binary 
 closed port is the #1 "it doesn't work" cause, so the script does it unconditionally unless told otherwise:
 
 - `ufw` → `allow ${TCP}/tcp`, `allow ${UDP}/udp`; `firewalld` → `--add-port=…/tcp,udp --permanent` + reload; neither
-  present → a visible warning (same detection as `deploy-server.sh`).
+  present → a visible warning.
 - The web UI port (8787) is published to the **host loopback only** → never opened in the firewall; reach it via
   `ssh -L` (the final output prints the exact tunnel command).
 - `--exit-node`: same ports (host network). `--dns`: additionally `${DNS_PORT}/udp` (foreign names are REFUSED, so
@@ -180,7 +180,7 @@ target-side backup timer or script anymore.
 
 ### 2. `scripts/deploy-container.sh` (new)
 
-Structure mirrors `deploy-server.sh` (probe / `rsh` / dry-run conventions):
+Structure follows the probe / `rsh` / dry-run conventions:
 
 - args: `<host>`, `--tcp/--udp/--web-port`, `--exit-node`, `--dns`, `--psk-file`, `--web-token` (via stdin),
   `--registry REG`, `--auto-update`, `--no-backup`, `--no-firewall`, `--update`, `--remove [--purge-data]`,
@@ -194,23 +194,17 @@ Structure mirrors `deploy-server.sh` (probe / `rsh` / dry-run conventions):
 - `--remove`: stop/disable unit + timers, remove container, delete unit + `/opt/idnet`; `--purge-data` additionally
   removes `/var/lib/idnet`, `/etc/idnet` and the images
 
-### 3. `scripts/deploy-common.sh` (new, factored out)
-
-Shared plumbing moved out of `deploy-server.sh` and sourced by both deploy scripts: `probe_target`, `rsh` + dry-run,
-`open_firewall`, PSK resolution/upload, ssh port/option handling. **No behavior change** for `deploy-server.sh`
-(verified by diff of its `--dry-run` output before/after).
-
-### 4. Target-side scripts (new, small, installed to `/opt/idnet`)
+### 3. Target-side scripts (new, small, installed to `/opt/idnet`)
 
 - `idnet-update.sh` — auto-update check (registry pull or local-store scan → env bump → restart → prune)
 - `idnet-restore` — in-place restore (stop, safety copy, extract, chown, start)
 - units: `idnet-server.service` (generated per install), `idnet-server-update.{service,timer}` (only with `--auto-update`)
 
-### 5. `Dockerfile.server`
+### 4. `Dockerfile.server`
 
 - `LABEL org.opencontainers.image.version=$BUILD_VERSION` (the update check reads it from a pulled image).
 
-### 6. Docs
+### 5. Docs
 
 - `README.md` — "Run in Docker": the one-command remote container deploy, alongside the binary deploy; the backups
   sentence (web UI: configure + download)
@@ -223,11 +217,12 @@ Shared plumbing moved out of `deploy-server.sh` and sourced by both deploy scrip
 
 ## Compatibility / migration
 
-- A host runs **either** the binary unit or the container unit — same unit name `idnet-server.service` and the same data
-  dir `/var/lib/idnet`. Switching flows is `deploy-server.sh host --remove` (no `--purge-data`) then
-  `deploy-container.sh host`: clients keep working, data is shared.
+- The binary deploy path is gone (the server is container-only): the deployed unit is the container's
+  `idnet-server.service` with data in `/var/lib/idnet`. Hosts with an old binary install should stop and remove the
+  binary unit + `/usr/local/bin/idnet-server` first, then run `deploy-container.sh host` pointing at the same data
+  dir — client records and networks carry over, so clients keep working.
 - `compose.yaml` is untouched (local flow, named volume) — the deployed service uses a plain `run` with the bind mount.
-- Existing binary deploys and local container flows are unaffected.
+- The local container flow is unaffected.
 
 ## Phases (each independently verifiable; `dotnet build -c Release && dotnet test -c Release` for the server phases, `shellcheck` on every script)
 
@@ -235,18 +230,17 @@ Shared plumbing moved out of `deploy-server.sh` and sourced by both deploy scrip
 2. **Server — `TarGz` + `BackupService`** (+ unit tests).
 3. **Server — API + UI**: the five endpoints, the SSE `backup` event, `WebApiTests`, the admin-UI Backups section,
    `Program.cs` wiring + banner.
-4. **Deploy — shared plumbing**: factor `scripts/deploy-common.sh`; `deploy-server.sh` `--dry-run` output unchanged.
-5. **Deploy — build + transfer + engine install**: probe, build (stamp + latest), `save | load` over ssh, docker install
+4. **Deploy — build + transfer + engine install**: probe, build (stamp + latest), `save | load` over ssh, docker install
    on a fresh Ubuntu VM (and aarch64 build-arch check).
-6. **Deploy — service + data dir**: unit + env file + `/var/lib/idnet` (chown 1654) + web token + PSK (exit variant);
+5. **Deploy — service + data dir**: unit + env file + `/var/lib/idnet` (chown 1654) + web token + PSK (exit variant);
    start, health, add a client through the tunnel, files (incl. `backups/`) land in the host dir; `docker rm -f` +
    restart → data intact.
-7. **Deploy — firewall default-on**, incl. `--exit-node` and `--dns` port variants.
-8. **Deploy — update**: `--update` round-trip with a bumped stamp; `--auto-update` timer via registry and via local
+6. **Deploy — firewall default-on**, incl. `--exit-node` and `--dns` port variants.
+7. **Deploy — update**: `--update` round-trip with a bumped stamp; `--auto-update` timer via registry and via local
    store; rollback to the previous stamp.
-9. **Deploy — restore**: `--restore` over ssh + in-place `idnet-restore`; end-to-end: download a backup from the web UI
+8. **Deploy — restore**: `--restore` over ssh + in-place `idnet-restore`; end-to-end: download a backup from the web UI
    → restore → clients reconnect.
-10. **Docs** + plan registration.
+9. **Docs** + plan registration.
 
 ## Open questions (decisions made for this plan — adjust before implementing)
 

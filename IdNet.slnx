@@ -6,7 +6,6 @@
     <File Path="scripts\build.sh" />
     <File Path="scripts\container.sh" />
     <File Path="scripts\install-service.sh" />
-    <File Path="scripts\run-server.sh" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/IdNet.Core/IdNet.Core.csproj" />

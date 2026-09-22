@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build the standalone idnet binaries for Linux: idnet-server (coordination + relay + web UI)
-# and idnet-desktop (the Linux client: web-UI/tray desktop app, also a headless service).
+# Build the standalone idnet CLIENT binaries: idnet-desktop (the Linux client: web-UI/tray desktop
+# app, also a headless service) and idnet-mac (macOS, osx-arm64). The server is container-only —
+# build its image with scripts/container.sh build --server (Dockerfile.server).
 # Output is self-contained single-file — no .NET install needed on target.
 # The build version (YYYY.MM.DD.HHMMSS) is stamped inside each binary via InformationalVersion,
 # not in the file name. Additionally builds the Android client APK when its toolchain is
@@ -10,7 +11,6 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-$(command -v dotnet || true)}"
-SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"   # -> idnet-server (coordination + relay + web UI)
 DESKTOP_PROJ="src/IdNet.Desktop/IdNet.Desktop.csproj"   # -> idnet-desktop (the Linux client: web UI + tray; also a headless service)
 MAC_PROJ="src/IdNet.Mac/IdNet.Mac.csproj"             # -> idnet-mac (macOS client: utun + web UI; also a headless launchd service)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
@@ -26,8 +26,7 @@ MACOS=on                   # on | off — cross-compile the macOS client (osx-ar
 
 usage() {
   cat <<'USAGE'
-Build self-contained idnet binaries into ./artifacts/:
-  idnet-server        — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
+Build self-contained idnet CLIENT binaries into ./artifacts/:
   idnet-desktop       — the Linux mesh client: local web UI + tray, or a headless service (`idnet-desktop --help`)
   idnet-mac           — the macOS (osx-arm64, Apple Silicon) mesh client: local web UI, or a headless launchd service (utun; `idnet-mac --help`)
 Also builds the Android APK (artifacts/idnet-android.apk) when an android toolchain is detected;
@@ -46,7 +45,9 @@ Usage: scripts/build.sh [options]
   --version V             Pin the version string instead of using the current date.
   -h, --help              Show this help.
 
-Output files: ./artifacts/idnet-server, ./artifacts/idnet-desktop, ./artifacts/idnet-mac  (version is stamped inside via
+The server is not built here — it ships as a container (scripts/container.sh build --server).
+
+Output files: ./artifacts/idnet-desktop, ./artifacts/idnet-mac  (version is stamped inside via
 InformationalVersion; precedence --version > $BUILD_VERSION env > $(date +%Y.%m.%d.%H%M%S))
 USAGE
 }
@@ -81,7 +82,7 @@ if [[ -z "$RID" ]]; then
   esac
 fi
 
-# Artifacts are named by each project's AssemblyName (idnet-server, idnet-desktop). The build version is still
+# Artifacts are named by each project's AssemblyName (idnet-desktop, idnet-mac). The build version is still
 # stamped inside the binary via InformationalVersion; it just isn't part of the file name.
 
 extra=()
@@ -121,7 +122,6 @@ publish_mac() { # -> $OUT/idnet-mac (osx-arm64 only; straight into the artifacts
     "${mextra[@]}"
 }
 
-publish_one "$SERVER_PROJ" idnet-server
 publish_one "$DESKTOP_PROJ" idnet-desktop
 
 # ---- macOS client (cross-compiles from any host; no extra toolchain needed) -------------
@@ -131,7 +131,6 @@ fi
 
 echo "done."
 if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binaries (no .NET required on target):"; else echo "portable binaries (.NET runtime required on target):"; fi
-echo "  $OUT/idnet-server"
 echo "  $OUT/idnet-desktop"
 [[ "$MACOS" == on ]] && echo "  $OUT/idnet-mac                  (macOS Apple Silicon, osx-arm64)"
 
@@ -161,7 +160,7 @@ fi
 if [[ "$build_apk" == true ]]; then
   echo "==> publishing $ANDROID_PROJ -> ${OUT}/idnet-android.apk (SDK: $sdk)"
   # Debug-signed output is fine for sideloading; replace the signing key before any distribution.
-  # ApplicationDisplayVersion = the APK's versionName, kept identical to the server binary's stamped version.
+  # ApplicationDisplayVersion = the APK's versionName, kept identical to the desktop binary's stamped version.
   # The manifest generator caches aggressively and ignores global property changes, so drop the per-config obj dir first.
   rm -rf "src/IdNet.Droid/obj/$CONFIG"
   "$DOTNET" publish "$ANDROID_PROJ" -c "$CONFIG" --nologo \
@@ -177,4 +176,4 @@ if [[ "$build_apk" == true ]]; then
   echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-android.apk"
 fi
 
-echo "run:   $OUT/idnet-server --help | $OUT/idnet-desktop --config FILE ..."
+echo "run:   $OUT/idnet-desktop --config FILE ..."

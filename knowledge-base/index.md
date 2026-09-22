@@ -27,8 +27,8 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Operations & Deployment
 
-* [Deploy and run](deploy-run.md) — End-to-end deployment guide for standalone binaries, server setup, client join, systemd
-* [Containerization](containerization.md) — Docker and Podman deployment with two images, compose profiles, TUN-in-container semantics
+* [Deploy and run](deploy-run.md) — End-to-end deployment guide: container server, client join, verification, revocation, client systemd service
+* [Containerization](containerization.md) — Docker and Podman deployment (the only server deployment form): two images, compose profiles, TUN-in-container semantics
 
 ## Security
 
