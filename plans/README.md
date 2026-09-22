@@ -21,7 +21,7 @@
 
 | Task | Description | Blockers |
 |------|-------------|----------|
-| [Android DNS-over-HTTPS](tasks/android-dns-over-https.md) | Port the desktop DoH feature (plan dns-over-https) to IdNet.Droid: the phone's resolver is pointed at 127.0.0.1 and answered on the VPN tunnel fd (Core TunDnsResponder + TunIp codec), foreign names over DohClient with a direct/tunnel egress route (VpnService.Protect seam), pre-resolved provider host pinned in the responder as the recursion guard, plain-UDP fallback, profile fields + edit UI + connect validation. | None |
+| _(none open)_ | | |
 
 ## Bugs
 
@@ -35,3 +35,4 @@
 |------|------|-----------|
 | [DNS Improvements](archive/tasks/dns-improvements.md) | task | 2026-09-21 (c2e472d) |
 | [DNS-over-HTTPS](archive/features/dns-over-https.md) | feature | 2026-09-21 (5245094) |
+| [Android DNS-over-HTTPS](archive/tasks/android-dns-over-https.md) | task | 2026-09-22 |

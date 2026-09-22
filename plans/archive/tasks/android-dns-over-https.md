@@ -1,6 +1,6 @@
 # Android DNS-over-HTTPS
 
-## Status: In progress
+## Status: Completed (2026-09-22)
 
 ## Context
 
