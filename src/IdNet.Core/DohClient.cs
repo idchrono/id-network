@@ -16,6 +16,11 @@ public enum DohRoute { Direct, Tunnel }
 /// not that it is working. Read any time; written from the resolver threads under an internal lock.</summary>
 public sealed record DohStats(DateTime? LastErrorAtUtc, long ErrorCount, string? LastErrorMessage);
 
+/// <summary>The resolved DoH settings for one session (plan dns-over-https): the profile's doh.* fields with any
+/// process-wide overrides applied (the desktop's CLI/env flags). Shared by the desktop and the Android client —
+/// null on the connect params means DoH is off for the run.</summary>
+public sealed record DohOptions(bool Enabled, string Url, DohRoute Route);
+
 /// <summary>DNS-over-HTTPS client (RFC 8484): POSTs the binary DNS wire format to the provider endpoint
 /// (<c>Content-Type: application/dns-message</c>) and returns the provider's raw response — the caller parses it
 /// with <see cref="DnsWire.TryParseResponse"/>. A body that does not parse is a parse failure, not a response.
@@ -33,6 +38,7 @@ public sealed class DohClient : IDisposable
     private readonly bool _useSocketMark;
     private readonly Action<string>? _diag;
     private readonly HttpMessageHandler? _injectedHandler;
+    private readonly Func<Socket, bool>? _protectSocket;
 
     private volatile HttpClient _http;
     private string _url;
@@ -51,13 +57,18 @@ public sealed class DohClient : IDisposable
     /// <param name="retries">Extra attempts after the first (0 = one try).</param>
     /// <param name="useSocketMark">Stamp <see cref="MarkForRoute"/> on the sockets (Linux; needs CAP_NET_ADMIN —
     /// without it the mark is refused best-effort and the traffic takes whatever route the kernel gives it).</param>
-    public DohClient(string url, TimeSpan timeout, int retries, bool useSocketMark, Action<string>? diag = null)
-        : this(url, timeout, retries, useSocketMark, diag, handler: null)
+    /// <param name="protectSocket">Platform hook exempting the socket from the platform tunnel (Android
+    /// <c>VpnService.protect</c>) — called on every Direct-route socket BEFORE it connects (a socket already routed
+    /// through the tunnel can't be moved out of it). Null on platforms that steer by mark alone.</param>
+    public DohClient(string url, TimeSpan timeout, int retries, bool useSocketMark, Action<string>? diag = null,
+        Func<Socket, bool>? protectSocket = null)
+        : this(url, timeout, retries, useSocketMark, diag, handler: null, protectSocket)
     {
     }
 
     /// <summary>Test seam: an injected message handler stands in for the provider (no sockets, no marks).</summary>
-    internal DohClient(string url, TimeSpan timeout, int retries, bool useSocketMark, Action<string>? diag, HttpMessageHandler? handler)
+    internal DohClient(string url, TimeSpan timeout, int retries, bool useSocketMark, Action<string>? diag, HttpMessageHandler? handler,
+        Func<Socket, bool>? protectSocket = null)
     {
         if (string.IsNullOrWhiteSpace(url)) throw new ArgumentException("DoH provider url is empty", nameof(url));
         _url = url;
@@ -66,6 +77,7 @@ public sealed class DohClient : IDisposable
         _useSocketMark = useSocketMark;
         _diag = diag;
         _injectedHandler = handler;
+        _protectSocket = protectSocket;
         _http = BuildClient(handler);
     }
 
@@ -192,11 +204,43 @@ public sealed class DohClient : IDisposable
 
     private async ValueTask<Stream> ConnectAsync(System.Net.Http.SocketsHttpConnectionContext context, CancellationToken ct)
     {
-        var socket = new Socket(context.DnsEndPoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-        if (_useSocketMark)
-            SocketMarking.TryMark(socket, MarkForRoute(_route), _diag);
-        await socket.ConnectAsync(context.DnsEndPoint, ct).ConfigureAwait(false);
-        return new NetworkStream(socket, ownsSocket: true);
+        var endpoint = context.DnsEndPoint;
+        // With a custom ConnectCallback the framework SKIPS its own DNS pass — the context carries the
+        // unresolved host (AddressFamily.Unspecified), so resolving is on us. (An already-resolved endpoint,
+        // family InterNetwork/V6, is used as-is.)
+        IPAddress[] addresses;
+        if (endpoint.AddressFamily != AddressFamily.Unspecified && IPAddress.TryParse(endpoint.Host, out var literal))
+            addresses = [literal]; // an already-resolved endpoint (host is the IP itself)
+        else
+            addresses = await Dns.GetHostAddressesAsync(endpoint.Host, ct).ConfigureAwait(false);
+
+        SocketException? lastError = null;
+        foreach (var address in addresses)
+        {
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                if (_useSocketMark)
+                    SocketMarking.TryMark(socket, MarkForRoute(_route), _diag);
+                if (_route == DohRoute.Direct)
+                {
+                    // Platform bypass seam (Android VpnService.protect): ONLY the Direct route may escape the
+                    // platform tunnel — a Tunnel-route socket must ride it out the exit node. protect() has to
+                    // run before the connect, exactly like the mesh's own protected sockets.
+                    try { _protectSocket?.Invoke(socket); }
+                    catch { /* best effort: the socket takes whatever route the platform gives it */ }
+                }
+                await socket.ConnectAsync(new IPEndPoint(address, endpoint.Port), ct).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (OperationCanceledException) { socket.Dispose(); throw; }
+            catch (SocketException ex)
+            {
+                lastError = ex; // this candidate failed (no route, refused) — try the next resolved address
+                socket.Dispose();
+            }
+        }
+        throw lastError!; // every candidate failed
     }
 
     /// <summary>Caller holds <c>_gate</c>: build the replacement first, then retire the old client (its pooled

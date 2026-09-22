@@ -19,42 +19,6 @@ public sealed record ConnectParams(
     IReadOnlyList<string>? LocalSubnets = null, bool ProxyMode = false, int ProxyPort = 1080,
     DohOptions? Doh = null);
 
-/// <summary>The resolved DoH settings for one session (plan dns-over-https): the profile's doh.* fields with the
-/// process-wide CLI/env overrides applied (see <see cref="DesktopApp"/>). Null on the params = DoH off for the run.</summary>
-public sealed record DohOptions(bool Enabled, string Url, Core.DohRoute Route);
-
-/// <summary>A client-side <see cref="IDeviceDirectory"/> over the live mesh peer list: answers
-/// <c>&lt;device&gt;.&lt;network&gt;.idnet</c> from what the mesh told us (the peers we can actually reach — a
-/// client has no server-side registry to read). Names are matched through <see cref="DnsServer.NormalizeName"/>
-/// on both sides, so the raw registration hostnames resolve the same way the server's directory does (the server's
-/// collision suffix, if one was needed, is not visible to a client).</summary>
-public sealed class MeshDeviceDirectory : IDeviceDirectory
-{
-    private readonly Func<IReadOnlyList<MeshPeer>> _peers;
-    private readonly string _networkId;
-
-    public MeshDeviceDirectory(Func<IReadOnlyList<MeshPeer>> peers, string networkId)
-    {
-        _peers = peers;
-        _networkId = networkId;
-    }
-
-    public bool TryResolve(string networkId, string deviceName, out string? overlayIp)
-    {
-        overlayIp = null;
-        if (string.IsNullOrEmpty(deviceName) || !string.Equals(networkId, _networkId, StringComparison.OrdinalIgnoreCase)) return false;
-        var name = DnsServer.NormalizeName(deviceName);
-        if (name.Length == 0) return false;
-        foreach (var p in _peers())
-            if (p.OverlayIp is not null && DnsServer.NormalizeName(p.Name) == name)
-            {
-                overlayIp = p.OverlayIp;
-                return true;
-            }
-        return false;
-    }
-}
-
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
 /// wrapped as a state machine the web UI and tray can drive. Reuses IdNet.Core verbatim — no protocol code lives here.</summary>

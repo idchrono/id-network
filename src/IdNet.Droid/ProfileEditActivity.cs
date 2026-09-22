@@ -18,11 +18,22 @@ public sealed class ProfileEditActivity : Activity
     private const int PickAppsRequest = 1;
 
     private EditText _name = null!, _host = null!, _tcpPort = null!, _udpPort = null!, _pskHex = null!;
-    private CheckBox _fullTunnel = null!, _proxyMode = null!;
+    private CheckBox _fullTunnel = null!, _proxyMode = null!, _dohEnabled = null!;
     private TextView _appsLabel = null!;
     private List<string> _selectedApps = [];
     private EditText _dns = null!;
+    private LinearLayout _dohFields = null!;
+    private Spinner _dohProvider = null!, _dohRoute = null!;
+    private EditText _dohUrl = null!;
     private Profile _orig = null!; // the profile as opened — Save carries over its non-editable per-client identity
+
+    /// <summary>The provider presets (same list as the desktop web UI) + a custom endpoint the user types.</summary>
+    private static readonly (string Url, string Label)[] DohProviders =
+    [
+        ("https://cloudflare-dns.com/dns-query", "Cloudflare (1.1.1.1)"),
+        ("https://dns.google/dns-query", "Google (8.8.8.8)"),
+        ("https://dns.adguard-dns.com/dns-query", "AdGuard DNS"),
+    ];
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -47,6 +58,43 @@ public sealed class ProfileEditActivity : Activity
             form.AddView(note);
         }
         _dns = AddLabeled(form, "DNS via tunnel (IPv4, comma-separated; needs exit node)", string.Join(", ", p.Dns));
+
+        // DNS-over-HTTPS (plan dns-over-https): the phone's resolver is pointed at 127.0.0.1 and the VPN service
+        // answers it — foreign names go to the provider over HTTPS instead of leaking as plain UDP.
+        _dohEnabled = new CheckBox(this) { Text = "DNS-over-HTTPS (foreign names via the provider below)", Checked = p.DohEnabled };
+        form.AddView(_dohEnabled);
+        _dohFields = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        form.AddView(_dohFields);
+        _dohProvider = new Spinner(this)
+        {
+            Adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerDropDownItem,
+                [.. DohProviders.Select(x => x.Label), "Custom…"]),
+        };
+        var providerRow = Row(_dohFields);
+        providerRow.AddView(new TextView(this) { Text = "Provider" }, Lp(0));
+        providerRow.AddView(_dohProvider, Lp(0));
+        _dohUrl = AddLabeled(_dohFields, "Endpoint (https)", p.DohUrl); // created before the spinner's SetSelection — its ItemSelected may fire and fill it
+        _dohProvider.ItemSelected += (_, e) =>
+        {
+            if (e.Position < DohProviders.Length) _dohUrl.Text = DohProviders[e.Position].Url; // picking a preset fills the endpoint
+        };
+        var providerIndex = DohProviders.FirstOrDefault(x => x.Url == p.DohUrl) is { Url: { Length: > 0 } } hit
+            ? Array.IndexOf(DohProviders, hit)
+            : DohProviders.Length; // "Custom…" — the endpoint field is then what counts
+        _dohProvider.SetSelection(Math.Clamp(providerIndex, 0, DohProviders.Length));
+        _dohRoute = new Spinner(this)
+        {
+            Adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerDropDownItem,
+                ["direct — the provider egress bypasses the tunnel", "tunnel — the provider egress rides the exit node"]),
+        };
+        var routeRow = Row(_dohFields);
+        routeRow.AddView(new TextView(this) { Text = "Route" }, Lp(0));
+        routeRow.AddView(_dohRoute, Lp(0));
+        _dohRoute.SetSelection(p.DohRoute.Equals("tunnel", StringComparison.OrdinalIgnoreCase) ? 1 : 0);
+        var dohNote = new TextView(this) { Text = "In split mode only the phone's DNS the VPN captures is covered (the picked apps, or all apps when none are picked); 'tunnel' needs an exit node.", TextSize = 11f };
+        _dohFields.AddView(dohNote);
+        _dohFields.Visibility = p.DohEnabled ? ViewStates.Visible : ViewStates.Gone;
+        _dohEnabled.CheckedChange += (_, _) => _dohFields.Visibility = _dohEnabled.Checked ? ViewStates.Visible : ViewStates.Gone;
 
         _fullTunnel = new CheckBox(this) { Text = "Full tunnel (all traffic through the exit node)", Checked = p.FullTunnel };
         form.AddView(_fullTunnel);
@@ -86,6 +134,9 @@ public sealed class ProfileEditActivity : Activity
             Name = _name.Text!.Trim(), Host = (_host.Text ?? "").Trim(), TcpPort = int.Parse(_tcpPort.Text!), UdpPort = int.Parse(_udpPort.Text!),
             PskHex = Convert.ToHexString(Convert.FromHexString((_pskHex.Text ?? "").Trim())), // normalize hex case for storage/comparison
             FullTunnel = _fullTunnel.Checked, Stealth = true, ProxyMode = _proxyMode.Checked, Apps = [.. _selectedApps], Dns = dns,
+            // DoH: the endpoint is kept even while the box is unticked — re-enabling shouldn't force a re-type.
+            DohEnabled = _dohEnabled.Checked, DohUrl = (_dohUrl.Text ?? "").Trim(),
+            DohRoute = _dohRoute.SelectedItemPosition == 1 ? "tunnel" : "direct",
             // Per-client identity is not editable in the form — carry it through unchanged (plan SPLIT T8).
             NodeKeyHex = _orig.NodeKeyHex, ClientId = _orig.ClientId, Network = _orig.Network, DeviceName = _orig.DeviceName,
         };
@@ -110,6 +161,12 @@ public sealed class ProfileEditActivity : Activity
         if (!int.TryParse(_tcpPort.Text, out var tcp) || !int.TryParse(_udpPort.Text, out _) || tcp is < 1 or > 65535) { error = "bad port"; return false; }
         try { Convert.FromHexString((_pskHex.Text ?? "").Trim()); } catch (FormatException) { error = "PSK must be hex"; return false; }
         if (!IPAddress.TryParse((_host.Text ?? "").Trim(), out _)) { error = "server must be an IPv4 address"; return false; } // MVP: literal IPv4 only
+        if (_dohEnabled.Checked) // an enabled DoH with a broken endpoint is a foot-gun — loud here, not a dead resolver later
+        {
+            var url = (_dohUrl.Text ?? "").Trim();
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+            { error = "DoH: the endpoint must be an http(s) URL"; return false; }
+        }
         error = ""; return true;
     }
 

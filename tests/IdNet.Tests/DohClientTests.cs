@@ -216,6 +216,54 @@ public class DohClientTests
     }
 
     [Fact]
+    public async Task ProtectSocket_Applies_To_The_Direct_Route_Only()
+    {
+        // The injected-handler tests bypass ConnectCallback, so the platform-bypass seam (Android VpnService.protect)
+        // needs the public constructor's real SocketsHttpHandler path: a loopback TCP listener that answers each
+        // request with a genuine DNS response.
+        using var tcp = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        tcp.Start();
+        var port = ((IPEndPoint)tcp.LocalEndpoint!).Port;
+        const ushort id = 0x77;
+        var (q, r) = Pair(id, "example.com", IPAddress.Parse("93.184.216.34"));
+        var http = HttpDnsResponse(r);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        _ = Task.Run(() =>
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                try
+                {
+                    using var client = tcp.AcceptTcpClient();
+                    using var s = client.GetStream();
+                    var buf = new byte[8192];
+                    _ = s.Read(buf, 0, buf.Length); // swallow the request — the reply is canned
+                    s.Write(http, 0, http.Length);
+                }
+                catch { /* the test is done and the listener is going away */ }
+            }
+        });
+
+        var protectedCalls = 0;
+        using var client = new DohClient($"http://127.0.0.1:{port}/dns-query", TimeSpan.FromSeconds(5), retries: 0,
+            useSocketMark: false, diag: null, protectSocket: s => { Interlocked.Increment(ref protectedCalls); return true; });
+
+        Assert.Equal(r, await client.ResolveAsync(q, cts.Token)); // Direct is the default route
+        Assert.Equal(1, Volatile.Read(ref protectedCalls)); // the Direct socket was protected before it connected
+
+        client.UpdateRoute(DohRoute.Tunnel); // the handler is rebuilt — the next socket must NOT be protected
+        Assert.Equal(r, await client.ResolveAsync(q, cts.Token));
+        Assert.Equal(1, Volatile.Read(ref protectedCalls)); // a Tunnel-route socket rides the platform tunnel
+    }
+
+    private static byte[] HttpDnsResponse(byte[] dns)
+    {
+        var head = System.Text.Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {dns.Length}\r\nConnection: close\r\n\r\n");
+        return head.Concat(dns).ToArray();
+    }
+
+    [Fact]
     public void Ctor_Rejects_An_Empty_Url()
     {
         var handler = new ScriptedHandler([req => ScriptedHandler.Ok([])]);

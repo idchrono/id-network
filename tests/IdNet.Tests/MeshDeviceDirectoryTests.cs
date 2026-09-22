@@ -1,5 +1,4 @@
 using IdNet.Core;
-using IdNet.Desktop;
 using Xunit;
 
 namespace IdNet.Tests;

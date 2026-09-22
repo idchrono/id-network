@@ -25,6 +25,20 @@ public sealed record Profile
     /// keeps its normal route in split mode. Empty = platform default (queries may leak to the local network).</summary>
     public List<string> Dns { get; init; } = [];
 
+    // DNS-over-HTTPS (plan dns-over-https): when enabled, the phone's resolver is pointed at 127.0.0.1 and the
+    // VPN service answers it on the tunnel fd — foreign names go to the provider over HTTPS (DohRoute decides
+    // whether that egress escapes the tunnel or rides the exit node), with a plain-UDP fallback to Dns.
+    // N/A in proxy mode (no VPN, nothing to intercept).
+
+    /// <summary>Answer the phone's DNS from inside the VPN (see TunDnsResponder in IdNet.Core).</summary>
+    public bool DohEnabled { get; init; }
+
+    /// <summary>The DoH provider endpoint (e.g. https://cloudflare-dns.com/dns-query).</summary>
+    public string DohUrl { get; init; } = "";
+
+    /// <summary>"direct" (the provider egress bypasses the tunnel) or "tunnel" (it rides the exit node).</summary>
+    public string DohRoute { get; init; } = "direct";
+
     // Per-client identity (plan SPLIT T8): set ONLY by importing a server-generated config — never hand-editable.
     // The imported node key IS the device's identity and the PSK is its own.
     // Empty = a pre-per-client profile on this phone — it can no longer connect; re-import a fresh config.

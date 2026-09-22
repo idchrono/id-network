@@ -83,7 +83,7 @@ route (no traversal) so the single-file publish stays intact; the UI auto-consum
 Every live session starts a small local resolver — Core's `DnsServer` — bound to **`127.0.0.1:5353`**
 (`Engine.LocalDnsPort`, loopback only, torn down **before** the node on stop). Point the host's resolver at it and:
 
-- **`<device>.<network>.idnet`** answers from the **live mesh peer list** (`Engine.MeshDeviceDirectory` — a client
+- **`<device>.<network>.idnet`** answers from the **live mesh peer list** (Core's `MeshDeviceDirectory` — a client
   has no server registry to read, so only the peers we can actually reach resolve; names matched through
   `DnsServer.NormalizeName` on both sides, network-strict; a peer without an overlay IP doesn't resolve).
 - **foreign names** are forwarded: when the active profile has **DoH enabled** they go over
