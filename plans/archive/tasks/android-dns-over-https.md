@@ -1,6 +1,6 @@
 # Android DNS-over-HTTPS
 
-## Status: Completed (2026-09-22)
+## Status: Completed (2026-09-22 — commit c34e51f)
 
 ## Context
 
