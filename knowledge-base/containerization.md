@@ -4,7 +4,7 @@ title: Containerization (Docker / Podman)
 description: Docker and Podman deployment with two images, compose profiles, TUN-in-container semantics, and exit-node setup.
 tags: [docker, podman, deployment, containers]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
 ---
 
 # Containerization (Docker / Podman)
