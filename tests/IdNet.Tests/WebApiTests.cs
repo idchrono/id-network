@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using IdNet.Core;
+using IdNet.Server;
 using IdNet.Server.Web;
 using Xunit;
 
@@ -415,6 +416,122 @@ public class WebApiTests : IAsyncLifetime
             using var cfg = await http.GetAsync(link + "/config"); // the link URL is absolute (serverHost = request Host) — it works
             Assert.Equal(HttpStatusCode.NotFound, cfg.StatusCode);
             Assert.Contains("expired", await cfg.Content.ReadAsStringAsync());
+        }
+        finally { await web.DisposeAsync(); }
+    }
+
+    // ---- server address (plan auto-server-address) --------------------------------------------
+
+    [Fact]
+    public async Task Server_Address_Endpoint_Reports_The_Detector_And_401_Without_A_Token()
+    {
+        // Unwired (this fixture): host omitted (null-omission convention), source "none" — the request-Host
+        // fallback stays in effect, exactly as before the feature.
+        using var res = await AuthAsync(HttpMethod.Get, "/api/server/address");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.False(doc.RootElement.TryGetProperty("host", out _));
+        Assert.Equal("none", doc.RootElement.GetProperty("source").GetString());
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Get, "/api/server/address")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Server_Address_Endpoint_Reports_A_Wired_Detector()
+    {
+        var web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients,
+            null, new JoinLinkStore(), null, PublicAddress.Create("203.0.113.7")));
+        web.Start();
+        try
+        {
+            using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
+            var req = new HttpRequestMessage(HttpMethod.Get, "/api/server/address")
+            {
+                Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token) },
+            };
+            using var res = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.Equal("203.0.113.7", doc.RootElement.GetProperty("host").GetString());
+            Assert.Equal("pin", doc.RootElement.GetProperty("source").GetString());
+        }
+        finally { await web.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task CreateClient_Stamps_The_Detected_Address_And_Ignores_A_ServerHost_Body_Field()
+    {
+        // The detected WAN address beats the request Host (the test client dials 127.0.0.1) AND the body field,
+        // which is no longer part of the API — old UIs sending it are simply ignored.
+        var web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients,
+            null, new JoinLinkStore(), null, PublicAddress.Create("203.0.113.7")));
+        web.Start();
+        try
+        {
+            using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
+            var post = new HttpRequestMessage(HttpMethod.Post, "/api/networks/home-net/clients")
+            {
+                Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token) },
+                Content = new StringContent("""{"name":"auto-host","serverHost":"198.51.100.99"}""", Encoding.UTF8, "application/json"),
+            };
+            using var created = await http.SendAsync(post);
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+            var link = doc.RootElement.GetProperty("joinLink").GetString()!;
+            Assert.StartsWith("http://203.0.113.7:", link); // detected address in the link too, not the request host
+            var token = link[(link.Length - 22)..];
+            using var cfg = await http.GetAsync($"/join/{token}/config");
+            Assert.Equal(HttpStatusCode.OK, cfg.StatusCode);
+            Assert.Equal("203.0.113.7", ClientConfig.Parse(await cfg.Content.ReadAsStringAsync()).Server);
+        }
+        finally { await web.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task ServerHost_Body_Field_Is_Ignored_When_No_Detector_Is_Wired()
+    {
+        var post = new HttpRequestMessage(HttpMethod.Post, "/api/networks/home-net/clients")
+        {
+            Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token) },
+            Content = new StringContent("""{"name":"no-det","serverHost":"198.51.100.99"}""", Encoding.UTF8, "application/json"),
+        };
+        using var created = await _http.SendAsync(post);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        Assert.StartsWith(_web.BaseUrl.TrimEnd('/') + "/join/", doc.RootElement.GetProperty("joinLink").GetString()!); // request Host, as before
+    }
+
+    [Fact]
+    public async Task Sse_Stream_Delivers_An_Address_Event_When_The_Detector_Changes()
+    {
+        var detector = PublicAddress.Create(null); // no http in tests — drive it through Observe
+        var web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients,
+            null, new JoinLinkStore(), null, detector));
+        web.Start();
+        try
+        {
+            using var sseClient = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = Timeout.InfiniteTimeSpan };
+            var req = new HttpRequestMessage(HttpMethod.Get, "/api/events?token=" + Token);
+            using var res = await sseClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+            using var stream = await res.Content.ReadAsStreamAsync();
+            using var reader = new StreamReader(stream);
+            detector.Observe(new System.Net.IPEndPoint(System.Net.IPAddress.Parse("203.0.113.21"), 40000));
+
+            var buf = "";
+            string? line;
+            do
+            {
+                line = await reader.ReadLineAsync();
+                Assert.NotNull(line);
+                buf += line + "\n";
+            } while (!line!.Contains("203.0.113.21"));
+
+            Assert.Contains("event: address", buf);
+            using var doc = JsonDocument.Parse(buf.Split("data: ", 2)[1].Split('\n')[0]);
+            Assert.Equal("203.0.113.21", doc.RootElement.GetProperty("host").GetString());
+            Assert.Equal("observed", doc.RootElement.GetProperty("source").GetString());
         }
         finally { await web.DisposeAsync(); }
     }

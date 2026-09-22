@@ -83,11 +83,13 @@ that resolves as `<name>.<networkId>.idnet`.
 Clients are created ONLY through the web UI (plan SPLIT T6) — the old `POST …/invite` endpoint and the CLI
 `gen-config` are removed.
 
-Request `{ "name": "office-phone", "serverHost": "vps.example.com", "stealth": false, "dns": ["100.65.1.1"] }` —
-`serverHost` optional (defaults to the request's `Host`), `stealth` optional (default `false`, toggles anti-DPI
-obfuscation in the generated config), `dns` optional (resolvers to route through the tunnel; each entry must be an
-IPv4 address). `name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the device's DNS label and is unique among
-ACTIVE clients of the network; invalid → `400`, duplicate → `409`, unknown network → `404`.
+Request `{ "name": "office-phone", "stealth": false, "dns": ["100.65.1.1"] }` — `stealth` optional (default `false`,
+toggles anti-DPI obfuscation in the generated config), `dns` optional (resolvers to route through the tunnel; each
+entry must be an IPv4 address). `name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the device's DNS label and
+is unique among ACTIVE clients of the network; invalid → `400`, duplicate → `409`, unknown network → `404`.
+There is **no `serverHost` field** (plan auto-server-address): the address the device dials is the server's own
+auto-detected WAN address (`GET /api/server/address` below), with the request's `Host` header only as a last resort —
+old clients/UIs sending the field are ignored.
 
 Response `201 application/json` — a **one-time join link**, not the config (the private key never reaches the admin
 UI or the clipboard anymore):
@@ -100,8 +102,9 @@ UI or the clipboard anymore):
 }
 ```
 
-The link is built server-side: `{request-scheme}://{serverHost}:{web-port}/join/{token}` (same `serverHost`
-resolution as the config — `body.serverHost ?? request Host` — and the resolved web listen port). The UI shows it
+The link is built server-side: `{request-scheme}://{serverHost}:{web-port}/join/{token}` (same address resolution
+as the config — the auto-detected WAN address, request `Host` as last resort — and the resolved web listen port).
+The UI shows it
 with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../src/IdNet.Core/ClientConfig.cs)
 carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **network's shared PSK**
 `pskHex`, `clientId`, `network`, `name`, `server`/ports, `stealth`, `dns`) now leaves the server only through
@@ -113,6 +116,27 @@ compromises exactly that device and can be revoked (below).
 The token is 16 random bytes (base64url, 22 chars), **single-use** (atomic redemption), **valid 10 minutes**
 (injectable; not persisted — a server restart drops all pending links), capped at 1000 pending, and revoked clients
 are rejected at redemption. An expired/used link is gone — no re-issue (revoke the device, add it again).
+
+### GET /api/server/address — the auto-detected WAN address (admin)
+
+The server's best-known public IPv4 — the address stamped into new client configs and join links (plan
+auto-server-address), so the operator never types the server's public address. Resolution order:
+1. **pin** — `--public-ip` / `IDNET_PUBLIC_IP`; always wins (the escape hatch for VPN / CGNAT / multiple-egress
+   setups, where auto-detection cannot work — a pin may be any IPv4, including a CGNAT one);
+2. **http** — an IP-echo probe (`https://ifconfig.me/ip`, fallback `https://api.ipify.org`) at startup, refreshed
+   ~every 10 min (a dynamic WAN IP follows along; a failed refresh keeps the stale value);
+3. **observed** — the UDP source of a client datagram as seen by the server (by definition the endpoint clients
+   dial), accepted only as a public IPv4 (LAN / Docker-bridge / loopback / link-local / CGNAT are filtered) and only
+   while nothing better is known.
+
+```json
+{ "host": "203.0.113.7", "source": "http" }
+```
+
+`source` is `pin` | `http` | `observed`; when nothing is detected, `host` is **absent** (null-omission convention)
+and `source` is `none` — the POST above then falls back to the request's `Host` header and the UI shows a yellow
+warning. Unauthenticated → `401`. Changes (detection completing, a new egress IP) are pushed live as an `address`
+event on `GET /api/events`.
 
 ### GET /join/{token} — join page (public)
 
@@ -196,12 +220,19 @@ server-side store. The store is server-global, not per-network: one build per pl
 
 ### GET /api/events — presence stream (SSE)
 
-Bridges `INetworkRegistry.PresenceChanged`. One event type now, extensible later:
+Bridges `INetworkRegistry.PresenceChanged` and the WAN-address detector's `Changed` (plan auto-server-address).
+Two event types, extensible later:
 
 ```
 event: presence
 data: {"joined":true,"networkId":"home-net","nodeIdHex":"9f2b…","name":"alice-laptop","overlayIp":"100.64.1.2"}
+
+event: address
+data: {"host":"203.0.113.7","source":"http"}
 ```
+
+The `address` event carries the detector's new value (see `GET /api/server/address`) and only fires while the
+detector is wired (the shipped server always is).
 
 The stream opens with a `: connected` comment line (flushed immediately so clients observe the stream as open before
 the first data), then a `: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle.
@@ -217,7 +248,8 @@ enough for a toast meanwhile).
 | POST /api/networks/{id}/clients, GET …/clients, DELETE …/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) + `JoinLinkStore` (mint/redeem) |
 | GET /join/{token}, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use) + revocation check via `IClientAdmin` |
 | GET/POST /api/updates, DELETE /api/updates/{id} | `IUpdateAdmin` (updates.json store, `UpdateStore`) |
-| GET /api/events | `INetworkRegistry.PresenceChanged` |
+| GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
+| GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` |
 
 ## DNS note (track C) — implemented (T6/T7)
 

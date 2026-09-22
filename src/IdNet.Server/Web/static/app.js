@@ -206,6 +206,7 @@ function connectSse() {
     toast(`${d.joined ? "joined" : "left"}: ${d.name || d.nodeIdHex} (${d.networkId})`);
     loadClients(d.networkId); // contract: events are cache invalidation — refetch for truth
   });
+  es.addEventListener("address", () => refreshServerAddress()); // the auto-detected server ip changed — update the read-only line
   es.onopen = () => { setConn(true); loadClients(state.netId); };
   es.onerror = () => setConn(false); // EventSource reconnects on its own
 }
@@ -230,7 +231,7 @@ function modal(card) {
   if (first) first.focus();
 }
 
-function closeModal() { clearInterval(linkTimer); $("#modal").classList.add("hidden"); }
+function closeModal() { clearInterval(linkTimer); serverAddressEl = null; $("#modal").classList.add("hidden"); }
 
 function actionCard(title, ...bodyNodes) {
   const card = el("div", "card");
@@ -328,6 +329,23 @@ $("#del-net").onclick = () => {
 };
 
 // ---- add device / revoke (plan SPLIT T7) ------------------------------------------------
+//
+// The server address is NOT an input anymore (plan auto-server-address): the server stamps its own auto-detected
+// WAN address (pin → http echo → observed udp source) into the config, and the modal only shows it read-only.
+let serverAddressEl = null;
+
+async function refreshServerAddress() {
+  if (!serverAddressEl || !serverAddressEl.isConnected) return;
+  let d;
+  try { d = await api("/api/server/address"); } catch { return; } // a rejected token shows itself in the gate
+  serverAddressEl.replaceChildren();
+  if (d.host) {
+    serverAddressEl.append(el("span", "mono", d.host + " "), el("span", "badge", "source: " + d.source));
+  } else {
+    serverAddressEl.append(el("span", "warn",
+      "not detected — " + location.hostname + " will be used instead; pin it with --public-ip"));
+  }
+}
 
 $("#add-device").onclick = () => {
   const net = state.networks.find((n) => n.networkId === state.netId);
@@ -337,15 +355,14 @@ $("#add-device").onclick = () => {
   name.placeholder = "device name — DNS label: a-z, 0-9, '-' (e.g. alice-phone)";
   const dns = el("input");
   dns.placeholder = "resolvers via the tunnel, comma-separated (optional)";
-  const host = el("input");
-  host.placeholder = "server host the device dials (default: " + location.hostname + ")";
   const card = actionCard(
     "add device to " + net.name,
     p("Generates a one-time client config carrying this device's own key and PSK — treat it like a password. It is shown only once."),
     field("device name", name),
     field("dns (optional)", dns),
-    field("server host", host),
   );
+  serverAddressEl = el("div", "dim", "…");
+  card.append(field("server host (auto)", serverAddressEl));
   card.run(async () => {
     const deviceName = name.value.trim();
     if (!/^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(deviceName) && deviceName.length < 2)
@@ -353,7 +370,6 @@ $("#add-device").onclick = () => {
     const body = { name: deviceName, stealth: true };
     const resolvers = dns.value.split(",").map((s) => s.trim()).filter(Boolean);
     if (resolvers.length) body.dns = resolvers;
-    if (host.value.trim()) body.serverHost = host.value.trim();
     const data = await api(`/api/networks/${encodeURIComponent(net.networkId)}/clients`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -363,6 +379,7 @@ $("#add-device").onclick = () => {
     return () => {}; // keep the modal open — it now shows the one-time link (runAction closes on undefined)
   });
   modal(card);
+  refreshServerAddress();
 };
 
 // The "Add device" result (plan join-links): the one-time link + its QR + a live expiry countdown.

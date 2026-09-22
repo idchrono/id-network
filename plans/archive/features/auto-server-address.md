@@ -1,5 +1,7 @@
 # Auto Server Address — the config's "server" is the detected WAN IP, not UI-editable
 
+## Status: Completed (2026-09-22)
+
 Today the "server host the device dials" is an **editable field** in the add-device modal (`Web/static/app.js:340-341,347,356`); when left empty the server falls back to the HTTP request's `Host` header (`Web/WebServer.cs:155`). The operator has to know (and type) the server's public address, and the Host-header fallback silently breaks behind tunnels/loopback.
 
 **Goal**: the server address in the generated client config is **determined by the server itself as its WAN (public) IP** and shown **read-only** in the web UI. The field disappears from the form; the modal shows the detected address (with a warning when it is only a fallback).

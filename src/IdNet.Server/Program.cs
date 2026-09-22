@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Core;
+using IdNet.Server;
 
 // idnet-server — the coordination + relay server (Linux, VPS). Clients are managed ONLY through the embedded web
 // UI (plan SPLIT): "Add device" mints a per-client node keypair (the device's identity), stores the record in
@@ -14,7 +15,7 @@ const string Usage = """
 
       idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
                    [--data DIR] [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose] [--dns | --dns-port PORT]
-                   [--web [PORT]] [--web-host HOST] [--web-token TOKEN]
+                   [--web [PORT]] [--web-host HOST] [--web-token TOKEN] [--public-ip IP]
 
       --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
                               (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
@@ -25,15 +26,18 @@ const string Usage = """
                              foreign names are forwarded instead of REFUSED. --dns-forward direct|tunnel picks the
                              egress path (direct = plain UDP with SO_MARK; tunnel = through an exit gateway).
       --web [PORT]           embedded admin UI (default port 8787, binds 127.0.0.1). The admin code is printed on
-                             startup (or set via --web-token / env IDNET_WEB_TOKEN). Bind other interfaces with
-                             --web-host on purpose — the code then guards the API. Clients are added/revoked here.
-       --exit-node            the server also joins its own mesh as an advertised gateway (needs root/CAP_NET_ADMIN)
+                              startup (or set via --web-token / env IDNET_WEB_TOKEN). Bind other interfaces with
+                              --web-host on purpose — the code then guards the API. Clients are added/revoked here.
+       --public-ip IP         pin the server's WAN address for new client configs + join links (env
+                              IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
+                              regardless, but a pin always wins — the escape hatch for VPN / CGNAT / multiple egress.
+        --exit-node            the server also joins its own mesh as an advertised gateway (needs root/CAP_NET_ADMIN)
        --verbose              per-connection + UDP counter diagnostics ([diag] lines)
 
-     Container form is env-driven (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT (7443), IDNET_DATA_DIR
-     (/data), IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST,
-     IDNET_WEB_TOKEN, IDNET_DNS_PORT, IDNET_DNS_UPSTREAM (comma-sep HOST[:PORT]), IDNET_DNS_FORWARD (direct|tunnel),
-     IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
+      Container form is env-driven (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT (7443), IDNET_DATA_DIR
+      (/data), IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST,
+      IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_DNS_PORT, IDNET_DNS_UPSTREAM (comma-sep HOST[:PORT]),
+      IDNET_DNS_FORWARD (direct|tunnel), IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
 
       Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
      any member gets internet with `idnet-desktop --config FILE --full-tunnel`. Full tunnel needs an advertised
@@ -57,6 +61,7 @@ switch (args[0])
     case "--web":
     case "--dns":
     case "--exit-node":
+    case "--public-ip":
     case "--verbose": return Serve(serveArgs);
     case "-h":
     case "--help": Console.WriteLine(Usage); return 0;
@@ -137,13 +142,22 @@ int Serve(string[] a)
         catch (Exception ex) { Console.Error.WriteLine($"--exit-node needs a TUN device: {ex.Message}\n(run as root or grant CAP_NET_ADMIN, or drop --exit-node)"); return 1; }
 
     var verbose = HasFlag(args, "--verbose") || IsTruthyEnv("IDNET_VERBOSE"); // per-connection + UDP counter diagnostics for debugging reachability/NAT issues
+    // The server's own WAN address (plan auto-server-address): pin (--public-ip / IDNET_PUBLIC_IP) > http echo >
+    // observed client UDP source; null = the request's Host header (the pre-feature fallback, warned about in the ui).
+    var pinnedIp = GetVal(a, "--public-ip") ?? Environment.GetEnvironmentVariable("IDNET_PUBLIC_IP");
+    PublicAddress publicAddress;
+    try { publicAddress = PublicAddress.Create(pinnedIp, diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null); }
+    catch (ArgumentException ex) { Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; }
+    publicAddress.Changed += () => Console.WriteLine($"[net] server ip: {publicAddress.Current} (source: {publicAddress.Source}) — stamped into new client configs and join links");
+    publicAddress.StartRefreshLoop(cts.Token);
     // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
     // pubkey matches, MAC verifies against the network PSK. Stealth is per-network (the shared PSK), so no per-client
     // boxes to maintain. Revoking one evicts its live session (R7); the next (re)register is refused as revoked.
     var server = new CoordinationServer(networks, tcp, udp,
         diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null,
         clientLookup: clients.FindByNodeId,
-        updates: updates);
+        updates: updates,
+        endpointObserved: publicAddress.Observe);
     bool multiNet = networks.Count > 1;
     server.PresenceChanged += p =>
     {
@@ -169,6 +183,7 @@ int Serve(string[] a)
         // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
         // (Other networks' PSKs live in the networks file only — not printed.)
         Console.WriteLine($"psk in use : {server.PskHex}   (network 'default')");
+        Console.WriteLine($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
 
         if (dnsPort > 0)
         {
@@ -240,7 +255,7 @@ int Serve(string[] a)
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, updates, joinLinks));
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, updates, joinLinks, ServerAddress: publicAddress));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
                 Console.WriteLine("            (add/revoke clients, upload client updates here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");

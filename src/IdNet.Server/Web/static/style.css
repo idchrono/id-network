@@ -52,6 +52,7 @@ input.check { width: auto; }
 .gate input { margin: 12px 0; }
 .gate button { width: 100%; }
 .error { color: var(--err); font-size: 12.5px; min-height: 1em; margin: 10px 0 0; }
+.warn { color: var(--warn); font-size: 12.5px; }
 
 /* ---- layout ---- */
 header {

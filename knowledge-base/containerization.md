@@ -27,6 +27,11 @@ web UI):
 - Data in a **`/data` volume** (`networks.json`, `clients.json`); `VOLUME /data`.
 - Defaults via env (flags still win): `IDNET_DATA_DIR=/data`, `IDNET_WEB=1`, `IDNET_WEB_HOST=0.0.0.0` (so the published
   loopback port reaches it).
+- **Server address** (stamped into new client configs and join links, plan auto-server-address): auto-detected — in
+  the bridge-networked `server` profile the observed UDP source is the container/bridge IP (filtered as private), so
+  the **http echo path** is the one that works; pin the address with `IDNET_PUBLIC_IP` when auto-detection cannot
+  work (CGNAT, no egress). The `exit` profile runs host-networked, where both http and observed sources see the
+  real WAN IP.
 - **Healthcheck**: TCP probe of `127.0.0.1:7443` (`bash /dev/tcp`), no extra tooling.
 - `iproute2`/`iptables`/`procps` are installed only for the `--exit-node` variant (embedded gateway TUN + NAT); harmless
   otherwise.

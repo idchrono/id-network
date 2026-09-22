@@ -57,7 +57,10 @@ generated if none is supplied (the built-in exit node and that network's clients
 ```
 
 Under the hood it is `docker compose --profile server up -d` (env: `IDNET_TCP_PORT` / `IDNET_UDP_PORT` /
-`IDNET_WEB_PORT` / `IDNET_WEB_TOKEN`); the `exit` profile is the gateway variant. The server runs **non-root** with
+`IDNET_WEB_PORT` / `IDNET_WEB_TOKEN`); the `exit` profile is the gateway variant. The **server address** stamped
+into new configs and join links is auto-detected (IP-echo, then the observed client UDP source); pin it with
+`IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work (CGNAT, no egress). The server runs
+**non-root** with
 its data (`networks.json`, `clients.json`) in the `idnet-data` volume. The web UI is published to the **host's
 loopback only** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps` (or a tunnel, deliberately). The
 admin token is the only guard; pin it with `IDNET_WEB_TOKEN`. Image details, the co-located-server pitfall and
@@ -65,8 +68,8 @@ podman caveats: [containerization.md](./containerization.md).
 
 ## 3. Add a client (in the web UI)
 
-In the browser: pick a network → **Add device** → enter a name (+ optional DNS resolvers, server host, stealth) → the
-server mints the device's X25519 node key, stores the record, and shows a **one-time join link**
+In the browser: pick a network → **Add device** → enter a name (+ optional DNS resolvers) → the server mints the
+device's X25519 node key, stores the record, and shows a **one-time join link**
 (`http://<server>:<web-port>/join/<token>`) with a **QR code** and a live expiry countdown. The link is the credential
 (it hands over the device's private key): 128-bit random token, **single-use** (the first import burns it), **valid
 10 minutes**, never persisted or logged. The admin UI no longer shows the key itself — only the link.

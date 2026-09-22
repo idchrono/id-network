@@ -20,8 +20,10 @@ namespace IdNet.Server.Web;
 /// (client-update artifacts — null only in tests that don't wire the store); <see cref="JoinLinks"/> is the
 /// one-time join-link store (plan join-links) — the "Add device" response carries a link into it instead of the
 /// config, and the public <c>/join/…</c> endpoints redeem from it (null only in tests that don't wire it).
-/// <see cref="JoinLinkTtl"/> is null by default = the store's own default (10 minutes).</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null);
+/// <see cref="JoinLinkTtl"/> is null by default = the store's own default (10 minutes); <see cref="ServerAddress"/>
+/// is the auto-detected WAN address (plan auto-server-address) stamped into new configs and join links — null in
+/// tests that don't wire it, which keeps the request-Host fallback.</summary>
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, PublicAddress? ServerAddress = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE, coded exclusively against the management contracts (INetworkRegistry /
@@ -65,7 +67,8 @@ public sealed class WebServer : IAsyncDisposable
     };
 
     private sealed record NameBody(string? Name);
-    private sealed record ClientBody(string? Name, bool Stealth, string[]? Dns, string? ServerHost);
+    // No ServerHost field (plan auto-server-address): the address comes from the server's own detection, not the UI.
+    private sealed record ClientBody(string? Name, bool Stealth, string[]? Dns);
 
     private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -137,6 +140,16 @@ public sealed class WebServer : IAsyncDisposable
             catch (NotSupportedException e) { return Err(ctx, e.Message, StatusCodes.Status501NotImplemented); }
         });
 
+        // ---- server address (plan auto-server-address) --------------------------------------
+        // The WAN host the server stamps into new client configs and join links: pin > http echo > observed UDP
+        // source. host absent = nothing detected — the POST falls back to the request's Host header (warned in the UI).
+        _app.MapGet("/api/server/address", (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var a = o.ServerAddress;
+            return Ok(ctx, new { host = a?.Current, source = a?.Current is null ? "none" : a.Source });
+        });
+
         // ---- devices (live) + clients (configured, plan SPLIT T6) ---------------------------
         _app.MapGet("/api/networks/{id}/devices", (HttpContext ctx, string id) =>
         {
@@ -157,8 +170,10 @@ public sealed class WebServer : IAsyncDisposable
             var name = body?.Name?.Trim() ?? "";
             if (!NetworkInfo.IsSafeLabel(name))
                 return Err(ctx, "'name' must be a DNS-safe label: a-z, 0-9 and '-' (1..32 chars, no leading/trailing '-')", StatusCodes.Status400BadRequest);
-            // The UI may be reached through a tunnel where the Host header is a loopback; the request body wins in that case.
-            var serverHost = string.IsNullOrWhiteSpace(body?.ServerHost) ? ctx.Request.Host.Host : body!.ServerHost!.Trim();
+            // The device dials the server's own WAN address (plan auto-server-address: pin > http > observed);
+            // the request's Host header is only the last resort (a tunnel where the Host is a loopback) — the
+            // UI shows that case as a warning, and the body field is gone from the API.
+            var serverHost = o.ServerAddress?.Current ?? ctx.Request.Host.Host;
             ClientConfig cfg;
             try { cfg = o.Clients.CreateClient(id, name, body!.Stealth, body.Dns, serverHost); }
             catch (KeyNotFoundException e) { return Err(ctx, e.Message, StatusCodes.Status404NotFound); }
@@ -275,8 +290,12 @@ public sealed class WebServer : IAsyncDisposable
             ctx.Response.Headers.CacheControl = "no-cache";
             ctx.Response.Headers["X-Accel-Buffering"] = "no"; // reverse proxies must not buffer the stream
             var gate = new SemaphoreSlim(1, 1); // event callbacks and the keepalive loop share this response
-            Action<DeviceEvent> onPresence = e => _ = Push(ctx, gate, e);
+            Action<DeviceEvent> onPresence = e => _ = Push(ctx, gate, "presence", e);
             o.Registry.PresenceChanged += onPresence;
+            var address = o.ServerAddress; // null in tests that don't wire the detector — no address events then
+            Action? onAddress = address is null ? null
+                : () => _ = Push(ctx, gate, "address", new { host = address.Current, source = address.Source });
+            if (onAddress is not null) address!.Changed += onAddress;
             try
             {
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so clients see the stream as open (not after the first 15 s ping)
@@ -288,7 +307,11 @@ public sealed class WebServer : IAsyncDisposable
             }
             catch (OperationCanceledException) { /* client disconnected — the normal path */ }
             catch (IOException) { /* client socket died mid-write */ }
-            finally { o.Registry.PresenceChanged -= onPresence; }
+            finally
+            {
+                o.Registry.PresenceChanged -= onPresence;
+                if (onAddress is not null) address!.Changed -= onAddress;
+            }
         });
 
         // ---- Static UI (embedded; the catch-all loses to the more specific /api and /join routes) ----
@@ -302,9 +325,9 @@ public sealed class WebServer : IAsyncDisposable
             finally { gate.Release(); }
         }
 
-        static async Task Push(HttpContext ctx, SemaphoreSlim gate, DeviceEvent e)
+        static async Task Push(HttpContext ctx, SemaphoreSlim gate, string name, object payload)
         {
-            try { await Raw(ctx, gate, $"event: presence\ndata: {JsonSerializer.SerializeToElement(e, Json).GetRawText()}\n\n"); }
+            try { await Raw(ctx, gate, $"event: {name}\ndata: {JsonSerializer.SerializeToElement(payload, Json).GetRawText()}\n\n"); }
             catch { /* connection already dead; the keepalive loop's catch winds the handler down */ }
         }
     }

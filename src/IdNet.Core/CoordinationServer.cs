@@ -41,6 +41,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     // gets the latest NEWER artifact for that platform offered in Registered; the bytes then stream over the same
     // authenticated control channel (UpdateRequest -> UpdateData* -> UpdateEnd).
     private readonly IUpdateSource? _updates;
+    private readonly Action<IPEndPoint>? _endpointObserved; // every received datagram's source (plan auto-server-address)
     private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
     private readonly ConcurrentDictionary<string, ExitTrafficCounters> _exitTraffic = new();
     private CancellationTokenSource _cts = new();
@@ -135,12 +136,17 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="updates">Client-update artifacts (the server's UpdateStore). When provided, a registering node
     /// that reports a platform + client version gets the latest newer artifact for its platform offered in
     /// Registered, and may stream it over the control channel. null = no update service.</param>
-    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, TimeSpan? presenceTimeout = null, Action<string>? diag = null, IUpdateSource? updates = null)
+    /// <param name="endpointObserved">Invoked with the source endpoint of EVERY received UDP datagram (before
+    /// parsing — plan auto-server-address): a client's datagram source is by definition the public endpoint it
+    /// dials, which the server's PublicAddress detector consumes. Cheap by design — filtering and dedupe live in
+    /// the consumer. null = no observer (tests, the pre-feature wiring).</param>
+    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, TimeSpan? presenceTimeout = null, Action<string>? diag = null, IUpdateSource? updates = null, Action<IPEndPoint>? endpointObserved = null)
     {
         if (networks.Count == 0) throw new ArgumentException("at least one network is required");
         _diag = diag; // verbose per-connection / UDP diagnostics for the serve console
         _clientLookup = clientLookup;
         _updates = updates;
+        _endpointObserved = endpointObserved;
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         foreach (var n in networks)
         {
@@ -454,6 +460,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
 
+            _endpointObserved?.Invoke(r.RemoteEndPoint); // plan auto-server-address: the source is the client's dial-able endpoint, protocol or not
             if (!TryParseAnyNetwork(r.Buffer, out var env)) { Interlocked.Increment(ref _udpDropped); continue; } // not our protocol (plain magic or any network's stealth box) — wrong PSK or foreign noise
             Interlocked.Increment(ref _udpRx);
 

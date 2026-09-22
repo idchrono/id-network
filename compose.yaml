@@ -35,6 +35,7 @@ services:
       IDNET_WEB_TOKEN: ${IDNET_WEB_TOKEN:-}        # empty -> a code is generated and printed to `docker logs`
       IDNET_TCP_PORT: ${IDNET_TCP_PORT:-7443}
       IDNET_UDP_PORT: ${IDNET_UDP_PORT:-7443}
+      IDNET_PUBLIC_IP: ${IDNET_PUBLIC_IP:-}        # optional pin for the auto-detected server address (CGNAT/VPN)
     volumes:
       - idnet-data:/data
     ports:
@@ -56,6 +57,7 @@ services:
       <<: *psk-env
       IDNET_EXIT_NODE: "1"
       IDNET_GATEWAY_KEY: /data/gateway-key.json
+      IDNET_PUBLIC_IP: ${IDNET_PUBLIC_IP:-}        # optional pin (host net: auto-detection already works)
     volumes:
       - ${IDNET_PSK_HOST_FILE:-./idnet-psk.hex}:/etc/idnet/psk.hex:ro,z
       - idnet-gateway-data:/data

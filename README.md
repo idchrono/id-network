@@ -71,9 +71,12 @@ Raw compose works too: `docker compose --profile server up -d` (env: `IDNET_TCP_
 ## Add a client (the web UI)
 
 Open `http://127.0.0.1:8787/` (or SSH-tunnel in) with the printed admin token, pick a network, **"Add device"**:
-enter a name (+ optional DNS resolvers, server host, stealth). The server mints the device's X25519 node key, stores
-the record in `clients.json`, and shows a **one-time join link** — `http://<server>:<web-port>/join/<token>` — with a
-**QR code** of it and a live expiry countdown. The link is the credential (it hands over the device's private key):
+enter a name (+ optional DNS resolvers). The device's **server address is auto-detected by the server** (IP-echo
+probe, then the observed client UDP source) and shown read-only in the dialog — pin it with `--public-ip` /
+`IDNET_PUBLIC_IP` when auto-detection cannot work (CGNAT, no egress). The server mints the device's X25519 node key,
+stores the record in `clients.json`, and shows a **one-time join link** — `http://<server>:<web-port>/join/<token>` —
+with a **QR code** of it and a live expiry countdown. The link is the credential (it hands over the device's
+private key):
 128-bit random token, **single-use** (the first import burns it), **valid 10 minutes**, never persisted or logged.
 The admin UI never shows the key itself — only the link.
 
