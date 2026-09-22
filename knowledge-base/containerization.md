@@ -25,8 +25,10 @@ web UI):
 - **non-root** (`app`, uid 1654) — the plain server binds 7443/8787 (>1024) and writes `/data`, so no host privileges
   are implied. The exit-node compose profile overrides to root at runtime.
 - Data in a **`/data` volume** (`networks.json`, `clients.json`); `VOLUME /data`.
-- Defaults via env (flags still win): `IDNET_DATA_DIR=/data`, `IDNET_WEB=1`, `IDNET_WEB_HOST=0.0.0.0` (so the published
-  loopback port reaches it).
+- Defaults via env (flags still win): `IDNET_DATA_DIR=/data`, `IDNET_WEB=1`. The web **host** is not defaulted in the
+  image: the compose `server` (bridge) profile sets `IDNET_WEB_HOST=0.0.0.0` so its published loopback port reaches
+  the container, while the `exit` (host-net) profile leaves it unset — the web UI then binds to the exit gateway's
+  **overlay IP** (mesh-only; never on the public IP). An empty `IDNET_WEB_HOST` is treated as unset.
 - **Server address** (stamped into new client configs and join links, plan auto-server-address): auto-detected — in
   the bridge-networked `server` profile the observed UDP source is the container/bridge IP (filtered as private), so
   the **http echo path** is the one that works; pin the address with `IDNET_PUBLIC_IP` when auto-detection cannot

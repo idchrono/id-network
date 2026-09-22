@@ -239,6 +239,7 @@ int Serve(string[] a)
             try
             {
                 var explicitWebHost = GetVal(a, "--web-host") ?? Environment.GetEnvironmentVariable("IDNET_WEB_HOST");
+                if (string.IsNullOrEmpty(explicitWebHost)) explicitWebHost = null; // empty = not set (lets `docker run -e IDNET_WEB_HOST=` clear an image default)
                 var webHost = explicitWebHost ?? (overlayIp?.ToString()) ?? "127.0.0.1";
                 _ = IPAddress.Parse(webHost); // fail loud here, not inside Kestrel
                 var token = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN")

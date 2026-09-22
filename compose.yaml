@@ -33,6 +33,7 @@ services:
     build: *server-build
     environment:
       IDNET_WEB_TOKEN: ${IDNET_WEB_TOKEN:-}        # empty -> a code is generated and printed to `docker logs`
+      IDNET_WEB_HOST: 0.0.0.0                      # bridge profile: the published loopback port must reach the container
       IDNET_TCP_PORT: ${IDNET_TCP_PORT:-7443}
       IDNET_UDP_PORT: ${IDNET_UDP_PORT:-7443}
       IDNET_PUBLIC_IP: ${IDNET_PUBLIC_IP:-}        # optional pin for the auto-detected server address (CGNAT/VPN)
