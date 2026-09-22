@@ -71,7 +71,7 @@ switch (args[0])
 // ---- serve -------------------------------------------------------------------------
 int Serve(string[] a)
 {
-    // Flags win; the container form is env-driven (IDNET_* — see the CLI spec in SERVER_CLIENT_SPLIT_PLAN.md).
+    // Flags win; the container form is env-driven (IDNET_* — see Dockerfile.server / compose.yaml).
     int tcp = GetInt(a, "--tcp", EnvInt("IDNET_TCP_PORT", 7443));
     int udp = GetInt(a, "--udp", EnvInt("IDNET_UDP_PORT", 7443));
     bool exitNode = HasFlag(a, "--exit-node") || IsTruthyEnv("IDNET_EXIT_NODE");

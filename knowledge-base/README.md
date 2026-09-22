@@ -40,9 +40,9 @@ compose.yaml scripts/container.sh   # container profiles (server|exit|node), doc
 ```bash
 dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-end tests
 
-# server on a VPS (no PSK needed — clients are added in the web UI):
-idnet-server --web
-# add a device in http://127.0.0.1:8787/  ->  copy the generated config to the device
+# server on a VPS (container-only; no PSK needed — clients are added in the web UI):
+./scripts/container.sh build --server && ./scripts/container.sh serve
+# add a device in http://127.0.0.1:8787/  ->  open/scan the one-time join link on the device
 
 # node (Linux, needs CAP_NET_ADMIN):
 sudo idnet-desktop --config office-phone.json --web off

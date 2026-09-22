@@ -9,12 +9,14 @@ generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
 
 # Containerization (Docker / Podman)
 
-idnet ships **two images** — `Dockerfile` (the client `idnet`, contains `idnet-desktop`) and
-`Dockerfile.server` (the server `idnet-server`) — plus a `compose.yaml`, so the server and mesh nodes can run in
-containers with **either Docker or Podman** (same compose file). The wrapper `scripts/container.sh` auto-detects the
-engine. The server needs **no shared secret** to admit clients: they are added in its web UI (each gets a server-minted
-node key); the `node` profile joins from the device's **one-time join link** (or a config file) — the link carries the
-node key + network PSK — and only the exit gateway mounts the default network's PSK (it registers into that network).
+The server is **container-only** — this is its only supported deployment form (the standalone server binary and its
+deploy scripts were removed). idnet ships **two images** — `Dockerfile` (the client `idnet`, contains
+`idnet-desktop`) and `Dockerfile.server` (the server `idnet-server`) — plus a `compose.yaml`, so the server and mesh
+nodes can run in containers with **either Docker or Podman** (same compose file). The wrapper `scripts/container.sh`
+auto-detects the engine. The server needs **no shared secret** to admit clients: they are added in its web UI (each
+gets a server-minted node key); the `node` profile joins from the device's **one-time join link** (or a config file) —
+the link carries the node key + network PSK — and only the exit gateway mounts the default network's PSK (it registers
+into that network).
 
 ## Images
 
@@ -194,8 +196,7 @@ record.
 - Rootless podman and `/dev/net/tun`: access to the tun device from a rootless user session depends on udev permissions
   (`crw-rw-rw-` works out of the box; otherwise run node/exit with `sudo podman`). The plain `server` profile is
   non-root and has no such requirement.
-- For systemd-managed containers, quadlet units can wrap the same compose services (or reuse `install-service.sh` for a
-  host-run binary instead).
+- For systemd-managed containers, quadlet units can wrap the same compose services.
 
 ## What was smoke-tested
 

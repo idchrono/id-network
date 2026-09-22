@@ -1,59 +1,67 @@
 ---
 type: Guide
 title: Deploy and run
-description: End-to-end deployment guide for standalone binaries, server setup, client join, verification, revocation, DNS, systemd.
+description: End-to-end deployment guide: the server as a container, client join, verification, revocation, DNS, client systemd service.
 tags: [deployment, operations, guide]
 status: stable
 generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
 ---
 
-# Run the mesh from standalone artifacts
+# Deploy and run
 
-How to start the server, add clients, and join nodes using the **self-contained binaries** produced by
-[`scripts/build.sh`](../scripts/build.sh) (`artifacts/idnet-server` and `artifacts/idnet-desktop`). They bundle the .NET
-runtime, so target hosts need no dependencies installed. There are now **two binaries** — the server and the client —
-and clients are added through the server's **web UI** rather than by distributing a shared secret. Linux only.
+How to run the server (as a **container** — the only supported server deployment form; the standalone server
+binary and its deploy scripts were removed), add clients, and join nodes. Client binaries come from
+[`scripts/build.sh`](../scripts/build.sh) (`artifacts/idnet-desktop`, `artifacts/idnet-mac`,
+`artifacts/idnet-android.apk`); they bundle the .NET runtime, so target hosts need no dependencies installed.
+There are **two artifacts** — the server image and the client binaries — and clients are added through the
+server's **web UI** rather than by distributing a shared secret.
 
-> **TL;DR flow:** build → run `idnet-server` on the VPS (no PSK needed) → open the web UI → **Add device** → a
-> **one-time join link** + QR appear → open/scan the link (phone: "Open in idnet app"; Linux: `idnet-desktop --config
-> <link>`). This is the ONLY join flow — every device is a per-client record (the removed legacy
-> shared-PSK/local-keypair form is refused by the server).
+> **TL;DR flow:** build the server image → `container.sh serve` on the VPS (no PSK needed) → open the web UI →
+> **Add device** → a **one-time join link** + QR appear → open/scan the link (phone: "Open in idnet app"; Linux:
+> `idnet-desktop --config <link>`). This is the ONLY join flow — every device is a per-client record (the removed
+> legacy shared-PSK/local-keypair form is refused by the server).
 
-## 0. Build once (any dev machine)
+## 0. Build (any dev machine)
 
 ```bash
-./scripts/build.sh            # -> artifacts/idnet-server + artifacts/idnet-desktop   (version stamped inside)
+# server image (the only server deployment form):
+./scripts/container.sh build --server      # -> idnet-server:latest   (version stamped inside via BUILD_VERSION)
+
+# client binaries (self-contained single-file):
+./scripts/build.sh                         # -> artifacts/idnet-desktop + artifacts/idnet-mac
 # also artifacts/idnet-android.apk when an android toolchain is present (--android / --no-android)
 # version is YYYY.MM.DD.HHMMSS; pin with --version V or $BUILD_VERSION if you want reproducible builds.
 ```
 
-## 1. Distribute the binaries
+## 1. Distribute the client binaries
 
 ```bash
-scp artifacts/idnet-server vps:/usr/local/bin/idnet-server && ssh vps 'chmod +x /usr/local/bin/idnet-server'
-scp artifacts/idnet-desktop user@client:~/bin/              # then chmod +x there
+scp artifacts/idnet-desktop user@client:~/bin/    # then chmod +x there
 ```
 
-For the **server** there is a one-command remote installer that does steps 1–2 over SSH — no container: it builds the
-standalone binary, rsyncs it to the target and installs the systemd unit, uploading a PSK via ssh stdin when present:
-`scripts/deploy-server.sh [options] <user@host>` (see `--help`; `--remove` uninstalls).
+(There is no server binary to distribute — the VPS runs the `idnet-server` image.)
 
-## 2. Start the server (on the VPS)
+## 2. Start the server (on the VPS, container)
 
-Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`). The server needs **no shared
-secret** to admit clients (they are minted in the admin UI); a PSK for the implicit `default` network is generated if
-none is supplied (printed once — the built-in exit node and that network's clients use it).
+Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`). The server needs **no
+shared secret** to admit clients (they are minted in the admin UI); a PSK for the implicit `default` network is
+generated if none is supplied (the built-in exit node and that network's clients use it).
 
 ```bash
-idnet-server --tcp 7443 --udp 7443 --web
-# prints:
-#   idnet-server v… listening  control(tcp)=:7443  data(udp)=:7443
-#   web ui    : http://127.0.0.1:8787/   admin token: 3f9c1d…   (printed once at startup)
-# optional: --psk-hex/--psk-file (set the default network's PSK instead of minting) · --dns/--dns-port · --exit-node
+./scripts/container.sh build --server          # idnet-server:latest (non-root, /data volume, healthcheck)
+./scripts/container.sh serve --tcp 7443 --udp 7443
+# logs (incl. the one-time admin code):
+./scripts/container.sh logs
+# optional: --exit-node (the server also becomes the internet exit gateway — PSK via ./idnet-psk.hex or
+# IDNET_PSK_HEX, mounted read-only)
 ```
 
-The web UI binds **127.0.0.1** by default — reach it with `ssh -L 8787:127.0.0.1:8787 vps` (or `--web-host` / a tunnel,
-deliberately). The admin token is the only guard; pin it with `--web-token` or env `IDNET_WEB_TOKEN`.
+Under the hood it is `docker compose --profile server up -d` (env: `IDNET_TCP_PORT` / `IDNET_UDP_PORT` /
+`IDNET_WEB_PORT` / `IDNET_WEB_TOKEN`); the `exit` profile is the gateway variant. The server runs **non-root** with
+its data (`networks.json`, `clients.json`) in the `idnet-data` volume. The web UI is published to the **host's
+loopback only** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps` (or a tunnel, deliberately). The
+admin token is the only guard; pin it with `IDNET_WEB_TOKEN`. Image details, the co-located-server pitfall and
+podman caveats: [containerization.md](./containerization.md).
 
 ## 3. Add a client (in the web UI)
 
@@ -109,11 +117,11 @@ checked when the link is redeemed); the record stays for the audit trail (and it
 
 ### Multiple networks
 
-`idnet-server` hosts several independent meshes; networks are created/renamed/deleted in the web UI (persisted to
+The server hosts several independent meshes; networks are created/renamed/deleted in the web UI (persisted to
 `<data>/networks.json`):
 
 - The implicit **`default`** network is `100.64.0.0/16` (the base network the built-in exit node registers into),
-  undeletable; its PSK is the `--psk-hex`/`--psk-file` value (or a minted one).
+  undeletable; its PSK is the supplied one (or a minted one).
 - Each created network gets its own PSK, its own device list, and its own `/24` in `100.65.0.0/16` (first is
   `100.65.1.0/24`).
 - A client joins the network named in its config. Isolation is enforced server-side (directory,
@@ -122,8 +130,8 @@ checked when the link is redeemed); the record stays for the audit trail (and it
 
 ### DNS by name (`--dns` / `--dns-port <p>`)
 
-- `--dns` listens on UDP :53 (needs root, e.g. in a systemd unit or container with `--cap-add=NET_BIND_SERVICE`);
-  `--dns-port 5353` avoids the privileged port.
+- `--dns` listens on UDP :53 (needs root, e.g. a container run with `--user root` or
+  `--cap-add=NET_BIND_SERVICE`); `--dns-port 5353` avoids the privileged port.
 - Zone `idnet.` only: `<name>.<network>.idnet` → member's overlay IP (TTL 5 s; NXDOMAIN when offline). Anything outside
   the zone is REFUSED — no upstream forwarding, so it is safe to list first in a resolver chain.
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
@@ -142,6 +150,12 @@ network (the `default` network included), and client configs must carry `nodeKey
 with a hint to import a fresh config. The default network's PSK still exists (the built-in exit node registers into
 it), but it alone no longer admits a device.
 
+Likewise, the **standalone server binary deployment is removed**: the old `scripts/deploy-server.sh` (SSH binary +
+systemd), `scripts/run-server.sh` (foreground runner) and the `server` role of `scripts/install-service.sh` are gone.
+The server is the `idnet-server` container image only. An old binary install can be migrated: stop and remove
+`idnet-server.service` + `/usr/local/bin/idnet-server` (its data in `/var/lib/idnet`), then run the container with
+`/var/lib/idnet` as the data dir (`-v /var/lib/idnet:/data`) — client records and networks carry over.
+
 ## Notes & troubleshooting
 
 - **Ports**: the VPS must accept inbound TCP *and* UDP on the control/data ports. Clients only make outbound
@@ -153,42 +167,38 @@ it), but it alone no longer admits a device.
 - **No direct path** (symmetric NAT): traffic transparently falls back to server relay — connectivity still works, just
   slower.
 - **Server restart**: live membership is in-memory; all nodes re-register and re-handshake automatically on their next
-  activity. `clients.json`/`networks.json` persist in the data dir, so records survive.
-- Prefer the wrappers? `scripts/run-server.sh` does build + secret handling for you (default-network PSK file
-  `./idnet-psk.hex`, auto-generated).
+  activity. `clients.json`/`networks.json` persist in the `idnet-data` volume, so records survive.
 
-## Run as a systemd service (Debian/Ubuntu)
+## Run the client as a systemd service (Debian/Ubuntu)
 
-To run either role at boot instead of in the foreground, use [`scripts/install-service.sh`](../scripts/install-service.sh).
-It installs the binary to `/usr/local/bin/`, writes and enables a unit under `/etc/systemd/system/`, and starts it.
-Re-running updates the service; `-n/--dry-run` previews everything without touching the system or requiring root.
+To run the **desktop client** at boot instead of in the foreground, use
+[`scripts/install-service.sh`](../scripts/install-service.sh). It installs the binary to `/usr/local/bin/`, writes and
+enables a unit under `/etc/systemd/system/`, and starts it. Re-running updates the service; `-n/--dry-run` previews
+everything without touching the system or requiring root.
 
 ```bash
-sudo ./scripts/install-service.sh server                       # -> idnet-server.service (VPS)
-sudo ./scripts/install-service.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-desktop.service (the mesh client; --config also takes a one-time join link URL)
-# sudo ./scripts/install-service.sh <role> --remove             # stop/disable/remove the unit (--purge-data also deletes data)
+sudo ./scripts/install-service.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-desktop.service
+# --config also takes a one-time join link URL (fetched + burned at service start)
+# sudo ./scripts/install-service.sh desktop --remove                                  # stop/disable/remove the unit
 ```
 
 Notes:
-- **Server** runs as a dedicated unprivileged `idnet` account (web UI on by default, bound to 127.0.0.1); its data
-  (networks.json, clients.json) lives in `/var/lib/idnet/`, and a default-network PSK is generated at
-  `/etc/idnet/psk.hex` on first install if none is given. Open TCP/UDP 7443 in the firewall; the admin code is printed
-  to the journal on start (`journalctl -u idnet-server | grep 'admin code'`) unless you pass `--web-token`.
-- **Desktop** defaults to running as root because it creates a TUN device and edits routes (`CAP_NET_ADMIN`). It also
+- The unit runs as root by default because the client creates a TUN device and edits routes (`CAP_NET_ADMIN`). It also
   drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. With `--config` the unit uses the config's
-  node key + network PSK and needs no `/etc/idnet/psk.hex` (the config is the whole credential).
-- Both units set `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path.
+  node key + network PSK — the config is the whole credential.
+- The unit sets `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path.
 
 ### Exit gateway & full tunnel via services
 
 ```bash
-# egress host (e.g. the VPS): advertise as exit + enable forwarding/NAT automatically
-sudo ./scripts/install-service.sh server --exit-node
+# egress host (e.g. a spare VPS): a client that also advertises as the exit + enables forwarding/NAT automatically
+sudo ./scripts/install-service.sh desktop --config /etc/idnet/gw.json --exit-node
 # a member that sends ALL its traffic through that exit; unit adds ExecStopPost=idnet-desktop cleanup-routing
 sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json --full-tunnel
 ```
 
-`--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the server itself
-installs idempotent MASQUERADE/FORWARD rules for `100.64.0.0/16` at startup. The exit node sees tunneled plaintext —
-only run it on hosts you trust. See [node-agent.md](./node-agent.md#exit-node--full-tunnel) for how routing and
-loop-avoidance work.
+`--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself
+installs idempotent MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext
+— only run it on hosts you trust. See [node-agent.md](./node-agent.md#exit-node--full-tunnel) for how routing and
+loop-avoidance work. (The VPS server's own exit role is the compose `exit` profile — see
+[containerization.md](./containerization.md).)

@@ -135,7 +135,7 @@ public static async Task<ClientConfig> FetchAsync(string url, TimeSpan? timeout 
 ### 6. Docker / scripts
 
 - `compose.yaml` `node` profile: `IDNET_NODE_CONFIG` already feeds `--config` — a URL now works without compose changes (documented in `knowledge-base/containerization.md`).
-- `scripts/deploy-server.sh` / `run-server.sh` — no changes (the join endpoints are part of `--web`).
+- `compose.yaml` / `scripts/container.sh` — no changes (the join endpoints are part of `--web`, on by default in the image).
 
 ## Security notes (→ `knowledge-base/security-and-limitations.md`)
 
