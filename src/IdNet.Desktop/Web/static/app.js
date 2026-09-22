@@ -5,6 +5,7 @@
 const state = {
   token: new URLSearchParams(location.search).get("token") || localStorage.getItem("idnet.client.token") || null,
   profiles: [],
+  chains: [],
   activeId: null,
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
@@ -93,9 +94,23 @@ function selectedProfile() {
 function renderProfiles() {
   const sel = $("#profile-select");
   const prev = state.activeId || (state.profiles[0] && state.profiles[0].id);
-  sel.innerHTML = state.profiles
+  let opts = state.profiles
     .map((p) => `<option value="${p.id}"${p.id === prev ? " selected" : ""}>${esc(p.name)}</option>`)
     .join("");
+  if (state.chains.length > 0) {
+    opts += '<optgroup label="Chains">';
+    opts += state.chains
+      .map((c) => {
+        const names = c.profileIds.map((pid) => {
+          const p = state.profiles.find((x) => x.id === pid);
+          return p ? p.name : pid.slice(0, 8);
+        }).join(" → ");
+        return `<option value="chain:${c.id}"${("chain:" + c.id) === prev ? " selected" : ""}>⛓ ${esc(c.name)} (${esc(names)})</option>`;
+      })
+      .join("");
+    opts += '</optgroup>';
+  }
+  sel.innerHTML = opts;
   state.activeId = prev;
 
   $("#profiles tbody").innerHTML = state.profiles
@@ -112,15 +127,35 @@ function renderProfiles() {
       </tr>`
     )
     .join("");
+
+  const chainsBody = $("#chains tbody");
+  if (chainsBody) {
+    chainsBody.innerHTML = state.chains
+      .map((c) => {
+        const names = c.profileIds.map((pid) => {
+          const p = state.profiles.find((x) => x.id === pid);
+          return p ? esc(p.name) : esc(pid.slice(0, 8));
+        }).join(" → ");
+        return `<tr>
+          <td class="name">${esc(c.name)}</td>
+          <td class="mono">${names}</td>
+          <td class="row-actions">
+            <button data-chain-edit="${c.id}">edit</button>
+            <button data-chain-del="${c.id}" class="danger">delete</button>
+          </td>
+        </tr>`;
+      })
+      .join("");
+  }
+
   syncMode();
-  renderDns(); // the DNS section edits the selected profile — it follows the selection
+  renderDns();
 }
 
 function syncMode() {
   const p = selectedProfile();
-  const mode = p && p.fullTunnel ? "full" : "split"; // proxy is a per-connect choice, never the profile default
+  const mode = p && p.fullTunnel ? "full" : "split";
   $(`#mode-${mode}`).checked = true;
-  $("#proxy-port-label").textContent = (p && p.proxyPort) || 1080;
 }
 
 function renderConnection() {
@@ -138,7 +173,6 @@ function renderConnection() {
     $("#summary").textContent =
       `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
       (s.exitNode ? " · EXIT NODE" : "") +
-      (s.proxyMode ? ` · SOCKS5 :${s.proxyPort}` : "") +
       (s.fullTunnel || (p.fullTunnel && !up) ? " · full tunnel" : "") +
       ((p.dns || []).length ? ` · dns ${p.dns.length}` : "") +
       (p.dohEnabled ? ` · doh (${p.dohRoute || "direct"})` : "") +
@@ -294,11 +328,12 @@ $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") clos
 async function refreshProfiles() {
   const data = await api("/api/profiles");
   state.profiles = data.profiles || [];
-  if (!(state.activeId && data.profiles.some((p) => p.id === state.activeId)))
-    state.activeId = data.activeId; // first load — or the selected profile was deleted
+  state.chains = data.chains || [];
+  if (!(state.activeId && (data.profiles.some((p) => p.id === state.activeId) || state.activeId.startsWith("chain:"))))
+    state.activeId = data.activeId;
   renderProfiles();
   renderConnection();
-  api("/api/dns/stats").then(renderDoh).catch(() => {}); // the DoH line follows the ACTIVE profile
+  api("/api/dns/stats").then(renderDoh).catch(() => {});
 }
 
 const DOH_PROVIDERS = [
@@ -307,7 +342,7 @@ const DOH_PROVIDERS = [
   ["https://dns.adguard-dns.com/dns-query", "AdGuard DNS"],
 ];
 function openProfileModal(existing) {
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, proxyPort: 1080, stealth: false, localSubnets: ["192.168.1.0/24"] };
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, stealth: false, localSubnets: ["192.168.1.0/24"] };
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -320,8 +355,6 @@ function openProfileModal(existing) {
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
     <div class="field"><label>local subnets <span class="dim">(comma-separated CIDR, bypass tunnel in full-tunnel mode)</span></label>
       <input id="f-local-subnets" value="${esc((p.localSubnets || []).join(", "))}" placeholder="192.168.1.0/24, 10.0.0.0/8"></div>
-    <div class="field"><label>proxy port <span class="dim">(local SOCKS5 port in proxy mode)</span></label>
-      <input id="f-proxy-port" type="number" value="${p.proxyPort || 1080}"></div>
     <label class="check inline"><input id="f-ft" type="checkbox" class="check"${p.fullTunnel ? " checked" : ""}> full tunnel</label>
     <p class="dim hint">DNS (upstreams + DoH) is edited in the DNS section below Connection — it applies per profile.</p>
     <div class="btns">
@@ -338,7 +371,6 @@ function openProfileModal(existing) {
       udpPort: parseInt($("#f-udp").value, 10),
       pskHex: existing && existing.nodeKeyHex ? existing.pskHex : $("#f-psk").value.trim(),
       fullTunnel: $("#f-ft").checked,
-      proxyPort: parseInt($("#f-proxy-port").value, 10),
       stealth: true,
       localSubnets: $("#f-local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
       // DNS is edited in the DNS section, but PUT is a full replace — carry the stored values through
@@ -405,11 +437,16 @@ function openImportModal() {
 }
 
 async function doConnect() {
-  const p = selectedProfile();
-  if (!p) return;
+  const active = state.activeId;
+  if (!active) return;
   try {
     const mode = document.querySelector('input[name="conn-mode"]:checked').value;
-    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: p.id, fullTunnel: mode === "full", proxyMode: mode === "proxy" }) });
+    if (active.startsWith("chain:")) {
+      const chainId = active.slice(6);
+      await api("/api/chain-connect", { method: "POST", body: JSON.stringify({ profileId: chainId, fullTunnel: mode === "full" }) });
+    } else {
+      await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active, fullTunnel: mode === "full" }) });
+    }
   } catch (e) { toast(e.message, true); }
 }
 
@@ -499,7 +536,7 @@ $("#dns-save").onclick = async () => {
   // with only the DNS fields taken from this form.
   const body = {
     name: p.name, host: p.host, tcpPort: p.tcpPort, udpPort: p.udpPort, pskHex: p.pskHex,
-    fullTunnel: p.fullTunnel, proxyPort: p.proxyPort, stealth: true,
+    fullTunnel: p.fullTunnel, stealth: true,
     dns: $("#dns-upstreams").value.split(",").map((s) => s.trim()).filter(Boolean),
     localSubnets: p.localSubnets || [],
     dohEnabled: $("#doh-enabled").checked,
@@ -528,6 +565,65 @@ $("#profiles").addEventListener("click", (e) => {
 
 $("#new-profile").onclick = () => openProfileModal(null);
 $("#import-cfg").onclick = () => openImportModal();
+
+function openChainModal(existing) {
+  const c = existing || { name: "", profileIds: [] };
+  const profileOpts = state.profiles
+    .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
+    .join("");
+  showModal(`
+    <h2>${existing ? "Edit chain" : "New chain"}</h2>
+    <p class="dim">A chain connects through two servers sequentially. Traffic exits through the second server.</p>
+    <div class="field"><label>name</label><input id="c-name" value="${esc(c.name)}"></div>
+    <div class="field"><label>hop 1 (entry server)</label><select id="c-hop0">${profileOpts}</select></div>
+    <div class="field"><label>hop 2 (exit server)</label><select id="c-hop1">${profileOpts}</select></div>
+    <div class="btns">
+      <button id="c-save" class="primary">save</button>
+      <button id="c-cancel" class="ghost">cancel</button>
+      <p id="c-error" class="error"></p>
+    </div>`);
+  if (c.profileIds.length >= 2) {
+    $("#c-hop0").value = c.profileIds[0];
+    $("#c-hop1").value = c.profileIds[1];
+  } else if (state.profiles.length >= 2) {
+    $("#c-hop1").selectedIndex = 1;
+  }
+  $("#c-cancel").onclick = closeModal;
+  $("#c-save").onclick = async () => {
+    const body = {
+      name: $("#c-name").value.trim(),
+      profileIds: [$("#c-hop0").value, $("#c-hop1").value],
+    };
+    if (!body.name) { $("#c-error").textContent = "name is required"; return; }
+    if (body.profileIds[0] === body.profileIds[1]) { $("#c-error").textContent = "both hops must be different profiles"; return; }
+    try {
+      if (existing) {
+        await api("/api/chains/" + existing.id, { method: "PUT", body: JSON.stringify(body) });
+      } else {
+        await api("/api/chains", { method: "POST", body: JSON.stringify(body) });
+      }
+      closeModal();
+      await refreshProfiles();
+      toast("chain saved");
+    } catch (e) { $("#c-error").textContent = e.message; }
+  };
+}
+
+const newChainBtn = $("#new-chain");
+if (newChainBtn) newChainBtn.onclick = () => openChainModal(null);
+
+$("#chains").addEventListener("click", (e) => {
+  const editId = e.target.dataset.chainEdit;
+  const delId = e.target.dataset.chainDel;
+  if (editId) {
+    const c = state.chains.find((x) => x.id === editId);
+    if (c) openChainModal(c);
+  } else if (delId && confirm("delete this chain?")) {
+    api("/api/chains/" + delId, { method: "DELETE" })
+      .then(() => { toast("chain deleted"); return refreshProfiles(); })
+      .catch((err) => toast(err.message, true));
+  }
+});
 
 if (state.token) enter(state.token);
 else showGate();

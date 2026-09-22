@@ -11,7 +11,7 @@
 <div id="gate" class="gate hidden">
   <form id="gate-form" class="card">
     <h1>idnet <span class="dim">client</span></h1>
-    <p class="dim">Enter the token printed by <code>idnet-desktop</code> (it is also in the tray's “Open web UI” link).</p>
+    <p class="dim">Enter the token printed by <code>idnet-desktop</code> (it is also in the tray's "Open web UI" link).</p>
     <input id="token-input" type="password" placeholder="token" autocomplete="off" autofocus>
     <button type="submit" class="primary">Connect</button>
     <p id="gate-error" class="error"></p>
@@ -34,6 +34,7 @@
         <h2>Connection</h2>
         <span class="spacer"></span>
         <button id="import-cfg" class="ghost">import config</button>
+        <button id="new-chain" class="ghost">+ new chain</button>
         <button id="new-profile" class="primary">+ new profile</button>
       </div>
       <div class="conn-row">
@@ -43,7 +44,6 @@
       <div class="mode-row">
         <label class="checkline"><input type="radio" name="conn-mode" id="mode-split" class="check" value="split"> split <span class="dim">(mesh devices only)</span></label>
         <label class="checkline"><input type="radio" name="conn-mode" id="mode-full" class="check" value="full"> full tunnel <span class="dim">(route everything through the mesh's exit node)</span></label>
-        <label class="checkline"><input type="radio" name="conn-mode" id="mode-proxy" class="check" value="proxy"> proxy <span class="dim">(SOCKS5 on 127.0.0.1:<span id="proxy-port-label">1080</span> — only its traffic rides the mesh)</span></label>
       </div>
       <p id="summary" class="dim mono"></p>
       <p id="status" class="status"></p>
@@ -57,7 +57,16 @@
         </thead>
         <tbody></tbody>
       </table>
-      <p class="dim hint">“import config” takes the one-time JSON the server's web UI generates (Add device) — it carries the device key + network PSK, so nothing else to distribute.</p>
+      <p class="dim hint">"import config" takes the one-time JSON the server's web UI generates (Add device) — it carries the device key + network PSK, so nothing else to distribute.</p>
+
+      <h3 style="margin:16px 0 8px">Chains</h3>
+      <table id="chains">
+        <thead>
+          <tr><th>name</th><th>hops</th><th></th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p class="dim hint">A chain connects through two servers sequentially using nested TUN devices. Select a chain from the dropdown above and click Connect.</p>
     </section>
 
     <section class="card-block">

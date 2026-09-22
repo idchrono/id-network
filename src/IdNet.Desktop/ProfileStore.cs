@@ -17,9 +17,6 @@ public sealed record Profile
     public string PskHex { get; init; } = "";
     public bool FullTunnel { get; init; }
 
-    /// <summary>The local SOCKS5 port used when connecting in proxy mode (default 1080, the SOCKS5 standard).</summary>
-    public int ProxyPort { get; init; } = 1080;
-
     /// <summary>Obfuscate both planes against Deep Packet Inspection (ChaCha20-Poly1305 + random padding). The server
     /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
     public bool Stealth { get; init; }
@@ -64,19 +61,28 @@ public sealed record Profile
     public List<string> LocalSubnets { get; init; } = ["192.168.1.0/24"];
 }
 
+/// <summary>A chain of exactly 2 profiles that form a nested-tunnel connection: hop 0 connects to Server-A normally,
+/// hop 1 connects to Server-B with its sockets bound to hop 0's TUN device. All application traffic exits through
+/// the last link. Persisted alongside profiles in <c>profiles.json</c>.</summary>
+public sealed record ChainProfile(
+    string Id,
+    string Name,
+    List<string> ProfileIds
+);
+
 /// <summary>Named profiles persisted as one JSON file at <c>~/.config/idnet/profiles.json</c> (same shape the
 /// Android client keeps in SharedPreferences, flattened into one object). The web-UI one-time config is
 /// credential material (it carries the device's private key) — the store file is created 0600 for the same reason.</summary>
 public static class ProfileStore
 {
-    private sealed record FileShape(List<Profile> Profiles, string? Active);
+    private sealed record FileShape(List<Profile> Profiles, string? Active, List<ChainProfile>? Chains);
 
     public static string DefaultPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "profiles.json");
 
-    /// <summary>Load the stored profiles; a missing/corrupt file yields a single empty profile (the Droid behaviour,
+    /// <summary>Load the stored profiles and chains; a missing/corrupt file yields a single empty profile (the Droid behaviour,
     /// so the UI always has something to select).</summary>
-    public static (List<Profile> Profiles, string? ActiveId) Load(string? path = null)
+    public static (List<Profile> Profiles, string? ActiveId, List<ChainProfile> Chains) Load(string? path = null)
     {
         path ??= DefaultPath;
         FileShape? shape = null;
@@ -87,14 +93,15 @@ public static class ProfileStore
         var list = (shape?.Profiles is { Count: > 0 } p ? p : []).ToList();
         if (list.Count == 0) list.Add(new Profile());
         var active = shape?.Active is string a && list.Any(p => p.Id == a) ? a : list[0].Id;
-        return (list, active);
+        var chains = shape?.Chains?.Where(c => c.ProfileIds.Count == 2 && c.ProfileIds.All(id => list.Any(p => p.Id == id))).ToList() ?? [];
+        return (list, active, chains);
     }
 
-    public static void Save(List<Profile> profiles, string? activeId, string? path = null)
+    public static void Save(List<Profile> profiles, string? activeId, List<ChainProfile>? chains = null, string? path = null)
     {
         path ??= DefaultPath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(profiles, activeId), new JsonSerializerOptions { WriteIndented = false }));
+        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(profiles, activeId, chains), new JsonSerializerOptions { WriteIndented = false }));
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid())
             try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
     }

@@ -28,7 +28,7 @@ public class DesktopProfileTests
     [Fact]
     public void Missing_File_Yields_One_Empty_Profile()
     {
-        var (profiles, active) = ProfileStore.Load(TempPath());
+        var (profiles, active, _) = ProfileStore.Load(TempPath());
         Assert.Single(profiles);
         Assert.Equal(profiles[0].Id, active);
         Assert.Equal("default", profiles[0].Name);
@@ -42,9 +42,9 @@ public class DesktopProfileTests
         {
             var p1 = new Profile { Name = "a", Host = "192.0.2.1", PskHex = "00", Stealth = true };
             var p2 = new Profile { Name = "b", Host = "192.0.2.2", Dns = ["1.1.1.1", "8.8.8.8"] };
-            ProfileStore.Save([p1, p2], p2.Id, path);
+            ProfileStore.Save([p1, p2], p2.Id, null, path);
 
-            var (loaded, active) = ProfileStore.Load(path);
+            var (loaded, active, _) = ProfileStore.Load(path);
             Assert.Equal(2, loaded.Count);
             Assert.Equal(p2.Id, active);
             Assert.Equal("b", loaded[1].Name);
@@ -77,9 +77,9 @@ public class DesktopProfileTests
                 DohUrl = "https://cloudflare-dns.com/dns-query",
                 DohRoute = "tunnel",
             };
-            ProfileStore.Save([p], p.Id, path);
+            ProfileStore.Save([p], p.Id, null, path);
 
-            var (loaded, _) = ProfileStore.Load(path);
+            var (loaded, _, _) = ProfileStore.Load(path);
             Assert.True(loaded[0].DohEnabled);
             Assert.Equal("https://cloudflare-dns.com/dns-query", loaded[0].DohUrl);
             Assert.Equal("tunnel", loaded[0].DohRoute);
@@ -94,7 +94,7 @@ public class DesktopProfileTests
         try
         {
             File.WriteAllText(path, "{ not json at all");
-            var (profiles, _) = ProfileStore.Load(path);
+            var (profiles, _, _) = ProfileStore.Load(path);
             Assert.Single(profiles);
         }
         finally { File.Delete(path); }
@@ -134,7 +134,7 @@ public class DesktopProfileTests
             Assert.Equal(first.Id, second.Id);
             Assert.Equal("renamed", second.Name);
 
-            var (profiles, active) = ProfileStore.Load(path);
+            var (profiles, active, _) = ProfileStore.Load(path);
             Assert.Equal(2, profiles.Count); // the default + the imported device
             Assert.Equal(second.Id, active);
         }

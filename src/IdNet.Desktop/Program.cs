@@ -30,9 +30,6 @@ const string Usage = """
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
       --web-token TOKEN  UI token (default: generated and printed on start)
         --full-tunnel      with --config: route ALL of this host's traffic through the mesh's exit node
-        --proxy [PORT]     with --config: proxy mode — start a local SOCKS5 proxy (default 127.0.0.1:1080) and
-                           route ONLY its traffic through the mesh's exit node; the rest of the host keeps its
-                           normal routing. Takes precedence over --full-tunnel.
         --stealth          with --config: force anti-DPI obfuscation on
        --exit-node        with --config: run this device as an EXIT NODE — it advertises internet exit to the
                           network and enables forwarding + MASQUERADE for the overlay range, so other devices'
@@ -79,8 +76,6 @@ var webOff = false;
 var webHost = "127.0.0.1";
 string? webToken = null;
 var fullTunnelFlag = false;
-var proxyFlag = false;
-var proxyPort = 1080;
 var stealthFlag = false;
 var exitNodeFlag = false;
 var noTray = false;
@@ -111,10 +106,6 @@ for (var i = 0; i < args.Length; i++)
             webToken = args[i];
             break;
         case "--full-tunnel": fullTunnelFlag = true; break;
-        case "--proxy":
-            proxyFlag = true;
-            if (i + 1 < args.Length && int.TryParse(args[i + 1], out var pp) && pp is > 0 and < 65536) { proxyPort = pp; i++; }
-            break;
         case "--stealth": stealthFlag = true; break;
         case "--exit-node": exitNodeFlag = true; break;
         case "--no-tray": noTray = true; break;
@@ -213,15 +204,14 @@ if (configPath is not null)
     catch (Exception ex) { Console.Error.WriteLine($"error: bad --config '{configPath}': {ex.Message}"); return 2; }
 
     var profile = app.ImportConfig(cfg.ToJson());
-    if (fullTunnelFlag || stealthFlag || proxyFlag)
+    if (fullTunnelFlag || stealthFlag)
         profile = app.UpsertProfile(profile with
         {
             FullTunnel = fullTunnelFlag,
             Stealth = stealthFlag || cfg.Stealth,
-            ProxyPort = proxyFlag ? proxyPort : profile.ProxyPort,
         });
 
-    var err = app.RequestConnect(profile, fullTunnelOverride: fullTunnelFlag ? true : null, proxyMode: proxyFlag);
+    var err = app.RequestConnect(profile, fullTunnelOverride: fullTunnelFlag ? true : null);
     if (err is not null)
     {
         // Stay up: the web UI can fix the profile (bad PSK/host) and retry without restarting the service.
