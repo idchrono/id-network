@@ -28,8 +28,6 @@ SSH_OPTS=()
 FIREWALL=false
 PUBLISH_UPDATES=false
 WEB_PORT=8787
-DNS_UPSTREAMS=()
-DNS_FORWARD=""
 DRY_RUN=false
 REMOVE=false
 PURGE_DATA=false
@@ -60,8 +58,6 @@ Options:
                     --web-token; uses --web-port). The artifacts must come from the same build as
                     the server binary — the published version is read from artifacts/idnet-server.
   --web-port PORT   web UI port for --publish-updates uploads (default 8787)
-  --dns-upstream H  upstream DNS resolver for foreign-name forwarding (repeatable; e.g. 8.8.8.8)
-  --dns-forward M   forwarding mode: direct (plain UDP + SO_MARK) or tunnel (through exit gateway)
   -n, --dry-run     print the commands; change nothing
   --remove          uninstall from the target (a legacy container deployment is cleaned up too, best effort)
   --purge-data      with --remove: also delete the PSK and state (/etc/idnet, /var/lib/idnet)
@@ -90,8 +86,6 @@ while [[ $# -gt 0 ]]; do
     --firewall)   FIREWALL=true; shift ;;
     --publish-updates) PUBLISH_UPDATES=true; shift ;;
     --web-port)   WEB_PORT="$2"; shift 2 ;;
-    --dns-upstream) DNS_UPSTREAMS+=("$2"); shift 2 ;;
-    --dns-forward) DNS_FORWARD="$2"; shift 2 ;;
     -n|--dry-run) DRY_RUN=true; shift ;;
     --remove)     REMOVE=true; shift ;;
     --purge-data) PURGE_DATA=true; shift ;;
@@ -224,8 +218,6 @@ deploy() {
   local remote_cmd=(bash "$REMOTE_DIR/install-service.sh" server --bin "$REMOTE_DIR/idnet-server" \
                     --tcp "$TCP_PORT" --udp "$UDP_PORT")
   $EXIT_NODE && remote_cmd+=(--exit-node)
-  for u in "${DNS_UPSTREAMS[@]}"; do remote_cmd+=(--dns-upstream "$u"); done
-  [[ -n "$DNS_FORWARD" ]] && remote_cmd+=(--dns-forward "$DNS_FORWARD")
   # --web-token value is injected on the target from stdin (the remote shell reads it into $t),
   # so the code itself never appears in any argv, process list or log.
   [[ -n "$WEB_TOKEN" ]] && remote_cmd+=(--web-token '"$t"')

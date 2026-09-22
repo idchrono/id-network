@@ -55,18 +55,10 @@ public sealed class ClientWebServer : IAsyncDisposable
 
     private sealed record ConnectBody(string? ProfileId, bool? FullTunnel, bool? ProxyMode);
     private sealed record ImportLinkBody(string? Url);
+    // No dns/doh fields (plan server-controlled-dns): the server is the DNS authority. Old UIs that still send
+    // them are ignored by the deserializer and dropped on the next save.
     private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex,
-        bool? FullTunnel, int? ProxyPort, bool? Stealth, string[]? Dns, string[]? LocalSubnets,
-        string? DohUrl, string? DohRoute, bool? DohEnabled);
-
-    private static string? ValidateDohRoute(string? route)
-    {
-        if (route is null) return null;
-        var r = route.Trim();
-        return r.Equals("direct", StringComparison.OrdinalIgnoreCase) || r.Equals("tunnel", StringComparison.OrdinalIgnoreCase)
-            ? r.ToLowerInvariant()
-            : null;
-    }
+        bool? FullTunnel, int? ProxyPort, bool? Stealth, string[]? LocalSubnets);
 
     private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -136,9 +128,6 @@ public sealed class ClientWebServer : IAsyncDisposable
             var b = await ctx.Request.ReadFromJsonAsync<ProfileBody>(Json);
             if (b is null || string.IsNullOrWhiteSpace(b.Name) || string.IsNullOrWhiteSpace(b.Host))
                 return Err(ctx, "'name' and 'host' are required", StatusCodes.Status400BadRequest);
-            var dohRoute = ValidateDohRoute(b.DohRoute);
-            if (dohRoute is null && b.DohRoute is not null)
-                return Err(ctx, "dohRoute must be 'direct' or 'tunnel'", StatusCodes.Status400BadRequest);
             try
             {
                 var p = new Profile
@@ -151,13 +140,9 @@ public sealed class ClientWebServer : IAsyncDisposable
                     FullTunnel = b.FullTunnel ?? false,
                     ProxyPort = b.ProxyPort is > 0 and < 65536 ? b.ProxyPort.Value : 1080,
                     Stealth = true,
-                    Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
                     LocalSubnets = b.LocalSubnets is not null
                         ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]
                         : ["192.168.1.0/24"],
-                    DohUrl = (b.DohUrl ?? "").Trim(),
-                    DohRoute = dohRoute ?? "direct",
-                    DohEnabled = b.DohEnabled ?? false,
                 };
                 return Ok(ctx, new { profile = o.App.UpsertProfile(p) }, StatusCodes.Status201Created);
             }
@@ -170,9 +155,6 @@ public sealed class ClientWebServer : IAsyncDisposable
             var b = await ctx.Request.ReadFromJsonAsync<ProfileBody>(Json);
             if (b is null || string.IsNullOrWhiteSpace(b.Name) || string.IsNullOrWhiteSpace(b.Host))
                 return Err(ctx, "'name' and 'host' are required", StatusCodes.Status400BadRequest);
-            var dohRoute = ValidateDohRoute(b.DohRoute);
-            if (dohRoute is null && b.DohRoute is not null)
-                return Err(ctx, "dohRoute must be 'direct' or 'tunnel'", StatusCodes.Status400BadRequest);
             try
             {
                 // Identity fields (node key / client id / network / device name) are import-only — a hand edit
@@ -188,13 +170,9 @@ public sealed class ClientWebServer : IAsyncDisposable
                     FullTunnel = b.FullTunnel ?? false,
                     ProxyPort = b.ProxyPort is > 0 and < 65536 ? b.ProxyPort.Value : 1080,
                     Stealth = true,
-                    Dns = [.. (b.Dns ?? []).Select(d => d.Trim()).Where(d => d.Length > 0)],
                     LocalSubnets = b.LocalSubnets is not null
                         ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]
                         : ["192.168.1.0/24"],
-                    DohUrl = (b.DohUrl ?? "").Trim(),
-                    DohRoute = dohRoute ?? "direct",
-                    DohEnabled = b.DohEnabled ?? false,
                 };
                 return o.App.UpsertProfile(p) is { } up ? Ok(ctx, new { profile = up }) : Err(ctx, $"unknown profile '{id}'", StatusCodes.Status404NotFound);
             }
@@ -239,10 +217,6 @@ public sealed class ClientWebServer : IAsyncDisposable
         _app.MapGet("/api/stats", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, o.App.Stats.Snapshot()) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
-        // ---- DoH (plan dns-over-https): the active profile's config + the live error-only stats ----
-        _app.MapGet("/api/dns/stats", (HttpContext ctx) =>
-            Authorized(ctx, o.Token) ? Ok(ctx, o.App.GetDnsStats()) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
-
         // ---- log tail ----------------------------------------------------------------------
         _app.MapGet("/api/logs", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, new { lines = AppLog.Snapshot() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
@@ -264,10 +238,6 @@ public sealed class ClientWebServer : IAsyncDisposable
             AppLog.Changed += onLog;
             var onStats = new Action<StatsSnapshot>(s => onFrame("stats", JsonSerializer.SerializeToElement(s, Json).GetRawText()));
             o.App.Stats.Updated += onStats;
-            // doh-error frames carry the DohStats record only (the full config + stats is GET /api/dns/stats,
-            // which the UI pulls on load and on state transitions) — one shape for the whole stream.
-            var onDohError = new Action<Core.DohStats>(s => onFrame("doh-error", JsonSerializer.SerializeToElement(s, Json).GetRawText()));
-            o.App.DohError += onDohError;
             try
             {
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so the stream opens visibly
@@ -287,7 +257,6 @@ public sealed class ClientWebServer : IAsyncDisposable
                 o.App.PresenceChanged -= onPresence;
                 AppLog.Changed -= onLog;
                 o.App.Stats.Updated -= onStats;
-                o.App.DohError -= onDohError;
             }
 
             static string LastLine()

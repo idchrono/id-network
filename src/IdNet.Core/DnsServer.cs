@@ -261,8 +261,20 @@ public sealed class DnsServer : IAsyncDisposable
     private readonly TimeSpan _forwardTimeout;
     private readonly DohClient? _doh;
 
+    // Query accounting for the admin status block (plan server-controlled-dns): the hot path increments, the
+    // management plane samples via <see cref="Counters"/>. REFUSED (no upstreams configured) is an intentional
+    // policy answer, not a failure — only SERVFAIL counts toward Failed.
+    private long _queries, _answeredLocal, _forwarded, _failed;
+
     /// <summary>Actual bound port (the real value when constructed with port 0 — tests use that).</summary>
     public int Port { get; }
+
+    /// <summary>Query counters since start: <see cref="Queries"/> = parsed queries received,
+    /// <see cref="AnsweredLocal"/> = answered from the <c>*.idnet</c> zone (hits and NXDOMAIN alike),
+    /// <see cref="Forwarded"/> = successfully forwarded to an upstream, <see cref="Failed"/> = answered SERVFAIL
+    /// (every forward attempt failed). Read any time; written from the resolver thread.</summary>
+    public (long Queries, long AnsweredLocal, long Forwarded, long Failed) Counters =>
+        (Interlocked.Read(ref _queries), Interlocked.Read(ref _answeredLocal), Interlocked.Read(ref _forwarded), Interlocked.Read(ref _failed));
 
     /// <param name="directory">Live name→IP source: the CoordinationServer itself (or InMemoryNetworkRegistry in tests).</param>
     /// <param name="port">UDP port to bind (0 = ephemeral). Port 53 needs root — a non-privileged serve picks a
@@ -348,6 +360,7 @@ public sealed class DnsServer : IAsyncDisposable
             _diag?.Invoke($"dns: dropped malformed query from {r.RemoteEndPoint}");
             return;
         }
+        Interlocked.Increment(ref _queries);
 
         byte[] reply;
         // Parsed names carry no trailing dot, so the zone match is on the bare zone label.
@@ -359,11 +372,13 @@ public sealed class DnsServer : IAsyncDisposable
                 var forwarded = await ForwardQueryAsync(r.Buffer).ConfigureAwait(false);
                 if (forwarded is not null)
                 {
+                    Interlocked.Increment(ref _forwarded);
                     _diag?.Invoke($"dns: {name} -> upstream ({_forwardMode})");
                     try { await _udp.SendAsync(forwarded, r.RemoteEndPoint).ConfigureAwait(false); }
                     catch (SocketException) { /* responder vanished */ }
                     return;
                 }
+                Interlocked.Increment(ref _failed);
                 _diag?.Invoke($"dns: {name} -> upstream failed, SERVFAIL");
                 reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
             }
@@ -385,6 +400,7 @@ public sealed class DnsServer : IAsyncDisposable
             IPAddress? ip = null;
             if (norm.Length > 0) TryResolveIt(networkId, norm, out ip);
 
+            Interlocked.Increment(ref _answeredLocal); // a zone answer either way — the operator wants to see the zone is being used
             if (ip is null)
                 reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNxDomain, rd, 0, null);
             else if (qtype == DnsWire.TypeA)

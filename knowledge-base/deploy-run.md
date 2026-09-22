@@ -40,7 +40,7 @@ idnet-server --tcp 7443 --udp 7443 --web
 # prints:
 #   idnet-server v… listening  control(tcp)=:7443  data(udp)=:7443
 #   web ui    : http://127.0.0.1:8787/   admin token: 3f9c1d…   (printed once at startup)
-# optional: --psk-hex/--psk-file (set the default network's PSK instead of minting) · --dns/--dns-port · --exit-node
+# optional: --psk-hex/--psk-file (set the default network's PSK instead of minting) · --exit-node
 ```
 
 The web UI binds **127.0.0.1** by default — reach it with `ssh -L 8787:127.0.0.1:8787 vps` (or `--web-host` / a tunnel,
@@ -48,7 +48,7 @@ deliberately). The admin token is the only guard; pin it with `--web-token` or e
 
 ## 3. Add a client (in the web UI)
 
-In the browser: pick a network → **Add device** → enter a name (+ optional DNS resolvers, server host, stealth) → the
+In the browser: pick a network → **Add device** → enter a name (+ optional server host, stealth) → the
 server mints the device's X25519 node key, stores the record, and shows a **one-time join link**
 (`http://<server>:<web-port>/join/<token>`) with a **QR code** and a live expiry countdown. The link is the credential
 (it hands over the device's private key): 128-bit random token, **single-use** (the first import burns it), **valid
@@ -96,7 +96,7 @@ In the web UI, **Revoke** on a client row: the server marks the record revoked, 
 device's next (re)registration (`client revoked`). Any **unspent join link** of the device dies with it (revocation is
 checked when the link is redeemed); the record stays for the audit trail (and its name can be re-minted).
 
-## Multi-network, web UI and DNS (optional)
+## Multi-network, web UI and DNS
 
 ### Multiple networks
 
@@ -111,17 +111,25 @@ checked when the link is redeemed); the record stays for the audit trail (and it
   join/leave broadcasts, punch hints and relay are per-network; a keypair is rejected on its second network). See
   [security-and-limitations.md](./security-and-limitations.md) for what is *not* partitioned.
 
-### DNS by name (`--dns` / `--dns-port <p>`)
+### DNS (server-controlled)
 
-- `--dns` listens on UDP :53 (needs root, e.g. in a systemd unit or container with `--cap-add=NET_BIND_SERVICE`);
-  `--dns-port 5353` avoids the privileged port.
-- Zone `idnet.` only: `<name>.<network>.idnet` → member's overlay IP (TTL 5 s; NXDOMAIN when offline). Anything outside
-  the zone is REFUSED — no upstream forwarding, so it is safe to list first in a resolver chain.
+Configured in the web UI's **DNS** card (persisted to `<data>/dns.json`) — the old `--dns` / `--dns-port` /
+`--dns-upstream` / `--dns-forward` serve flags are gone:
+
+- The listener binds `0.0.0.0:<port>`; default port is **53** (needs root, e.g. a systemd unit or a container with
+  `--cap-add=NET_BIND_SERVICE`) — a non-root server should pick a high port in the card (a bind failure is shown in
+  the card's status block and leaves the settings saved).
+- The zone: `<name>.<network>.idnet` → member's overlay IP (TTL 5 s; NXDOMAIN when offline). **Foreign names are
+  forwarded** to the upstream — a DoH provider by default (Cloudflare/Google/AdGuard presets or a custom URL),
+  falling back to an optional plain-UDP upstream, then SERVFAIL. The server is a full resolver, not just a zone.
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
   collision in one network resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
   plain name is stable per device across restarts (re-claim, like IP leases).
-- Client setup: point the system resolver at the VPS (`resolv.conf` / NetworkManager), or for a full-tunnel member add
-  the VPS to the client config's `dns` array so `idnet.` queries traverse the mesh to an exit node.
+- **The endpoint is served only while a gateway (exit node) is registered** — it is the gateway's overlay IP + port,
+  delivered to members in `Registered` and pushed as a `DnsPolicy` on change. Without a gateway, members keep their
+  normal DNS. Clients need no DNS settings: the Linux desktop redirects its system resolver to a local resolver
+  that forwards through the mesh, and Android points the phone's VPN resolver at the endpoint (port 53 recommended —
+  Android queries UDP/53).
 
 ## Legacy flow — REMOVED
 

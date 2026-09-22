@@ -18,12 +18,6 @@ public sealed class DesktopApp
     /// persisted to <c>~/.config/idnet/stats.json</c> (see <see cref="StatsStore"/>).</summary>
     public StatsStore Stats { get; }
 
-    /// <summary>Process-wide DoH overrides from the CLI/env (plan dns-over-https): <c>--dns-doh-url</c> /
-    /// <c>IDNET_DNS_DOH_URL</c> and <c>--dns-doh-route</c> / <c>IDNET_DNS_DOH_ROUTE</c>. They win over the active
-    /// profile's doh.* fields for every connection started this run (the <see cref="ExitNode"/> pattern).</summary>
-    public string? DohUrlOverride { get; set; }
-    public string? DohRouteOverride { get; set; }
-
     public DesktopApp(string? profilesPath = null, string? statsPath = null)
     {
         Engine = new Engine();
@@ -31,7 +25,6 @@ public sealed class DesktopApp
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
-        Engine.DohError += s => DohError?.Invoke(s);
 
         Stats = new StatsStore(statsPath);
         Stats.SetCounterSource(() => Engine.Traffic);
@@ -50,37 +43,6 @@ public sealed class DesktopApp
 
     /// <summary>Peers joining/leaving the mesh.</summary>
     public event Action<MeshPresence>? PresenceChanged;
-
-    /// <summary>Every DoH failure of the live session (plan dns-over-https), forwarded from the engine — the web
-    /// server pushes it over SSE as a <c>doh-error</c> event.</summary>
-    public event Action<DohStats>? DohError;
-
-    /// <summary>The /api/dns/stats payload (plan dns-over-https): the ACTIVE profile's resolved DoH config (CLI/env
-    /// overrides applied) plus the live session's error-only stats (null while idle / DoH off) and the local
-    /// resolver's port (null when it is not running).</summary>
-    public object GetDnsStats()
-    {
-        bool enabled;
-        string url, route;
-        lock (_gate)
-        {
-            var p = _profiles.FirstOrDefault(x => x.Id == _activeId);
-            enabled = p?.DohEnabled ?? false;
-            url = (DohUrlOverride ?? p?.DohUrl) ?? "";
-            route = DohRouteOverride ?? p?.DohRoute ?? "direct";
-        }
-        var live = Engine.DohStats;
-        return new
-        {
-            enabled,
-            url = url.Length > 0 ? url : null,
-            route,
-            resolverPort = Engine.LocalResolverPort,
-            lastErrorAtUtc = live?.LastErrorAtUtc,
-            errorCount = live?.ErrorCount ?? 0,
-            lastErrorMessage = live?.LastErrorMessage,
-        };
-    }
 
     /// <summary>The /api/state payload: everything the UI shows on the main card.</summary>
     public object GetState()
@@ -194,7 +156,7 @@ public sealed class DesktopApp
                 {
                     Name = ProfileStore.UniqueName(_profiles.Where(x => x.Id != existing.Id), imported.Name),
                     Host = imported.Host, TcpPort = imported.TcpPort, UdpPort = imported.UdpPort, PskHex = imported.PskHex,
-                    Stealth = imported.Stealth, Dns = imported.Dns, NodeKeyHex = imported.NodeKeyHex,
+                    Stealth = imported.Stealth, NodeKeyHex = imported.NodeKeyHex,
                     ClientId = imported.ClientId, Network = imported.Network, DeviceName = imported.DeviceName,
                 };
                 _profiles[idx] = existing;
@@ -253,16 +215,12 @@ public sealed class DesktopApp
         if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network))
             return $"profile '{p.Name}': missing node key or network — import a fresh config from the server's web ui";
 
-        var dohErr = ResolveDoh(p, out var doh);
-        if (dohErr is not null) return dohErr;
-
         var err = Engine.Connect(new ConnectParams(
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns, ExitNode, p.LocalSubnets,
-            ProxyMode: proxyMode, ProxyPort: p.ProxyPort,
-            Doh: doh));
+            fullTunnelOverride ?? p.FullTunnel, p.Stealth, ExitNode, p.LocalSubnets,
+            ProxyMode: proxyMode, ProxyPort: p.ProxyPort));
         if (err is null)
         {
             lock (_gate)
@@ -275,31 +233,6 @@ public sealed class DesktopApp
             }
         }
         return err;
-    }
-
-    /// <summary>Resolves the profile's DoH settings with the process-wide CLI/env overrides applied (plan
-    /// dns-over-https). Returns a human-readable error (the connect is refused) when DoH is enabled but misconfigured
-    /// — an enabled DoH with no usable provider is a foot-gun, so it is loud rather than a silent UDP fallback.</summary>
-    private string? ResolveDoh(Profile p, out DohOptions? doh)
-    {
-        doh = null;
-        if (!p.DohEnabled) return null;
-        var url = (DohUrlOverride ?? p.DohUrl).Trim();
-        if (url.Length == 0)
-            return $"profile '{p.Name}': DoH is enabled but no provider URL is set (doh.url)";
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)
-            || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
-            return $"profile '{p.Name}': DoH URL '{url}' is not an http(s) endpoint";
-        var routeRaw = (DohRouteOverride ?? p.DohRoute).Trim().ToLowerInvariant();
-        DohRoute route;
-        switch (routeRaw)
-        {
-            case "direct": route = DohRoute.Direct; break;
-            case "tunnel": route = DohRoute.Tunnel; break;
-            default: return $"profile '{p.Name}': DoH route must be 'direct' or 'tunnel' (got '{routeRaw}')";
-        }
-        doh = new DohOptions(true, url, route);
-        return null;
     }
 
     public void RequestDisconnect() =>

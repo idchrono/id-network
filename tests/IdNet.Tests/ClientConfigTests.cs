@@ -57,24 +57,14 @@ public class ClientConfigTests
     }
 
     [Fact]
-    public void Dns_List_Round_Trips()
+    public void Legacy_Dns_Field_Is_Ignored_On_Parse_And_Never_Emitted()
     {
-        var cfg = new ClientConfig { Server = "h", PskHex = "aa", Network = "default", ClientId = "c-1", NodeKeyHex = Key32, Dns = ["100.64.0.1", "1.1.1.1"] };
-        var back = ClientConfig.Parse(cfg.ToJson());
-        Assert.Equal(new[] { "100.64.0.1", "1.1.1.1" }, back.Dns);
-    }
-
-    [Fact]
-    public void Dns_Empty_Is_Omitted_From_Json()
-    {
-        var cfg = new ClientConfig { Server = "h", PskHex = "aa", Network = "default", ClientId = "c-1", NodeKeyHex = Key32 };
-        Assert.DoesNotContain("dns", cfg.ToJson());
-    }
-
-    [Fact]
-    public void Dns_Rejects_Non_IPv4()
-    {
-        Assert.Throws<ArgumentException>(() => ClientConfig.Parse("""{"server":"h","pskHex":"aa","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1","network":"default","dns":["example.com"]}"""));
+        // Plan server-controlled-dns: the config carries no DNS settings anymore. Old configs that still carry
+        // "dns" (and old UIs that still send it) must parse cleanly — unknown fields are ignored — and new output
+        // never emits the field, so a config round-trips through an old client without breakage either way.
+        var back = ClientConfig.Parse("""{"server":"h","pskHex":"aa","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1","network":"default","dns":["100.64.0.1","1.1.1.1"]}""");
+        Assert.Equal("c-1", back.ClientId);
+        Assert.DoesNotContain("dns", back.ToJson());
     }
 
     [Theory]

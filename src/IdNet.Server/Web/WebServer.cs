@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using IdNet.Core;
+using IdNet.Server;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.AspNetCore.Hosting;
@@ -20,8 +21,10 @@ namespace IdNet.Server.Web;
 /// (client-update artifacts — null only in tests that don't wire the store); <see cref="JoinLinks"/> is the
 /// one-time join-link store (plan join-links) — the "Add device" response carries a link into it instead of the
 /// config, and the public <c>/join/…</c> endpoints redeem from it (null only in tests that don't wire it).
-/// <see cref="JoinLinkTtl"/> is null by default = the store's own default (10 minutes).</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null);
+/// <see cref="JoinLinkTtl"/> is null by default = the store's own default (10 minutes). <see cref="DnsStore"/> /
+/// <see cref="DnsCtl"/> are the DNS settings (dns.json) + runtime listener (plan server-controlled-dns) — the
+/// <c>/api/dns</c> endpoints read/apply them (null only in tests that don't wire DNS).</summary>
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IdNet.Server.DnsStore? DnsStore = null, IdNet.Server.DnsController? DnsCtl = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE, coded exclusively against the management contracts (INetworkRegistry /
@@ -65,7 +68,12 @@ public sealed class WebServer : IAsyncDisposable
     };
 
     private sealed record NameBody(string? Name);
-    private sealed record ClientBody(string? Name, bool Stealth, string[]? Dns, string? ServerHost);
+    // No `dns` field: the server is the DNS authority (plan server-controlled-dns) — old UIs that still send
+    // `dns` are ignored by the deserializer, which is the point.
+    private sealed record ClientBody(string? Name, bool Stealth, string? ServerHost);
+    // The full DNS settings (plan server-controlled-dns): the UI always submits the complete form, so PUT is a
+    // whole-state replace, not a merge. PlainUpstream is optional ("ip" or "ip:port"); null/empty = no plain upstream.
+    private sealed record DnsBody(bool Enabled, int Port, bool UseDoh, string? DohUrl, string? PlainUpstream);
 
     private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -160,7 +168,7 @@ public sealed class WebServer : IAsyncDisposable
             // The UI may be reached through a tunnel where the Host header is a loopback; the request body wins in that case.
             var serverHost = string.IsNullOrWhiteSpace(body?.ServerHost) ? ctx.Request.Host.Host : body!.ServerHost!.Trim();
             ClientConfig cfg;
-            try { cfg = o.Clients.CreateClient(id, name, body!.Stealth, body.Dns, serverHost); }
+            try { cfg = o.Clients.CreateClient(id, name, body!.Stealth, serverHost); }
             catch (KeyNotFoundException e) { return Err(ctx, e.Message, StatusCodes.Status404NotFound); }
             catch (ArgumentException e) { return Err(ctx, e.Message, e.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase) ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest); }
             (string Token, DateTime ExpiresAtUtc) link;
@@ -266,6 +274,62 @@ public sealed class WebServer : IAsyncDisposable
             if (o.Updates is not { } u) return Err(ctx, "update store not wired", StatusCodes.Status404NotFound);
             return u.Remove(id) ? Results.NoContent() : Err(ctx, $"unknown update '{id}'", StatusCodes.Status404NotFound);
         });
+
+        // ---- DNS (server-global; plan server-controlled-dns) --------------------------------
+        // The server is the mesh's single DNS authority. GET reports the persisted settings + live listener
+        // state (served endpoint, counters, DoH errors, warnings); PUT validates, persists, applies at runtime
+        // (start/stop/rebind the listener) and pushes the new policy to the served network's members.
+        _app.MapGet("/api/dns", (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.DnsStore is not { } store || o.DnsCtl is not { } ctl) return Err(ctx, "dns is not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            return Ok(ctx, DnsState(store, ctl));
+        });
+
+        _app.MapPut("/api/dns", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.DnsStore is not { } store || o.DnsCtl is not { } ctl) return Err(ctx, "dns is not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            var body = await ctx.Request.ReadFromJsonAsync<DnsBody>(Json);
+            if (body is null) return Err(ctx, "a JSON body with the dns settings is required", StatusCodes.Status400BadRequest);
+            var dohUrl = body.DohUrl?.Trim() ?? "";
+            var plain = string.IsNullOrWhiteSpace(body.PlainUpstream) ? null : body.PlainUpstream.Trim();
+            if (body.Port is < 1 or > 65535) return Err(ctx, "port must be 1..65535", StatusCodes.Status400BadRequest);
+            if (body.UseDoh && (!Uri.TryCreate(dohUrl, UriKind.Absolute, out var dohUri) || dohUri.Scheme != Uri.UriSchemeHttps))
+                return Err(ctx, "the DoH url must be an absolute https:// url", StatusCodes.Status400BadRequest);
+            try { DnsController.ParsePlainUpstream(plain); }
+            catch (ArgumentException e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+
+            var s = new DnsSettings(body.Enabled, body.Port, body.UseDoh, dohUrl, plain);
+            store.Save(s); // persisted FIRST: a bind failure below must not lose the operator's intent
+            var err = ctl.Apply(s);
+            if (err is not null)
+                return Err(ctx, $"{err} — the settings were saved, the listener is down until the port is fixed", StatusCodes.Status409Conflict);
+            // Push the new policy to the served network's members (the endpoint may have moved or switched off).
+            if (o.Registry is CoordinationServer cs)
+                cs.SendToNetwork(NetworkInfo.DefaultNetworkId, new DnsPolicy { Dns = ctl.EndpointFor(s) });
+            return Ok(ctx, DnsState(store, ctl));
+        });
+
+        static object DnsState(DnsStore store, DnsController ctl)
+        {
+            var settings = store.Current;
+            var ep = ctl.EndpointFor(settings);
+            var warnings = new List<string>();
+            if (settings.Enabled && !ctl.Running)
+                warnings.Add($"DNS is enabled but the listener is not running: {ctl.LastError ?? "unknown reason"}");
+            else if (settings.Enabled && ctl.Running && ep is null)
+                warnings.Add("DNS is running but no endpoint is served — no gateway is registered (start the exit node), so members get no mesh DNS");
+            return new
+            {
+                settings,
+                endpoint = ep,
+                warnings,
+                counters = ctl.Counters,
+                doh = ctl.Doh,
+                lastError = ctl.LastError,
+            };
+        }
 
         // ---- SSE presence stream (bridges INetworkRegistry.PresenceChanged) ---------------
         _app.MapGet("/api/events", async (HttpContext ctx) =>

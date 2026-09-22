@@ -19,7 +19,6 @@ public class MacAppTests
         PskHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
         Stealth = true,
         Name = name,
-        Dns = ["9.9.9.9"],
         Network = "default",
         ClientId = clientId,
         NodeKeyHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
@@ -36,7 +35,9 @@ public class MacAppTests
             Assert.Equal(imported.Id, app.GetActiveProfileId());
             Assert.Equal("192.0.2.50", imported.Host);
             Assert.True(imported.Stealth);
-            Assert.Equal(["9.9.9.9"], imported.Dns);
+            // The config carries no DNS anymore (plan server-controlled-dns): the Mac keeps its own resolver
+            // list (out of scope for the change), and an import starts it empty.
+            Assert.Empty(imported.Dns);
         }
         finally { File.Delete(path); }
     }

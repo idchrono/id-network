@@ -44,7 +44,7 @@ public sealed class ProfileImport
         var profile = new Profile
         {
             Name = name, Host = host, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort,
-            PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth, Dns = cfg.Dns?.ToList() ?? [],
+            PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth,
             // Per-client identity (plan SPLIT T8): carried verbatim from the config.
             NodeKeyHex = cfg.NodeKeyHex, ClientId = cfg.ClientId, Network = cfg.Network, DeviceName = cfg.Name ?? "",
         };

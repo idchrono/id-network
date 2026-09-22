@@ -15,7 +15,6 @@ public sealed record ClientConfig
     [JsonPropertyName("pskHex")] public required string PskHex { get; init; }          // the NETWORK's shared PSK, lowercase hex (authorization MAC + stealth key; same for every client of the network)
     [JsonPropertyName("stealth")] public bool Stealth { get; init; }                    // anti-DPI obfuscation on by default when the server build supports it
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [JsonPropertyName("name")] public string? Name { get; init; } // optional profile hint (also the device's DNS label)
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [JsonPropertyName("dns")] public IReadOnlyList<string>? Dns { get; init; } // resolvers to reach THROUGH the tunnel (via the exit node); omit for provider-default (leaky but safe)
     [JsonPropertyName("network")] public required string Network { get; init; } // target hosted network — the client registers into it (legacy configs without a network are rejected by Parse)
     [JsonPropertyName("clientId")] public required string ClientId { get; init; } // stable id from the server's clients store (the revocation target)
     /// <summary>The client's X25519 PRIVATE key (server-generated), 32 bytes lowercase hex. The client's identity —
@@ -42,9 +41,6 @@ public sealed record ClientConfig
         Convert.FromHexString(cfg.PskHex); // fail fast with FormatException on garbage keys, not at connect time
         var key = Convert.FromHexString(cfg.NodeKeyHex); // fail fast on garbage keys, not at connect time
         if (key.Length != 32) throw new ArgumentException("client config: nodeKeyHex must be a 32-byte X25519 secret key");
-        if (cfg.Dns is not null) foreach (var d in cfg.Dns)
-            if (!System.Net.IPAddress.TryParse(d, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
-                throw new ArgumentException($"client config: dns entry '{d}' is not an IPv4 address");
         if (!NetworkInfo.IsSafeLabel(cfg.Network))
             throw new ArgumentException($"client config: network '{cfg.Network}' is not a valid network id");
         return cfg;

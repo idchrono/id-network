@@ -135,6 +135,28 @@ public sealed class MeshNode : IAsyncDisposable
     /// PeerLeft from the server = left(false). Endpoint-only refreshes do NOT fire this. Carries the device hostname for display.</summary>
     public event Action<MeshPresence>? PeerPresenceChanged;
 
+    /// <summary>The DNS endpoint the server told us to use for this network (plan server-controlled-dns): seeded
+    /// from <c>Registered.Dns</c> at every (re)registration and updated by <see cref="DnsPolicy"/> frames.
+    /// Null = the server serves no DNS here (old server, DNS disabled, or no exit node) — the host app keeps its
+    /// previous behaviour (no redirection). Read any time.</summary>
+    public DnsEndpoint? Dns { get; private set; }
+
+    /// <summary>Raised from the control thread when the DNS policy changes (a new endpoint, or DNS switched off).
+    /// Fires only on an actual value change — a (re)registration with the same endpoint is silent. Subscribers must
+    /// marshal; the host applies the new endpoint to its local DNS plumbing (hot-swap of the resolver's upstream,
+    /// platform DNS redirection on/off).</summary>
+    public event Action<DnsEndpoint?>? DnsPolicyChanged;
+
+    /// <summary>Applies a DNS policy (registration seed or DnsPolicy frame): stores it and fires
+    /// <see cref="DnsPolicyChanged"/> when the value actually changed. Control thread.</summary>
+    private void SetDnsPolicy(DnsEndpoint? endpoint)
+    {
+        if (Equals(Dns, endpoint)) return; // (re)registrations repeat the policy most of the time — no event for a no-op
+        Dns = endpoint;
+        Diag?.Invoke(endpoint is null ? "dns: policy — the server no longer serves DNS for this network" : $"dns: policy — point DNS at {endpoint.Ip}:{endpoint.Port}");
+        DnsPolicyChanged?.Invoke(endpoint);
+    }
+
     private readonly ConcurrentDictionary<string, Peer> _peers = new();          // nodeIdHex -> peer
     private readonly ConcurrentDictionary<IPAddress, string> _ipToNode = new();  // overlay IP -> nodeIdHex
     private volatile string? _gatewayNodeId;   // first advertised exit node (legacy default-route anchor)
@@ -256,6 +278,7 @@ public sealed class MeshNode : IAsyncDisposable
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
         if (!string.IsNullOrEmpty(reg.Subnet)) OverlaySubnet = reg.Subnet; // a pre-multi-network server build omits it: stay on the default network's /16
         ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
+        SetDnsPolicy(reg.Dns); // seed the DNS policy from the registration (a pre-DNS server omits it -> null)
         foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion);
 
         // The server already compared versions before offering, but re-check locally: a stale offer (e.g. from a
@@ -672,7 +695,7 @@ public sealed class MeshNode : IAsyncDisposable
         // The network-bound MAC mixes the target network id into the proof — the only form the server accepts.
         var mac = Membership.ComputeMacForNetwork(_psk, _opt.NetworkId!, NodeIdHex, _kp.Public.ToHex()).ToHex();
         // Platform + version let the server offer a newer build for this exact client in the Registered reply.
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = string.IsNullOrWhiteSpace(_opt.Name) ? Dns.GetHostName() : _opt.Name!.Trim(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, Platform = PlatformName(), Network = _opt.NetworkId, AuthMac = mac }, ct).ConfigureAwait(false);
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = string.IsNullOrWhiteSpace(_opt.Name) ? System.Net.Dns.GetHostName() : _opt.Name!.Trim(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, Platform = PlatformName(), Network = _opt.NetworkId, AuthMac = mac }, ct).ConfigureAwait(false);
         Diag?.Invoke($"tcp: register sent (stealth={_opt.Stealth}), waiting for answer…");
 
         // A silent server (old build that never answers a rejected register, or a middlebox eating the reply) must not hang us.
@@ -757,6 +780,10 @@ public sealed class MeshNode : IAsyncDisposable
                             if (gone.OverlayIp is not null) _ipToNode.TryRemove(gone.OverlayIp, out _);
                             _gateways.TryRemove(left.NodeIdHex, out _);
                             PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
+                            break;
+
+                        case DnsPolicy dp:
+                            SetDnsPolicy(dp.Dns);
                             break;
 
                         case ControlUnknown uk:

@@ -13,11 +13,22 @@ var store    = new NetworkStore(path /*null = in-memory*/, defaultPsk);
 var networks = store.Snapshot();
 var clients  = new ClientStore(clientsPath, tcpPort, udpPort,
                                id => store.Snapshot().First(n => n.Id == id).Psk);
-var server   = new CoordinationServer(networks, tcpPort /*0=ephemeral*/, udpPort, clients.FindByNodeId);
+var dns      = new DnsController(server, diag);           // the mesh's DNS listener (plan server-controlled-dns)
+var server   = new CoordinationServer(networks, tcpPort /*0=ephemeral*/, udpPort, clients.FindByNodeId,
+                                      dnsEndpoint: id => dns.EndpointFor(dnsStore.Current));
+server.GatewayPresenceChanged += netId =>
+    server.SendToNetwork(netId, new DnsPolicy { Dns = dns.EndpointFor(dnsStore.Current) }); // push on gateway join/leave
 server.Start();                 // binds TCP listener + starts accept loop and UDP relay loop
+dns.Apply(dnsStore.Current);    // (re)start the listener from dns.json; a bind failure is reported, not fatal
 // ... server.TcpPort / server.UdpPort expose the actual bound ports ...
+await dns.DisposeAsync();
 await server.DisposeAsync();    // cancels loops, stops listeners
 ```
+
+The `dnsEndpoint` resolver stamps `Registered.Dns` at (re)registration — the endpoint (gateway overlay IP + port)
+exists only while a gateway is registered in the `default` network; `GatewayPresenceChanged` fires when that state
+flips so the binary can push a `DnsPolicy`. Details: [web-api-contract.md](./web-api-contract.md) (`/api/dns`) and
+[deploy-run.md](./deploy-run.md) (DNS section).
 
 - **TCP** (control): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`.
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using IdNet.Core;
 using Xunit;
 
@@ -102,6 +103,46 @@ public class DnsServerTests
         Assert.True(reg.RemoveDevice("work", "aa11"));
         // Offline == NXDOMAIN by construction: the lease may already be handed to someone else.
         Assert.Equal(DnsWire.RcodeNxDomain, Query(dns, "alice.work.idnet").Rcode);
+    }
+
+    [Fact]
+    public async Task Counters_Separate_Local_Forwarded_And_Failed()
+    {
+        var (reg, dns) = StartFixture();
+        await using var _dns = dns;
+
+        Assert.Equal((0L, 0L, 0L, 0L), dns.Counters);
+        Query(dns, "alice.work.idnet"); // zone hit
+        Query(dns, "ghost.work.idnet"); // zone NXDOMAIN — still an ANSWERED LOCAL (the operator wants the zone usage)
+        Query(dns, "example.com");      // no upstream configured -> REFUSED: a policy answer, NOT a failure
+        var c = dns.Counters;
+        Assert.Equal(3, c.Queries);
+        Assert.Equal(2, c.AnsweredLocal);
+        Assert.Equal(0, c.Forwarded);
+        Assert.Equal(0, c.Failed);
+
+        // A foreign name with a LIVE upstream is a successful forward (the upstream's REFUSED still counts — it IS a response).
+        var (upReg, upstream) = StartFixture();
+        await using var _up = upstream;
+        var withUp = new DnsServer(reg, 0, upstreams: [new IPEndPoint(IPAddress.Loopback, upstream.Port)]);
+        withUp.Start();
+        await using var _withUp = withUp;
+        Query(withUp, "example.com");
+        var c2 = withUp.Counters;
+        Assert.Equal(1, c2.Forwarded);
+        Assert.Equal(0, c2.Failed);
+
+        // A DEAD upstream SERVFAILS after its retries — that IS a failure (the admin block's red number).
+        var dead = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var deadPort = ((IPEndPoint)dead.Client.LocalEndPoint!).Port;
+        dead.Dispose();
+        var toDead = new DnsServer(reg, 0, upstreams: [new IPEndPoint(IPAddress.Loopback, deadPort)], forwardTimeout: TimeSpan.FromMilliseconds(100));
+        toDead.Start();
+        await using var _toDead = toDead;
+        Query(toDead, "example.com");
+        var c3 = toDead.Counters;
+        Assert.Equal(0, c3.Forwarded);
+        Assert.Equal(1, c3.Failed);
     }
 
     [Theory]

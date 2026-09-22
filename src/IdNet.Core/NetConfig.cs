@@ -153,12 +153,14 @@ public static class NetConfig
         return list;
     }
 
-    /// <summary>Crash recovery: remove full-tunnel AND proxy-mode rules/table left behind (also used as systemd
-    /// ExecStopPost / launchd recovery). No server IP is known here, so on macOS this flushes the /1 defaults only.</summary>
+    /// <summary>Crash recovery: remove full-tunnel AND proxy-mode rules/table AND the DNS-redirection chain
+    /// left behind (also used as systemd ExecStopPost / launchd recovery). No server IP is known here, so on
+    /// macOS this flushes the /1 defaults only.</summary>
     public static void CleanupRouting()
     {
         TeardownFullTunnel();
         TeardownProxyRouting();
+        DnsRedirect.Remove(); // Linux-only, best effort (no-op elsewhere)
     }
 
     /// <summary>Wait for the server to hand out an overlay IP (registration success); null on timeout.</summary>

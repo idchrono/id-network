@@ -21,23 +21,8 @@ public sealed record Profile
     /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
     public bool Stealth { get; init; }
 
-    /// <summary>IPv4 resolvers whose traffic must go THROUGH the tunnel (needs an exit node); the phone's other traffic
-    /// keeps its normal route in split mode. Empty = platform default (queries may leak to the local network).</summary>
-    public List<string> Dns { get; init; } = [];
-
-    // DNS-over-HTTPS (plan dns-over-https): when enabled, the phone's resolver is pointed at 127.0.0.1 and the
-    // VPN service answers it on the tunnel fd — foreign names go to the provider over HTTPS (DohRoute decides
-    // whether that egress escapes the tunnel or rides the exit node), with a plain-UDP fallback to Dns.
-    // N/A in proxy mode (no VPN, nothing to intercept).
-
-    /// <summary>Answer the phone's DNS from inside the VPN (see TunDnsResponder in IdNet.Core).</summary>
-    public bool DohEnabled { get; init; }
-
-    /// <summary>The DoH provider endpoint (e.g. https://cloudflare-dns.com/dns-query).</summary>
-    public string DohUrl { get; init; } = "";
-
-    /// <summary>"direct" (the provider egress bypasses the tunnel) or "tunnel" (it rides the exit node).</summary>
-    public string DohRoute { get; init; } = "direct";
+    // No DNS settings here (plan server-controlled-dns): the server is the mesh's DNS authority and delivers its
+    // endpoint in Registered — old profiles with dns/doh* fields are ignored on load and dropped on the next save.
 
     // Per-client identity (plan SPLIT T8): set ONLY by importing a server-generated config — never hand-editable.
     // The imported node key IS the device's identity and the PSK is its own.

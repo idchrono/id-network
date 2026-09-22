@@ -79,8 +79,8 @@ public class ClientSplitIntegrationTests
         var clients = MakeStore(networks, null); // in-memory
         await using var server = MakeServer(networks, clients);
 
-        var cfgA = clients.CreateClient("default", "alice", stealth: true, dns: null, serverHost: "vps");
-        var cfgB = clients.CreateClient("default", "bob", stealth: true, dns: null, serverHost: "vps");
+        var cfgA = clients.CreateClient("default", "alice", stealth: true, serverHost: "vps");
+        var cfgB = clients.CreateClient("default", "bob", stealth: true, serverHost: "vps");
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -118,7 +118,7 @@ public class ClientSplitIntegrationTests
         var clients = MakeStore(networks, null);
         await using var server = MakeServer(networks, clients);
 
-        var cfg = clients.CreateClient("default", "doomed", stealth: true, dns: null, serverHost: "vps");
+        var cfg = clients.CreateClient("default", "doomed", stealth: true, serverHost: "vps");
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = NodeFromConfig(server, cfg, tun);
         await node.StartAsync(cts.Token);
@@ -159,7 +159,7 @@ public class ClientSplitIntegrationTests
             var store1 = MakeStore(networks, path);
             await using (var server = MakeServer(networks, store1))
             {
-                cfg = store1.CreateClient("default", "persistent", stealth: false, dns: null, serverHost: "vps");
+                cfg = store1.CreateClient("default", "persistent", stealth: false, serverHost: "vps");
                 nodeId = Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id);
                 var (tun, _) = LoopbackTun.CreatePair();
                 await using var node = NodeFromConfig(server, cfg, tun);

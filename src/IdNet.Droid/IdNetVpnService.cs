@@ -51,7 +51,6 @@ public sealed class IdNetVpnService : VpnService
     private DeferredTun? _deferred;
     private ConnectivityManager? _cm;
     private NetworkCallback? _netCb;
-    private TunDnsResponder? _dnsResponder; // DoH (plan dns-over-https): answers the phone's DNS on the tunnel fd
 
     public override IBinder? OnBind(Intent? intent) => null; // started service, never bound
 
@@ -127,19 +126,7 @@ public sealed class IdNetVpnService : VpnService
             var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
             _node.UpdateAvailable += OnServerUpdateOffer; // the server offers a newer build at (re)registration
-
-            // DoH (plan dns-over-https): the phone's resolver will be pointed at 127.0.0.1 and answered on the
-            // tunnel fd. Its provider's host must be pre-resolved NOW, over the ordinary network (VPN not up yet):
-            // after Establish() the system resolver IS 127.0.0.1, so in full-tunnel mode that host would resolve
-            // through this very responder and recurse into the DoH request it serves. Kicked off before the
-            // registration so it overlaps the server round-trip.
-            string? providerHost = null;
-            Task<IPAddress[]>? pinnedTask = null;
-            if (cfg.Doh is { Enabled: true, Url: { Length: > 0 } })
-            {
-                providerHost = new System.Uri(cfg.Doh.Url).Host;
-                pinnedTask = ResolveProviderAsync(providerHost, _cts.Token);
-            }
+            _node.DnsPolicyChanged += OnDnsPolicyChanged; // a DNS change mid-session only takes effect on reconnect — log it
 
             AppLog.Add("registering with coordination server…");
             await _node.StartAsync(_cts.Token).ConfigureAwait(false); // registers while the DeferredTun buffers everything
@@ -152,44 +139,15 @@ public sealed class IdNetVpnService : VpnService
                 .AddRoute("100.64.0.0", 16);      // overlay always goes through the tunnel
             if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true); // capture everything else too; SetBlocking prevents DNS leaks outside the tunnel
 
-            // DoH: the phone's DNS is OURS to answer — 127.0.0.1 as the platform resolver, a TunDnsResponder on
-            // the tunnel fd, and (for the plain-UDP fallback) the profile's resolvers as ordinary routes.
-            TunDnsResponder? dns = null;
-            AndroidTun? androidTun = null;
-            if (cfg.Doh is { Enabled: true, Url: { Length: > 0 } } doh)
+            // DNS (plan server-controlled-dns): the server is the mesh's DNS authority and delivered its endpoint
+            // (gateway IP + port) in Registered — point the phone's resolver at it. None delivered (server without
+            // DNS, or no gateway) -> no AddDnsServer at all: the phone keeps its normal DNS, as with an empty profile.
+            if (_node.Dns is { } dnsEp)
             {
-                IPAddress[] pinnedIps = [];
-                try { pinnedIps = await (pinnedTask ?? Task.FromResult(pinnedIps)).ConfigureAwait(false); }
-                catch (Exception ex) { AppLog.Add($"doh: could not pre-resolve provider '{providerHost}': {ex.Message} — DoH queries will fail until reconnected"); }
-                if (pinnedIps.Length > 0) AppLog.Add($"doh: provider {providerHost} pre-resolved -> {string.Join(", ", pinnedIps)}");
-
-                var dohClient = new DohClient(doh.Url, TimeSpan.FromSeconds(5), retries: 2, useSocketMark: false,
-                    m => AppLog.Add($"[doh] {m}"),
-                    protectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }); // protect() = direct egress, before the connect
-                dohClient.UpdateRoute(doh.Route);
-                if (!cfg.FullTunnel && doh.Route == DohRoute.Tunnel)
-                    AppLog.Add("doh: 'tunnel' route without full tunnel — this app's own sockets are not captured in split mode, so the provider egress is direct in practice");
-                var upstreams = cfg.DnsServers.Select(d => new IPEndPoint(d, 53)).ToList();
-                dns = new TunDnsResponder(new MeshDeviceDirectory(() => _node.GetPeers(), cfg.NetworkId), dohClient, upstreams,
-                    pkt => { var t = androidTun; if (t is not null) try { t.Write(pkt); } catch { /* tunnel gone */ } },
-                    pinnedProviderName: providerHost, pinnedProviderIps: pinnedIps, m => AppLog.Add($"[dns] {m}"));
-                _dnsResponder = dns;
-                builder.AddDnsServer("127.0.0.1"); // the phone's resolver points at us — we answer it on the tunnel fd
-                if (!cfg.FullTunnel) builder.AddRoute("127.0.0.1", 32); // split mode: declare the route or the queries never reach the tunnel
-                AppLog.Add($"doh ON: phone DNS answered on the tunnel fd — provider {doh.Url} ({doh.Route})" +
-                    (upstreams.Count > 0 ? $" (UDP fallback: {string.Join(", ", cfg.DnsServers)})" : " (no UDP fallback)"));
-            }
-            else
-            {
-                foreach (var dnsEp in cfg.DnsServers)
-                {
-                    builder.AddDnsServer(dnsEp.ToString()!); // without DNS, resolution leaks or dies once we take the default route
-                    // Split mode: a resolver outside the overlay is only reachable through the tunnel if we declare a route for it —
-                    // MeshNode then hands such packets to the gateway (drops them when no exit node is connected).
-                    if (!cfg.FullTunnel && !IsOverlay(dnsEp)) builder.AddRoute($"{dnsEp}", 32); // Android wants the bare address; prefix goes in the second argument
-                }
-                if (!cfg.FullTunnel && cfg.DnsServers.Any(d => !IsOverlay(d)))
-                    AppLog.Add("dns via tunnel: no full tunnel — resolver queries ride to the exit node; with no gateway registered they will simply drop (names stop resolving)");
+                builder.AddDnsServer(dnsEp.Ip); // overlay IP — already covered by the 100.64.0.0/16 route above
+                if (!cfg.FullTunnel && !IsOverlay(IPAddress.Parse(dnsEp.Ip))) builder.AddRoute($"{dnsEp.Ip}", 32); // split mode: a non-overlay endpoint needs its own route
+                AppLog.Add($"dns: phone resolver -> {dnsEp.Ip}:{dnsEp.Port} (served by the gateway)" +
+                    (dnsEp.Port == 53 ? "" : " — NOTE: Android can only query UDP/53, so a non-53 port will not resolve"));
             }
 
             // Split tunnel: when specific apps are picked, ONLY their traffic enters the tunnel — every other app keeps
@@ -202,10 +160,7 @@ public sealed class IdNetVpnService : VpnService
             var pfd = builder.Establish();        // null => platform refused: another VPN owns the slot / consent missing
             if (pfd is null) throw new InvalidOperationException("VpnService.Builder established nothing — another VPN holds the slot?");
             AppLog.Add($"tun interface up in {swTun.ElapsedMilliseconds} ms");
-            // With DoH on, the tunnel fd also carries the phone's DNS (UDP/53 -> 127.0.0.1): the consume callback
-            // peels those off for the responder before anything reaches the mesh.
-            androidTun = new AndroidTun(pfd, "idnet", consume: dns is null ? null : (pkt, len) => dns.Consume(pkt.AsSpan(0, len)));
-            _deferred.Attach(androidTun); // buffered packets flush now; traffic starts flowing
+            _deferred.Attach(new AndroidTun(pfd, "idnet")); // buffered packets flush now; traffic starts flowing
 
             WatchNetworkChanges();                // Wi-Fi <-> LTE handover: reconnect now, don't wait for the 60 s dead-link deadline
             AppLog.Add("tunnel established — traffic flows");
@@ -221,6 +176,14 @@ public sealed class IdNetVpnService : VpnService
             PostNotification($"idnet: failed — {msg}");
         }
     }
+
+    /// <summary>Hot DNS-policy change while connected (plan server-controlled-dns). The VPN's resolver is fixed at
+    /// Establish() time — changing it requires re-establishing the tunnel — so this only logs; the new endpoint is
+    /// picked up on the next (re)connect.</summary>
+    private void OnDnsPolicyChanged(DnsEndpoint? dns) =>
+        AppLog.Add(dns is null
+            ? "dns: policy cleared — the mesh no longer serves DNS (takes effect on the next reconnect)"
+            : $"dns: policy changed to {dns.Ip}:{dns.Port} (takes effect on the next reconnect)");
 
     /// <summary>The server's Registered reply carried a newer build for this platform. Re-offered on every
     /// (re)registration until this app catches up, so a stale offer from a reconnect simply refreshes the state.</summary>
@@ -278,16 +241,6 @@ public sealed class IdNetVpnService : VpnService
         if (unreachable)
             return $"{ex.Message} — server not reachable: check it is running, the port is forwarded through NAT/firewall, and your carrier allows inbound connections";
         return ex.Message;
-    }
-
-    /// <summary>Resolves the DoH provider's host over the ordinary network (the VPN is not up yet) — see ConnectAsync
-    /// for why this must land before Establish(). IPv4 only: the tunnel's DNS answers are IPv4. A failure is a
-    /// caller-handled condition (DoH degraded), never a connect failure.</summary>
-    private static async Task<System.Net.IPAddress[]> ResolveProviderAsync(string host, CancellationToken ct)
-    {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeSpan.FromSeconds(5));
-        return await System.Net.Dns.GetHostAddressesAsync(host, System.Net.Sockets.AddressFamily.InterNetwork, cts.Token).ConfigureAwait(false);
     }
 
     private static bool IsOverlay(System.Net.IPAddress a) => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && a.GetAddressBytes() is [100, 64, ..]; // 100.64.0.0/16 mesh space (already routed)
@@ -353,13 +306,11 @@ public sealed class IdNetVpnService : VpnService
             var swTd = System.Diagnostics.Stopwatch.StartNew(); // each step timed: a hung dispose/close shows up as one huge slice
             await _cts.CancelAsync().ConfigureAwait(false); // supervisor closes the control socket -> server observes PeerLeft
 
-            try { _dnsResponder?.Dispose(); } catch { /* best effort */ } // stops the DoH client FIRST: its directory still reads the node's peers
-            _dnsResponder = null;
-
             var node = _node; // local capture: field null-state is invalidated by the event unsubscribe below
             if (node is not null)
             {
                 try { node.UpdateAvailable -= OnServerUpdateOffer; } catch { /* never subscribed */ }
+                try { node.DnsPolicyChanged -= OnDnsPolicyChanged; } catch { /* never subscribed */ }
                 try { await node.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); } // closes control TCP -> server sees PeerLeft
                 AppLog.Add($"teardown: mesh node closed in {swTd.ElapsedMilliseconds} ms");
             }
@@ -405,9 +356,9 @@ public sealed class IdNetVpnService : VpnService
 
 /// <summary>One connection attempt's settings. The UI builds this and hands it over via PendingConfig + start intent.
 /// NodeKeyHex/NetworkId are the per-client identity — always present (the UI refuses to connect without them).
-/// <see cref="Doh"/> (plan dns-over-https) is null for proxy mode — there is no VPN there to intercept the
-/// phone's DNS.</summary>
-public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<System.Net.IPAddress> DnsServers, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", bool ProxyMode = false, Core.DohOptions? Doh = null);
+/// DNS is not configured here (plan server-controlled-dns): the server delivers its endpoint in Registered and the
+/// service reads it from the node before Establish().</summary>
+public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", bool ProxyMode = false);
 
 /// <summary>Bridges ConnectivityManager callbacks to a lambda; kept as a field so we can unregister cleanly.</summary>
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback

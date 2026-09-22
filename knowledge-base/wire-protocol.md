@@ -68,7 +68,7 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
 | `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?`, `ClientVersion?`, `Platform?` (`"android"` \| `"darwin"` \| `"linux"` \| `"windows"` — client build platform, for update offers), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below) |
-| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `LatestUpdate?` (`UpdateOffer` — a newer client build for this node's platform is on the server) |
+| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `LatestUpdate?` (`UpdateOffer` — a newer client build for this node's platform is on the server), `Dns?` (`DnsEndpoint` — the network's DNS endpoint; absent on old servers / while no gateway is registered) |
 | `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
@@ -78,6 +78,7 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 | `upd-data` | `UpdateData` | server → node | `UpdateId`, `Offset` (contiguous from 0), `Data` (base64; 128 KiB of bytes → ~175 KiB of JSON, under the 1 MiB frame cap) |
 | `upd-end` | `UpdateEnd` | server → node | `UpdateId`, `Size`, `Sha256` (lowercase hex over the whole artifact) — the node verifies both over the reassembled bytes before trusting the file |
 | `upd-err` | `UpdateError` | server → node | `UpdateId`, `Reason` — unknown id (deleted between offer and request, or never existed); no data/end follows |
+| `dns-policy` | `DnsPolicy` | server → node | `Dns?` (`DnsEndpoint`) — pushed to a network's members when the served DNS endpoint changes (gateway (re)registration, leave, or a web-UI change); `null` = the server no longer serves DNS for that network (clients fall back to their normal DNS) |
 
 ### Unknown discriminators (protocol evolution)
 
@@ -104,6 +105,15 @@ comparison locally before surfacing an update button (defense against a mis-stam
   "gateway": true,        // peer advertises internet exit (an exit node in the mesh)
   "clientVersion": "2026.09.18.120000" }
 ```
+
+### `DnsEndpoint` (in `Registered.Dns` / `DnsPolicy.Dns`)
+```jsonc
+{ "ip": "100.64.0.1", "port": 53 }
+```
+The network's DNS endpoint (plan server-controlled-dns): the **gateway's** overlay IP + the server's DNS listen
+port, present only while a gateway is registered (default network). Clients point their resolver at it — the Linux
+desktop forwards a local resolver there, Android passes the IP to `VpnService.Builder` (UDP/53). Absent/`null`
+means "no mesh DNS right now" (old servers, DNS disabled, or no gateway): members keep their normal DNS.
 
 ### Membership authentication (`Membership`)
 Joining is gated by a shared network **PSK** AND a **per-client record**. A node proves its network membership by MAC-ing

@@ -74,10 +74,11 @@ that resolves as `<name>.<networkId>.idnet`.
 Clients are created ONLY through the web UI (plan SPLIT T6) — the old `POST …/invite` endpoint and the CLI
 `gen-config` are removed.
 
-Request `{ "name": "office-phone", "serverHost": "vps.example.com", "stealth": false, "dns": ["100.65.1.1"] }` —
+Request `{ "name": "office-phone", "serverHost": "vps.example.com", "stealth": false }` —
 `serverHost` optional (defaults to the request's `Host`), `stealth` optional (default `false`, toggles anti-DPI
-obfuscation in the generated config), `dns` optional (resolvers to route through the tunnel; each entry must be an
-IPv4 address). `name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the device's DNS label and is unique among
+obfuscation in the generated config). (Plan server-controlled-dns: the old `dns` body field is gone — clients no
+longer carry resolver settings; a stray `dns` key in the request is ignored like any unknown property.)
+`name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the device's DNS label and is unique among
 ACTIVE clients of the network; invalid → `400`, duplicate → `409`, unknown network → `404`.
 
 Response `201 application/json` — a **one-time join link**, not the config (the private key never reaches the admin
@@ -95,7 +96,7 @@ The link is built server-side: `{request-scheme}://{serverHost}:{web-port}/join/
 resolution as the config — `body.serverHost ?? request Host` — and the resolved web listen port). The UI shows it
 with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../src/IdNet.Core/ClientConfig.cs)
 carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **network's shared PSK**
-`pskHex`, `clientId`, `network`, `name`, `server`/ports, `stealth`, `dns`) now leaves the server only through
+`pskHex`, `clientId`, `network`, `name`, `server`/ports, `stealth`) now leaves the server only through
 `GET /join/{token}/config` below — **the link is a bearer credential: never log it, never cache it in proxies.**
 The server stores a record (node key fingerprint: `nodeIdHex` + `pubKeyHex`, no secrets) in clients.json; the client
 registers later with a MAC under the network PSK bound to `(network, nodeId, pubkey)`, so a leaked config
@@ -185,6 +186,44 @@ Client updates are distributed to the mesh **in-band** (see [wire-protocol.md](.
 `registered.latestUpdate` offer and the `upd-*` frames over the control channel); these endpoints only manage the
 server-side store. The store is server-global, not per-network: one build per platform serves every network.
 
+### GET /api/dns — DNS state (plan server-controlled-dns)
+
+The mesh's DNS is server-global and configured only here. `503` when the server was built without the DNS wiring
+(test-only). Response — nulls omitted as usual:
+
+```json
+{
+  "settings":  { "enabled": true, "port": 53, "useDoh": true, "dohUrl": "https://cloudflare-dns.com/dns-query" },
+  "endpoint":  { "ip": "100.64.0.1", "port": 53 },
+  "warnings":  [],
+  "counters":  { "queries": 1234, "answeredLocal": 42, "forwarded": 1190, "failed": 2 },
+  "doh":       { "errorCount": 0 },
+  "lastError": null
+}
+```
+
+- `settings` — the persisted `dns.json` values (`DnsSettings`; `plainUpstream?` appears when set).
+- `endpoint` — the value delivered to members: non-null only while the listener runs **and** a gateway is
+  registered in the default network (its overlay IP + the listen port); omitted otherwise.
+- `warnings` — human-readable advisories (e.g. "enabled but the listener is not running", "running but no endpoint
+  is served — no gateway is registered").
+- `counters` / `doh` / `lastError` — live listener stats; `doh` carries the upstream provider's error state
+  (`lastErrorAtUtc?`, `errorCount`, `lastErrorMessage?`), omitted while not running or DoH is off.
+
+### PUT /api/dns — save + apply at runtime
+
+Request body = the `settings` shape (full replace):
+
+```json
+{ "enabled": true, "port": 53, "useDoh": true, "dohUrl": "https://dns.google/dns-query", "plainUpstream": "1.1.1.1" }
+```
+
+Validation → `400`: `port` outside 1..65535; `useDoh: true` with a non-absolute/non-`https://` `dohUrl`;
+`plainUpstream` not an IPv4 `ip[:port]` (port defaults to 53; the message says what was wrong). The settings are
+**persisted first**, then the listener is (re)built; a bind failure (port in use, not root for 53) → `409` with the
+reason — the settings stay saved, the listener is down until the port is fixed. On success the new endpoint is
+pushed to the members as a `DnsPolicy` and the response is the updated state (GET shape).
+
 ### GET /api/events — presence stream (SSE)
 
 Bridges `INetworkRegistry.PresenceChanged`. One event type now, extensible later:
@@ -208,13 +247,14 @@ enough for a toast meanwhile).
 | POST /api/networks/{id}/clients, GET …/clients, DELETE …/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) + `JoinLinkStore` (mint/redeem) |
 | GET /join/{token}, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use) + revocation check via `IClientAdmin` |
 | GET/POST /api/updates, DELETE /api/updates/{id} | `IUpdateAdmin` (updates.json store, `UpdateStore`) |
+| GET/PUT /api/dns | `DnsStore` (dns.json) + `DnsController` (live listener) + `INetworkRegistry` (endpoint = gateway presence); PUT pushes a `DnsPolicy` through the coordination server |
 | GET /api/events | `INetworkRegistry.PresenceChanged` |
 
-## DNS note (track C) — implemented (T6/T7)
+## DNS (track C, T6/T7 — rewritten by plan server-controlled-dns)
 
-DNS-by-name is **not** part of this HTTP API — it consumes `IDeviceDirectory.TryResolve(networkId, deviceName)` and
-answers `<device>.<networkId>.idnet → overlay IP` from `serve --dns` (UDP :53) or `serve --dns-port PORT`.
-Semantics:
+The listener is configured through `GET/PUT /api/dns` above (persisted `dns.json`, defaults: enabled, port 53, DoH
+on with Cloudflare) — the old `--dns` / `--dns-port` / `--dns-upstream` / `--dns-forward` serve flags are gone. It
+binds `0.0.0.0:<port>` and consumes `IDeviceDirectory.TryResolve(networkId, deviceName)` for the zone. Semantics:
 
 - Case-insensitive on both the device name and the network label; the device-name part may be dotted
   (`alice.pc.work.idnet` finds the registered `alice-pc`) — both sides match through the same normalization
@@ -224,5 +264,7 @@ Semantics:
 - **Collisions**: the server suffixes the later joiner's directory name with a short node id at registration
   (`dual`, `dual-a1b2c3`) — both stay resolvable, and the web UI shows the resolvable label.
 - **Offline = NXDOMAIN** (the lease may already be reused).
-- Names outside `*.idnet` → **REFUSED** (not NXDOMAIN), so resolvers that list the idnet server first fall through
-  to the next configured nameserver; there is no upstream forwarding in this MVP.
+- Names outside `*.idnet` are **forwarded to the upstream** (the DoH provider when `useDoh`, falling back to the
+  optional plain-UDP upstream, then SERVFAIL) — the server is a full resolver, not just a zone.
+- The **endpoint** (what members' resolvers are pointed at) is the *gateway's* overlay IP + the listen port, and it
+  exists only while a gateway is registered in the default network; the listener itself runs on the server host.

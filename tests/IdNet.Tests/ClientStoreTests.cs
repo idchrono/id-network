@@ -24,7 +24,7 @@ public class ClientStoreTests
         });
 
     private static ClientConfig CreateIn(ClientStore store, string network = "default", string name = "phone") =>
-        store.CreateClient(network, name, stealth: false, dns: null, serverHost: "vps.example.com");
+        store.CreateClient(network, name, stealth: false, serverHost: "vps.example.com");
 
     [Fact]
     public void CreateClient_Generates_NodeKey_Stamped_With_Network_Psk_And_Parsable_Config()
@@ -105,8 +105,7 @@ public class ClientStoreTests
         var original = CreateIn(store, name: "office-phone");
         Assert.Throws<ArgumentException>(() => CreateIn(store, name: "Office-Phone")); // case-insensitive duplicate
         Assert.Throws<ArgumentException>(() => CreateIn(store, name: "bad name")); // not a DNS-safe label
-        Assert.Throws<ArgumentException>(() => store.CreateClient("default", "ok", false, null, " ")); // serverHost required
-        Assert.Throws<ArgumentException>(() => store.CreateClient("default", "ok", false, new[] { "999.1.1.1" }, "h")); // bad dns
+        Assert.Throws<ArgumentException>(() => store.CreateClient("default", "ok", false, " ")); // serverHost required
 
         Assert.True(store.RevokeClient("default", original.ClientId!));
         var cfg = CreateIn(store, name: "office-phone"); // a revoked holder's name may be reused
@@ -120,7 +119,7 @@ public class ClientStoreTests
         var store = NewStore(null);
         var first = CreateIn(store, name: "first");
         var second = CreateIn(store, name: "second");
-        store.CreateClient("work", "other-net", false, null, "h"); // different network — not in this list
+        store.CreateClient("work", "other-net", false, "h"); // different network — not in this list
 
         var list = store.GetClients("default");
         Assert.Equal(2, list.Count);
@@ -155,7 +154,7 @@ public class ClientStoreTests
         var path = TempPath();
         try
         {
-            var cfg = NewStore(path, tcpPort: 7500, udpPort: 7501).CreateClient("default", "phone", stealth: true, dns: new[] { "100.64.0.1" }, "vps.example.com");
+            var cfg = NewStore(path, tcpPort: 7500, udpPort: 7501).CreateClient("default", "phone", stealth: true, "vps.example.com");
             Assert.True(File.Exists(path));
 
             var reloaded = NewStore(path);
@@ -180,7 +179,7 @@ public class ClientStoreTests
         var path = TempPath();
         try
         {
-            var cfg = NewStore(path).CreateClient("default", "phone", stealth: false, dns: null, "vps.example.com");
+            var cfg = NewStore(path).CreateClient("default", "phone", stealth: false, "vps.example.com");
             var raw = File.ReadAllText(path);
 
             // The file is the spec's flat shape: no computed/nested "entry" object, and NO per-client PSK (the

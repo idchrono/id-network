@@ -2,7 +2,8 @@
 
 A minimal, dependency-light overlay network that joins several devices into one (or several) private
 IPv4 mesh(es) (`100.64.0.0/16` per network), with end-to-end encryption and NAT traversal via a small
-self-hosted coordination + relay server, plus an embedded web admin UI and a DNS-by-name zone.
+self-hosted coordination + relay server, plus an embedded web admin UI and server-controlled DNS (the mesh's
+resolver: by-name zone + upstream forwarding).
 Written in C# / .NET 10 for Linux nodes (plus Android and desktop clients).
 
 ```
@@ -33,7 +34,7 @@ Written in C# / .NET 10 for Linux nodes (plus Android and desktop clients).
 | project | role |
 |---|---|
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
-| `src/IdNet.Server` | **the server** binary `idnet-server` — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, optional DNS + exit node. Runs standalone or as a container. |
+| `src/IdNet.Server` | **the server** binary `idnet-server` — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding) + exit node. Runs standalone or as a container. |
 | `src/IdNet.Desktop`| **the Linux client** binary `idnet-desktop` — one process: profiles + embedded local web UI (token-guarded, 127.0.0.1) + optional tray icon; the same binary runs headless as a service from a single `--config FILE|URL` (the web-UI one-time join link or a config file); `idnet://` deep link + single instance. |
 | `src/IdNet.Mac`    | macOS client: utun TUN + local web UI, also a headless launchd service. |
 | `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
@@ -59,7 +60,7 @@ are minted in its admin UI, and a private PSK is generated for the implicit `def
 # standalone binary (from scripts/build.sh, or: dotnet run --project src/IdNet.Server -c Release --)
 idnet-server --web                      # control+data :7443, admin UI http://127.0.0.1:8787/
 # opens TCP :7443 (control) and UDP :7443 (data/relay). Open both in the firewall.
-# optional: --psk-hex/--psk-file (default network's shared PSK) · --dns / --dns-port (DNS zone) · --exit-node
+# optional: --psk-hex/--psk-file (default network's shared PSK) · --exit-node   (DNS is on by default — see "DNS")
 # prints: web ui : http://127.0.0.1:8787/   admin token: 3f…   (printed once at startup)
 ```
 
@@ -74,7 +75,7 @@ Or as a container (non-root, data persisted in a volume, web UI mapped to the ho
 ## Add a client (the web UI)
 
 Open `http://127.0.0.1:8787/` (or SSH-tunnel in) with the printed admin token, pick a network, **"Add device"**:
-enter a name (+ optional DNS resolvers, server host, stealth). The server mints the device's X25519 node key, stores
+enter a name (+ optional server host, stealth). The server mints the device's X25519 node key, stores
 the record in `clients.json`, and shows a **one-time join link** — `http://<server>:<web-port>/join/<token>` — with a
 **QR code** of it and a live expiry countdown. The link is the credential (it hands over the device's private key):
 128-bit random token, **single-use** (the first import burns it), **valid 10 minutes**, never persisted or logged.
@@ -179,21 +180,34 @@ Bound to **127.0.0.1 by default**; the printed token guards the API (pin it with
 Exposing it on another interface (`--web-host`) is a deliberate operator choice — the token is the only guard.
 API contract: [knowledge-base/web-api-contract.md](./knowledge-base/web-api-contract.md).
 
-## DNS by name
+## DNS (server-controlled)
 
-`--dns` (UDP :53, needs root) or `--dns-port PORT` runs an embedded DNS server for the `idnet.` zone —
-`<name>.<network>.idnet` resolves to the member's overlay IP. The name is the device name from its config (the web UI's
-"Add device"), sanitized to a DNS label; if two devices in one network share a name the later one gets a short node-id
-suffix, so both stay resolvable. Offline members are NXDOMAIN (their IP lease may already be reused).
+The server is the mesh's DNS authority. With the **gateway (exit node) registered** it answers DNS for the `idnet.`
+zone — `<name>.<network>.idnet` resolves to the member's overlay IP — and **forwards foreign names to an upstream**
+(a DoH provider by default, with an optional plain-UDP fallback). The name is the device name from its config (the web
+UI's "Add device"), sanitized to a DNS label; if two devices in one network share a name the later one gets a short
+node-id suffix, so both stay resolvable. Offline members are NXDOMAIN (their IP lease may already be reused).
 
 ```
 $ dig +short @vps.example.com office-phone.work.idnet
 100.65.1.4
 ```
 
-Point a client's resolver at the VPS (system resolver, or `up --dns <vps>` which routes those queries through the tunnel
-to an exit node). Foreign names get REFUSED, so a resolver stack that lists the idnet server first simply falls through
-to the next nameserver — there is no upstream forwarding.
+DNS is configured **only in the web UI** (the "DNS" card: enable, listen port, DoH provider or custom URL, optional
+plain-UDP upstream) and persisted to `dns.json`. The listener binds `0.0.0.0:<port>` — default **53, which needs
+root**; a non-root server should pick a high port instead (a bind failure is reported in the card and leaves the
+settings saved). The served endpoint (gateway overlay IP + port) is pushed to members in `Registered` and as a
+`DnsPolicy` on change.
+
+Clients use it without any DNS of their own:
+- **Linux desktop** — routes the system resolver to a local port (an `IDNETDNS` iptables chain) that forwards to the
+  served endpoint; removed again on disconnect.
+- **Android** — points the phone's VPN resolver at the gateway's overlay IP (Android queries UDP/53, so use port 53 on
+  the server for full-tunnel phones; a non-53 port is logged as not resolving on the device).
+
+Caveats: the endpoint is only served while the **gateway is registered** — without it, members simply keep their
+normal DNS (nothing is broken, just no mesh DNS). On a full-tunnel phone the DNS queries ride inside the tunnel to
+the gateway, so with the gateway offline names stop resolving until it is back.
 
 ## Helper scripts (recommended)
 
@@ -275,7 +289,7 @@ sudo idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' --full-tun
 How it works & caveats:
 - The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, an embedded gateway node (own identity + TUN) registers with its own server and reaches remote members through relay — forwarding + MASQUERADE are enabled automatically at startup (`install-service.sh server --exit-node` also persists them).
 - Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet-desktop cleanup-routing`.
-- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS: `--dns IP` (or the `dns` array in a client config / Android profile) routes those resolvers through the tunnel to the exit node — on Android both split and full tunnel; on Linux you still resolve via the local system resolver unless you route it yourself. Experimental: validated at the app layer, not against every NAT/firewall setup.
+- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS rides the same model: the server serves the mesh's DNS on the gateway and delivers its endpoint to every member (see [DNS](#dns-server-controlled)), so a full-tunnel member's resolver queries — mesh zone and upstream forwarding — ride the tunnel to the exit node. No per-client DNS settings exist any more. Experimental: validated at the app layer, not against every NAT/firewall setup.
 
 ### Multiple exit nodes
 

@@ -29,8 +29,6 @@ WEB_TOKEN=""                         # admin/UI code; empty = generated + printe
 CLIENT_CONFIG=""                     # web-UI-generated client config (carries the device key + network PSK)
 EXIT_NODE=false                      # server acts as an internet exit gateway (embedded gateway node)
 FULL_TUNNEL_CLIENT=false             # desktop routes ALL its own traffic through the mesh's advertised exit
-DNS_UPSTREAMS=()                     # upstream DNS resolvers for foreign-name forwarding (server only)
-DNS_FORWARD=""                       # forwarding mode: direct | tunnel (server only)
 
 DRY_RUN=false
 REMOVE=false
@@ -56,10 +54,9 @@ Server options:
   --data DIR        data dir for networks.json + clients.json (default /var/lib/idnet)
   --psk-file PATH   the default network's PSK file (the built-in exit node registers into it)
                     (default /etc/idnet/psk.hex; generated if absent)
-  --exit-node       the server also joins its own mesh as the advertised internet exit gateway
-                    (embedded gateway node; enables IP forwarding + MASQUERADE; runs as root)
-  --dns-upstream H  upstream DNS resolver for foreign-name forwarding (repeatable; e.g. 8.8.8.8)
-  --dns-forward M   forwarding mode: direct (plain UDP + SO_MARK) or tunnel (through exit gateway)
+   --exit-node       the server also joins its own mesh as the advertised internet exit gateway
+                     (embedded gateway node; enables IP forwarding + MASQUERADE; runs as root)
+                     (the mesh's DNS is configured in the web UI's DNS card — no flags for it)
 Desktop options:
   --config FILE|URL REQUIRED: the web-UI's one-time join link (URL; fetched + burned at service start) or a
                      client config FILE (carries the device key + network PSK)
@@ -105,8 +102,6 @@ while [[ $# -gt 0 ]]; do
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     --config)     CLIENT_CONFIG="$2"; shift 2 ;;
     --exit-node)   EXIT_NODE=true; shift ;;
-    --dns-upstream) DNS_UPSTREAMS+=("$2"); shift 2 ;;
-    --dns-forward) DNS_FORWARD="$2"; shift 2 ;;
     --full-tunnel) FULL_TUNNEL_CLIENT=true; shift ;;
     -h|--help)    usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage; exit 2 ;;
@@ -232,8 +227,6 @@ fi
 # Server-as-exit-node: `--exit-node` embeds the gateway (TUN + NAT) in the server process, which needs root.
 SERVER_EXTRA_FLAGS=""
 if [[ "$ROLE" == server ]] && $EXIT_NODE; then SERVER_EXTRA_FLAGS=" --exit-node"; RUN_AS=root; fi
-for u in "${DNS_UPSTREAMS[@]}"; do SERVER_EXTRA_FLAGS+=" --dns-upstream ${u}"; done
-[[ -n "$DNS_FORWARD" ]] && SERVER_EXTRA_FLAGS+=" --dns-forward ${DNS_FORWARD}"
 
 FT_POST=""   # full tunnel: remove policy-routing rules on stop/crash (belt-and-suspenders with the client's own teardown)
 $FULL_TUNNEL_CLIENT && FT_POST="ExecStopPost=${INSTALLED_BIN} cleanup-routing"

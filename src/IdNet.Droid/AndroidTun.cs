@@ -15,19 +15,13 @@ public sealed class AndroidTun : ITun
     private readonly Java.IO.FileInputStream _input;
     private readonly Java.IO.FileOutputStream _output;
     private readonly object _writeLock = new();
-    private readonly Func<byte[], int, bool>? _consume;
 
     public string Name { get; }
 
-    /// <param name="consume">Optional first look at every incoming packet (plan dns-over-https): the DoH
-    /// responder claims the phone's DNS queries (UDP/53 → 127.0.0.1) and answers them itself; true = the packet
-    /// was consumed and must NOT be forwarded to the mesh, false = ordinary tunnel traffic. Runs on the reader
-    /// thread, so it must not block (the responder answers off-thread).</param>
-    public AndroidTun(ParcelFileDescriptor fd, string name = "idnet", Func<byte[], int, bool>? consume = null)
+    public AndroidTun(ParcelFileDescriptor fd, string name = "idnet")
     {
         _fd = fd ?? throw new ArgumentNullException(nameof(fd));
         Name = name;
-        _consume = consume;
         _input = new Java.IO.FileInputStream(_fd.FileDescriptor);
         _output = new Java.IO.FileOutputStream(_fd.FileDescriptor);
     }
@@ -41,10 +35,6 @@ public sealed class AndroidTun : ITun
             try { n = _input.Read(buf, 0, buf.Length); }
             catch (Exception e) when (e is IOException or Java.IO.IOException or ObjectDisposedException || e is OperationCanceledException) { return; } // fd closed on teardown
             if (n <= 0) return;                                        // EOF: the tunnel went away
-            if (_consume is not null)
-            {
-                try { if (_consume(buf, n)) continue; } catch { /* a broken consumer must not kill the tunnel — treat as mesh traffic */ }
-            }
             try { onPacket(buf, n, ct).AsTask().GetAwaiter().GetResult(); } catch (OperationCanceledException) { return; }
         }
     }, CancellationToken.None);

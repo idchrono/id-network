@@ -70,10 +70,14 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
   to the server, so the mitigations above apply unchanged. A running desktop instance only imports a handed-off link
   (no auto-connect), so a link tap can never yank a live session.
 
-### DNS by name
+### DNS (server-controlled)
 
 - The zone answers from the **live directory**: anyone reaching the UDP port can enumerate *online* device names (hostnames — potentially identifying) and their overlay IPs, per network. Offline members are NXDOMAIN. This grants no join or talk (that still requires the network PSK), but treat the DNS port as "reveals who is online and under what name".
-- Foreign names are REFUSED (no upstream forwarding), so pointing a resolver at the server for `idnet.` is safe; a full-tunnel member's `--dns <vps>` additionally routes those queries through the mesh to an exit node.
+- The server is now a **full resolver**: members' resolvers are pointed at it (the endpoint is delivered in
+  `Registered`/`DnsPolicy`), and foreign names are forwarded to the upstream (DoH by default). The VPS therefore
+  sees every member's queries in plaintext — the same trust level as the exit node seeing tunneled traffic; only
+  run the DNS-enabled server where you trust the host. Member→server queries ride the encrypted mesh (to the
+  gateway's overlay IP); the server→provider leg is DoH (TLS) by default.
 
 ### Multi-network isolation
 
