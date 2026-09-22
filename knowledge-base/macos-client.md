@@ -162,5 +162,8 @@ notarization is required for a sideloaded root LaunchDaemon, only if distributin
   shared SPA), and a connect with it selected returns the platform 409 above.
 - No exit node (`IdNet.Core.ExitNode.SetupNat` is iptables-based; Linux only) — `state.exitNode` stays `false`.
 - No menu-bar status item; management is the web UI.
-- The OS resolver is not rewritten (same as the Linux `idnet-desktop` client); profile DNS servers are registered
-  with `MeshNode` and ride through the tunnel to the exit node.
+- The OS resolver is not rewritten (same as the Linux `idnet-desktop` client). A hand-made profile's `Dns` list is
+  still registered with `MeshNode` and rides through the tunnel to the exit node, but **imported** profiles carry no
+  DNS (plan server-controlled-dns — `FromClientConfig` stores `Dns = []`; the server is the mesh's DNS authority and
+  delivers its endpoint in `Registered`). The Mac client receives that policy but ignores it for now — automatic
+  system DNS on macOS is a follow-up, not implemented.

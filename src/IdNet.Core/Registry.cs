@@ -134,11 +134,12 @@ public interface IClientAdmin
 {
     /// <summary>"Add device": generates the client's X25519 node keypair (its per-client identity), stores the record,
     /// and returns the ready <see cref="ClientConfig"/> (stamped with the network's shared PSK) — the ONLY moment the
-    /// private key leaves the server. <paramref name="dns"/> = resolvers the client should route through the tunnel
-    /// (null/empty = none); <paramref name="serverHost"/> = the address clients dial (required — the web layer passes
-    /// its request Host). Throws ArgumentException on an invalid name or a name already held by an ACTIVE client of
-    /// the network (a revoked holder's name may be reused), KeyNotFoundException on an unknown network.</summary>
-    ClientConfig CreateClient(string networkId, string name, bool stealth, IReadOnlyList<string>? dns, string serverHost);
+    /// private key leaves the server. <paramref name="serverHost"/> = the address clients dial (required — the web
+    /// layer passes its request Host). The config carries NO DNS settings (plan server-controlled-dns): the server
+    /// delivers the DNS endpoint at registration instead. Throws ArgumentException on an invalid name or a name
+    /// already held by an ACTIVE client of the network (a revoked holder's name may be reused), KeyNotFoundException
+    /// on an unknown network.</summary>
+    ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost);
 
     /// <summary>Configured clients of one network in creation order, secrets stripped. Empty list for an unknown
     /// network — callers map 404 via INetworkRegistry.FindNetwork before listing.</summary>

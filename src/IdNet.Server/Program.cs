@@ -14,17 +14,13 @@ const string Usage = """
     idnet-server — lightweight self-hosted mesh VPN, server side (Linux)
 
       idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
-                   [--data DIR] [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose] [--dns | --dns-port PORT]
-                   [--web [PORT]] [--web-host HOST] [--web-token TOKEN] [--public-ip IP]
+                    [--data DIR] [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose] [--public-ip IP]
+                    [--web [PORT]] [--web-host HOST] [--web-token TOKEN]
 
       --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
-                              (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
-      --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
+                               (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
+      --data DIR             data directory holding networks.json + clients.json + dns.json (env IDNET_DATA_DIR, default ./data)
       --networks PATH        networks.json at an explicit path (default <data>/networks.json)
-      --dns                  serve the embedded DNS zone 'idnet.' on UDP :53 (--dns-port PORT to pick another);
-                             nodes then reach each other as <name>.<network>.idnet. With --dns-upstream HOST[:PORT]
-                             foreign names are forwarded instead of REFUSED. --dns-forward direct|tunnel picks the
-                             egress path (direct = plain UDP with SO_MARK; tunnel = through an exit gateway).
       --web [PORT]           embedded admin UI (default port 8787, binds 127.0.0.1). The admin code is printed on
                               startup (or set via --web-token / env IDNET_WEB_TOKEN). Bind other interfaces with
                               --web-host on purpose — the code then guards the API. Clients are added/revoked here.
@@ -36,8 +32,11 @@ const string Usage = """
 
       Container form is env-driven (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT (7443), IDNET_DATA_DIR
       (/data), IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST,
-      IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_DNS_PORT, IDNET_DNS_UPSTREAM (comma-sep HOST[:PORT]),
-      IDNET_DNS_FORWARD (direct|tunnel), IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
+      IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
+
+      DNS (zone 'idnet.', foreign-name DoH/upstream) is configured in the web ui — it persists to dns.json in the
+      data dir. With --exit-node the endpoint (the gateway's overlay IP) is served to default-network members at
+      registration; without a gateway no endpoint is served (a warning shows in the web ui).
 
       Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
      any member gets internet with `idnet-desktop --config FILE --full-tunnel`. Full tunnel needs an advertised
@@ -59,7 +58,6 @@ switch (args[0])
     case "--data":
     case "--networks":
     case "--web":
-    case "--dns":
     case "--exit-node":
     case "--public-ip":
     case "--verbose": return Serve(serveArgs);
@@ -118,24 +116,19 @@ int Serve(string[] a)
     // and the bytes stream over the already-authenticated control channel (no extra port, works with stealth).
     var updates = new UpdateStore(dataDir);
 
-    // Embedded DNS (plan T7): bare --dns = the standard port 53 (needs root); --dns-port / IDNET_DNS_PORT pick any port. Off otherwise.
-    var dnsPort = GetInt(a, "--dns-port", -1);
-    if (dnsPort < 0) dnsPort = EnvInt("IDNET_DNS_PORT", -1);
-    if (dnsPort < 0) dnsPort = HasFlag(a, "--dns") ? 53 : 0;
-
-    // Upstream forwarding: --dns-upstream HOST[:PORT] (repeatable, comma-sep in env). Without it foreign names get REFUSED.
-    // --dns-forward direct|tunnel picks the egress path; tunnel needs --exit-node (the gateway ships the query through the mesh).
-    var dnsUpstreams = ParseDnsUpstreams(GetAllVals(a, "--dns-upstream"), Environment.GetEnvironmentVariable("IDNET_DNS_UPSTREAM"));
-    var dnsForwardRaw = GetVal(a, "--dns-forward") ?? Environment.GetEnvironmentVariable("IDNET_DNS_FORWARD") ?? "direct";
-    var dnsForwardMode = dnsForwardRaw.Equals("tunnel", StringComparison.OrdinalIgnoreCase)
-        ? DnsServer.ForwardMode.Tunnel : DnsServer.ForwardMode.Direct;
+    // DNS (plan server-controlled-dns): the server is the mesh's single DNS authority — settings live in dns.json
+    // (web UI is the sole editor; sane defaults on a fresh install) and the runtime listener is owned by a
+    // DnsController so the web UI can toggle/rebind it without a restart.
+    DnsStore dnsStore;
+    try { dnsStore = new DnsStore(Path.Combine(dataDir, "dns.json")); }
+    catch (Exception ex) { Console.Error.WriteLine($"dns store: {ex.Message}\n"); return 2; }
 
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
     // Exit-node mode: the server also joins its own mesh as an advertised gateway (own identity + TUN), so members can
     // route ALL traffic through this host with `up --full-tunnel` — no separate gateway process needed. Needs root/CAP_NET_ADMIN.
-    LinuxTun? gwTun = null; MeshNode? gwNode = null; DnsServer? dns = null;
+    LinuxTun? gwTun = null; MeshNode? gwNode = null;
     IdNet.Server.Web.WebServer? web = null; IPAddress? overlayIp = null;
     if (exitNode)
         try { gwTun = new LinuxTun("idnetgw%d"); }
@@ -153,11 +146,29 @@ int Serve(string[] a)
     // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
     // pubkey matches, MAC verifies against the network PSK. Stealth is per-network (the shared PSK), so no per-client
     // boxes to maintain. Revoking one evicts its live session (R7); the next (re)register is refused as revoked.
+    // The served DNS endpoint (the gateway's overlay IP + the configured port) is resolved lazily — it depends on
+    // the controller's live listener state AND the gateway's registration, both of which settle after this ctor.
+    DnsController? dnsCtl = null;
+    DnsEndpoint? EndpointFor(string networkId) =>
+        networkId == NetworkInfo.DefaultNetworkId && dnsCtl is not null
+            ? dnsCtl.EndpointFor(dnsStore.Current)
+            : null; // the built-in gateway joins the default network only — other networks get no DNS for now
     var server = new CoordinationServer(networks, tcp, udp,
         diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null,
         clientLookup: clients.FindByNodeId,
         updates: updates,
-        endpointObserved: publicAddress.Observe);
+        endpointObserved: publicAddress.Observe,
+        dnsEndpoint: EndpointFor);
+    dnsCtl = new DnsController(server, verbose ? m => Console.WriteLine($"[diag] {m}") : null);
+    server.GatewayPresenceChanged += netId =>
+    {
+        // The endpoint IS the gateway's overlay IP — a (re)registration or departure may have moved/dropped it.
+        var ep = EndpointFor(netId);
+        server.SendToNetwork(netId, new DnsPolicy { Dns = ep });
+        Console.WriteLine(ep is null
+            ? $"[dns] policy: no endpoint served to network '{netId}' (DNS off, listener down, or no gateway) — pushed to members"
+            : $"[dns] policy: endpoint {ep.Ip}:{ep.Port} served to network '{netId}' — pushed to members");
+    };
     bool multiNet = networks.Count > 1;
     server.PresenceChanged += p =>
     {
@@ -178,41 +189,21 @@ int Serve(string[] a)
         Console.WriteLine($"idnet-server v{AppVersion.Current} listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
         foreach (var n in networks)
             Console.WriteLine($"network    : '{n.Id}' — {n.Name}  subnet={n.Subnet}");
-        Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json, updates.json — clients and update artifacts are managed in the web ui)");
+        Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json, dns.json, updates.json — clients, dns and update artifacts are managed in the web ui)");
         // Echo the key actually in use: every "membership MAC mismatch" rejection means client ≠ this value, so printing it
         // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
         // (Other networks' PSKs live in the networks file only — not printed.)
         Console.WriteLine($"psk in use : {server.PskHex}   (network 'default')");
         Console.WriteLine($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
 
-        if (dnsPort > 0)
-        {
-            try
-            {
-                Func<byte[], Task<byte[]?>>? tunnelForwarder = null;
-                if (dnsForwardMode == DnsServer.ForwardMode.Tunnel && gwNode is not null)
-                    tunnelForwarder = MakeTunnelForwarder(gwNode, dnsUpstreams);
-                else if (dnsForwardMode == DnsServer.ForwardMode.Tunnel && gwNode is null)
-                    Console.Error.WriteLine("warning: --dns-forward tunnel without --exit-node — falling back to direct");
-
-                var effectiveMode = (dnsForwardMode == DnsServer.ForwardMode.Tunnel && tunnelForwarder is null)
-                    ? DnsServer.ForwardMode.Direct : dnsForwardMode;
-
-                dns = new DnsServer(server, dnsPort, verbose ? m => Console.WriteLine($"[diag] {m}") : null,
-                    upstreams: dnsUpstreams, forwardMode: effectiveMode, tunnelForwarder: tunnelForwarder,
-                    socketMark: MeshNode.SocketMark);
-                dns.Start();
-                var upstreamInfo = dnsUpstreams.Count > 0
-                    ? $"forward={effectiveMode.ToString().ToLowerInvariant()} upstreams=[{string.Join(", ", dnsUpstreams)}]"
-                    : "foreign names -> REFUSED";
-                Console.WriteLine($"dns       : udp :{dns.Port}  zone '{DnsServer.Zone}.'   {upstreamInfo}");
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"--dns: cannot bind UDP :{dnsPort} ({ex.Message}) — port 53 needs root; retry with --dns-port");
-                return 1;
-            }
-        }
+        // Start (or keep stopped) the DNS listener from the persisted settings. A bind failure is a WARNING, not a
+        // fatal error: the mesh serves fine without DNS, and the operator fixes the port in the web ui. The endpoint
+        // itself is pushed to members when the gateway registers (GatewayPresenceChanged below).
+        var dnsErr = dnsCtl.Apply(dnsStore.Current);
+        if (dnsErr is not null)
+            Console.Error.WriteLine($"warning: {dnsErr} — DNS is down; the mesh keeps serving, fix the port in the web ui");
+        else if (dnsStore.Current.Enabled)
+            Console.WriteLine($"dns       : udp :{dnsCtl.Port}  zone '{DnsServer.Zone}.'  (endpoint is pushed to members once the gateway registers)");
 
         if (exitNode)
         {
@@ -255,7 +246,7 @@ int Serve(string[] a)
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, updates, joinLinks, ServerAddress: publicAddress));
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, updates, joinLinks, ServerAddress: publicAddress, DnsStore: dnsStore, DnsCtl: dnsCtl));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
                 Console.WriteLine("            (add/revoke clients, upload client updates here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -273,7 +264,7 @@ int Serve(string[] a)
     finally
     {
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        dns?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        dnsCtl.DisposeAsync().AsTask().GetAwaiter().GetResult(); // stop the DNS listener before the gateway + server go
         gwNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // closes the gateway's control socket -> server observes departure
         gwTun?.Dispose();
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -351,57 +342,6 @@ static byte[] MintPrivatePsk()
 {
     Console.Error.WriteLine("note: no PSK supplied — minted a private one for the 'default' network. Clients join with configs generated in the web ui (they carry this value).");
     return System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
-}
-
-/// <summary>Forward a raw DNS query through the mesh's exit gateway: inject a UDP/IP packet into the gateway's
-/// TUN (the kernel's NAT + forwarding ships it out), then wait for the matching reply to arrive back on the TUN
-/// reader inside MeshNode. The upstream IP comes from the first configured --dns-upstream; timeout matches the
-/// DnsServer's per-upstream budget (5 s).</summary>
-static Func<byte[], Task<byte[]?>> MakeTunnelForwarder(MeshNode gwNode, IReadOnlyList<IPEndPoint> upstreams)
-{
-    var target = upstreams.Count > 0 ? upstreams[0].Address : new IPAddress([8, 8, 8, 8]);
-    return query => gwNode.ForwardDnsViaTunnelAsync(query, target, TimeSpan.FromSeconds(5));
-}
-
-/// <summary>Collect all --dns-upstream values plus the comma-separated env var into a deduplicated endpoint list.
-/// Bare hostnames are resolved; missing port defaults to 53.</summary>
-static IReadOnlyList<IPEndPoint> ParseDnsUpstreams(string[]? flagValues, string? envValue)
-{
-    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    var result = new List<IPEndPoint>();
-    IEnumerable<string> raw = [];
-    if (flagValues is not null) raw = raw.Concat(flagValues);
-    if (!string.IsNullOrEmpty(envValue)) raw = raw.Concat(envValue.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-    foreach (var entry in raw)
-    {
-        var trimmed = entry.Trim();
-        if (trimmed.Length == 0 || !seen.Add(trimmed)) continue;
-        int port = 53;
-        string host = trimmed;
-        var colon = trimmed.LastIndexOf(':');
-        if (colon > 0 && int.TryParse(trimmed[(colon + 1)..], out var p) && p is > 0 and <= 65535)
-        {
-            host = trimmed[..colon];
-            port = p;
-        }
-        try
-        {
-            var ip = IPAddress.TryParse(host, out var parsed) ? parsed
-                : Dns.GetHostAddresses(host).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
-            if (ip is not null) result.Add(new IPEndPoint(ip, port));
-            else Console.Error.WriteLine($"warning: cannot resolve dns-upstream '{host}' — skipped");
-        }
-        catch (Exception ex) { Console.Error.WriteLine($"warning: dns-upstream '{trimmed}' failed: {ex.Message} — skipped"); }
-    }
-    return result;
-}
-
-/// <summary>All values for a repeatable flag (--dns-upstream can appear multiple times).</summary>
-static string[] GetAllVals(string[] a, string flag)
-{
-    var list = new List<string>();
-    for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) list.Add(a[i + 1]);
-    return [.. list];
 }
 
 static string? GetVal(string[] a, string flag) { for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) return a[i + 1]; return null; }

@@ -138,6 +138,8 @@ public class WebApiTests : IAsyncLifetime
     [Fact]
     public async Task CreateClient_Returns_201_JoinLink_And_No_Key_Material()
     {
+        // The body still carries a `dns` field on purpose: old UIs keep sending it and the server must ignore it
+        // (plan server-controlled-dns — the config no longer carries resolvers).
         using var res = await AuthAsync(HttpMethod.Post, "/api/networks/default/clients",
             new { name = "phone", stealth = true, dns = new[] { "100.64.0.1" } });
         Assert.Equal(HttpStatusCode.Created, res.StatusCode);
@@ -536,6 +538,19 @@ public class WebApiTests : IAsyncLifetime
         finally { await web.DisposeAsync(); }
     }
 
+    // ---- DNS (plan server-controlled-dns): this fixture wires NO DNS — the endpoints must say so ----------
+
+    [Fact]
+    public async Task Dns_Endpoints_Report_Not_Wired_As_503()
+    {
+        using var get = await AuthAsync(HttpMethod.Get, "/api/dns");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, get.StatusCode);
+        Assert.Contains("not wired", await get.Content.ReadAsStringAsync());
+
+        using var put = await AuthAsync(HttpMethod.Put, "/api/dns", new { enabled = true, port = 53, useDoh = false, dohUrl = "", plainUpstream = (string?)null });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, put.StatusCode);
+    }
+
     // ---- network writes: 501 until T2 ---------------------------------------------------------
 
     [Theory]
@@ -628,7 +643,7 @@ public class WebApiTests : IAsyncLifetime
         private readonly List<ClientRecord> _records = new();
         private int _n;
 
-        public ClientConfig CreateClient(string networkId, string name, bool stealth, IReadOnlyList<string>? dns, string serverHost)
+        public ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost)
         {
             lock (_gate)
             {
@@ -640,7 +655,7 @@ public class WebApiTests : IAsyncLifetime
                 return new ClientConfig
                 {
                     Server = serverHost, TcpPort = 7443, UdpPort = 7443, PskHex = "ab", Stealth = stealth, Name = name,
-                    Dns = dns is null or { Count: 0 } ? null : [.. dns], Network = networkId,
+                    Network = networkId,
                     ClientId = id, NodeKeyHex = kp.Private.ToHex(),
                 };
             }

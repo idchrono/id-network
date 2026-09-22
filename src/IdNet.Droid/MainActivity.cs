@@ -147,8 +147,7 @@ public sealed class MainActivity : Activity
         _toggleBtn.SetBackgroundColor(up ? Color.ParseColor("#D9534F") : Color.ParseColor("#5CB85C")); // red = active call to stop, green = go
         var p = _active < _profiles.Count ? _profiles[_active] : null;
         if (p is not null)
-            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.ProxyMode ? " · proxy (no VPN icon)" : p.FullTunnel ? " · full tunnel" : "")}{(p.Dns.Count > 0 ? $" · dns {p.Dns.Count}" : "")}" +
-                              $"{(p.DohEnabled && !p.ProxyMode ? $" · doh ({p.DohRoute})" : "")}" +
+            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.ProxyMode ? " · proxy (no VPN icon)" : p.FullTunnel ? " · full tunnel" : "")}" +
                               $" · apps {(p.Apps.Count == 0 ? "ALL" : p.Apps.Count.ToString())}";
 
         if (up) _status.Text = $"connected — {GetConnectedIp()}"; // green comes with the button; keep text plain
@@ -243,29 +242,14 @@ public sealed class MainActivity : Activity
         if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network))
         { Fail($"profile '{p.Name}': missing node key or network — import a fresh config in ⚙ Settings"); return; }
 
-        // DoH (plan dns-over-https): enabled with a broken endpoint is a foot-gun — refuse loudly, like the other fields.
-        Core.DohOptions? doh = null;
-        if (p.DohEnabled)
-        {
-            var url = p.DohUrl.Trim();
-            if (url.Length == 0 || !System.Uri.TryCreate(url, System.UriKind.Absolute, out var u) || (u.Scheme != System.Uri.UriSchemeHttp && u.Scheme != System.Uri.UriSchemeHttps))
-            { Fail($"profile '{p.Name}': DoH is enabled but '{p.DohUrl}' is not an http(s) endpoint — fix it in ⚙ Settings → Edit"); return; }
-            var routeRaw = p.DohRoute.Trim().ToLowerInvariant();
-            if (routeRaw is not ("direct" or "tunnel"))
-            { Fail($"profile '{p.Name}': DoH route must be 'direct' or 'tunnel' (got '{p.DohRoute}')"); return; }
-            doh = new Core.DohOptions(true, url, (Core.DohRoute)Enum.Parse(typeof(Core.DohRoute), routeRaw, true));
-        }
-
-        var dns = p.Dns.Count > 0 ? [.. p.Dns.Select(IPAddress.Parse)] : new List<IPAddress> { IPAddress.Parse("1.1.1.1") };
+        // DNS needs no client-side config (plan server-controlled-dns): the server delivers its endpoint in
+        // Registered and the VPN service points the phone's resolver at it before Establish().
         var cfg = new ConnectionConfig(
-            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, p.FullTunnel, DnsServers: dns, AllowedApps: [.. p.Apps], Stealth: p.Stealth,
-            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, ProxyMode: p.ProxyMode,
-            // DoH needs the VPN to intercept the phone's DNS — in proxy mode there is no VPN, so it does not apply.
-            Doh: p.ProxyMode ? null : doh);
+            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, p.FullTunnel, AllowedApps: [.. p.Apps], Stealth: p.Stealth,
+            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, ProxyMode: p.ProxyMode);
 
         if (p.ProxyMode)
         {
-            if (doh is not null) AppLog.Add("doh: ignored in proxy mode (no VPN to intercept the phone's DNS)");
             AppLog.Add("starting proxy service (no VPN icon)");
             IdNetProxyService.PendingConfig = cfg;
             StartProxy();

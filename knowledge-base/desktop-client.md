@@ -40,9 +40,9 @@ corrupt file → reseeded with one empty profile, so the UI always has something
 A `Profile` is field-for-field the Android client's (minus the Android-only per-app allowlist, which has no Linux
 equivalent) plus a stable `Id` the API addresses it by:
 
-- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `FullTunnel`, `Stealth`, `Dns[]`,
-  and the DoH triple `DohEnabled`/`DohUrl`/`DohRoute` (`"direct"`, default off — see
-  [the local resolver section](#local-dns-resolver--dns-over-https-plan-dns-over-https)).
+- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `FullTunnel`, `Stealth`.
+  No DNS fields (plan server-controlled-dns — the server is the DNS authority; old profiles with `dns`/`doh*`
+  keys are ignored on load and dropped on the next save; see [the DNS section](#dns-plan-server-controlled-dns)).
 - **Identity (import-only)**: `NodeKeyHex` (the server-minted private key), `ClientId` (revocation target in the
   server's `clients.json`), `Network` (hosted network id), `DeviceName` (the DNS label). A hand edit — profile `PUT`
   or the web form — **cannot change these**: `UpsertProfile` overwrites them with the stored values, so editing a
@@ -71,7 +71,6 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 |---|---|
 | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `update` (`offered?` = `{updateId,version,size,sha256,uploadedAtUtc}`, `fileReady`, `version?`, `status`), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
 | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
-| `GET /api/dns/stats` | the local resolver's status (plan dns-over-https): the active profile's resolved DoH config (`enabled`, `url?`, `route`) + the live session's error-only `DohStats` (`lastErrorAtUtc?`, `errorCount`, `lastErrorMessage?`) + `resolverPort?` (null while no session / the bind failed) |
 | `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
 | `POST /api/update` | start the in-band download of the offered build (see below) → 202; **409** + `error` when not connected, no offer, or a download is already running; progress rides the SSE `state` stream |
@@ -81,53 +80,40 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
 | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
-| `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live), `doh-error` (the `DohStats` payload) on every DoH failure of the live session; 15 s `: ping` keepalive |
+| `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
 Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
 route (no traversal) so the single-file publish stays intact; the UI auto-consumes `?token=` from the tray's
 `xdg-open` link.
 
-## Local DNS resolver + DNS-over-HTTPS (plan dns-over-https)
+## DNS (plan server-controlled-dns)
 
-Every live session starts a small local resolver — Core's `DnsServer` — bound to **`127.0.0.1:5353`**
-(`Engine.LocalDnsPort`, loopback only, torn down **before** the node on stop). Point the host's resolver at it and:
+The client has **no DNS settings of its own** — the **server** is the mesh's DNS authority and delivers its
+endpoint (the gateway's overlay IP + port) to every member: inside `Registered` at (re)registration and as a
+`DnsPolicy` frame when it changes (the built-in gateway joins the default network, so the endpoint appears and
+disappears with its presence). The client does two things with the policy:
 
-- **`<device>.<network>.idnet`** answers from the **live mesh peer list** (Core's `MeshDeviceDirectory` — a client
-  has no server registry to read, so only the peers we can actually reach resolve; names matched through
-  `DnsServer.NormalizeName` on both sides, network-strict; a peer without an overlay IP doesn't resolve).
-- **foreign names** are forwarded: when the active profile has **DoH enabled** they go over
-  **DNS-over-HTTPS** (RFC 8484 — the binary wire format POSTed as `application/dns-message`), otherwise they use
-  the existing plain-UDP forwarding to the profile's `Dns` upstreams.
+- **Local resolver** — every live session runs Core's `DnsServer` on **`127.0.0.1:5353`**
+  (`Engine.LocalDnsPort`, loopback only, torn down **before** the node on stop):
+  - **`<device>.<network>.idnet`** answers from the **live mesh peer list** (Core's `MeshDeviceDirectory` — a client
+    has no server registry to read, so only the peers we can actually reach resolve; names matched through
+    `DnsServer.NormalizeName` on both sides, network-strict; a peer without an overlay IP doesn't resolve).
+  - **foreign names** are forwarded as plain UDP **to the delivered endpoint**. The gateway's overlay IP is
+    mesh-routable in every mode, so the forwarding socket is unmarked (`socketMark: 0`) — no special routing.
+    Without a policy (server without DNS, or no gateway registered) the resolver runs **zone-only** and foreign
+    names get REFUSED (the existing no-upstream behavior).
+- **System redirection** — while a policy is active, an `IDNETDNS` nat chain (Core's `DnsRedirect`; needs
+  root/CAP_NET_ADMIN) REDIRECTs the host's own DNS (udp/tcp 53) to `127.0.0.1:5353`. A leading
+  `-d 100.64.0.0/10 -j RETURN` is loop avoidance: the resolver's own upstream queries (destined for the overlay
+  space) must not re-enter the redirect. The chain is installed when a policy arrives, removed on a null policy,
+  on disconnect, and by `cleanup-routing`.
 
-`DohClient` (`IdNet.Core`) owns the HTTPS path: one pooled keep-alive `HttpClient`, per-attempt 5 s deadline, 2
-retries with 100/200 ms backoff, and a `SocketsHttpHandler.ConnectCallback` that stamps every new socket with the
-route's `SO_MARK` (the same `SocketMarking` seam the mesh's own sockets use):
-
-- **`dohRoute: "direct"`** — mark `0x4944` (`MeshNode.SocketMark`): the full-tunnel's fwmark rule sends the socket
-  to the main table, so it goes straight out the local connection and **never loops back into the TUN** — the
-  critical path when full tunnel is on;
-- **`dohRoute: "tunnel"`** — mark `0x4950` (`Rt.ProxyMark`): the traffic rides the TUN and exits through the mesh's
-  exit node — DNS stays private at the cost of latency.
-
-Both the URL and the route **hot-swap mid-session** (`UpdateUrl`/`UpdateRoute` rebuild the pooled handler, because
-pooled connections keep the mark they were created with). A DoH failure (HTTP error, timeout, connection failure,
-unparseable reply) **falls back to plain-UDP forwarding** for that query; no upstreams left → **SERVFAIL** (a
-DoH-only profile with no `Dns` upstreams). A caller-side cancellation is not counted as an error.
-
-**Config**: the profile's `Dns`/`DohEnabled`/`DohUrl`/`DohRoute`, edited in the web UI's **DNS section** (its own
-card below **Connection** — it applies to the *selected* profile, re-renders on profile switch, and saves through
-`PUT /api/profiles`, 400 on a bad route; the profile edit modal no longer carries the DNS fields, but its PUT is a
-full replace so it carries the stored DNS values through untouched). Save is disabled for a profile that has no
-server host yet (the server refuses a hostless PUT). Plus process-wide overrides `--dns-doh-url URL` /
-`IDNET_DNS_DOH_URL` and `--dns-doh-route direct|tunnel` / `IDNET_DNS_DOH_ROUTE` (a typo in the route is a start-time
-error, exit 2; the override wins over the profile). Connecting with DoH on but an empty/non-`http(s)` URL is
-refused with a hint.
-
-**Observability is error-only by design** — `record DohStats(LastErrorAtUtc?, ErrorCount, LastErrorMessage)` has no
-success metrics: it feeds `GET /api/dns/stats` (resolved config + live stats + resolver port) and an SSE
-`doh-error` frame on every failure; the UI renders a DoH line under Statistics (hidden while DoH is off, showing
-the last failure's time + message and the running count). The resolver itself is **best effort**: a bind failure
-(port taken) logs and continues without it — it never takes the tunnel down.
+The policy is applied on a worker thread (`Engine.EnsureLocalDns`, serialized with in-flight teardowns by
+`_dnsGate`) and **hot-swaps mid-session**: a new endpoint rebinds the resolver's upstream, a cleared policy
+removes the redirection and leaves the zone-only resolver. Everything DNS is **best effort** — a bind failure
+(port taken) or an iptables failure logs and continues; the tunnel never comes down over DNS. In **proxy mode**
+there is no system redirection (no TUN to hijack); instead the SOCKS5 proxy resolves through the mesh itself when
+a policy is present (its tunnel resolvers are the delivered endpoint) and falls back to local resolution only.
 
 ## Traffic and link statistics (`StatsStore`)
 
@@ -222,6 +208,6 @@ Connection card shows an update row — **Update** (download), progress, **Insta
 - No per-app split tunnel (Android's allowed-apps list has no Linux equivalent here — full-tunnel or not).
 - Tray via `libappindicator3` only (GNOME/KDE ship it as `libayatana-appindicator3`); no DBus menu, no system-tray
   fallback. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
-- DNS resolvers listed in a profile are registered with `MeshNode` (they go through the tunnel to an exit node);
-  the OS resolver is not rewritten on Linux (Android's `VpnService` is the only client that hijacks DNS) — the
-  session's **local resolver** (`127.0.0.1:5353`, see above) is opt-in: the host has to point its resolver at it.
+- The `IDNETDNS` redirection (see above) needs root/CAP_NET_ADMIN like the rest of the client; without it the local
+  resolver still answers on `127.0.0.1:5353` but the host has to point its resolver at it manually. Android's
+  `VpnService` points the phone's resolver at the server's endpoint instead — it has no iptables equivalent.

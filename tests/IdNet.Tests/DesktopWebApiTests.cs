@@ -160,62 +160,23 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("event: stats", text);
     }
 
-    // ---- dns stats (plan dns-over-https) -----------------------------------------------------
+    // ---- legacy DNS fields (plan server-controlled-dns) -------------------------------------
 
     [Fact]
-    public async Task DnsStats_Idle_Has_The_Documented_Shape()
+    public async Task Profile_Legacy_Dns_And_Doh_Fields_Are_Ignored()
     {
-        var res = await SendAsync(HttpMethod.Get, "/api/dns/stats");
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-        var root = doc.RootElement;
-        Assert.False(root.GetProperty("enabled").GetBoolean()); // no profile here has DoH on
-        Assert.Equal("direct", root.GetProperty("route").GetString());
-        Assert.False(root.TryGetProperty("url", out _));           // empty URL is omitted
-        Assert.False(root.TryGetProperty("resolverPort", out _));  // no session -> resolver not running
-        Assert.False(root.TryGetProperty("lastErrorAtUtc", out _));
-        Assert.Equal(0, root.GetProperty("errorCount").GetInt64());
-        Assert.False(root.TryGetProperty("lastErrorMessage", out _));
-    }
-
-    [Fact]
-    public async Task DnsStats_Without_A_Token_Gets_401()
-    {
-        Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/dns/stats")).StatusCode);
-    }
-
-    [Fact]
-    public async Task Profile_DoH_Fields_Persist_And_A_Bad_Route_Is_400()
-    {
-        var created = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "doh", host = "192.0.2.10", pskHex = PskHex });
+        // Old UIs / old profiles.json entries still carry dns + doh.* — the deserializer must ignore them
+        // (the server is the DNS authority now) and the saved profile must not echo them back.
+        var created = await SendAsync(HttpMethod.Post, "/api/profiles",
+            new { name = "office", host = "192.0.2.10", pskHex = PskHex, dns = new[] { "9.9.9.9" }, dohEnabled = true, dohUrl = "https://dns.adguard-dns.com/dns-query", dohRoute = "tunnel" });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        string id;
-        using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
-            id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
-
-        var updated = await SendAsync(HttpMethod.Put, "/api/profiles/" + id,
-            new { name = "doh", host = "192.0.2.10", pskHex = PskHex, dohEnabled = true, dohUrl = "https://dns.adguard-dns.com/dns-query", dohRoute = "tunnel" });
-        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
-        using (var doc = JsonDocument.Parse(await updated.Content.ReadAsStringAsync()))
-        {
-            var p = doc.RootElement.GetProperty("profile");
-            Assert.True(p.GetProperty("dohEnabled").GetBoolean());
-            Assert.Equal("https://dns.adguard-dns.com/dns-query", p.GetProperty("dohUrl").GetString());
-            Assert.Equal("tunnel", p.GetProperty("dohRoute").GetString());
-        }
-
-        var list = await SendAsync(HttpMethod.Get, "/api/profiles");
-        using (var ldoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync()))
-        {
-            var stored = ldoc.RootElement.GetProperty("profiles").EnumerateArray().Single(p => p.GetProperty("id").GetString() == id);
-            Assert.True(stored.GetProperty("dohEnabled").GetBoolean()); // the field survived the save
-            Assert.Equal("tunnel", stored.GetProperty("dohRoute").GetString());
-        }
-
-        var bad = await SendAsync(HttpMethod.Put, "/api/profiles/" + id,
-            new { name = "doh", host = "192.0.2.10", pskHex = PskHex, dohEnabled = true, dohUrl = "https://x.example/dns-query", dohRoute = "over-the-rainbow" });
-        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
-        Assert.Contains("dohRoute", await bad.Content.ReadAsStringAsync());
+        using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var p = doc.RootElement.GetProperty("profile");
+        Assert.Equal("office", p.GetProperty("name").GetString());
+        Assert.False(p.TryGetProperty("dns", out _));
+        Assert.False(p.TryGetProperty("dohEnabled", out _));
+        Assert.False(p.TryGetProperty("dohUrl", out _));
+        Assert.False(p.TryGetProperty("dohRoute", out _));
     }
 
     // ---- profiles CRUD --------------------------------------------------------------------

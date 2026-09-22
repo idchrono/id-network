@@ -8,13 +8,14 @@ namespace IdNet.Desktop;
 public enum TunnelState { Idle, Connecting, Connected }
 
 /// <summary>Everything needed to join a mesh, resolved from a profile (or a one-time config): the same inputs the
-/// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.</summary>
+/// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.
+/// No DNS settings (plan server-controlled-dns): the server delivers the DNS endpoint at registration and updates
+/// it over the control channel.</summary>
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
-    bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns, bool ExitNode = false,
-    IReadOnlyList<string>? LocalSubnets = null,
-    DohOptions? Doh = null);
+    bool FullTunnel, bool Stealth, bool ExitNode = false,
+    IReadOnlyList<string>? LocalSubnets = null);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
@@ -27,8 +28,9 @@ public sealed class Engine
         public required MeshNode Node;
         public required CancellationTokenSource Cts;
         public required ConnectParams Params;
-        public DnsServer? Dns;    // local resolver (plan dns-over-https): 127.0.0.1:5353, stopped before the node
-        public DohClient? Doh;    // the DoH client behind the resolver (its stats feed /api/dns/stats); owned by Dns
+        public DnsServer? Dns;    // local resolver (plan server-controlled-dns): 127.0.0.1:5353, stopped before the node
+        public DnsEndpoint? DnsEp; // the policy endpoint the resolver is currently configured for (hot-swap marker)
+        public Action<DnsEndpoint?>? DnsPolicyHandler; // the exact DnsPolicyChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
@@ -36,6 +38,7 @@ public sealed class Engine
     }
 
     private readonly object _gate = new();
+    private readonly object _dnsGate = new(); // serializes local-resolver (re)builds: pump thread vs DnsPolicyChanged hot-swaps
     private Session? _session;
     private List<Session>? _chain; // non-null when a chain connection is active
 
@@ -104,25 +107,24 @@ public sealed class Engine
     public string? ServerVersion => _session?.Node.ServerVersion;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
 
-    /// <summary>The local DNS resolver's loopback port (plan dns-over-https) — point the host's resolver at
-    /// <c>127.0.0.1:&lt;port&gt;</c> to use it. Null while no session is up or the bind failed.</summary>
+    /// <summary>The local DNS resolver's loopback port (plan server-controlled-dns): the <see cref="DnsRedirect"/>
+    /// nat chain points the host's udp/tcp 53 at <c>127.0.0.1:&lt;port&gt;</c> while the server's DNS policy is
+    /// active. Null while no session is up or the bind failed.</summary>
     public const int LocalDnsPort = 5353;
 
-    /// <summary>The live session's DoH error-only stats (null while idle or when DoH is off) — feeds /api/dns/stats.</summary>
-    public DohStats? DohStats
-    {
-        get { var s = _session; return s?.Doh?.Stats; }
-    }
-
-    /// <summary>The live session's local resolver port (null when the resolver is not running) — shown in the UI.</summary>
+    /// <summary>The live session's local resolver port (null when the resolver is not running) — shown in the UI.
+    /// For chains the resolver rides on the last hop.</summary>
     public int? LocalResolverPort
     {
-        get { var s = _session; return s?.Dns?.Port; }
+        get
+        {
+            List<Session>? chain;
+            Session? single;
+            lock (_gate) { chain = _chain; single = _session; }
+            var s = chain is not null ? chain[^1] : single;
+            return s?.Dns?.Port;
+        }
     }
-
-    /// <summary>Every DoH failure of the live session (plan dns-over-https) — the web server pushes it over SSE
-    /// as a <c>doh-error</c> event. Subscribers must marshal (it fires from the resolver's worker threads).</summary>
-    public event Action<DohStats>? DohError;
 
     // ---- self-update state --------------------------------------------------------------
     // The offer and the verified file are ENGINE-level state, not session state: a downloaded, hash-verified
@@ -154,10 +156,6 @@ public sealed class Engine
         try { tcpEp = NetConfig.ResolveEp(p.Host, p.TcpPort); udpEp = NetConfig.ResolveEp(p.Host, p.UdpPort); }
         catch (Exception ex) { return $"cannot reach '{p.Host}': {ex.Message}"; }
 
-        IPAddress[] dns;
-        try { dns = p.Dns.Count > 0 ? [.. p.Dns.Select(d => IPAddress.Parse(d))] : []; }
-        catch (Exception ex) { return $"bad dns address: {ex.Message}"; }
-
         KeyPair kp;
         try
         {
@@ -175,17 +173,22 @@ public sealed class Engine
         try
         {
             var cts = new CancellationTokenSource();
+            // No DnsServers: the server is the DNS authority (plan server-controlled-dns) — the delivered endpoint
+            // is the gateway's overlay IP, already a peer in the mesh's ip→node map.
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
                 tcpEp, udpEp,
                 AdvertiseGateway: p.ExitNode,
                 FullTunnel: p.FullTunnel, Stealth: p.Stealth,
                 Diag: m => AppLog.Add($"[diag] {m}"),
-                DnsServers: dns.Length > 0 ? dns : null,
                 NetworkId: p.NetworkId, Name: p.DeviceName));
+            // One handler instance, kept on the session: the DnsPolicyChanged event must be unsubscribed with the
+            // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
+            Action<DnsEndpoint?> dnsPolicyHandler = ep => OnDnsPolicyChanged(node, ep);
             node.PeerPresenceChanged += ForwardPresence;
             node.UpdateAvailable += OnNodeUpdateOffer; // server offers a newer build for our platform (in-band)
             node.LinkLost += ForwardLinkLost;
             node.LinkRestored += ForwardLinkRestored;
+            node.DnsPolicyChanged += dnsPolicyHandler; // runtime DNS policy (registration seed + DnsPolicy frames)
 
             Session? session = null;
             lock (_gate)
@@ -196,10 +199,11 @@ public sealed class Engine
                     node.UpdateAvailable -= OnNodeUpdateOffer;
                     node.LinkLost -= ForwardLinkLost;
                     node.LinkRestored -= ForwardLinkRestored;
+                    node.DnsPolicyChanged -= dnsPolicyHandler;
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, StartedUtc = DateTime.UtcNow };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler };
                     _session = session;
                 }
             }
@@ -412,50 +416,73 @@ public sealed class Engine
         LinkRestored?.Invoke(d);
     }
 
-    /// <summary>The session's local DNS resolver (plan dns-over-https): a <see cref="DnsServer"/> bound to
-    /// 127.0.0.1:<see cref="LocalDnsPort"/> that answers <c>*.idnet</c> from the live mesh peers and forwards
-    /// foreign names over DoH when the profile enables it (the provider's route per <see cref="DohOptions.Route"/>),
-    /// with a plain-UDP fallback to the profile's resolvers. Best effort — a bind failure (the port is taken) logs
-    /// and continues without it, never taking the tunnel down. The UDP fallback socket is UNMARKED on purpose: in
-    /// full-tunnel mode that is how it reaches the profile's resolvers through the exit, and in split mode it is
-    /// the documented leak the DoH mode exists to replace.</summary>
-    private void StartLocalDns(Session s)
+    /// <summary>A DNS policy change arrived (from the control thread): the registration seed or a
+    /// <see cref="DnsPolicy"/> frame. Applies it to the live session on a worker thread (binding/disposing the
+    /// resolver is not for the control thread). A no-op when the node no longer owns a session.</summary>
+    private void OnDnsPolicyChanged(MeshNode node, DnsEndpoint? endpoint)
     {
-        try
+        Session? s;
+        lock (_gate) s = _session;
+        if (s is null || !ReferenceEquals(s.Node, node)) return;
+        ApplyDnsPolicy(s, endpoint);
+    }
+
+    /// <summary>Chain variant: the resolver rides on the LAST hop's session (its mesh is the egress), so the
+    /// handler captures that session directly instead of resolving it through <c>_session</c>.</summary>
+    private void OnChainDnsPolicyChanged(Session s, DnsEndpoint? endpoint) => ApplyDnsPolicy(s, endpoint);
+
+    private void ApplyDnsPolicy(Session s, DnsEndpoint? endpoint)
+    {
+        AppLog.Add(endpoint is null
+            ? "dns policy: the server no longer serves DNS for this network — system redirection off, resolver zone-only"
+            : $"dns policy: the server now serves DNS at {endpoint.Ip}:{endpoint.Port} — rerouting the local resolver");
+        _ = Task.Run(() => EnsureLocalDns(s, endpoint));
+    }
+
+    /// <summary>(Re)builds the session's local DNS resolver to match the DNS policy (plan server-controlled-dns):
+    /// a <see cref="DnsServer"/> on 127.0.0.1:<see cref="LocalDnsPort"/> that answers <c>*.idnet</c> from the live
+    /// mesh peers and forwards foreign names to the delivered endpoint (the gateway's overlay IP — mesh-routable in
+    /// every mode, so the UNMARKED socket needs no special routing). A null policy keeps the resolver running
+    /// zone-only (foreign names REFUSED — the existing no-upstream behavior) and takes the system redirection off.
+    /// The <see cref="DnsRedirect"/> nat chain is installed only while a policy is active. Best effort — a bind
+    /// failure or an iptables failure logs and continues, never taking the tunnel down. Called from the pump thread
+    /// at session start and from <see cref="OnDnsPolicyChanged"/> (hot-swap); <c>_dnsGate</c> serializes them.</summary>
+    private void EnsureLocalDns(Session s, DnsEndpoint? ep)
+    {
+        lock (_dnsGate)
         {
-            var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
-            var upstreams = s.Params.Dns
-                .Select(d => { try { return new IPEndPoint(IPAddress.Parse(d), 53); } catch { return null; } })
-                .Where(x => x is not null)
-                .Select(x => x!)
-                .ToList();
-            DohClient? doh = null;
-            string dohRoute = "";
-            if (s.Params.Doh is { Enabled: true, Url: { Length: > 0 } } cfg)
+            if (s.Cts.IsCancellationRequested) return; // teardown is running (or done) — never build a resolver for a dead session
+            if (Equals(s.DnsEp, ep) && s.Dns is not null) return; // the (re)registration repeated the policy
+            s.DnsEp = ep;
+            try
             {
-                doh = new DohClient(cfg.Url, TimeSpan.FromSeconds(5), retries: 2,
-                    useSocketMark: OperatingSystem.IsLinux(), m => AppLog.Add($"[doh] {m}"));
-                doh.UpdateRoute(cfg.Route);
-                dohRoute = cfg.Route.ToString().ToLowerInvariant();
-                doh.Error += st => DohError?.Invoke(st);
+                if (s.Dns is { } old) { try { old.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
+                var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
+                var dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"),
+                    upstreams: ep is null ? [] : [new IPEndPoint(IPAddress.Parse(ep.Ip), ep.Port)],
+                    forwardMode: DnsServer.ForwardMode.Direct, socketMark: 0, bind: IPAddress.Loopback);
+                dns.Start();
+                s.Dns = dns;
+                try
+                {
+                    if (ep is null) DnsRedirect.Remove();
+                    else DnsRedirect.Install(LocalDnsPort);
+                }
+                catch (Exception re)
+                {
+                    AppLog.Add($"system dns redirect: could not {(ep is null ? "remove" : "install")} the {DnsRedirect.Chain} chain: {re.Message} — the resolver still answers on 127.0.0.1:{dns.Port}");
+                }
+                AppLog.Add(ep is null
+                    ? $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (no server DNS policy — foreign names REFUSED, system redirection off)"
+                    : $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via the mesh to {ep.Ip}:{ep.Port} (system DNS redirected)");
             }
-            var mode = doh is not null ? DnsServer.ForwardMode.Doh : DnsServer.ForwardMode.Direct;
-            var dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"),
-                upstreams: upstreams, forwardMode: mode, socketMark: 0, doh: doh, bind: IPAddress.Loopback);
-            dns.Start();
-            s.Dns = dns;
-            s.Doh = doh;
-            if (doh is not null)
-                AppLog.Add($"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via DoH {doh.Url}" +
-                    $" ({dohRoute})" +
-                    (upstreams.Count > 0 ? $" (UDP fallback: {string.Join(", ", s.Params.Dns)})" : " (no UDP fallback)"));
-            else
-                AppLog.Add($"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via plain UDP" +
-                    (upstreams.Count > 0 ? $" ({string.Join(", ", s.Params.Dns)})" : " (none configured — REFUSED)"));
-        }
-        catch (Exception ex)
-        {
-            AppLog.Add($"local dns: could not bind udp 127.0.0.1:{LocalDnsPort}: {ex.Message} — continuing without the local resolver");
+            catch (Exception ex)
+            {
+                try { if (s.Dns is { } d) d.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ }
+                s.Dns = null;
+                AppLog.Add($"local dns: could not apply the DNS policy: {ex.Message} — continuing without it (the tunnel stays up)");
+            }
+            FireStateChanged(); // the UI surfaces the resolver port + status
         }
     }
 
@@ -512,7 +539,7 @@ public sealed class Engine
                 }
             }
 
-            StartLocalDns(s);
+            EnsureLocalDns(s, s.Node.Dns); // the registration already seeded the policy (null = zone-only resolver)
 
             State = TunnelState.Connected;
             Status = $"connected — {ip}";
@@ -575,13 +602,20 @@ public sealed class Engine
         try
         {
             s.Cts.Cancel();
-            if (s.Dns is { } dns) { try { await dns.DisposeAsync(); } catch { /* best effort */ } } // stops the DoH client too (it disposes it); before the node the directory reads
+            // Synchronously, under _dnsGate: an in-flight policy hot-swap (OnDnsPolicyChanged -> EnsureLocalDns)
+            // must not rebuild the resolver after teardown, and this dispose must not race its rebuild.
+            lock (_dnsGate)
+            {
+                if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
+            }
+            DnsRedirect.Remove(); // the session is gone: the host's DNS goes back to whatever it had before (idempotent)
             if (wasFullTunnel) NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
             try
             {
                 s.Node.UpdateAvailable -= OnNodeUpdateOffer;
                 s.Node.LinkLost -= ForwardLinkLost;
                 s.Node.LinkRestored -= ForwardLinkRestored;
+                if (s.DnsPolicyHandler is { } h) s.Node.DnsPolicyChanged -= h;
             }
             catch { /* never subscribed */ }
             await s.Node.DisposeAsync();
@@ -619,10 +653,6 @@ public sealed class Engine
                 try { tcpEp = NetConfig.ResolveEp(p.Host, p.TcpPort); udpEp = NetConfig.ResolveEp(p.Host, p.UdpPort); }
                 catch (Exception ex) { CleanupSessions(sessions); return $"hop {i}: cannot reach '{p.Host}': {ex.Message}"; }
 
-                IPAddress[] dns;
-                try { dns = p.Dns.Count > 0 ? [.. p.Dns.Select(d => IPAddress.Parse(d))] : []; }
-                catch (Exception ex) { CleanupSessions(sessions); return $"hop {i}: bad dns address: {ex.Message}"; }
-
                 KeyPair kp;
                 try
                 {
@@ -642,13 +672,13 @@ public sealed class Engine
                     ? sock => SocketMarking.TryBindToDevice(sock, prevTunName, m => AppLog.Add($"[chain] {m}"))
                     : null;
 
+                // No DnsServers: the server is the DNS authority (plan server-controlled-dns).
                 var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
                     tcpEp, udpEp,
                     AdvertiseGateway: p.ExitNode,
                     FullTunnel: p.FullTunnel, Stealth: p.Stealth,
                     ProtectSocket: protect,
                     Diag: m => AppLog.Add($"[diag][hop{i}] {m}"),
-                    DnsServers: dns.Length > 0 ? dns : null,
                     NetworkId: p.NetworkId, Name: p.DeviceName));
                 node.PeerPresenceChanged += ForwardPresence;
                 node.UpdateAvailable += OnNodeUpdateOffer;
@@ -660,6 +690,12 @@ public sealed class Engine
                     Tun = tun, Node = node, Cts = cts, Params = p,
                     StartedUtc = DateTime.UtcNow, HopIndex = i
                 };
+                if (i == hops.Count - 1)
+                {
+                    // The local resolver + system DNS redirect ride on the last hop only (its mesh is the egress).
+                    session.DnsPolicyHandler = ep => OnChainDnsPolicyChanged(session, ep);
+                    node.DnsPolicyChanged += session.DnsPolicyHandler;
+                }
                 sessions.Add(session);
             }
 
@@ -742,7 +778,7 @@ public sealed class Engine
                 }
             }
 
-            StartLocalDns(lastHop);
+            EnsureLocalDns(lastHop, lastHop.Node.Dns); // the registration already seeded the policy (null = zone-only resolver)
 
             State = TunnelState.Connected;
             Status = $"chain connected ({sessions.Count} hops) — {lastHop.ConfiguredIp}";
@@ -787,7 +823,12 @@ public sealed class Engine
             try
             {
                 s.Cts.Cancel();
-                if (s.Dns is { } dns) { try { await dns.DisposeAsync(); } catch { } }
+                // Synchronously, under _dnsGate: an in-flight policy hot-swap must not rebuild the resolver
+                // after teardown, and this dispose must not race its rebuild.
+                lock (_dnsGate)
+                {
+                    if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { } s.Dns = null; }
+                }
                 if (i == sessions.Count - 1 && s.Params.FullTunnel)
                     NetConfig.TeardownFullTunnel(localSubnets: s.Params.LocalSubnets);
                 try
@@ -795,6 +836,7 @@ public sealed class Engine
                     s.Node.UpdateAvailable -= OnNodeUpdateOffer;
                     s.Node.LinkLost -= ForwardLinkLost;
                     s.Node.LinkRestored -= ForwardLinkRestored;
+                    if (s.DnsPolicyHandler is { } h) s.Node.DnsPolicyChanged -= h;
                 }
                 catch { }
                 await s.Node.DisposeAsync();
@@ -802,6 +844,7 @@ public sealed class Engine
             catch (Exception e) { AppLog.Add($"chain teardown hop {i}: {e.Message}"); }
             try { s.Tun.Dispose(); } catch { }
         }
+        DnsRedirect.Remove(); // the chain is gone: the host's DNS goes back to whatever it had before (idempotent)
 
         _downloadCts?.Cancel();
         State = TunnelState.Idle;

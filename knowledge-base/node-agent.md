@@ -119,7 +119,9 @@ When a member runs with `--full-tunnel`, its `Options.FullTunnel=true` changes t
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
 - **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP) and data-plane (UDP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-desktop cleanup-routing`) removes those rules without touching the main routing table.
 
-Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext; DNS is not force-tunneled. Experimental — validated in-process, not against every NAT/firewall combination.
+Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext — and, since the server delivers the exit's
+overlay IP as the mesh's DNS endpoint (plan server-controlled-dns), members' DNS queries ride the tunnel to it too.
+Experimental — validated in-process, not against every NAT/firewall combination.
 
 ## Multiple exit nodes
 

@@ -4,7 +4,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a min
 .NET 10. It joins several devices into private IPv4 overlays (base `default` network `100.64.0.0/16`, plus a `/24` in
 `100.65.0.0/16` per created network) with end-to-end encryption and NAT traversal through a small coordination + relay server you run on
 your own VPS. One server can host several independent networks, plus an embedded web admin UI (where devices are added
-and revoked) and a DNS-by-name zone (`<name>.<network>.idnet`).
+and revoked) and server-controlled DNS (the `<name>.<network>.idnet` zone + upstream forwarding, the mesh's resolver).
 
 > This knowledge base describes the code as implemented in this repository. Where something is an MVP simplification or
 > not yet built, it says so explicitly — do not assume production features that aren't documented here.
@@ -18,6 +18,7 @@ src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Contro
                      NetworkStore.cs ClientStore.cs DnsServer.cs CoordinationServer.cs MeshNode.cs
                      NetConfig.cs   # shared TUN interface setup + full-tunnel policy routing (CLI + desktop)
 src/IdNet.Server/   Program.cs   # -> idnet-server: serve (env-driven, no-args) + embedded web UI + DNS + exit node. Linux.
+                      DnsStore.cs DnsController.cs   # the mesh's DNS: dns.json persistence + the runtime listener
 src/IdNet.Server/Web/  WebServer.cs static/   # embedded web UI (Kestrel) + static SPA, token-gated
 src/IdNet.Desktop/  Program.cs   # -> idnet-desktop (the Linux client): profiles + local web UI + tray, or headless service from --config FILE
 src/IdNet.Desktop/  DesktopApp.cs Engine.cs ProfileStore.cs Tray.cs AppLog.cs

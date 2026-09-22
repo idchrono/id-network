@@ -353,13 +353,10 @@ $("#add-device").onclick = () => {
 
   const name = el("input");
   name.placeholder = "device name — DNS label: a-z, 0-9, '-' (e.g. alice-phone)";
-  const dns = el("input");
-  dns.placeholder = "resolvers via the tunnel, comma-separated (optional)";
   const card = actionCard(
     "add device to " + net.name,
-    p("Generates a one-time client config carrying this device's own key and PSK — treat it like a password. It is shown only once."),
+    p("Generates a one-time client config carrying this device's own key and PSK — treat it like a password. It is shown only once. No DNS settings: the server is the mesh's DNS authority and delivers the endpoint at connect."),
     field("device name", name),
-    field("dns (optional)", dns),
   );
   serverAddressEl = el("div", "dim", "…");
   card.append(field("server host (auto)", serverAddressEl));
@@ -368,8 +365,6 @@ $("#add-device").onclick = () => {
     if (!/^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(deviceName) && deviceName.length < 2)
       throw new Error("device name must look like a DNS label (a-z, 0-9, '-')");
     const body = { name: deviceName, stealth: true };
-    const resolvers = dns.value.split(",").map((s) => s.trim()).filter(Boolean);
-    if (resolvers.length) body.dns = resolvers;
     const data = await api(`/api/networks/${encodeURIComponent(net.networkId)}/clients`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -522,6 +517,100 @@ async function openUpdates() {
     list.length ? table : p("nothing uploaded yet."),
   );
   modal(card);
+}
+
+// ---- DNS (server-global; plan server-controlled-dns) ----------------------------------
+// The server is the mesh's single DNS authority: it answers *.idnet from the live directory and
+// forwards foreign names to a DoH provider (or a plain-UDP upstream). The served endpoint — the
+// gateway's overlay IP + this port — is pushed to members at registration / on every change here.
+
+$("#dns").onclick = () => openDns();
+
+const DNS_PRESETS = {
+  cloudflare: "https://cloudflare-dns.com/dns-query",
+  google: "https://dns.google/dns-query",
+  adguard: "https://dns.adguard-dns.com/dns-query",
+};
+
+async function openDns() {
+  let data;
+  try { data = await api("/api/dns"); }
+  catch (e) { toast(e.message, true); return; }
+
+  const s = data.settings;
+  const enable = el("input"); enable.type = "checkbox"; enable.className = "check"; enable.checked = s.enabled;
+  const port = el("input"); port.type = "number"; port.min = "1"; port.max = "65535"; port.value = s.port;
+  const useDoh = el("input"); useDoh.type = "checkbox"; useDoh.className = "check"; useDoh.checked = s.useDoh;
+
+  const provider = el("select");
+  for (const k of Object.keys(DNS_PRESETS)) provider.append(el("option", null, k));
+  provider.append(el("option", null, "custom"));
+  const dohUrl = el("input"); dohUrl.placeholder = "https://…/dns-query"; dohUrl.value = s.dohUrl;
+  for (const [k, v] of Object.entries(DNS_PRESETS)) if (v === s.dohUrl) provider.value = k;
+  if (!Object.values(DNS_PRESETS).includes(s.dohUrl)) provider.value = "custom";
+  provider.onchange = () => { const v = DNS_PRESETS[provider.value]; if (v) dohUrl.value = v; };
+
+  const plain = el("input"); plain.placeholder = "plain-udp upstream ip[:port] — fallback when DoH is off or fails (optional)";
+  plain.value = s.plainUpstream || "";
+
+  const save = el("button", "primary", "save");
+  const close = el("button", "ghost", "close");
+  const err = el("p", "error");
+  close.onclick = closeModal;
+  save.onclick = async () => {
+    err.textContent = "";
+    const body = {
+      enabled: enable.checked,
+      port: parseInt(port.value, 10),
+      useDoh: useDoh.checked,
+      dohUrl: dohUrl.value.trim(),
+      plainUpstream: plain.value.trim(),
+    };
+    try {
+      save.disabled = true;
+      const res = await api("/api/dns", { method: "PUT", body: JSON.stringify(body) });
+      toast(res.endpoint ? `dns: members now use ${res.endpoint.ip}:${res.endpoint.port}` : "dns settings saved (no endpoint served yet)");
+      openDns(); // refresh in place — new status block
+    } catch (e) { err.textContent = e.message; }
+    save.disabled = false;
+  };
+
+  const card = el("div", "card");
+  card.append(
+    el("h2", null, "dns"),
+    p("The server answers *.idnet from the live directory and forwards foreign names to the provider below. The endpoint (gateway overlay ip + port) is delivered to members at registration and pushed on every change. Port 53 needs root."),
+    el("div", "check", (() => { const l = el("label", "inline"); l.append(enable, " serve dns"); return l; })()),
+    field("listen port", port),
+    el("div", "check", (() => { const l = el("label", "inline"); l.append(useDoh, " dns-over-https for foreign names"); return l; })()),
+    field("provider", provider),
+    field("doh endpoint", dohUrl),
+    field("plain-udp upstream (optional)", plain),
+    el("div", "btns", save, close, err),
+  );
+  card.append(renderDnsStatus(data));
+  modal(card);
+}
+
+function renderDnsStatus(data) {
+  const box = el("div");
+  box.append(el("h2", null, "status"));
+  if (data.lastError) box.append(el("p", "error", data.lastError));
+  for (const w of data.warnings || []) box.append(el("p", "warn", w));
+  if (data.endpoint) {
+    const ep = el("p");
+    ep.append("serving: ", el("span", "mono", data.endpoint.ip + ":" + data.endpoint.port));
+    box.append(ep);
+  } else box.append(el("p", "dim", "no endpoint served" + (data.settings.enabled ? "" : " (dns is disabled)")));
+  if (data.counters) {
+    const c = data.counters;
+    box.append(el("p", "mono dim", `queries ${c.queries} · local ${c.answeredLocal} · forwarded ${c.forwarded} · failed ${c.failed}`));
+  }
+  if (data.doh) {
+    const d = data.doh;
+    box.append(el("p", "dim", `doh errors: ${d.errorCount}` +
+      (d.lastErrorMessage ? ` — last: ${d.lastErrorMessage}` + (d.lastErrorAtUtc ? ` (${relTime(d.lastErrorAtUtc)})` : "") : ""));
+  }
+  return box;
 }
 
 // ---- init ------------------------------------------------------------------------------

@@ -96,7 +96,9 @@ public static class ProfileStore
         PskHex = cfg.PskHex,
         FullTunnel = false,
         Stealth = cfg.Stealth,
-        Dns = [.. cfg.Dns ?? []],
+        // No dns in the config anymore (plan server-controlled-dns): the Mac keeps its own per-profile resolver
+        // list, which an import starts empty.
+        Dns = [],
         NodeKeyHex = cfg.NodeKeyHex,
         ClientId = cfg.ClientId,
         Network = cfg.Network,

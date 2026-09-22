@@ -25,40 +25,27 @@ generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
 - Started foreground with type **specialUse** (subtype "vpn" property) — mandatory FGS typing on Android 14+; ongoing notification, tap returns to MainActivity.
 - Manifest: service exported under `BIND_VPN_SERVICE` + intent filter `android.net.VpnService`, which also surfaces it in the system's *Always-on VPN* picker; settings persist in SharedPreferences so unattended restarts work.
 - Consent flow: first launch goes through `VpnService.Prepare()` → system dialog (`OnActivityResult`) before `StartForegroundService`.
-- **DNS**: without DoH, the profile's resolvers are declared with `Builder.AddDnsServer(...)` (full tunnel must, or name resolution leaks/dies once the default route is captured; MVP hardcodes 1.1.1.1). Split mode additionally declares a `/32` route per non-overlay resolver so its queries can ride the tunnel to the exit node.
+## DNS (plan server-controlled-dns)
 
-## DNS-over-HTTPS (plan dns-over-https)
+The app has **no DNS settings** — the server is the mesh's DNS authority. `MeshNode` receives the endpoint
+(gateway overlay IP + port) in `Registered` (and as a `DnsPolicy` frame on change), and the service reads
+`node.Dns` **after registration, before `Establish()`** — no race: the endpoint is already in hand when the VPN
+is configured:
 
-The profile's DoH checkbox (endpoint preset or custom + `direct`/`tunnel` route) makes the phone's DNS the tunnel's
-business: `Builder.AddDnsServer("127.0.0.1")` (plus a `127.0.0.1/32` route in split mode — without the declared route
-the queries never reach the tunnel) points the system resolver at the service, which answers it from the tunnel fd.
-`AndroidTun` gets a `consume` callback: every incoming packet first goes to **`TunDnsResponder.Consume`** (Core) —
-true means "that was the phone's DNS (IPv4 UDP → 127.0.0.1:53), the reply is on its way", false means ordinary mesh
-traffic. The reply is built as a real IP packet (`TunIp` codec: IPv4 + UDP with computed checksums — the kernel
-validates them on delivery) and written back to the same fd.
+- **Endpoint delivered** → `Builder.AddDnsServer(<ip>)`: the phone's resolver points at the gateway. Its overlay IP
+  is covered by the `100.64.0.0/16` route; a non-overlay endpoint gets a `/32` route in split mode. The mesh zone
+  *and* upstream forwarding (DoH on the server) are then answered through the tunnel.
+- **No endpoint** (server without DNS, or no gateway registered) → no `AddDnsServer` at all: the phone keeps its
+  normal DNS, as with an empty profile.
 
-Resolution order per query (answered off the reader thread so a slow provider never stalls the tunnel):
+**Port caveat.** Android's `AddDnsServer` only takes an address — the platform resolver queries **UDP/53** on it.
+So the server's DNS port should be 53 for full-tunnel phones (it is the default; it needs root on the server). A
+non-53 port is still delivered and logged, but names will not resolve on the device.
 
-1. `<device>.<network>.idnet` — from the live mesh peers via `MeshDeviceDirectory` (NXDOMAIN / NODATA / A, short TTL).
-2. **The DoH provider's own host** — from a pinned cache (below), never through DoH.
-3. Foreign names — over `DohClient` (RFC 8484), falling back to plain UDP against the profile's resolvers, then SERVFAIL.
-
-**Recursion guard.** With the system resolver at 127.0.0.1 (full tunnel), the provider's hostname would resolve
-*through this very responder* and recurse into the DoH request it serves. So the service pre-resolves the provider
-host over the ordinary network **before** `Establish()` (overlapping the registration round-trip, 5 s cap) and pins
-the result into the responder, which answers that host from the cache. A failed pre-resolve degrades DoH loudly
-(provider host → SERVFAIL, so the DoH attempt fails fast) instead of storming. In split mode the app's own sockets
-aren't captured, so the provider resolves through the normal network and no recursion is possible at all.
-
-**Route semantics.** `direct` = the provider egress bypasses the tunnel — `DohClient`'s `protectSocket` seam calls
-`VpnService.Protect` on Direct-route sockets before they connect (the same seam as `Options.ProtectSocket`).
-`tunnel` = the egress rides the tunnel to the exit node — only meaningful in full-tunnel mode; in split mode the
-app's sockets are already direct and the app logs that the route is direct in practice. DoH is N/A in proxy mode
-(no VPN, nothing to intercept) — the UI keeps the fields, Connect just passes `Doh: null` and logs it.
-
-The UI lives in `ProfileEditActivity` (provider preset spinner + endpoint + route spinner, enabled-gated, validated
-as an absolute http(s) URL) and is validated again at Connect in `MainActivity` (refused loudly, like the other
-fields). Profile fields: `DohEnabled` / `DohUrl` / `DohRoute`.
+**Hot changes.** `MeshNode.DnsPolicyChanged` is subscribed while connected and **logs only**: an Android VPN's DNS
+is fixed at `Establish()` time, so a changed (or cleared) endpoint takes effect on the next (re)connect — a network
+handover or the Connect/Disconnect cycle picks it up. In **proxy mode** there is no VPN and therefore no phone DNS
+to point; the mesh is reachable by overlay IP only.
 
 ## Configuration storage (`ProfileStore`)
 
@@ -67,7 +54,7 @@ Multiple named profiles live as one JSON array in SharedPreferences; a spinner s
 
 ## Joining a mesh (the one-time join link — the primary flow)
 
-1. On the server's web UI, **Add device** (name, optional DNS/stealth) → a **one-time join link**
+1. On the server's web UI, **Add device** (name, optional stealth) → a **one-time join link**
    (`http://<server>:<web-port>/join/<token>`) is shown with a **QR code** and a live expiry countdown
    (single-use, 10 minutes — the first import burns it; the admin UI never sees the key itself).
 2. **Scan the QR** (phone camera → browser → the join page) and tap **"Open in idnet app"**. The browser fires
@@ -118,7 +105,7 @@ reassembled bytes before trusting anything (a failed download deletes the partia
 
 ## Build & usage
 
-Toolchain, commands and current limits: see [`src/IdNet.Droid/README.md`](../src/IdNet.Droid/README.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Core changes it relies on (`ProtectSocket`, `DeferredTun`, `ForceReconnect`, `TunDnsResponder`/`TunIp`, `DohClient`, `MeshDeviceDirectory`) are covered by unit/integration tests in the main suite (`TunDnsResponderTests`, `DohClientTests`).
+Toolchain, commands and current limits: see [`src/IdNet.Droid/README.md`](../src/IdNet.Droid/README.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Core changes it relies on (`ProtectSocket`, `DeferredTun`, `ForceReconnect`, `MeshNode.Dns`/`DnsPolicyChanged`) are covered by unit/integration tests in the main suite.
 
 The byte-level contract both sides must honor lives in [PROTOCOL.md](./PROTOCOL.md), pinned by golden vectors in `tests/IdNet.Tests/ProtocolVectorsTests.cs`.
 

@@ -20,7 +20,7 @@ internal static class ControlClient
     /// legacy register and the server refuses it before the MAC is ever checked, so any MAC value is fine there.</summary>
     public static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej)> RawRegisterAsync(
         CoordinationServer server, string nodeIdHex, string pubKeyHex, byte[] psk, string? network, string hostname, CancellationToken ct,
-        string? platform = null, string? clientVersion = null, string? authMac = null)
+        string? platform = null, string? clientVersion = null, string? authMac = null, bool gateway = false)
     {
         var conn = new TcpClient();
         await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), ct);
@@ -30,7 +30,7 @@ internal static class ControlClient
         await ControlFraming.WriteAsync(stream, new Register
         {
             NodeIdHex = nodeIdHex, PubKeyHex = pubKeyHex, Hostname = hostname, Network = network, AuthMac = mac,
-            Platform = platform, ClientVersion = clientVersion,
+            Platform = platform, ClientVersion = clientVersion, Gateway = gateway,
         }, ct);
         var reply = await ControlFraming.ReadAsync(stream, ct);
         return (conn, reply as Registered, reply as RegisterRejected);
@@ -150,6 +150,8 @@ internal sealed class MeshServerFixture : IAsyncDisposable
     /// <param name="udpPort">Data port (0 = ephemeral).</param>
     /// <param name="serverDiag">Optional verbose sink (the server's per-connection lines, incl. the plain/stealth
     /// control-mode sniff decision) — null in most tests.</param>
+    /// <param name="dnsEndpoint">(plan server-controlled-dns) The served DNS endpoint per network, stamped into
+    /// <see cref="Registered.Dns"/> at registration — null in tests that don't exercise DNS delivery.</param>
     public static MeshServerFixture Create(
         byte[]? defaultPsk = null,
         string[]? extraNetworks = null,
@@ -157,12 +159,13 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         IUpdateSource? updates = null,
         int tcpPort = 0,
         int udpPort = 0,
-        Action<string>? serverDiag = null)
+        Action<string>? serverDiag = null,
+        Func<string, DnsEndpoint?>? dnsEndpoint = null)
     {
         var networks = new NetworkStore(null, defaultPsk ?? ControlClient.PskDefault);
         foreach (var n in extraNetworks ?? []) networks.Create(n);
         var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
-        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates, serverDiag);
+        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates, serverDiag, dnsEndpoint);
     }
 
     /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
@@ -170,14 +173,16 @@ internal sealed class MeshServerFixture : IAsyncDisposable
     public static MeshServerFixture Create(
         NetworkStore networks, ClientStore clients,
         int tcpPort = 0, int udpPort = 0, TimeSpan? presenceTimeout = null, IUpdateSource? updates = null,
-        Action<string>? serverDiag = null)
-        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates, serverDiag);
+        Action<string>? serverDiag = null,
+        Func<string, DnsEndpoint?>? dnsEndpoint = null)
+        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates, serverDiag, dnsEndpoint);
 
     private static MeshServerFixture Build(
         NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout, IUpdateSource? updates,
-        Action<string>? serverDiag = null)
+        Action<string>? serverDiag = null,
+        Func<string, DnsEndpoint?>? dnsEndpoint = null)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, presenceTimeout, diag: serverDiag, updates: updates);
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, presenceTimeout, diag: serverDiag, updates: updates, dnsEndpoint: dnsEndpoint);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NetworkId, e.NodeIdHex); // production wiring: drop the live session
         return new MeshServerFixture(networks, clients, server);
@@ -198,7 +203,7 @@ internal sealed class MeshServerFixture : IAsyncDisposable
     {
         networkId ??= NetworkInfo.DefaultNetworkId;
         name ??= UniqueName();
-        var cfg = Clients.CreateClient(networkId, name, stealth: false, dns: null, serverHost: "127.0.0.1");
+        var cfg = Clients.CreateClient(networkId, name, stealth: false, serverHost: "127.0.0.1");
         return (cfg, KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)));
     }
 

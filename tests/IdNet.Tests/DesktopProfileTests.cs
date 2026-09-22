@@ -1,3 +1,4 @@
+using System.Text.Json;
 using IdNet.Core;
 using IdNet.Desktop;
 using Xunit;
@@ -19,7 +20,6 @@ public class DesktopProfileTests
         PskHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
         Stealth = true,
         Name = name,
-        Dns = ["9.9.9.9"],
         Network = "work",
         ClientId = clientId,
         NodeKeyHex = nodeKey ?? Convert.ToHexString(new byte[32]).ToLowerInvariant(),
@@ -41,48 +41,40 @@ public class DesktopProfileTests
         try
         {
             var p1 = new Profile { Name = "a", Host = "192.0.2.1", PskHex = "00", Stealth = true };
-            var p2 = new Profile { Name = "b", Host = "192.0.2.2", Dns = ["1.1.1.1", "8.8.8.8"] };
+            var p2 = new Profile { Name = "b", Host = "192.0.2.2" };
             ProfileStore.Save([p1, p2], p2.Id, null, path);
 
             var (loaded, active, _) = ProfileStore.Load(path);
             Assert.Equal(2, loaded.Count);
             Assert.Equal(p2.Id, active);
             Assert.Equal("b", loaded[1].Name);
-            Assert.Equal(2, loaded[1].Dns.Count);
         }
         finally { File.Delete(path); }
     }
 
     [Fact]
-    public void New_Profile_Has_DoH_Off_With_A_Direct_Route()
+    public void Legacy_Profile_File_With_Dns_And_Doh_Fields_Loads_And_Drops_Them()
     {
-        var p = new Profile();
-        Assert.False(p.DohEnabled);
-        Assert.Equal("", p.DohUrl);
-        Assert.Equal("direct", p.DohRoute);
-    }
-
-    [Fact]
-    public void DoH_Fields_Roundtrip_Through_The_Store()
-    {
+        // Plan server-controlled-dns migration: a pre-existing profiles.json that still carries per-profile
+        // dns + doh.* must load cleanly — the unknown fields are ignored and gone after the next save.
         var path = TempPath();
         try
         {
-            var p = new Profile
-            {
-                Name = "doh",
-                Host = "192.0.2.3",
-                PskHex = "00",
-                DohEnabled = true,
-                DohUrl = "https://cloudflare-dns.com/dns-query",
-                DohRoute = "tunnel",
-            };
-            ProfileStore.Save([p], p.Id, null, path);
+            // The store's own shape (PascalCase, per ProfileStore.FileShape) with the pre-feature fields still present.
+            var legacy = """
+            {"Profiles":[{"Id":"p1","Name":"old","Host":"192.0.2.3","TcpPort":7443,"UdpPort":7443,"PskHex":"00","FullTunnel":false,"ProxyPort":1080,"Stealth":true,"Dns":["9.9.9.9"],"LocalSubnets":["192.168.1.0/24"],"DohUrl":"https://cloudflare-dns.com/dns-query","DohRoute":"tunnel","DohEnabled":true,"NodeKeyHex":"","ClientId":"","Network":"","DeviceName":""}],"Active":"p1"}
+            """;
+            File.WriteAllText(path, legacy);
+            var (loaded, active, _) = ProfileStore.Load(path);
+            Assert.Single(loaded);
+            Assert.Equal("p1", active);
+            Assert.Equal("old", loaded[0].Name);
+            Assert.Equal("192.0.2.3", loaded[0].Host);
 
-            var (loaded, _, _) = ProfileStore.Load(path);
-            Assert.True(loaded[0].DohEnabled);
-            Assert.Equal("https://cloudflare-dns.com/dns-query", loaded[0].DohUrl);
-            Assert.Equal("tunnel", loaded[0].DohRoute);
+            ProfileStore.Save(loaded, active, null, path); // the next save rewrites the file without the legacy fields
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("dns", raw);
+            Assert.DoesNotContain("doh", raw);
         }
         finally { File.Delete(path); }
     }
@@ -111,7 +103,24 @@ public class DesktopProfileTests
         Assert.Equal(cfg.Name, p.Name);
         Assert.Equal(cfg.Server, p.Host);
         Assert.True(p.Stealth);
-        Assert.Equal(["9.9.9.9"], p.Dns);
+    }
+
+    [Fact]
+    public void Legacy_Config_With_Dns_Imports_Cleanly()
+    {
+        // Plan server-controlled-dns: an OLD one-time config that still carries "dns" imports fine (unknown
+        // field ignored) — the profile simply has no resolver settings; the server delivers DNS now.
+        var app = new DesktopApp(TempPath());
+        var json = JsonSerializer.Serialize(new
+        {
+            server = "192.0.2.50", tcpPort = 7443, udpPort = 7443,
+            pskHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(), stealth = true,
+            name = "office-pc", dns = new[] { "9.9.9.9" }, network = "work",
+            clientId = "c-1", nodeKeyHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
+        });
+        var p = app.ImportConfig(json);
+        Assert.Equal("office-pc", p.Name);
+        Assert.Equal("work", p.Network);
     }
 
     [Fact]

@@ -77,18 +77,10 @@ public sealed class ClientStore : IClientAdmin
 
     // ---- IClientAdmin --------------------------------------------------------------------
 
-    public ClientConfig CreateClient(string networkId, string name, bool stealth, IReadOnlyList<string>? dns, string serverHost)
+    public ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost)
     {
         if (string.IsNullOrWhiteSpace(serverHost)) throw new ArgumentException("serverHost is required: the address clients dial (the web layer passes its request Host)");
         if (!NetworkInfo.IsSafeLabel(name)) throw new ArgumentException($"client name '{name}' is not a safe DNS label (want a-z, 0-9 and '-', 1..32 chars)");
-        string[]? dnsList = null;
-        if (dns is not null && dns.Count > 0) // validate once, at generation time — not on every client importing the file
-        {
-            dnsList = dns.Select(d =>
-                System.Net.IPAddress.TryParse(d, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
-                    ? ip.ToString()
-                    : throw new ArgumentException($"dns entry '{d}' is not an IPv4 address")).ToArray();
-        }
 
         byte[] networkPsk = _networkPsk(networkId); // throws KeyNotFoundException for an unknown network -> 404 upstream
 
@@ -115,7 +107,6 @@ public sealed class ClientStore : IClientAdmin
         {
             Server = serverHost.Trim(), TcpPort = _tcpPort, UdpPort = _udpPort,
             PskHex = networkPsk.ToHex(), Stealth = stealth, Name = name, // the NETWORK's PSK: the MAC + stealth key (shared per network)
-            Dns = dnsList is null or { Length: 0 } ? null : [.. dnsList],
             Network = networkId, ClientId = entry.ClientId, NodeKeyHex = nodeKeyHex,
         };
     }

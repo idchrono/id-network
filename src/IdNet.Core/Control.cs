@@ -21,7 +21,13 @@ namespace IdNet.Core;
 [JsonDerivedType(typeof(UpdateData), "upd-data")]
 [JsonDerivedType(typeof(UpdateEnd), "upd-end")]
 [JsonDerivedType(typeof(UpdateError), "upd-err")]
+[JsonDerivedType(typeof(DnsPolicy), "dns-policy")]
 public abstract record ControlMessage;
+
+/// <summary>One DNS endpoint the server tells clients to point their DNS at (plan server-controlled-dns): the
+/// built-in gateway's mesh-routable overlay IP plus the server's DNS listener port. Clients never configure
+/// resolvers themselves — the server is the single DNS authority for the mesh.</summary>
+public sealed record DnsEndpoint(string Ip, int Port);
 
 /// <summary>Node -> server: control-channel liveness probe. Intermediate NATs drop idle TCP flows in ~30-60 s,
 /// which silently evicted quiet members (server saw the close and broadcast PeerLeft). One-way traffic already
@@ -67,6 +73,16 @@ public sealed record Registered : ControlMessage
     public string? Subnet { get; init; }                 // overlay subnet CIDR of the joined network (e.g. "100.65.2.0/24"); old clients ignore it and assume 100.64.0.0/16
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UpdateOffer? LatestUpdate { get; init; }      // a newer client build for this node's platform is on the server (null = up to date / unknown platform); bytes travel via UpdateRequest/UpdateData
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DnsEndpoint? Dns { get; init; }               // the DNS endpoint to use for this network (plan server-controlled-dns); null = the server serves none (no exit node / DNS disabled) — old servers omit the field
+}
+
+/// <summary>Server -> node: the DNS endpoint for this network changed at runtime (plan server-controlled-dns) —
+/// the web UI saved new DNS settings, DNS was switched on/off, or the gateway re-registered with a new overlay
+/// IP. <see cref="Dns"/> null = the server no longer serves DNS here (the client drops its redirection).</summary>
+public sealed record DnsPolicy : ControlMessage
+{
+    public DnsEndpoint? Dns { get; init; }
 }
 
 /// <summary>A client-update artifact offered at registration — metadata only (the file itself streams on demand
@@ -203,7 +219,7 @@ public static class ControlFraming
     private static readonly HashSet<string> KnownTypes = new()
     {
         "register", "registered", "peer-joined", "peer-left", "punch-req", "punch-hint",
-        "ping", "pong", "rejected", "upd-req", "upd-data", "upd-end", "upd-err",
+        "ping", "pong", "rejected", "upd-req", "upd-data", "upd-end", "upd-err", "dns-policy",
     };
 
     private static bool TryGetKnownType(ReadOnlySpan<byte> json, out string type)

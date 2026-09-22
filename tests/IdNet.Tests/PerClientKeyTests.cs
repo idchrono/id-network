@@ -47,7 +47,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("default", "office-phone", stealth: false, dns: null, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("default", "office-phone", stealth: false, serverHost: "vps");
         var (nodeId, pub, psk, network) = IdentOf(cfg); // psk here is the NETWORK's PSK (the config carries it)
 
         var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "office-phone", cts.Token);
@@ -64,7 +64,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("work", "work-laptop", stealth: false, dns: null, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("work", "work-laptop", stealth: false, serverHost: "vps");
         var (nodeId, pub, psk, network) = IdentOf(cfg);
 
         var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "work-laptop", cts.Token);
@@ -81,7 +81,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("default", "doomed", stealth: false, dns: null, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("default", "doomed", stealth: false, serverHost: "vps");
         var (nodeId, pub, psk, network) = IdentOf(cfg);
 
         Assert.True(fx.Clients.RevokeClient("default", cfg.ClientId!));
@@ -100,7 +100,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("default", "phone", stealth: false, dns: null, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("default", "phone", stealth: false, serverHost: "vps");
         var (nodeId, _, psk, network) = IdentOf(cfg);
 
         // Claim the record's node id but present a DIFFERENT public key: the node id was minted for the record's key,
@@ -121,7 +121,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("default", "phone", stealth: false, dns: null, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("default", "phone", stealth: false, serverHost: "vps");
         var (nodeId, pub, _, network) = IdentOf(cfg);
         var workPsk = fx.Networks.Snapshot().First(n => n.Id == "work").Psk;
 

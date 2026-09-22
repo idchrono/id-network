@@ -70,6 +70,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     // Registry: networkId -> members. Guarded by _gate for mutations that must be atomic w.r.t. broadcasts.
     private readonly object _gate = new();
     private Action<DeviceEvent>? _registryPresence; // INetworkRegistry.PresenceChanged subscribers (explicit interface event)
+    private readonly Func<string, DnsEndpoint?>? _dnsEndpoint; // (networkId) -> served DNS endpoint or null (plan server-controlled-dns); null = server serves no DNS
 
     public int TcpPort { get; private set; }
     public int UdpPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
@@ -100,6 +101,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <summary>Raised when a control connection is refused (bad membership MAC, unknown network, malformed frame). Carries the
     /// remote address and the network that was targeted, so an operator can spot misconfigured clients.</summary>
     public event Action<RegistrationRefused>? RegistrationRefused;
+
+    /// <summary>Raised whenever a network's GATEWAY presence changes: registration (incl. re-registration, where the
+    /// overlay IP may have moved) or departure. Argument = the network id. The server wiring uses it to push a
+    /// <see cref="DnsPolicy"/> update — the served DNS endpoint IS the gateway's overlay IP (plan server-controlled-dns).</summary>
+    public event Action<string>? GatewayPresenceChanged;
 
     /// <summary>A connected mesh member.</summary>
     private sealed class Member(string nodeIdHex, string pubKeyHex, string overlayIp, string hostname, bool gateway)
@@ -140,13 +146,17 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// parsing — plan auto-server-address): a client's datagram source is by definition the public endpoint it
     /// dials, which the server's PublicAddress detector consumes. Cheap by design — filtering and dedupe live in
     /// the consumer. null = no observer (tests, the pre-feature wiring).</param>
-    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, TimeSpan? presenceTimeout = null, Action<string>? diag = null, IUpdateSource? updates = null, Action<IPEndPoint>? endpointObserved = null)
+    /// <param name="dnsEndpoint">(plan server-controlled-dns) Resolves the DNS endpoint served to a registering
+    /// network, or null when that network gets none. Stamped into <see cref="Registered.Dns"/> so the client can
+    /// point its resolvers at the mesh with no config. null = this server serves no DNS.</param>
+    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, TimeSpan? presenceTimeout = null, Action<string>? diag = null, IUpdateSource? updates = null, Action<IPEndPoint>? endpointObserved = null, Func<string, DnsEndpoint?>? dnsEndpoint = null)
     {
         if (networks.Count == 0) throw new ArgumentException("at least one network is required");
         _diag = diag; // verbose per-connection / UDP diagnostics for the serve console
         _clientLookup = clientLookup;
         _updates = updates;
         _endpointObserved = endpointObserved;
+        _dnsEndpoint = dnsEndpoint;
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         foreach (var n in networks)
         {
@@ -298,7 +308,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         List<PeerEntry> snapshot;
-        string assignedIp, displayName; bool isNewMember; Member member;
+        string assignedIp, displayName; bool isNewMember, wasGateway; Member member;
         lock (_gate)
         {
             isNewMember = !net.Members.ContainsKey(reg.NodeIdHex);
@@ -306,7 +316,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 ? existing : AddMemberLocked(net, reg);
             if (!string.IsNullOrEmpty(reg.Hostname)) member.Hostname = reg.Hostname; // refresh display name on (re)register
             if (isNewMember) member.DirectoryName = AssignDirectoryNameLocked(net, member); // first appearance decides the DNS name; stable thereafter
-            member.IsGateway = reg.Gateway;                                          // gateway advertisement may change
+            wasGateway = member.IsGateway;                                              // gateway advertisement may change
+            member.IsGateway = reg.Gateway;
             if (!string.IsNullOrEmpty(reg.ClientVersion)) member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
             member.ControlConn = client;   // (re)bind the live control connection
             member.ControlStream = stream; // and its mode-aware wrapper — all server->client writes go through it
@@ -328,7 +339,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 Size = art.Size, Sha256 = art.Sha256, UploadedAtUtc = art.UploadedAtUtc,
             };
 
-        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, LatestUpdate = offer }, ct).ConfigureAwait(false);
+        // Stamped into Registered (plan server-controlled-dns): the client points its resolvers at this endpoint
+        // with no config. Omitted on the wire when null (JsonIgnore WhenWritingNull) — an old server / DNS-off
+        // server simply delivers nothing, and the client runs without mesh DNS.
+        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, LatestUpdate = offer, Dns = _dnsEndpoint?.Invoke(net.Id) }, ct).ConfigureAwait(false);
 
         // Tell everyone else in THIS network about the newcomer.
         Broadcast(net, new PeerJoined { Peer = ToEntry(net.Members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
@@ -338,6 +352,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             PresenceChanged?.Invoke(new MeshPresence(reg.NodeIdHex, displayName, assignedIp, true, version, net.Id)); // genuine join only, not reconnects
             RaiseRegistryPresence(true, net, member);
         }
+        if (reg.Gateway || wasGateway) GatewayPresenceChanged?.Invoke(net.Id); // the served endpoint IS the gateway's overlay IP — push a DNS policy update whenever its presence changes
         return (member, net);
     }
 
@@ -642,6 +657,18 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         Broadcast(net, new PeerLeft { NodeIdHex = nodeIdHex }, except: null);
         PresenceChanged?.Invoke(new MeshPresence(nodeIdHex, hostname, overlayIp, false, "", net.Id));
         RaiseRegistryPresence(false, net, gone);
+        if (gone.IsGateway) GatewayPresenceChanged?.Invoke(net.Id); // the endpoint is gone — push a null policy so clients drop the mesh DNS
+    }
+
+    /// <summary>Sends one control message to every connected member of a network (optionally skipping one). The
+    /// server-side wiring uses it to push <see cref="DnsPolicy"/> updates after a DNS settings change or a gateway
+    /// presence change (plan server-controlled-dns). No-op for an unknown network.</summary>
+    public void SendToNetwork(string networkId, ControlMessage msg, string? except = null)
+    {
+        Net? net;
+        lock (_gate) net = _nets.TryGetValue(networkId, out var n) ? n : null;
+        if (net is null) return;
+        Broadcast(net, msg, except);
     }
 
     /// <summary>Force-remove a live member (client revocation, plan SPLIT T2): the normal departure path (lease,
