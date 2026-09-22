@@ -1,3 +1,12 @@
+---
+type: Reference
+title: Wire protocol
+description: UDP data-plane envelope and TCP control-plane framing with all message types, fields, and membership MAC.
+tags: [protocol, wire-format, udp, tcp]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # Wire protocol
 
 Two transports: a **UDP data plane** (encrypted traffic + handshake) and a **TCP control plane** (registration/directory/punch). Source of truth: `src/IdNet.Core/Wire.cs` and `Control.cs`.

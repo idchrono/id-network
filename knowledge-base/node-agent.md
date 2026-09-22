@@ -1,3 +1,12 @@
+---
+type: Component
+title: Node agent (MeshNode)
+description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
+tags: [core, engine, mesh]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # Node agent (`MeshNode`)
 
 Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; on Linux driven by the **`idnet-desktop`** client's `Engine` (`src/IdNet.Desktop/Engine.cs`, headless via `--config FILE`), on macOS by `IdNet.Mac`, and on Android by the `VpnService` (see [android-client.md](./android-client.md)).
@@ -44,7 +53,6 @@ Parses the envelope and dispatches `HsInit` / `HsReply` / `Data` / `Ping` / `Pon
 - **Initiator** (`StartHandshakeAsync`): `Handshake.Initiate(ourPriv, peerPub)`, store `Pending`, send `HsInit`. On `HsReply`: `Pending.Complete(m2)` → set Send/Recv ciphers → flush queue. An attempt that never gets an `HsReply` (dropped packet, peer still starting, stale/dead endpoint) is abandoned and re-initiated on the next outbound packet once it is older than 8 s — a single lost first attempt must not wedge the peer pair forever. A placeholder peer whose static key the directory hasn't delivered yet is skipped (nothing to authenticate against) until `UpsertPeer` adopts the real key.
 - **Responder** (`OnHandshakeInit`): `Handshake.Respond(m1, ourPriv)` (throws on forged input → dropped) → set ciphers → reply `HsReply`. If the frame arrived directly (source ≠ server UDP endpoint), that source is recorded as a confirmed direct path (`DirectEp`) — this is also how a node whose directory entry was learned through NAT learns a sender's real address: the sender's first direct frame carries the truth in its source field.
 - **Stale-session recovery** (`KeepaliveSweepAsync`): a session where authenticated replies stopped while we keep sending (peer restarted — its replay window/keys reset, so every frame now fails its AEAD silently forever) is torn down after ~60 s (3× the 20 s keepalive interval): ciphers and `DirectEp` dropped, the next packet re-handshakes over the current directory endpoints. The sweep also probes: idle session-ready peers get an encrypted empty-payload Data keepalive; peers with a handshake in flight get plaintext Pings to keep NAT bindings and hole punches warm.
-- **Responder** (`OnHandshakeInit`): `Handshake.Respond(m1, ourPriv)` (throws on forged input → dropped) → set ciphers → reply `HsReply`. If the frame arrived directly (source ≠ server UDP endpoint), that source is recorded as a confirmed direct path (`DirectEp`) — this is also how a node whose directory entry was learned through NAT learns a sender's real address: the sender's first direct frame carries the truth in its source field.
 
 ## Path selection & relay fallback (`SendFrameAsync`)
 For each outbound frame, in priority order:

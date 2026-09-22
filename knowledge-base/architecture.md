@@ -1,3 +1,12 @@
+---
+type: Architecture
+title: System architecture
+description: High-level system overview, server and client binaries, components, two-plane design, threading model, overlay addressing.
+tags: [architecture, overview]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # Architecture
 
 ## Big picture

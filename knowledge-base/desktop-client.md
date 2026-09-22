@@ -1,3 +1,12 @@
+---
+type: Component
+title: Linux desktop client (idnet-desktop)
+description: Linux desktop client with profiles, embedded web UI, tray, service mode, local DNS resolver, and self-update.
+tags: [linux, desktop, client]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # Linux desktop client (`idnet-desktop`) — architecture
 
 The `IdNet.Droid` analogue for Linux: one self-contained binary (**`idnet-desktop`**, `src/IdNet.Desktop`) that

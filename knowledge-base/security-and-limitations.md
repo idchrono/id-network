@@ -1,3 +1,12 @@
+---
+type: Reference
+title: Security model & limitations
+description: Trust model, what the data plane protects, known limitations, and roadmap.
+tags: [security, limitations, trust-model]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # Security model & limitations
 
 Honest assessment of what idnet currently protects and what it does **not**. Read this before using it on anything sensitive — the crypto is purpose-built and unaudited, and membership/ACLs are MVP-grade.
@@ -44,7 +53,7 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
 
 ### Scope limits
 - **IPv4 only** (`ExtractDestination` reads an IPv4 header; overlays are `100.64.0.0/16` + `100.65.x.0/24` per network).
-- Linux nodes only for the real TUN path (macOS/Windows not implemented); tests use in-memory loopback TUNs.
+- Linux and macOS nodes for the real TUN path (Windows not implemented); tests use in-memory loopback TUNs.
 
 ### Web management UI
 
