@@ -17,6 +17,7 @@
 | [Join Links](features/join-links.md) | One-time add-device links (unique token, 10-min TTL, single-use) with a QR code in the server web UI; clients import the profile from the link (deep link / `--config URL`) instead of a JSON file. | None |
 | [Auto Server Address](features/auto-server-address.md) | The client config's "server" address is the server's auto-detected WAN IP (pin → HTTP echo → observed UDP source, Host-header fallback); the editable "server host" field is removed from the add-device modal and shown read-only. | None |
 | [Server-Controlled DNS](features/server-controlled-dns.md) | DNS becomes a server-side concern: the VPS's built-in resolver serves the mesh (foreign names via a DoH provider configured in the server web UI) and clients get the endpoint from the server at registration — DNS/DoH settings are removed from desktop & Android profiles, and desktop system DNS is redirected automatically. | None |
+| [Container Deploy](features/container-deploy.md) | One-SSH install of the server as a container: `deploy-container.sh` builds the version-stamped image, transfers it via `docker save\|ssh load` (engine auto-installed if missing), runs it as a systemd service with data in the host dir `/var/lib/idnet` (survives container removal), opens firewall ports by default, and sets up auto-update (systemd timer, registry or newer local image). Backups become a server feature in the web UI (configure schedule/retention, create now, download the archive), with restore via the deploy script. | None |
 
 ## Tasks
 
