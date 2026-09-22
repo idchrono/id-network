@@ -210,9 +210,8 @@ public class DohClientTests
         Assert.Equal(DohRoute.Tunnel, client.Route);
         // The mark that would be stamped on new sockets tracks the route (the ConnectCallback seam).
         Assert.Equal(MeshNode.SocketMark, DohClient.MarkForRoute(DohRoute.Direct));
-        Assert.Equal(Rt.ProxyMark, DohClient.MarkForRoute(DohRoute.Tunnel));
+        Assert.Equal(0, DohClient.MarkForRoute(DohRoute.Tunnel));
         Assert.Equal(MeshNode.SocketMark, 0x4944); // "ID" — the full-tunnel loop-avoidance mark
-        Assert.Equal(Rt.ProxyMark, 0x4950);       // "IP" — the proxy/tunnel-table mark
     }
 
     [Fact]

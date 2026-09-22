@@ -10,6 +10,7 @@ public sealed class DesktopApp
     private readonly object _gate = new();
     private readonly string _profilesPath;
     private List<Profile> _profiles;
+    private List<ChainProfile> _chains;
     private string? _activeId;
 
     public Engine Engine { get; }
@@ -28,7 +29,7 @@ public sealed class DesktopApp
     {
         Engine = new Engine();
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
-        (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
+        (_profiles, _activeId, _chains) = ProfileStore.Load(_profilesPath);
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
         Engine.DohError += s => DohError?.Invoke(s);
@@ -92,8 +93,6 @@ public sealed class DesktopApp
             status = e.Status,
             profile = e.ProfileLabel,
             fullTunnel = e.FullTunnel,
-            proxyMode = e.ProxyMode,
-            proxyPort = e.ProxyPort,
             stealth = e.Stealth,
             exitNode = e.ExitNode,
             overlayIp = e.OverlayIp?.ToString(),
@@ -121,7 +120,46 @@ public sealed class DesktopApp
 
     public object GetProfiles()
     {
-        lock (_gate) return new { profiles = _profiles.ToList(), activeId = _activeId };
+        lock (_gate) return new { profiles = _profiles.ToList(), activeId = _activeId, chains = _chains.ToList() };
+    }
+
+    public ChainProfile UpsertChain(ChainProfile chain)
+    {
+        lock (_gate)
+        {
+            if (chain.ProfileIds.Count != 2)
+                throw new ArgumentException("a chain must have exactly 2 profile IDs");
+            foreach (var pid in chain.ProfileIds)
+                if (!_profiles.Any(p => p.Id == pid))
+                    throw new ArgumentException($"unknown profile '{pid}' in chain");
+            var existing = _chains.FirstOrDefault(c => c.Id == chain.Id);
+            ChainProfile result;
+            if (existing is null)
+            {
+                _chains.Add(chain);
+                result = chain;
+            }
+            else
+            {
+                _chains[_chains.IndexOf(existing)] = chain;
+                result = chain;
+            }
+            ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
+            return result;
+        }
+    }
+
+    public bool DeleteChain(string id)
+    {
+        lock (_gate)
+        {
+            var i = _chains.FindIndex(c => c.Id == id);
+            if (i < 0) return false;
+            _chains.RemoveAt(i);
+            ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
+            AppLog.Add($"chain '{id}' deleted");
+            return true;
+        }
     }
 
     /// <summary>Create or update a profile (by <see cref="Profile.Id"/>). Identity fields (node key, client id,
@@ -152,7 +190,7 @@ public sealed class DesktopApp
                 result = p;
             }
             if (_activeId is null || !_profiles.Any(x => x.Id == _activeId)) _activeId = result.Id;
-            ProfileStore.Save(_profiles, _activeId, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
             return result;
         }
     }
@@ -169,7 +207,7 @@ public sealed class DesktopApp
             _profiles.RemoveAt(i);
             if (_profiles.Count == 0) _profiles.Add(new Profile());
             if (_activeId == id) _activeId = _profiles[0].Id;
-            ProfileStore.Save(_profiles, _activeId, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
             AppLog.Add($"profile '{name}' deleted");
             return true;
         }
@@ -207,7 +245,7 @@ public sealed class DesktopApp
                 result = imported;
             }
             _activeId = result.Id;
-            ProfileStore.Save(_profiles, _activeId, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
         }
         AppLog.Add($"imported config '{result.Name}' (server {cfg.Server}, network '{cfg.Network}')");
         return result;
@@ -224,10 +262,9 @@ public sealed class DesktopApp
     }
 
     /// <summary>Connect using the active (or given) profile. <paramref name="fullTunnelOverride"/> is the UI's
-    /// quick-toggle; absent = the profile's stored value. <paramref name="proxyMode"/> selects the third egress
-    /// mode: a local SOCKS5 proxy on the profile's port instead of host-wide routing.
+    /// quick-toggle; absent = the profile's stored value.
     /// Returns an error message or null when connecting.</summary>
-    public string? RequestConnect(string? profileId, bool? fullTunnelOverride = null, bool proxyMode = false)
+    public string? RequestConnect(string? profileId, bool? fullTunnelOverride = null)
     {
         Profile? p;
         lock (_gate)
@@ -238,10 +275,57 @@ public sealed class DesktopApp
         }
         if (p is null)
             return profileId is null || profileId.Length == 0 ? "no profile available" : $"unknown profile '{profileId}'";
-        return RequestConnect(p, fullTunnelOverride, proxyMode);
+        return RequestConnect(p, fullTunnelOverride);
     }
 
-    public string? RequestConnect(Profile p, bool? fullTunnelOverride = null, bool proxyMode = false)
+    /// <summary>Connect using a chain profile: resolves each hop's profile into ConnectParams and starts
+    /// a sequential chain connection through the Engine. Returns an error message or null when connecting.</summary>
+    public string? RequestChainConnect(string chainId, bool? fullTunnelOverride = null)
+    {
+        ChainProfile? chain;
+        List<Profile> profilesCopy;
+        lock (_gate)
+        {
+            chain = _chains.FirstOrDefault(c => c.Id == chainId);
+            profilesCopy = _profiles.ToList();
+        }
+        if (chain is null) return $"unknown chain '{chainId}'";
+        if (chain.ProfileIds.Count != 2) return $"chain '{chain.Name}' must have exactly 2 hops";
+
+        var hops = new List<ConnectParams>();
+        foreach (var pid in chain.ProfileIds)
+        {
+            var p = profilesCopy.FirstOrDefault(x => x.Id == pid);
+            if (p is null) return $"chain '{chain.Name}': unknown profile '{pid}'";
+            if (string.IsNullOrWhiteSpace(p.Host))
+                return $"chain '{chain.Name}': profile '{p.Name}' has no server host";
+            if (string.IsNullOrWhiteSpace(p.PskHex))
+                return $"chain '{chain.Name}': profile '{p.Name}': PSK is empty";
+            byte[] psk;
+            try { psk = Convert.FromHexString(p.PskHex.Trim()); }
+            catch (FormatException) { return $"chain '{chain.Name}': profile '{p.Name}': PSK is not valid hex"; }
+            if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network))
+                return $"chain '{chain.Name}': profile '{p.Name}': missing node key or network";
+
+            var dohErr = ResolveDoh(p, out var doh);
+            if (dohErr is not null) return $"chain '{chain.Name}': {dohErr}";
+
+            hops.Add(new ConnectParams(
+                p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
+                p.NodeKeyHex, p.Network,
+                string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
+                fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns, ExitNode, p.LocalSubnets,
+                Doh: doh));
+        }
+
+        var err = Engine.ConnectChain(hops);
+        if (err is not null) return err;
+
+        AppLog.Add($"chain connect: '{chain.Name}' ({chain.ProfileIds.Count} hops)");
+        return null;
+    }
+
+    public string? RequestConnect(Profile p, bool? fullTunnelOverride = null)
     {
         if (string.IsNullOrWhiteSpace(p.Host))
             return $"profile '{p.Name}' has no server host — edit it first";
@@ -261,7 +345,6 @@ public sealed class DesktopApp
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
             fullTunnelOverride ?? p.FullTunnel, p.Stealth, p.Dns, ExitNode, p.LocalSubnets,
-            ProxyMode: proxyMode, ProxyPort: p.ProxyPort,
             Doh: doh));
         if (err is null)
         {
@@ -270,7 +353,7 @@ public sealed class DesktopApp
                 if (!ReferenceEquals(_activeId, p.Id))
                 {
                     _activeId = p.Id;
-                    ProfileStore.Save(_profiles, _activeId, _profilesPath);
+                    ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
                 }
             }
         }

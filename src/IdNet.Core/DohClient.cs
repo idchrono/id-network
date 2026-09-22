@@ -91,9 +91,9 @@ public sealed class DohClient : IDisposable
     }
 
     /// <summary>The SO_MARK per route (Linux policy routing): Direct escapes the full-tunnel catch-all through the
-    /// 0x4944 fwmark rule (main table → physical interface); Tunnel takes the 0x4950 proxy rule (tunnel table → TUN
-    /// → exit node) — under full tunnel any non-0x4944 mark falls into the catch-all and rides the TUN anyway.</summary>
-    public static int MarkForRoute(DohRoute route) => route == DohRoute.Tunnel ? Rt.ProxyMark : MeshNode.SocketMark;
+    /// 0x4944 fwmark rule (main table → physical interface); Tunnel uses mark 0 so it falls into the catch-all
+    /// and rides the TUN → exit node under full tunnel.</summary>
+    public static int MarkForRoute(DohRoute route) => route == DohRoute.Tunnel ? 0 : MeshNode.SocketMark;
 
     /// <summary>Hot-swap the provider endpoint. In-flight requests keep their old connection; new ones go to the
     /// new endpoint (the pooled handler is rebuilt so the switch is real, not just a flag).</summary>

@@ -8,15 +8,12 @@ namespace IdNet.Desktop;
 public enum TunnelState { Idle, Connecting, Connected }
 
 /// <summary>Everything needed to join a mesh, resolved from a profile (or a one-time config): the same inputs the
-/// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.
-/// <see cref="ProxyMode"/> is the third egress mode alongside split/full-tunnel: the mesh still comes up, but NO
-/// host routing is changed — instead a local SOCKS5 proxy on <see cref="ProxyPort"/> carries the marked traffic
-/// through the mesh's exit node (see <see cref="Socks5Proxy"/>).</summary>
+/// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.</summary>
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool FullTunnel, bool Stealth, IReadOnlyList<string> Dns, bool ExitNode = false,
-    IReadOnlyList<string>? LocalSubnets = null, bool ProxyMode = false, int ProxyPort = 1080,
+    IReadOnlyList<string>? LocalSubnets = null,
     DohOptions? Doh = null);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
@@ -30,16 +27,17 @@ public sealed class Engine
         public required MeshNode Node;
         public required CancellationTokenSource Cts;
         public required ConnectParams Params;
-        public Socks5Proxy? Proxy; // proxy mode: started after the overlay IP lands, stopped on teardown
         public DnsServer? Dns;    // local resolver (plan dns-over-https): 127.0.0.1:5353, stopped before the node
         public DohClient? Doh;    // the DoH client behind the resolver (its stats feed /api/dns/stats); owned by Dns
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
+        public int HopIndex; // position in the chain (0 = first hop)
     }
 
     private readonly object _gate = new();
     private Session? _session;
+    private List<Session>? _chain; // non-null when a chain connection is active
 
     /// <summary>A tunnel session's identity + start time — for the stats session record.</summary>
     public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel, bool Stealth);
@@ -66,19 +64,39 @@ public sealed class Engine
 
     public event Action<ControlLinkRestored>? LinkRestored;
 
-    /// <summary>The active session's live traffic/loss counters (null when idle) — the stats sampler's tick source.</summary>
+    /// <summary>The active session's live traffic/loss counters (null when idle) — the stats sampler's tick source.
+    /// For chain connections, aggregates traffic across all hops.</summary>
     public TrafficStats? Traffic
     {
-        get { var s = _session; return s is null ? null : s.Node.GetTrafficStats(); }
+        get
+        {
+            List<Session>? chain;
+            Session? single;
+            lock (_gate) { chain = _chain; single = _session; }
+            if (chain is not null)
+            {
+                long tunTx = 0, tunRx = 0, tunTxP = 0, tunRxP = 0, udpTx = 0, udpRx = 0;
+                long dropNp = 0, dropNe = 0, dropUr = 0, dropQo = 0, rxAf = 0, stale = 0;
+                foreach (var s in chain)
+                {
+                    var t = s.Node.GetTrafficStats();
+                    tunTx += t.TunTxBytes; tunRx += t.TunRxBytes;
+                    tunTxP += t.TunTxPackets; tunRxP += t.TunRxPackets;
+                    udpTx += t.UdpTxBytes; udpRx += t.UdpRxBytes;
+                    dropNp += t.DropNoPeer; dropNe += t.DropNoExit;
+                    dropUr += t.DropUnroutable; dropQo += t.DropQueueOverflow;
+                    rxAf += t.RxAuthFailed; stale += t.StaleSessions;
+                }
+                return new TrafficStats(tunTx, tunRx, tunTxP, tunRxP, udpTx, udpRx, dropNp, dropNe, dropUr, dropQo, rxAf, stale);
+            }
+            return single is null ? null : single.Node.GetTrafficStats();
+        }
     }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
     public string Status { get; private set; } = "idle";
     public string? ProfileLabel => _session?.Params.ProfileLabel;
     public bool FullTunnel => _session?.Params.FullTunnel ?? false;
-    public bool ProxyMode => _session?.Params.ProxyMode ?? false;
-    /// <summary>The SOCKS5 port of a live proxy-mode session (null when not in proxy mode).</summary>
-    public int? ProxyPort => _session?.Params.ProxyMode == true ? _session.Params.ProxyPort : null;
     public bool Stealth => _session?.Params.Stealth ?? false;
     public bool ExitNode => _session?.Params.ExitNode ?? false;
     public IPAddress? OverlayIp => _session?.Node.OverlayIp;
@@ -160,9 +178,7 @@ public sealed class Engine
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
                 tcpEp, udpEp,
                 AdvertiseGateway: p.ExitNode,
-                // Proxy mode rides the exit-node data plane too: non-mesh destinations must be routed to an exit,
-                // even though NO kernel default route is installed (the proxy's SO_MARK carries the traffic).
-                FullTunnel: p.FullTunnel || p.ProxyMode, Stealth: p.Stealth,
+                FullTunnel: p.FullTunnel, Stealth: p.Stealth,
                 Diag: m => AppLog.Add($"[diag] {m}"),
                 DnsServers: dns.Length > 0 ? dns : null,
                 NetworkId: p.NetworkId, Name: p.DeviceName));
@@ -197,7 +213,6 @@ public sealed class Engine
             State = TunnelState.Connecting;
             Status = $"connecting to {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})…";
             AppLog.Add($"connect: profile '{p.ProfileLabel}' -> {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})" +
-                (p.ProxyMode ? $" · proxy mode (SOCKS5 :{p.ProxyPort})" : "") +
                 (p.FullTunnel ? " · full tunnel" : "") + (p.Stealth ? " · stealth" : "") +
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
@@ -214,11 +229,20 @@ public sealed class Engine
     }
 
     /// <summary>Leave the mesh (graceful: cancels the session, tears down full-tunnel routing, closes TUN/node).
-    /// Resolves once teardown completes; safe to call when idle.</summary>
+    /// Resolves once teardown completes; safe to call when idle. For chain connections, tears down all hops
+    /// in reverse order.</summary>
     public async Task DisconnectAsync()
     {
+        List<Session>? chain;
         Session? session;
-        lock (_gate) { session = _session; }
+        lock (_gate) { chain = _chain; session = _session; }
+        if (chain is not null)
+        {
+            Status = "disconnecting…";
+            FireStateChanged();
+            await TeardownChainAsync(chain, "disconnected");
+            return;
+        }
         if (session is null) return;
         Status = "disconnecting…";
         FireStateChanged();
@@ -229,8 +253,15 @@ public sealed class Engine
     /// <summary>Hard shutdown used at process exit: tears down whatever session exists, best effort, no await storms.</summary>
     public void Shutdown()
     {
+        List<Session>? chain;
         Session? session;
-        lock (_gate) { session = _session; }
+        lock (_gate) { chain = _chain; session = _session; }
+        if (chain is not null)
+        {
+            foreach (var s in chain) s.Cts.Cancel();
+            _ = Task.Run(async () => await TeardownChainAsync(chain, "stopped", logFinal: false));
+            return;
+        }
         if (session is null) return;
         session.Cts.Cancel();
         _ = Task.Run(async () => await TeardownAsync(session, "stopped", logFinal: false));
@@ -463,34 +494,7 @@ public sealed class Engine
             AppLog.Add(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}): " +
                 string.Join(", ", peers.Select(x => $"{(string.IsNullOrEmpty(x.Name) ? x.NodeIdHex[..Math.Min(8, x.NodeIdHex.Length)] : x.Name)} {x.OverlayIp}")));
 
-            if (s.Params.ProxyMode)
-            {
-                try
-                {
-                    NetConfig.SetupProxyRouting(s.Tun.Name, localSubnets: s.Params.LocalSubnets);
-                    var dns = s.Params.Dns
-                        .Select(d => { try { return new IPEndPoint(IPAddress.Parse(d), 53); } catch { return null; } })
-                        .Where(x => x is not null)
-                        .Select(x => x!)
-                        .ToList();
-                    var proxy = new Socks5Proxy(IPAddress.Loopback, s.Params.ProxyPort, dns, s.Params.Stealth, m => AppLog.Add($"[socks] {m}"));
-                    proxy.Start(); // throws when the port is taken — the mesh stays up in split mode below
-                    s.Proxy = proxy;
-                    AppLog.Add(s.Node.HasGateway
-                        ? $"proxy mode ON: SOCKS5 127.0.0.1:{proxy.Port} — only its traffic rides the mesh, via the exit gateway"
-                        : $"proxy mode ON: SOCKS5 127.0.0.1:{proxy.Port}, but no exit node advertised yet — internet-bound proxy traffic stays down until one joins");
-                    if (s.Params.LocalSubnets is { Count: > 0 } ls)
-                        AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
-                }
-                catch (Exception ex)
-                {
-                    try { s.Proxy?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ }
-                    s.Proxy = null;
-                    NetConfig.TeardownProxyRouting(localSubnets: s.Params.LocalSubnets);
-                    AppLog.Add($"could not enable proxy mode: {ex.Message} (tunnel kept up in split mode)");
-                }
-            }
-            else if (s.Params.FullTunnel)
+            if (s.Params.FullTunnel)
             {
                 try
                 {
@@ -562,7 +566,6 @@ public sealed class Engine
     {
         if (s.TornDown) return;
         s.TornDown = true;
-        bool wasProxy = s.Params.ProxyMode;
         bool wasFullTunnel = s.Params.FullTunnel;
         var localSubnets = s.Params.LocalSubnets;
         lock (_gate) if (ReferenceEquals(_session, s)) _session = null;
@@ -572,10 +575,8 @@ public sealed class Engine
         try
         {
             s.Cts.Cancel();
-            if (s.Proxy is { } proxy) { try { await proxy.DisposeAsync(); } catch { /* best effort */ } } // stop the proxy FIRST: its sockets are the mesh's customers
             if (s.Dns is { } dns) { try { await dns.DisposeAsync(); } catch { /* best effort */ } } // stops the DoH client too (it disposes it); before the node the directory reads
-            if (wasProxy) NetConfig.TeardownProxyRouting(localSubnets: localSubnets);
-            else if (wasFullTunnel) NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
+            if (wasFullTunnel) NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
             try
             {
                 s.Node.UpdateAvailable -= OnNodeUpdateOffer;
@@ -596,4 +597,224 @@ public sealed class Engine
     }
 
     private void FireStateChanged() => StateChanged?.Invoke();
+
+    /// <summary>Connect a chain of hops sequentially: each hop's MeshNode sockets are bound to the previous hop's
+    /// TUN device via ProtectSocket (SO_BINDTODEVICE). Returns an error message or null when the chain is running.</summary>
+    public string? ConnectChain(IReadOnlyList<ConnectParams> hops)
+    {
+        if (hops.Count < 2) return "chain requires at least 2 hops";
+        lock (_gate)
+        {
+            if (_session is not null || _chain is not null)
+                return "already connected or connecting — disconnect first";
+        }
+
+        var sessions = new List<Session>();
+        try
+        {
+            for (int i = 0; i < hops.Count; i++)
+            {
+                var p = hops[i];
+                IPEndPoint tcpEp, udpEp;
+                try { tcpEp = NetConfig.ResolveEp(p.Host, p.TcpPort); udpEp = NetConfig.ResolveEp(p.Host, p.UdpPort); }
+                catch (Exception ex) { CleanupSessions(sessions); return $"hop {i}: cannot reach '{p.Host}': {ex.Message}"; }
+
+                IPAddress[] dns;
+                try { dns = p.Dns.Count > 0 ? [.. p.Dns.Select(d => IPAddress.Parse(d))] : []; }
+                catch (Exception ex) { CleanupSessions(sessions); return $"hop {i}: bad dns address: {ex.Message}"; }
+
+                KeyPair kp;
+                try
+                {
+                    var priv = Convert.FromHexString(p.NodeKeyHex);
+                    if (priv.Length != 32) throw new FormatException("node key is not a 32-byte X25519 private key");
+                    kp = KeyPair.FromPrivate(priv);
+                }
+                catch (Exception ex) { CleanupSessions(sessions); return $"hop {i}: bad key material: {ex.Message}"; }
+
+                LinuxTun tun;
+                try { tun = new LinuxTun("idnet%d"); }
+                catch (Exception ex) { CleanupSessions(sessions); return $"hop {i}: cannot create TUN device: {ex.Message}"; }
+
+                var cts = new CancellationTokenSource();
+                string? prevTunName = i > 0 ? sessions[i - 1].Tun.Name : null;
+                Func<System.Net.Sockets.Socket, bool>? protect = prevTunName is not null
+                    ? sock => SocketMarking.TryBindToDevice(sock, prevTunName, m => AppLog.Add($"[chain] {m}"))
+                    : null;
+
+                var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
+                    tcpEp, udpEp,
+                    AdvertiseGateway: p.ExitNode,
+                    FullTunnel: p.FullTunnel, Stealth: p.Stealth,
+                    ProtectSocket: protect,
+                    Diag: m => AppLog.Add($"[diag][hop{i}] {m}"),
+                    DnsServers: dns.Length > 0 ? dns : null,
+                    NetworkId: p.NetworkId, Name: p.DeviceName));
+                node.PeerPresenceChanged += ForwardPresence;
+                node.UpdateAvailable += OnNodeUpdateOffer;
+                node.LinkLost += ForwardLinkLost;
+                node.LinkRestored += ForwardLinkRestored;
+
+                var session = new Session
+                {
+                    Tun = tun, Node = node, Cts = cts, Params = p,
+                    StartedUtc = DateTime.UtcNow, HopIndex = i
+                };
+                sessions.Add(session);
+            }
+
+            lock (_gate)
+            {
+                if (_session is not null || _chain is not null)
+                {
+                    CleanupSessions(sessions);
+                    return "already connected or connecting — disconnect first";
+                }
+                _chain = sessions;
+            }
+
+            State = TunnelState.Connecting;
+            Status = $"connecting chain ({hops.Count} hops)…";
+            AppLog.Add($"chain connect: {hops.Count} hops starting");
+            FireStateChanged();
+
+            foreach (var s in sessions)
+                SessionStarted?.Invoke(new SessionInfo(s.StartedUtc, s.Params.ProfileLabel, s.Params.Host, s.Params.NetworkId, s.Params.FullTunnel, s.Params.Stealth));
+
+            _ = Task.Run(() => PumpChainAsync(sessions));
+            return null;
+        }
+        catch (Exception ex)
+        {
+            CleanupSessions(sessions);
+            return $"chain connect failed: {ex.Message}";
+        }
+    }
+
+    private static void CleanupSessions(List<Session> sessions)
+    {
+        foreach (var s in sessions)
+        {
+            try { s.Cts.Cancel(); } catch { }
+            try { s.Node.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+            try { s.Tun.Dispose(); } catch { }
+        }
+    }
+
+    private async Task PumpChainAsync(List<Session> sessions)
+    {
+        var ct = sessions[0].Cts.Token;
+        try
+        {
+            for (int i = 0; i < sessions.Count; i++)
+            {
+                var s = sessions[i];
+                Status = $"connecting chain: hop {i + 1}/{sessions.Count} ({s.Params.ProfileLabel})…";
+                FireStateChanged();
+
+                _ = Task.Run(() => s.Node.StartAsync(ct), ct);
+                var ip = await NetConfig.WaitForOverlayIpAsync(s.Node, TimeSpan.FromSeconds(15));
+                if (ct.IsCancellationRequested) return;
+                if (ip is null)
+                {
+                    await FailChainAsync(sessions, $"hop {i}: timed out waiting for overlay IP");
+                    return;
+                }
+
+                int mtu = ComputeChainMtu(i);
+                NetConfig.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet, mtu);
+                s.ConfiguredIp = ip;
+                AppLog.Add($"chain hop {i}: {s.Tun.Name} = {ip}/{NetConfig.Prefix(s.Node.OverlaySubnet)} (mtu {mtu})");
+            }
+
+            var lastHop = sessions[^1];
+            if (lastHop.Params.FullTunnel)
+            {
+                try
+                {
+                    NetConfig.SetupFullTunnel(lastHop.Tun.Name, localSubnets: lastHop.Params.LocalSubnets);
+                    AppLog.Add("chain full-tunnel ON: default route via last hop's exit gateway");
+                }
+                catch (Exception ex)
+                {
+                    NetConfig.TeardownFullTunnel();
+                    AppLog.Add($"chain: could not enable full tunnel: {ex.Message} (chain kept up in split mode)");
+                }
+            }
+
+            StartLocalDns(lastHop);
+
+            State = TunnelState.Connected;
+            Status = $"chain connected ({sessions.Count} hops) — {lastHop.ConfiguredIp}";
+            FireStateChanged();
+
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+        catch (OperationCanceledException) { /* graceful disconnect/shutdown */ }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                AppLog.Add($"chain ERROR: {ex}");
+                await FailChainAsync(sessions, ex.Message);
+                return;
+            }
+        }
+        finally
+        {
+            if (ct.IsCancellationRequested)
+                await TeardownChainAsync(sessions, "disconnected", logFinal: false);
+        }
+    }
+
+    private async Task FailChainAsync(List<Session> sessions, string message)
+    {
+        AppLog.Add($"chain connect failed: {message}");
+        foreach (var s in sessions) s.Cts.Cancel();
+        await TeardownChainAsync(sessions, $"error: {message}");
+    }
+
+    private async Task TeardownChainAsync(List<Session> sessions, string finalStatus, bool logFinal = true)
+    {
+        lock (_gate) { if (ReferenceEquals(_chain, sessions)) _chain = null; }
+
+        for (int i = sessions.Count - 1; i >= 0; i--)
+        {
+            var s = sessions[i];
+            if (s.TornDown) continue;
+            s.TornDown = true;
+            SessionEnded?.Invoke(new SessionEndInfo(finalStatus, s.Node.GetTrafficStats()));
+            try
+            {
+                s.Cts.Cancel();
+                if (s.Dns is { } dns) { try { await dns.DisposeAsync(); } catch { } }
+                if (i == sessions.Count - 1 && s.Params.FullTunnel)
+                    NetConfig.TeardownFullTunnel(localSubnets: s.Params.LocalSubnets);
+                try
+                {
+                    s.Node.UpdateAvailable -= OnNodeUpdateOffer;
+                    s.Node.LinkLost -= ForwardLinkLost;
+                    s.Node.LinkRestored -= ForwardLinkRestored;
+                }
+                catch { }
+                await s.Node.DisposeAsync();
+            }
+            catch (Exception e) { AppLog.Add($"chain teardown hop {i}: {e.Message}"); }
+            try { s.Tun.Dispose(); } catch { }
+        }
+
+        _downloadCts?.Cancel();
+        State = TunnelState.Idle;
+        Status = finalStatus;
+        if (logFinal) AppLog.Add(finalStatus);
+        FireStateChanged();
+    }
+
+    private static int ComputeChainMtu(int hopIndex)
+    {
+        const int baseMtu = 1400;
+        const int overheadPerHop = 60;
+        const int minMtu = 1280;
+        return Math.Max(minMtu, baseMtu - (hopIndex * overheadPerHop));
+    }
 }
