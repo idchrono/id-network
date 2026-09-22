@@ -1,5 +1,7 @@
 # Join Links — one-time add-device links + QR
 
+## Status: Completed (2026-09-21 — commit 0e1c325)
+
 Replace the "copy / download the one-time config JSON" flow with a **one-time link**: `http(s)://<server-host>:<web-port>/join/<token>` — a unique random token, valid **10 minutes** after creation, **single-use** (the first import consumes it). The server web UI shows the link + a **QR code** (phone camera → profile in two taps); clients import **from the link** instead of from a JSON file. The config JSON format itself is unchanged — only the delivery channel changes.
 
 ## Target flows
