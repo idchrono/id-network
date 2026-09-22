@@ -178,10 +178,12 @@ public sealed class WebServer : IAsyncDisposable
 
         // ---- one-time join links (plan join-links; PUBLIC — the URL token IS the credential, Bearer not accepted) ----
         // The page never contains config and viewing it does not consume the link; the redemption endpoint below
-        // burns the token atomically. Both are no-store (the token is a bearer credential in the url).
+        // burns the token atomically. Both are no-store (the token is a bearer credential in the url). Dead links
+        // (unknown/expired/used) 404 on the page too — the phone's browser lands on a 404, not a page whose buttons fail.
         _app.MapGet("/join/{token}", (HttpContext ctx, string token) =>
         {
             ctx.Response.Headers.CacheControl = "no-store";
+            if (o.JoinLinks is null || !o.JoinLinks.IsLive(token)) return Results.NotFound();
             if (ui.TryGet("join.html") is not { } template) return Results.NotFound();
             var page = System.Text.Encoding.UTF8.GetString(template).Replace("{{TOKEN}}", EscapeHtml(token));
             return Results.Content(page, "text/html; charset=utf-8");

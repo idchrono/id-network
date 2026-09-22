@@ -305,6 +305,120 @@ public class WebApiTests : IAsyncLifetime
         Assert.DoesNotContain("pskHex", html); // never any key material on the public page
     }
 
+    [Fact]
+    public async Task Join_Page_Viewing_Does_Not_Consume_The_Link()
+    {
+        // The phone's camera opens the page first; tapping through afterwards must still deliver the config.
+        var (_, token) = await CreateClientWithLinkAsync("view-phone");
+        using var page = await SendAsync(HttpMethod.Get, $"/join/{token}");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        using var cfg = await SendAsync(HttpMethod.Get, $"/join/{token}/config"); // viewing left the link unspent
+        Assert.Equal(HttpStatusCode.OK, cfg.StatusCode);
+    }
+
+    [Fact]
+    public async Task Join_Page_Unknown_Or_Expired_Token_Is_404()
+    {
+        // The contract: dead links 404 on the page too — the browser lands on a 404, not a page whose buttons fail.
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, "/join/AAAAAAAAAAAAAAAAAAAAAAAA")).StatusCode);
+        var (token, _) = _joinLinks.Create(new ClientConfig
+        {
+            Server = "127.0.0.1", PskHex = "ab", Network = "home-net", ClientId = "c-page-expired", NodeKeyHex = Key32,
+        }, TimeSpan.FromMilliseconds(200));
+        Thread.Sleep(400);
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, $"/join/{token}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Join_Config_Ignores_A_Bearer_Token()
+    {
+        // "No Bearer is accepted" on the /join routes: the URL token is the credential, an admin token neither helps nor hurts.
+        var (_, token) = await CreateClientWithLinkAsync("bearer-phone");
+        var req = new HttpRequestMessage(HttpMethod.Get, $"/join/{token}/config")
+        {
+            Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "wrong-admin-token") },
+        };
+        using var res = await _http.SendAsync(req);
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task Concurrent_Config_Fetches_Deliver_Exactly_One_Config()
+    {
+        // Two importers racing (phone + desktop, or two tabs) — the private key leaves exactly once.
+        var (_, token) = await CreateClientWithLinkAsync("race-phone");
+        var tasks = Enumerable.Range(0, 16).Select(_ => SendAsync(HttpMethod.Get, $"/join/{token}/config")).ToArray();
+        var responses = await Task.WhenAll(tasks);
+        try
+        {
+            var codes = responses.Select(r => r.StatusCode).ToArray();
+            Assert.Equal(1, codes.Count(HttpStatusCode.OK));
+            Assert.Equal(15, codes.Count(HttpStatusCode.NotFound));
+        }
+        finally
+        {
+            foreach (var r in responses) r.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Join_Endpoints_Report_Not_Wired_As_503()
+    {
+        // A server started without the store (JoinLinks = null) must fail loudly, not hand out dead links.
+        var web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients));
+        web.Start();
+        try
+        {
+            using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
+            var post = new HttpRequestMessage(HttpMethod.Post, "/api/networks/home-net/clients")
+            {
+                Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token) },
+                Content = new StringContent("""{"name":"nowired"}""", Encoding.UTF8, "application/json"),
+            };
+            using (var created = await http.SendAsync(post))
+            {
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, created.StatusCode);
+                Assert.Contains("not wired", await created.Content.ReadAsStringAsync());
+            }
+            using (var cfg = await http.GetAsync("/join/AAAAAAAAAAAAAAAAAAAAAAAA/config"))
+            {
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, cfg.StatusCode);
+            }
+            Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/join/AAAAAAAAAAAAAAAAAAAAAAAA")).StatusCode); // page: nothing can be live
+        }
+        finally { await web.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task Join_Ttl_From_Options_Is_Honored()
+    {
+        // WebOptions.JoinLinkTtl overrides the store's 10-min default (injectable per the plan).
+        var web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients,
+            null, new JoinLinkStore(), TimeSpan.FromMilliseconds(300)));
+        web.Start();
+        try
+        {
+            using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
+            var post = new HttpRequestMessage(HttpMethod.Post, "/api/networks/home-net/clients")
+            {
+                Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token) },
+                Content = new StringContent("""{"name":"ttl-phone"}""", Encoding.UTF8, "application/json"),
+            };
+            using var created = await http.SendAsync(post);
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            var body = await created.Content.ReadAsStringAsync();
+            var link = JsonDocument.Parse(body).RootElement.GetProperty("joinLink").GetString()!;
+            var expires = DateTime.Parse(JsonDocument.Parse(body).RootElement.GetProperty("joinExpiresAtUtc").GetString()!).ToUniversalTime();
+            Assert.InRange(expires - DateTime.UtcNow, TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(500)); // 300 ms, not 10 min
+
+            Thread.Sleep(700);
+            using var cfg = await http.GetAsync(link + "/config"); // the link URL is absolute (serverHost = request Host) — it works
+            Assert.Equal(HttpStatusCode.NotFound, cfg.StatusCode);
+            Assert.Contains("expired", await cfg.Content.ReadAsStringAsync());
+        }
+        finally { await web.DisposeAsync(); }
+    }
+
     // ---- network writes: 501 until T2 ---------------------------------------------------------
 
     [Theory]
