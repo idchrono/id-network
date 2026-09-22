@@ -1,3 +1,12 @@
+---
+type: Component
+title: Coordination server (CoordinationServer)
+description: VPS coordination server with registry, IP allocation, registration, relay, web admin UI, and embedded DNS.
+tags: [server, coordination, registry]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # Coordination server (`CoordinationServer`)
 
 Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI + embedded DNS. Source: `src/IdNet.Core/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).

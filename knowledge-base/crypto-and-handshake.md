@@ -1,3 +1,12 @@
+---
+type: Reference
+title: Cryptography & handshake
+description: Primitives and XK-like authenticated key exchange, transport frames, replay protection.
+tags: [crypto, handshake, security]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # Cryptography & handshake
 
 All protocol crypto lives in `src/IdNet.Core/Crypto.cs` (primitives), `Noise.cs` (handshake) and `CipherState.cs` (transport framing). The primitives are vetted libraries; the *protocol* around them is purpose-built for idnet.

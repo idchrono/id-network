@@ -9,23 +9,7 @@ and revoked) and a DNS-by-name zone (`<name>.<network>.idnet`).
 > This knowledge base describes the code as implemented in this repository. Where something is an MVP simplification or
 > not yet built, it says so explicitly — do not assume production features that aren't documented here.
 
-## Documents
-
-| File | What's inside |
-|---|---|
-| [architecture.md](./architecture.md) | System overview, server + client binaries, components, the two planes (control/data), threading model, end-to-end packet flow |
-| [crypto-and-handshake.md](./crypto-and-handshake.md) | Primitives and the XK-like authenticated key exchange: message bytes, key schedule, transport frames, replay protection |
-| [wire-protocol.md](./wire-protocol.md) | UDP data-plane envelope + types; TCP control-plane framing + JSON messages; membership MAC (network PSK) + per-client record check |
-| [server.md](./server.md) | Coordination server: registry, IP allocation, registration (per-client record required on every network), whoami/relay/punch-hints, per-network stealth, lifecycle |
-| [node-agent.md](./node-agent.md) | Node agent: TUN device, session establishment, path selection & relay fallback, the `idnet-desktop` client around it |
-| [deploy-run.md](./deploy-run.md) | Operational guide: run the server (no PSK needed), add clients in the web UI, join with `idnet-desktop --config`; the removed legacy flow |
-| [containerization.md](./containerization.md) | Running in Docker/Podman: the two images (`idnet-server` non-root + `/data`, `idnet` client), compose profiles (`server`/`exit`/`node`), TUN-in-container semantics, podman caveats |
-| [android-client.md](./android-client.md) | Android client: architecture, web-UI config import (the only join flow) |
-| [desktop-client.md](./desktop-client.md) | Linux desktop client `idnet-desktop`: one process = profiles + local web UI + tray, or a headless service from `--config FILE`; local REST/SSE API contract |
-| [macos-client.md](./macos-client.md) | macOS client `idnet-mac`: one self-contained binary = profiles + local web UI, or a headless launchd service from `--config FILE`; utun TUN (control socket) + ifconfig/route routing, full-tunnel /1 split |
-| [security-and-limitations.md](./security-and-limitations.md) | Trust model, per-device node key + revocation, what is and isn't protected, known limitations, roadmap |
-| [web-api-contract.md](./web-api-contract.md) | Web management API contract — REST/SSE JSON shapes (implemented in the server's `--web`), client add/list/revoke, DNS-by-name semantics |
-| [PROTOCOL.md](./PROTOCOL.md) | Short byte-level protocol reference (golden-vector pinned) |
+See [index.md](./index.md) for a structured listing by category, or [log.md](./log.md) for update history.
 
 ## Source layout (ground truth)
 

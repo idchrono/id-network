@@ -1,3 +1,12 @@
+---
+type: Reference
+title: Wire protocol (v1) normative spec
+description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors.
+tags: [protocol, wire-format, spec]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # idnet wire protocol (v1) — normative spec for second implementations
 
 Everything here is implemented in `src/IdNet.Core` (`Wire.cs`, `Noise.cs`, `Crypto.cs`, `CipherState.cs`, `Control.cs`, `Identity.cs`) and pinned by golden tests in `tests/IdNet.Tests/ProtocolVectorsTests.cs`. A new client (Android/Kotlin, iOS) must match this byte-for-byte.

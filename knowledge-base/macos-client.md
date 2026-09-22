@@ -1,3 +1,12 @@
+---
+type: Component
+title: macOS client (idnet-mac)
+description: macOS client with utun TUN driver, ifconfig/route routing, launchd service mode, and shared SPA with desktop client.
+tags: [macos, client]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # macOS client (`idnet-mac`) — architecture
 
 The `IdNet.Desktop` / `IdNet.Droid` analogue for macOS: one self-contained binary (**`idnet-mac`**,

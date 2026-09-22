@@ -1,3 +1,12 @@
+---
+type: Guide
+title: Deploy and run
+description: End-to-end deployment guide for standalone binaries, server setup, client join, verification, revocation, DNS, systemd.
+tags: [deployment, operations, guide]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # Run the mesh from standalone artifacts
 
 How to start the server, add clients, and join nodes using the **self-contained binaries** produced by

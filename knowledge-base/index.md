@@ -1,0 +1,35 @@
+---
+okf_version: "0.2"
+---
+
+# idnet Knowledge Base
+
+Technical documentation for **idnet**, a lightweight self-hosted mesh VPN written in C# / .NET 10.
+
+## Architecture & Core
+
+* [System architecture](architecture.md) — High-level system overview, two-plane design, threading model, overlay addressing
+* [Node agent (MeshNode)](node-agent.md) — Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback
+* [Cryptography & handshake](crypto-and-handshake.md) — Primitives and XK-like authenticated key exchange, transport frames, replay protection
+* [Wire protocol](wire-protocol.md) — UDP data-plane envelope and TCP control-plane framing with all message types and membership MAC
+* [Wire protocol (v1) normative spec](PROTOCOL.md) — Byte-level specification for second implementations, pinned by golden test vectors
+
+## Components
+
+* [Coordination server](server.md) — VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS
+* [Linux desktop client](desktop-client.md) — Profiles, embedded web UI, tray, service mode, local DNS resolver, self-update
+* [macOS client](macos-client.md) — utun TUN driver, ifconfig/route routing, launchd service mode, shared SPA
+* [Android client](android-client.md) — .NET for Android client with platform-specific TUN, DNS-over-HTTPS, join-link flow
+
+## API & Contracts
+
+* [Web management API contract](web-api-contract.md) — REST/SSE JSON shapes for the server web UI, client CRUD, join links, DNS-by-name
+
+## Operations & Deployment
+
+* [Deploy and run](deploy-run.md) — End-to-end deployment guide for standalone binaries, server setup, client join, systemd
+* [Containerization](containerization.md) — Docker and Podman deployment with two images, compose profiles, TUN-in-container semantics
+
+## Security
+
+* [Security model & limitations](security-and-limitations.md) — Trust model, what the data plane protects, known limitations, roadmap

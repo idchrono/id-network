@@ -1,3 +1,12 @@
+---
+type: Reference
+title: Web management API contract
+description: REST/SSE JSON shapes for the server web UI, client CRUD, join links, update artifacts, and DNS-by-name semantics.
+tags: [api, web-ui, rest, sse]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+---
+
 # Web management API — contract (T0)
 
 **Status: implemented** (`serve --web`, tracks B/T3–T5) and **pinned**. This file is the wire shape of the web UI ↔
