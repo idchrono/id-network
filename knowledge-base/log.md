@@ -1,6 +1,7 @@
 # Knowledge Base Update Log
 
 ## 2026-09-23
+* **Fix**: The compose `exit` profile dropped `sysctls: net.ipv4.ip_forward` (docker rejects sysctls in the host network namespace) — the host must set it itself; [containerization.md](containerization.md) notes the requirement.
 * **Update**: The web UI's bind address is fixed by the server: 127.0.0.1, plus the exit gateway's **overlay IP** (mesh members only) when the exit node is active — never a public interface. `--web-host` / `IDNET_WEB_HOST` are removed from the server (client apps keep theirs). Both compose server profiles now run host-networked: control/data bind the host ports directly, the web UI sits on the host loopback (+ the overlay IP for `exit`), and no ports are published. A co-located node container points its config at the host's bridge IP. [containerization.md](containerization.md).
 
 ## 2026-09-22

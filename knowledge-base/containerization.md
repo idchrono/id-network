@@ -152,8 +152,10 @@ records their public endpoints as intended.
 ## Exit node in a container
 
 `--exit-node` needs its NAT/forwarding to cover real traffic, so that service runs with `network_mode: host`,
-`CAP_NET_ADMIN`, `/dev/net/tun` and `sysctl net.ipv4.ip_forward=1`. It registers into the **default network** with that
-network's PSK (mount it or export `IDNET_PSK_HEX`). Notes:
+`CAP_NET_ADMIN`, `/dev/net/tun` and **root** (`user: root` — the image default is non-root). The host itself must
+have `net.ipv4.ip_forward=1` (e.g. `/etc/sysctl.d/90-idnet.conf`) — container-level sysctls are rejected in the host
+network namespace. It registers into the **default network** with that network's PSK (mount it or export
+`IDNET_PSK_HEX`). Notes:
 
 - With podman use a **rootful** connection (`sudo podman …`) — rootless network namespaces cannot MASQUERADE the outside
   world.

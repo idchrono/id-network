@@ -62,9 +62,7 @@ services:
     volumes:
       - ${IDNET_PSK_HOST_FILE:-./idnet-psk.hex}:/etc/idnet/psk.hex:ro,z
       - idnet-gateway-data:/data
-    network_mode: host
-    sysctls:
-      net.ipv4.ip_forward: "1"
+    network_mode: host   # the host needs net.ipv4.ip_forward=1 (sysctls are rejected in the host netns)
     devices:
       - /dev/net/tun
     cap_add:
