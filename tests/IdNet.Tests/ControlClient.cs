@@ -182,7 +182,7 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         Action<string>? serverDiag = null,
         Func<string, DnsEndpoint?>? dnsEndpoint = null)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, presenceTimeout, diag: serverDiag, updates: updates, dnsEndpoint: dnsEndpoint);
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps, presenceTimeout: presenceTimeout, diag: serverDiag, updates: updates, dnsEndpoint: dnsEndpoint);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NetworkId, e.NodeIdHex); // production wiring: drop the live session
         return new MeshServerFixture(networks, clients, server);

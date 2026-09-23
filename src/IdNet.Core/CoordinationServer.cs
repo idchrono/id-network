@@ -37,6 +37,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     // when the node is unknown. Wired by the host to ClientStore.FindByNodeId. Identity is the node key; the shared
     // network PSK proves authorization and drives stealth — so no per-client stealth boxes.
     private readonly Func<string, string, ClientEntry?> _clientLookup;
+    // Writes back a persisted IP assignment after allocation so it survives restarts. Wired to ClientStore.SetAssignedIp.
+    private readonly Action<string, string, string>? _persistAssignedIp;
     // Client-update artifacts (null = no update service): at registration a node that reports a platform + version
     // gets the latest NEWER artifact for that platform offered in Registered; the bytes then stream over the same
     // authenticated control channel (UpdateRequest -> UpdateData* -> UpdateEnd).
@@ -139,6 +141,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="clientLookup">Per-client records (web-UI "Add device"): (networkId, nodeIdHex) -> record or null.
     /// Every registering node must have a record (not revoked, pubkey matches, MAC verifies against the network
     /// PSK) — shared-PSK-only joins without a record are the removed legacy path and are refused on ALL networks.</param>
+    /// <param name="persistAssignedIp">Writes back a persisted IP assignment: (networkId, nodeIdHex, ip). Called after
+    /// allocating an IP at registration so it survives restarts. null = no persistence (tests).</param>
+    /// <param name="assignedIps">Persisted IP assignments per network at startup, used to initialize the sequential
+    /// allocator past existing assignments so new clients never collide. null = no pre-seeding (tests).</param>
     /// <param name="updates">Client-update artifacts (the server's UpdateStore). When provided, a registering node
     /// that reports a platform + client version gets the latest newer artifact for its platform offered in
     /// Registered, and may stream it over the control channel. null = no update service.</param>
@@ -149,11 +155,12 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="dnsEndpoint">(plan server-controlled-dns) Resolves the DNS endpoint served to a registering
     /// network, or null when that network gets none. Stamped into <see cref="Registered.Dns"/> so the client can
     /// point its resolvers at the mesh with no config. null = this server serves no DNS.</param>
-    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, TimeSpan? presenceTimeout = null, Action<string>? diag = null, IUpdateSource? updates = null, Action<IPEndPoint>? endpointObserved = null, Func<string, DnsEndpoint?>? dnsEndpoint = null)
+    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, Action<string, string, string>? persistAssignedIp = null, Func<string, IReadOnlyList<(string NodeIdHex, string Ip)>>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, IUpdateSource? updates = null, Action<IPEndPoint>? endpointObserved = null, Func<string, DnsEndpoint?>? dnsEndpoint = null)
     {
         if (networks.Count == 0) throw new ArgumentException("at least one network is required");
         _diag = diag; // verbose per-connection / UDP diagnostics for the serve console
         _clientLookup = clientLookup;
+        _persistAssignedIp = persistAssignedIp;
         _updates = updates;
         _endpointObserved = endpointObserved;
         _dnsEndpoint = dnsEndpoint;
@@ -162,7 +169,16 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         {
             if (!NetworkInfo.IsSafeLabel(n.Id)) throw new ArgumentException($"network id '{n.Id}' is not a safe label");
             if (_nets.ContainsKey(n.Id)) throw new ArgumentException($"duplicate network id '{n.Id}'");
-            _nets[n.Id] = new Net(n);
+            var net = new Net(n);
+            if (assignedIps is not null)
+            {
+                foreach (var (_, ip) in assignedIps(n.Id))
+                {
+                    if (net.Subnet.OffsetOf(ip) is { } off && off > net.NextHost)
+                        net.NextHost = off;
+                }
+            }
+            _nets[n.Id] = net;
             _udpBoxes.Add(new StealthBox(StealthBox.DeriveKey(n.Psk, "idnet-stealth-udp-v1"))); // parse-only: sealed datagrams reveal no network id, so every box is tried
         }
         if (!_nets.ContainsKey(NetworkInfo.DefaultNetworkId))
@@ -414,10 +430,20 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     private Member AddMemberLocked(Net net, Register reg)
     {
-        var ip = TakeLeaseLocked(net, reg.NodeIdHex) ?? AllocateIp(net); // reconnect within the lease window keeps its old address (the tun still holds it!)
+        var persisted = _clientLookup(net.Id, reg.NodeIdHex)?.AssignedIp;
+        string ip;
+        if (persisted is not null && net.Subnet.OffsetOf(persisted) is not null)
+        {
+            ip = persisted;
+        }
+        else
+        {
+            ip = TakeLeaseLocked(net, reg.NodeIdHex) ?? AllocateIp(net);
+        }
         net.Leases.Remove(reg.NodeIdHex);                               // active again — no longer a candidate for reuse by someone else
         var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname, reg.Gateway);
         net.Members[reg.NodeIdHex] = m;
+        _persistAssignedIp?.Invoke(net.Id, reg.NodeIdHex, ip);
         return m;
     }
 

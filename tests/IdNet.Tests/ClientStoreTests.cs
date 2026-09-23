@@ -217,4 +217,94 @@ public class ClientStoreTests
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void SetAssignedIp_Persists_And_Survives_Reload()
+    {
+        var path = TempPath();
+        try
+        {
+            var store = NewStore(path);
+            var cfg = CreateIn(store);
+            var entry = store.FindByNodeId("default", Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id))!;
+            Assert.Null(entry.AssignedIp);
+
+            store.SetAssignedIp("default", entry.NodeIdHex, "100.64.0.5");
+            var updated = store.FindByNodeId("default", entry.NodeIdHex)!;
+            Assert.Equal("100.64.0.5", updated.AssignedIp);
+
+            var reloaded = NewStore(path);
+            var afterReload = reloaded.FindByNodeId("default", entry.NodeIdHex)!;
+            Assert.Equal("100.64.0.5", afterReload.AssignedIp);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Revoke_Clears_AssignedIp()
+    {
+        var path = TempPath();
+        try
+        {
+            var store = NewStore(path);
+            var cfg = CreateIn(store);
+            var entry = store.FindByNodeId("default", Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id))!;
+            store.SetAssignedIp("default", entry.NodeIdHex, "100.64.0.10");
+            Assert.Equal("100.64.0.10", store.FindByNodeId("default", entry.NodeIdHex)!.AssignedIp);
+
+            store.RevokeClient("default", cfg.ClientId!);
+            var revoked = store.FindByNodeId("default", entry.NodeIdHex)!;
+            Assert.Null(revoked.AssignedIp);
+
+            var reloaded = NewStore(path);
+            Assert.Null(reloaded.FindByNodeId("default", entry.NodeIdHex)!.AssignedIp);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void GetAssignedIps_Returns_Non_Revoked_Only()
+    {
+        var store = NewStore(null);
+        var c1 = CreateIn(store, name: "a");
+        var c2 = CreateIn(store, name: "b");
+        var e1 = store.FindByNodeId("default", Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(c1.NodeKeyHex)).Id))!;
+        var e2 = store.FindByNodeId("default", Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(c2.NodeKeyHex)).Id))!;
+        store.SetAssignedIp("default", e1.NodeIdHex, "100.64.0.1");
+        store.SetAssignedIp("default", e2.NodeIdHex, "100.64.0.2");
+
+        var ips = store.GetAssignedIps("default");
+        Assert.Equal(2, ips.Count);
+
+        store.RevokeClient("default", c1.ClientId!);
+        ips = store.GetAssignedIps("default");
+        Assert.Single(ips);
+        Assert.Equal(e2.NodeIdHex, ips[0].NodeIdHex);
+    }
+
+    [Fact]
+    public void Backward_Compat_File_Without_AssignedIp_Loads()
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"clients":[{"clientId":"c-000001","name":"old","network":"default","nodeIdHex":"00000000000000000000000000000001","pubKeyHex":"0000000000000000000000000000000000000000000000000000000000000001","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false}]}""");
+            var store = NewStore(path);
+            var entry = store.FindByNodeId("default", "00000000000000000000000000000001");
+            Assert.NotNull(entry);
+            Assert.Null(entry!.AssignedIp);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void OverlaySubnet_OffsetOf_Validates_Bounds()
+    {
+        var subnet = OverlaySubnet.Parse("100.64.0.0/16");
+        Assert.Equal(1u, subnet.OffsetOf("100.64.0.1"));
+        Assert.Equal(256u, subnet.OffsetOf("100.64.1.0"));
+        Assert.Null(subnet.OffsetOf("100.64.0.0")); // network address
+        Assert.Null(subnet.OffsetOf("192.168.1.1")); // outside subnet
+        Assert.Null(subnet.OffsetOf("not-an-ip"));
+    }
 }
