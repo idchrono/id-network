@@ -15,7 +15,7 @@
 |---------|-------------|----------|
 | [Extended Mode](features/extended-mode.md) | Per-app and per-domain mesh routing: select specific applications and domain zones to route through the idnet mesh while all other traffic remains untouched. Replaces/augments current Proxy Mode with nftables-based process marking and DNS interception. | None |
 | [Container Deploy](features/container-deploy.md) | One-SSH install of the **server and the desktop client** as containers on a shared script foundation (`scripts/lib/deploy-common.sh`: stamped images, `docker save\|ssh load` transfer, engine auto-install, one systemd unit per container, host-dir state, env file, `--update`/`--remove [--purge-data]`): the server adds in-web-UI backups (schedule/retention/create now/download, restore via script), opt-in auto-update timer (registry or newer local image) and default-on firewall; the client runs as a **host-network** container (`--device /dev/net/tun --cap-add NET_ADMIN`, `iptables` in the image, optional config upload from file or join-link URL, `--full-tunnel`/`--exit-node`), with namespaced host paths so server and client coexist on one host. | None |
-| [Chain Connection](features/chain-connection.md) | Nested TUN chain of 2 profiles + full removal of proxy mode: client connects to Server-A normally, then brings up a second tunnel through the first; all app traffic exits via the last link. Socks5Proxy deleted, ProxyMode/ProxyPort fields removed. | Mark space coordination with Extended Mode; profile deletion policy for chain members |
+
 | [OpenWrt Client](features/openwrt-client.md) | Standalone OpenWrt client (`idnet-openwrt`) that joins the mesh, creates a TUN interface and integrates natively with OpenWrt's networking stack (UCI, netifd, dnsmasq, procd). Written in C (or Rust) — no .NET runtime on router hardware; only the `IdNet.Core` protocol logic is reused as reference. | None |
 
 ## Tasks
@@ -40,3 +40,5 @@
 | [DNS-over-HTTPS](archive/features/dns-over-https.md) | feature | 2026-09-21 (5245094) |
 | [Android DNS-over-HTTPS](archive/tasks/android-dns-over-https.md) | task | 2026-09-22 (c34e51f) |
 | [Server-Controlled DNS](archive/features/server-controlled-dns.md) | feature | 2026-09-23 (1801df0) |
+| [Chain Connection](archive/features/chain-connection.md) | feature | 2026-09-23 (cc924cb) |
+| [Chain Connection](archive/features/chain-connection.md) | feature | 2026-09-23 (cc924cb) |

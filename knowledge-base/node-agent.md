@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
 ---
 
 # Node agent (`MeshNode`)
@@ -122,6 +122,10 @@ When a member runs with `--full-tunnel`, its `Options.FullTunnel=true` changes t
 Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext — and, since the server delivers the exit's
 overlay IP as the mesh's DNS endpoint (plan server-controlled-dns), members' DNS queries ride the tunnel to it too.
 Experimental — validated in-process, not against every NAT/firewall combination.
+
+## Chain connection (nested TUN)
+
+The desktop client supports connecting through a chain of two servers using nested TUN devices (`ChainProfile` in `ProfileStore`). The first tunnel (`idnet0`) connects to Server-A normally; the second tunnel's sockets are bound to `idnet0` via `ProtectSocket`, so all application traffic exits through Server-B. Per-hop fwmarks (`0x4944` + hop index) and routing tables keep each layer's traffic on the correct interface. MTU is computed dynamically (base 1400 minus per-layer overhead). On any link failure the entire chain tears down and reconnects from scratch. Proxy mode was removed as part of this feature — `Socks5Proxy.cs` is deleted, `ProxyMode`/`ProxyPort` fields are gone from Desktop `Profile` and `ConnectParams`, and fwmark `0x4950` is freed. Android retains its own proxy fields for platform-specific use.
 
 ## Multiple exit nodes
 

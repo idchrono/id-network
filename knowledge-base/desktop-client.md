@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-desktop)
 description: Linux desktop client with profiles, embedded web UI, tray, service mode, local DNS resolver, and self-update.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -111,9 +111,7 @@ disappears with its presence). The client does two things with the policy:
 The policy is applied on a worker thread (`Engine.EnsureLocalDns`, serialized with in-flight teardowns by
 `_dnsGate`) and **hot-swaps mid-session**: a new endpoint rebinds the resolver's upstream, a cleared policy
 removes the redirection and leaves the zone-only resolver. Everything DNS is **best effort** — a bind failure
-(port taken) or an iptables failure logs and continues; the tunnel never comes down over DNS. In **proxy mode**
-there is no system redirection (no TUN to hijack); instead the SOCKS5 proxy resolves through the mesh itself when
-a policy is present (its tunnel resolvers are the delivered endpoint) and falls back to local resolution only.
+(port taken) or an iptables failure logs and continues; the tunnel never comes down over DNS.
 
 ## Traffic and link statistics (`StatsStore`)
 

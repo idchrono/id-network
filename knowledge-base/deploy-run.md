@@ -4,7 +4,7 @@ title: Deploy and run
 description: End-to-end deployment guide: the server as a container, client join, verification, revocation, DNS, client systemd service.
 tags: [deployment, operations, guide]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T12:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
 ---
 
 # Deploy and run
@@ -25,10 +25,10 @@ server's **web UI** rather than by distributing a shared secret.
 
 ```bash
 # server image (the only server deployment form):
-./scripts/container.sh build --server      # -> idnet-server:latest   (version stamped inside via BUILD_VERSION)
+./scripts/container.sh build --server --push  # -> idchrono/idnet-server:latest on Docker Hub (version stamped via BUILD_VERSION)
 
 # client binaries (self-contained single-file):
-./scripts/build.sh                         # -> artifacts/idnet-desktop
+./scripts/build.sh                            # -> artifacts/idnet-desktop
 # also artifacts/idnet-android.apk when an android toolchain is present (--android / --no-android)
 # version is YYYY.MM.DD.HHMMSS; pin with --version V or $BUILD_VERSION if you want reproducible builds.
 ```
@@ -57,9 +57,9 @@ generated if none is supplied (the built-in exit node and that network's clients
 ```
 
 Or from any dev machine, without SSHing in first — [`scripts/deploy-server-container.sh`](../scripts/deploy-server-container.sh)
-takes a `user@host` and does the whole job: builds the image locally when missing, pushes it
-(`docker save | ssh … load`), configures the host (ip_forward, `/etc/idnet` + PSK, `/var/lib/idnet`,
-`/dev/net/tun`, removes a legacy binary install, `--firewall` for ufw/firewalld), starts the
+takes a `user@host` and does the whole job: pulls the image from Docker Hub (`idchrono/idnet-server`), or builds +
+pushes it locally when the Hub image is unavailable, then configures the host (ip_forward, `/etc/idnet` + PSK,
+`/var/lib/idnet`, `/dev/net/tun`, removes a legacy binary install, `--firewall` for ufw/firewalld), starts the
 host-networked container and verifies the ports + web API. Re-running updates in place: data, PSK,
 the gateway identity key and the running container's web token all survive.
 

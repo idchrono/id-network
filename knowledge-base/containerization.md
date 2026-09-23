@@ -4,16 +4,17 @@ title: Containerization (Docker / Podman)
 description: Docker and Podman deployment with two images, compose profiles, TUN-in-container semantics, and exit-node setup.
 tags: [docker, podman, deployment, containers]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
 ---
 
 # Containerization (Docker / Podman)
 
 The server is **container-only** — this is its only supported deployment form (the standalone server binary and its
 deploy scripts were removed). idnet ships **two images** — `Dockerfile` (the client `idnet`, contains
-`idnet-desktop`) and `Dockerfile.server` (the server `idnet-server`) — plus a `compose.yaml`, so the server and mesh
-nodes can run in containers with **either Docker or Podman** (same compose file). The wrapper `scripts/container.sh`
-auto-detects the engine. The server needs **no shared secret** to admit clients: they are added in its web UI (each
+`idnet-desktop`) and `Dockerfile.server` (the server `idnet-server`) — published to Docker Hub as
+`idchrono/idnet` and `idchrono/idnet-server`. A `compose.yaml` lets the server and mesh nodes run in containers
+with **either Docker or Podman** (same compose file). The wrapper `scripts/container.sh` auto-detects the engine;
+pass `--push` to `build` to push stamped images to the Hub. The server needs **no shared secret** to admit clients: they are added in its web UI (each
 gets a server-minted node key); the `node` profile joins from the device's **one-time join link** (or a config file) —
 the link carries the node key + network PSK — and only the exit gateway mounts the default network's PSK (it registers
 into that network).
@@ -21,9 +22,10 @@ into that network).
 ## Images
 
 **`idnet-server`** (`Dockerfile.server`, from `mcr.microsoft.com/dotnet/aspnet` — the server embeds the ASP.NET Core
-web UI):
+web UI). Published to Docker Hub as `idchrono/idnet-server`; `scripts/container.sh build --push` pushes it, and
+`scripts/deploy-server-container.sh` pulls it from the hub instead of transferring via `docker save | ssh load`:
 - **non-root** (`app`, uid 1654) — the plain server binds 7443/8787 (>1024) and writes `/data`, so no host privileges
-  are implied. The exit-node compose profile overrides to root at runtime.
+  are implied.
 - Data in a **`/data` volume** (`networks.json`, `clients.json`); `VOLUME /data`.
 - Defaults via env (flags still win): `IDNET_DATA_DIR=/data`, `IDNET_WEB=1`. The web UI's bind address is fixed by
   the server — **127.0.0.1**, plus the exit gateway's **overlay IP** with `--exit-node` (mesh members only) — and
@@ -36,7 +38,7 @@ web UI):
 - `iproute2`/`iptables`/`procps` are installed only for the `--exit-node` variant (embedded gateway TUN + NAT); harmless
   otherwise.
 
-**`idnet`** (`Dockerfile`, from `mcr.microsoft.com/dotnet/runtime`): the `idnet-desktop` binary run headless, joined
+**`idnet`** (`Dockerfile`, from `mcr.microsoft.com/dotnet/runtime`). Published to Docker Hub as `idchrono/idnet`: the `idnet-desktop` binary run headless, joined
 via the entrypoint (`docker/entrypoint-node.sh`): `IDNET_NODE_CONFIG` is either a **one-time join link URL** (fetched
 inside the container at startup — which burns the link) or a container config-file path (default
 `/etc/idnet/node.json`, the file compose mounts). Runs as **root inside the container** because TUN creation and `ip`
@@ -51,7 +53,7 @@ named by `IDNET_NODE_CONFIG_FILE` (default `./idnet-node.json`) at `/etc/idnet/n
 ## Quick start — wrapper script
 
 ```bash
-./scripts/container.sh build                                  # -> idnet-server:latest + idnet:latest  (--server/--client for one)
+./scripts/container.sh build [--push]                         # -> idnet-server:latest + idnet:latest  (--server/--client for one; --push to Docker Hub)
 # VPS: coordination server + web UI (non-root, /data volume):
 ./scripts/container.sh serve --tcp 7443 --udp 7443            # add --exit-node for the gateway variant
 #   admin code: ./scripts/container.sh logs  — then add clients in the web UI (http://127.0.0.1:8787)
