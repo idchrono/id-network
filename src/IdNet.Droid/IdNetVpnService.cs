@@ -209,7 +209,7 @@ public sealed class IdNetVpnService : VpnService
             var ip1 = _chainNode1.OverlayIp ?? throw new InvalidOperationException("hop 1 server did not assign an overlay IP");
             AppLog.Add($"chain hop 1 registered — overlay IP {ip1}");
 
-            var dnsEp = _chainNode1.Dns ?? _node.Dns;
+            var dnsEp = _node.Dns ?? _chainNode1.Dns;
             if (dnsEp is not null && IPAddress.TryParse(dnsEp.Ip, out var dnsIp))
                 _node.AddDnsServers([dnsIp]);
 

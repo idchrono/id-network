@@ -167,6 +167,13 @@ setup_host() {
       $SUDO systemctl daemon-reload 2>/dev/null || true
       echo \"  legacy binary install removed (idnet-server.service)\"
     fi
+    if $SUDO test -d /etc/systemd/resolved.conf.d; then
+      if ! $SUDO grep -qs '^DNSStubListener=no' /etc/systemd/resolved.conf.d/idnet-nostub.conf 2>/dev/null; then
+        $SUDO sh -c 'printf \"[Resolve]\\nDNSStubListener=no\\n\" > /etc/systemd/resolved.conf.d/idnet-nostub.conf'
+        $SUDO systemctl restart systemd-resolved 2>/dev/null || true
+        echo \"  systemd-resolved stub disabled (freeing UDP :53 for DNS)\"
+      fi
+    fi
   "
   # PSK: install the local one when the target has none (over ssh stdin — never in argv or logs);
   # an existing target PSK always wins, a missing local file means generate on the target.
@@ -232,7 +239,7 @@ start_container() {
     --restart unless-stopped $user_flag --network host $([[ "$EXIT_NODE" == true ]] && echo '--cap-add NET_ADMIN --device /dev/net/tun') \
     -v /var/lib/idnet:/data -v /etc/idnet:/etc/idnet \
     -e IDNET_TCP_PORT=$TCP_PORT -e IDNET_UDP_PORT=$UDP_PORT -e IDNET_WEB_PORT=$WEB_PORT \
-    -e IDNET_PSK_FILE=/etc/idnet/psk.hex $([[ "$EXIT_NODE" == true ]] && echo "-e IDNET_EXIT_NODE=1 -e IDNET_GATEWAY_KEY=$gw_key") \
+    -e IDNET_PSK_FILE=/etc/idnet/psk.hex -e IDNET_DNS_PORT=53 $([[ "$EXIT_NODE" == true ]] && echo "-e IDNET_EXIT_NODE=1 -e IDNET_GATEWAY_KEY=$gw_key") \
     -e IDNET_WEB_TOKEN=\"\$t\" \
     ${DOCKER_USER}/idnet-server:$IMAGE_TAG"
 }
