@@ -9,7 +9,7 @@ namespace IdNet.Server;
 /// (<see cref="PlainUpstream"/>, "ip" or "ip:port"), or straight to the plain upstream when DoH is off.</summary>
 public sealed record DnsSettings(bool Enabled, int Port, bool UseDoh, string DohUrl, string? PlainUpstream)
 {
-    public static readonly DnsSettings Defaults = new(Enabled: true, Port: 53, UseDoh: true, DohUrl: "https://cloudflare-dns.com/dns-query", PlainUpstream: null);
+    public static readonly DnsSettings Defaults = new(Enabled: true, Port: 5353, UseDoh: true, DohUrl: "https://cloudflare-dns.com/dns-query", PlainUpstream: null);
 }
 
 /// <summary>Persists <see cref="DnsSettings"/> (dns.json) with the NetworkStore conventions: one lock, atomic
