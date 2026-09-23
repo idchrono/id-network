@@ -130,7 +130,7 @@ deploy() {
   local bin="$REPO_ROOT/artifacts/idnet-desktop"
   if ! $DRY_RUN && [[ ! -f "$bin" || "$local_arch" != "$rid" ]]; then
     echo "== building idnet-desktop for $rid (this machine: ${local_arch:-unknown}) =="
-    "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-android --no-macos
+    "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-android
   fi
   if ! $DRY_RUN; then
     [[ -f "$bin" ]] || { echo "error: no binary at $bin and the build produced none." >&2; exit 1; }
