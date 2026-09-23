@@ -11,11 +11,6 @@ public sealed record Profile
     public int TcpPort { get; init; } = 7443;
     public int UdpPort { get; init; } = 7443;
     public string PskHex { get; init; } = "";
-    public bool FullTunnel { get; init; }
-
-    /// <summary>Package names whose traffic goes through the VPN (split tunnel allowlist). Empty = ALL apps use it.
-    /// Anything not listed keeps using the phone's normal network.</summary>
-    public List<string> Apps { get; init; } = [];
 
     /// <summary>Obfuscate both planes against Deep Packet Inspection (ChaCha20-Poly1305 + random padding). The server
     /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
@@ -49,14 +44,17 @@ public sealed record ChainProfile
     public List<string> ProfileIds { get; init; } = [];
 }
 
+public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps);
+
 /// <summary>Named profiles persisted as one JSON array in the "idnet" SharedPreferences file. A config saved by a
 /// pre-profiles build (flat keys) is imported once under its host name.</summary>
 public static class ProfileStore
 {
     public const string PrefsFile = "idnet";
 
-private const string ProfilesKey = "profiles_json", ActiveKey = "active_profile";
+    private const string ProfilesKey = "profiles_json", ActiveKey = "active_profile";
     private const string ChainsKey = "chains_json", ActiveChainKey = "active_chain";
+    private const string ConnectionSettingsKey = "connection_settings_json";
 
     public static (List<Profile> Profiles, int Active, List<ChainProfile> Chains, int ActiveChain) Load(Context ctx)
     {
@@ -65,14 +63,39 @@ private const string ProfilesKey = "profiles_json", ActiveKey = "active_profile"
         if (sp.GetString(ProfilesKey, null) is string json)
             try { list = JsonSerializer.Deserialize<List<Profile>>(json); } catch (JsonException) { }
 
+        bool migratedFullTunnel = false;
         if (list is null || list.Count == 0)
         {
             list = [];
             var host = sp.GetString("host", "") ?? "";
             var psk = sp.GetString("psk_hex", "") ?? "";
             if (host.Length > 0 || psk.Length > 0)
-                list.Add(new Profile { Name = host.Length > 0 ? host : "default", Host = host, TcpPort = sp.GetInt("tcp", 7443), UdpPort = sp.GetInt("udp", 7443), PskHex = psk, FullTunnel = sp.GetBoolean("full_tunnel", false) });
+                list.Add(new Profile { Name = host.Length > 0 ? host : "default", Host = host, TcpPort = sp.GetInt("tcp", 7443), UdpPort = sp.GetInt("udp", 7443), PskHex = psk });
             else list.Add(new Profile());
+            migratedFullTunnel = sp.GetBoolean("full_tunnel", false);
+        }
+        else
+        {
+            if (sp.GetString(ConnectionSettingsKey, null) is null)
+            {
+                var rawJson = sp.GetString(ProfilesKey, "[]")!;
+                try
+                {
+                    using var doc = JsonDocument.Parse(rawJson);
+                    foreach (var el in doc.RootElement.EnumerateArray())
+                    {
+                        if (el.TryGetProperty("FullTunnel", out var ft) && ft.GetBoolean()) { migratedFullTunnel = true; break; }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        if (migratedFullTunnel && sp.GetString(ConnectionSettingsKey, null) is null)
+        {
+            var editor = sp.Edit();
+            editor.PutString(ConnectionSettingsKey, JsonSerializer.Serialize(new ConnectionSettings(true, [])));
+            editor.Apply();
         }
 
         List<ChainProfile>? chains = null;
@@ -96,6 +119,22 @@ private const string ProfilesKey = "profiles_json", ActiveKey = "active_profile"
             editor.PutString(ChainsKey, JsonSerializer.Serialize(chains));
             editor.PutInt(ActiveChainKey, Math.Clamp(activeChain, -1, chains.Count - 1));
         }
+        editor.Apply();
+    }
+
+    public static ConnectionSettings LoadConnectionSettings(Context ctx)
+    {
+        var sp = ctx.GetSharedPreferences(PrefsFile, FileCreationMode.Private)!;
+        if (sp.GetString(ConnectionSettingsKey, null) is string json)
+            try { return JsonSerializer.Deserialize<ConnectionSettings>(json) ?? new ConnectionSettings(false, []); } catch (JsonException) { }
+        return new ConnectionSettings(false, []);
+    }
+
+    public static void SaveConnectionSettings(Context ctx, ConnectionSettings settings)
+    {
+        var editor = ctx.GetSharedPreferences(PrefsFile, FileCreationMode.Private)?.Edit();
+        if (editor is null) return;
+        editor.PutString(ConnectionSettingsKey, JsonSerializer.Serialize(settings));
         editor.Apply();
     }
 
