@@ -181,7 +181,6 @@ public sealed class IdNetVpnService : VpnService
             kp0 = KeyPair.FromPrivate(priv0);
 
             _node = new MeshNode(kp0, hop0.Psk, _deferred, opt0);
-            _node.DnsPolicyChanged += OnDnsPolicyChanged;
 
             AppLog.Add("chain: registering hop 0…");
             await _node.StartAsync(_cts.Token).ConfigureAwait(false);
@@ -203,7 +202,6 @@ public sealed class IdNetVpnService : VpnService
 
             var opt1 = new MeshNode.Options(hop1.ServerEp, hop1.UdpEp, FullTunnel: hop1.FullTunnel, Stealth: hop1.Stealth, ProtectSocket: _ => true, Diag: m => AppLog.Add($"[hop1] {m}"), NetworkId: hop1.NetworkId, Name: hop1.Name);
             _chainNode1 = new MeshNode(kp1, hop1.Psk, tunA, opt1);
-            _chainNode1.DnsPolicyChanged += OnDnsPolicyChanged;
 
             AppLog.Add("chain: registering hop 1…");
             await _chainNode1.StartAsync(_chainCts1.Token).ConfigureAwait(false);
@@ -237,6 +235,9 @@ public sealed class IdNetVpnService : VpnService
             if (pfd is null) throw new InvalidOperationException("VpnService.Builder established nothing — another VPN holds the slot?");
             AppLog.Add($"chain tun interface up in {swTun.ElapsedMilliseconds} ms");
             _deferred.Attach(new AndroidTun(pfd, "idnet0"));
+
+            _node.DnsPolicyChanged += OnDnsPolicyChanged;
+            _chainNode1.DnsPolicyChanged += OnDnsPolicyChanged;
 
             WatchNetworkChanges();
             AppLog.Add($"chain established — traffic flows through {chainCfg.ChainName}");
