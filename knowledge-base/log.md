@@ -1,5 +1,12 @@
 # Knowledge Base Update Log
 
+## 2026-09-24
+* **Removal**: In-band client update distribution removed from server, desktop client, and Android client. `UpdateStore`, update protocol messages (`UpdateRequest`/`UpdateData`/`UpdateEnd`), web UI update sections, and client download/apply flows are gone. [server.md](server.md), [desktop-client.md](desktop-client.md), [android-client.md](android-client.md).
+* **Addition**: Static IP lease persistence — the server now persists overlay IP assignments in `clients.json` keyed by `nodeIdHex` and seeds the allocator at startup so clients keep the same mesh IP across restarts. [server.md](server.md).
+* **Update**: Android connection settings refactored — full-tunnel mode and per-app selection moved from per-profile editing to global connection settings on `MainActivity`; `ProfileEditActivity` no longer carries these fields; `ProfileStore` persists them as top-level keys. [android-client.md](android-client.md).
+* **Fix**: Default DNS port changed from 53 to 5353 to avoid bind failures on unprivileged systems. [server.md](server.md).
+* **Archive**: Plans completed and archived: DNS Port 53 Bind Failure (0244dff), Remove Online Client Updates (284f97b), Static IP Lease (b6be180), Android Connection Settings Refactor (d6c86b8).
+
 ## 2026-09-23
 * **Update**: Desktop client — the tunnel **mode is no longer a profile field**: `Profile.FullTunnel` is gone (a body/file `fullTunnel` key is ignored and dropped on next save), and split/full is chosen separately from the connection (the web UI's mode radios). The **selection persists** — `profiles.json` gains `"mode":"split|full"` and `"active"` may be a `chain:<id>` chain id; a reopened window (or the tray connect) restores both. New `POST /api/selection {profileId?, mode?}` (400 unknown target, **409** mode change while the tunnel is active — the radios are disabled then); `GET /api/profiles` returns `mode` + `chains`; `POST /api/connect`'s `fullTunnel` is per-connection (absent = the persisted mode) and may target a `chain:<id>`. `--full-tunnel` (service mode) picks the connection's mode and persists it. [desktop-client.md](desktop-client.md).
 * **Update**: Docker images are now published to Docker Hub as `idchrono/idnet-server` and `idchrono/idnet`. Compose profiles reference the Hub names. `container.sh build --push` pushes to Hub; `deploy-server-container.sh` pulls from Hub instead of using `docker save | ssh load`. [containerization.md](containerization.md), [deploy-run.md](deploy-run.md).

@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-desktop)
 description: Linux desktop client with profiles, embedded web UI, tray, service mode, local DNS resolver, and self-update.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T16:42:40Z }
+generated: { by: agent/qwen3.8, at: 2026-09-24T00:00:00Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -78,12 +78,10 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 
 | endpoint | what it does |
 |---|---|
-| `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `update` (`offered?` = `{updateId,version,size,sha256,uploadedAtUtc}`, `fileReady`, `version?`, `status`), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
+| `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
 | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
 | `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; `profileId` may be a profile or a `chain:<id>` id (routed to the chain connect); `fullTunnel` is the mode for THIS connection, absent = the persisted mode; **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
-| `POST /api/update` | start the in-band download of the offered build (see below) → 202; **409** + `error` when not connected, no offer, or a download is already running; progress rides the SSE `state` stream |
-| `POST /api/update/apply` | replace the running binary with the verified download and restart the process → 202 `{restarting:true}`; **409** + `error` when no verified file (or the replace failed) |
 | `GET /api/profiles` | `{profiles:[…], activeId, mode, chains:[…]}` — `activeId`/`mode` are the persisted selection (see above) |
 | `POST /api/selection` | `{profileId?, mode?}` — persist the selection (target = profile id or `chain:<id>`, mode = `split`/`full`); the UI calls it on every dropdown/radio change so a reopened window restores both → 200 `{ok}`; **400** unknown target; **409** mode change while the tunnel is active (disconnect first — the mode radios are disabled in the UI then) |
 | `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it). Profiles carry no mode — a body `fullTunnel` is ignored |
@@ -195,23 +193,6 @@ routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the binary is the unp
 interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful teardown), `ExecStopPost` cleanup-routing, and
 the `tun` module load at boot. The UI token is printed to the journal:
 `journalctl -u idnet-desktop | grep 'web ui'`.
-
-## In-band self-update (plan SELF-UPDATE)
-
-Same flow as Android (see [android-client.md](./android-client.md)): the server offers a newer build in
-`registered.latestUpdate` when this client's `platform` (`linux`) + `clientVersion` are behind, and the web UI's
-Connection card shows an update row — **Update** (download), progress, **Install** (apply).
-
-- **Download** (`Engine.RequestUpdateDownload`) streams the artifact over the control channel into
-  `$TMPDIR/idnet-update-<version>.bin`, verifying `size` + `sha256` over the reassembled bytes (Core's
-  `MeshNode.DownloadUpdateAsync`). A verified file stays on disk after a disconnect — applying it needs no tunnel.
-- **Apply** (`Engine.ApplyUpdate`) replaces the running binary: copy to `<binary>.new` (same directory → same
-  filesystem → atomic `rename` over the live path, whose running inode stays alive) → restore the exec bits →
-  restart. Under systemd (a unit name found in `/proc/self/cgroup`) it runs `systemctl restart <unit>`; otherwise it
-  re-execs the same binary with the same arguments, then exits. The TUN dies with the old process; the new one
-  starts **idle** — connect again after the restart.
-- The offer re-checks `AppVersion.Compare` locally, so dev builds never suggest an update and a mis-stamped older
-  upload can't trigger one.
 
 ## MVP limits
 

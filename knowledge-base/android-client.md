@@ -4,7 +4,7 @@ title: Android client (IdNet.Droid)
 description: .NET for Android client reusing IdNet.Core with platform-specific TUN, DNS-over-HTTPS, and join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-24T00:00:00Z }
 ---
 
 # Android client (IdNet.Droid) — architecture
@@ -80,28 +80,14 @@ minted); the PSK field is shown as "from imported config". There is no other joi
 imported config (no node key / network) cannot connect — Connect refuses it with a hint to import a fresh config.
 (The removed legacy form — manual `Host` + `PSK` + a locally generated keypair — is no longer accepted by the server.)
 
-## In-band self-update (plan SELF-UPDATE)
+## Connection settings (global, not per-profile)
 
-The server can push a newer APK to a connected phone without any extra port: the admin uploads the build to the
-server's web UI (client updates section), and every phone that reports `platform: android` in `register` and a
-`clientVersion` older than the uploaded build gets a `latestUpdate` offer in its `registered` reply. Tapping **Update**
-in the app sends `upd-req` down the already-authenticated control channel and receives the APK as `upd-data` chunks
-(128 KiB each, base64, under the 1 MiB frame cap) until `upd-end`; the app verifies `size` + `sha256` over the
-reassembled bytes before trusting anything (a failed download deletes the partial file).
-
-- The APK lands in the app's external files dir (`idnet-update.apk`); a verified file stays on disk after a disconnect
-  and can be installed offline.
-- **Install** hands the file to the system package installer as a `content://` URI via `IdnetUpdateProvider` — a
-  minimal in-house `ContentProvider` (the project stays AndroidX-free) that serves exactly that one file. `file://`
-  URIs are rejected by Android 7+, and the installer needs a URI with granted read permission.
-- The manifest carries `REQUEST_INSTALL_PACKAGES`; on Android 11+ the package installer shows its own
-  "install apps from this source" consent screen when the per-app permission is missing (the .NET binding does not
-  expose `Settings.CanInstallPackages`, and no AndroidX is added for it).
-- **Signature check still applies**: an update only installs if it is signed with the SAME key as the installed APK —
-  a differently-signed build fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (uninstall + install needed instead).
-- The offer is re-sent on every (re)registration until the client catches up; the app re-checks
-  `AppVersion.Compare(offer, current) > 0` locally, so dev builds (`"dev"` sorts above any numeric stamp) never
-  auto-suggest an update, and a mis-stamped older upload can't trigger one.
+Full-tunnel mode and per-app selection are **global connection settings** on `MainActivity`, not per-profile fields.
+The main screen shows a **Full tunnel** checkbox and an **Apps** label/button that opens the app picker; both apply to
+whichever profile is currently selected. `ProfileEditActivity` no longer carries these fields — it edits only
+connection identity (name, host, ports, stealth). `ProfileSettingsActivity` handles chain editing for the
+chain-connection feature. The `ProfileStore` persists `fullTunnel` and `selectedApps` as top-level keys in
+SharedPreferences alongside the active profile index, so they survive restarts independently of any single profile.
 
 ## Build & usage
 
