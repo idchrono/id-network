@@ -1,5 +1,7 @@
 # Server-Controlled DNS — clients stop owning DNS config; DoH moves to the server
 
+## Status: Completed (2026-09-23 — commit 1801df0)
+
 Today every client profile carries its own resolvers (`ClientConfig.Dns`, desktop/Android profile `Dns` lists) and its own DoH toggle (`doh.enabled/url/route` on desktop + Android) — manual per-device config that the user must set up by hand, and that breaks in environments where the local DNS is provider-restricted. Instead the **server becomes the single DNS authority for the mesh**: the VPS's built-in DNS (already part of `--exit-node` setups) answers `*.idnet` from its directory and forwards foreign names to a **DNS-over-HTTPS provider configured in the server web UI**. Clients simply point their DNS at the mesh (the gateway's overlay IP), delivered by the server at registration — **no settings, no choice, no client-side DoH**.
 
 ## Target flows
