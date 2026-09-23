@@ -3,15 +3,21 @@ type: Component
 title: macOS client (idnet-mac)
 description: macOS client with utun TUN driver, ifconfig/route routing, launchd service mode, and shared SPA with desktop client.
 tags: [macos, client]
-status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+status: deprecated
+generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
 ---
 
 # macOS client (`idnet-mac`) — architecture
 
+> **DEPRECATED (2026-09-23):** the `src/IdNet.Mac` app project (the `idnet-mac` binary), its web UI, its tests
+> and `scripts/install-service-macos.sh` were removed. What survives in the codebase is the macOS platform glue
+> in **`IdNet.Core`** — `MacTun` (utun), `MacTun`'s 4-byte framing, `MacNetConfig` (ifconfig/route) — which
+> `NetConfig` still dispatches to on macOS, plus their off-macOS unit tests (`MacTunFramingTests`,
+> `MacNetConfigTests`). This document is kept as the architecture record of the removed client.
+
 The `IdNet.Desktop` / `IdNet.Droid` analogue for macOS: one self-contained binary (**`idnet-mac`**,
 `src/IdNet.Mac`) that reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `ClientConfig`)
-and swaps only the platform glue for Darwin. It has the same front doors as the Linux desktop client:
+and swaps only the platform glue for Darwin. It had the same front doors as the Linux desktop client:
 
 1. **Profiles + embedded local web UI** (Kestrel, the same token-gated pattern as the server's admin UI) — the
    primary way to manage the client: import a web-UI one-time join link or config file, switch profiles,

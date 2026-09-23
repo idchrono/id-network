@@ -4,15 +4,15 @@ title: Deploy and run
 description: End-to-end deployment guide: the server as a container, client join, verification, revocation, DNS, client systemd service.
 tags: [deployment, operations, guide]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T12:00:00Z }
 ---
 
 # Deploy and run
 
 How to run the server (as a **container** — the only supported server deployment form; the standalone server
 binary and its deploy scripts were removed), add clients, and join nodes. Client binaries come from
-[`scripts/build.sh`](../scripts/build.sh) (`artifacts/idnet-desktop`, `artifacts/idnet-mac`,
-`artifacts/idnet-android.apk`); they bundle the .NET runtime, so target hosts need no dependencies installed.
+[`scripts/build.sh`](../scripts/build.sh) (`artifacts/idnet-desktop`, `artifacts/idnet-android.apk`);
+they bundle the .NET runtime, so target hosts need no dependencies installed.
 There are **two artifacts** — the server image and the client binaries — and clients are added through the
 server's **web UI** rather than by distributing a shared secret.
 
@@ -28,7 +28,7 @@ server's **web UI** rather than by distributing a shared secret.
 ./scripts/container.sh build --server      # -> idnet-server:latest   (version stamped inside via BUILD_VERSION)
 
 # client binaries (self-contained single-file):
-./scripts/build.sh                         # -> artifacts/idnet-desktop + artifacts/idnet-mac
+./scripts/build.sh                         # -> artifacts/idnet-desktop
 # also artifacts/idnet-android.apk when an android toolchain is present (--android / --no-android)
 # version is YYYY.MM.DD.HHMMSS; pin with --version V or $BUILD_VERSION if you want reproducible builds.
 ```
@@ -91,7 +91,7 @@ device's X25519 node key, stores the record, and shows a **one-time join link**
   Connect.
 - **Linux desktop**: open the link in a browser → "Open in idnet app" (after `scripts/url-scheme.sh`), or headless:
   `idnet-desktop --config <link>`.
-- **headless / Docker / Mac**: `--config <link>` (fetches the config over HTTP and burns the link), or the join page's
+- **headless / Docker**: `--config <link>` (fetches the config over HTTP and burns the link), or the join page's
   "Download config (.json)" as the file fallback.
 
 Treat the link like the old config file — credential material, never log it. An expired/used link is gone: revoke the

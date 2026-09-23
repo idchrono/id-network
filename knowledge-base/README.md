@@ -23,14 +23,11 @@ src/IdNet.Server/Web/  WebServer.cs static/   # embedded web UI (Kestrel) + stat
 src/IdNet.Desktop/  Program.cs   # -> idnet-desktop (the Linux client): profiles + local web UI + tray, or headless service from --config FILE
 src/IdNet.Desktop/  DesktopApp.cs Engine.cs ProfileStore.cs Tray.cs AppLog.cs
 src/IdNet.Desktop/Web/  ClientWebServer.cs static/   # local token-gated web UI (Kestrel) + static SPA
-src/IdNet.Mac/      Program.cs   # -> idnet-mac: profiles + local web UI, or headless launchd service from --config FILE
-src/IdNet.Mac/      MacApp.cs Engine.cs ProfileStore.cs AppLog.cs   # Darwin glue: Engine uses MacTun (Core)
-src/IdNet.Mac/Web/  ClientWebServer.cs static/   # local token-gated web UI (Kestrel) + static SPA
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegrationTests.cs RegistryContractTests.cs
-                     NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
-                      DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
-                      LiveRegistryTests.cs DesktopWebApiTests.cs DesktopProfileTests.cs MacAppTests.cs
-                      MacTunFramingTests.cs MacNetConfigTests.cs ControlClient.cs (shared test helper)
+                      NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
+                       DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
+                       LiveRegistryTests.cs DesktopWebApiTests.cs DesktopProfileTests.cs
+                       MacTunFramingTests.cs MacNetConfigTests.cs ControlClient.cs (shared test helper)
 Dockerfile              # -> idnet (client) image
 Dockerfile.server       # -> idnet-server image (non-root, /data, healthcheck)
 compose.yaml scripts/container.sh   # container profiles (server|exit|node), docker or podman. Linux only.

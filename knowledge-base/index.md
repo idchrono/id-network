@@ -18,7 +18,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 * [Coordination server](server.md) — VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS
 * [Linux desktop client](desktop-client.md) — Profiles, embedded web UI, tray, service mode, local DNS resolver, self-update
-* [macOS client](macos-client.md) — utun TUN driver, ifconfig/route routing, launchd service mode, shared SPA
+* ~~[macOS client](macos-client.md)~~ — **removed 2026-09-23** (`src/IdNet.Mac` deleted; `MacTun`/`MacNetConfig` remain in `IdNet.Core`) — architecture record kept
 * [Android client](android-client.md) — .NET for Android client with platform-specific TUN, DNS-over-HTTPS, join-link flow
 
 ## API & Contracts

@@ -4,19 +4,19 @@ title: System architecture
 description: High-level system overview, server and client binaries, components, two-plane design, threading model, overlay addressing.
 tags: [architecture, overview]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
 ---
 
 # Architecture
 
 ## Big picture
 
-idnet ships as a Linux server + client pair (plus macOS and Android clients) built from a shared core:
+idnet ships as a Linux server + client pair (plus an Android client) built from a shared core:
 
 - **Coordination server** (`src/IdNet.Server` → `idnet-server`; engine `src/IdNet.Core/CoordinationServer.cs`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) helps nodes discover their own public endpoint and each other's endpoints, (d) relays encrypted frames when a direct path can't be used, and (e) hosts the embedded web admin UI (networks + per-device clients) and the mesh's DNS (the `idnet.` zone + upstream forwarding, the endpoint delivered to members in `Registered`/`DnsPolicy`). Clients are minted in that UI: each gets a server-generated X25519 node key and a record in `clients.json` (`ClientStore`), which is what registration and revocation key off.
 - **Node agent** (engine `src/IdNet.Core/MeshNode.cs`; on Linux the `idnet-desktop` binary's `Engine`, headless via `--config FILE`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and decides per peer whether to send directly or via the relay. It takes its identity + credentials from a web-UI-generated config file (`--config`: node key + network PSK + network id) — there is no local-keypair fallback (the removed legacy flow).
 
-The macOS client (`src/IdNet.Mac`) and the Android client (`src/IdNet.Droid`) reuse `MeshNode` unchanged (utun / `VpnService` respectively); see [macos-client.md](./macos-client.md) and [android-client.md](./android-client.md).
+The Android client (`src/IdNet.Droid`) reuses `MeshNode` unchanged (`VpnService`); see [android-client.md](./android-client.md). (The macOS client `src/IdNet.Mac` was removed 2026-09-23; its utun/routing glue remains in `IdNet.Core` as `MacTun`/`MacNetConfig` — see the deprecated [macos-client.md](./macos-client.md).)
 
 ```
         ┌────────────┐   control (TCP/JSON)    ┌───────────────────┐

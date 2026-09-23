@@ -4,12 +4,12 @@ title: Node agent (MeshNode)
 description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
 ---
 
 # Node agent (`MeshNode`)
 
-Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; on Linux driven by the **`idnet-desktop`** client's `Engine` (`src/IdNet.Desktop/Engine.cs`, headless via `--config FILE`), on macOS by `IdNet.Mac`, and on Android by the `VpnService` (see [android-client.md](./android-client.md)).
+Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; on Linux driven by the **`idnet-desktop`** client's `Engine` (`src/IdNet.Desktop/Engine.cs`, headless via `--config FILE`), and on Android by the `VpnService` (see [android-client.md](./android-client.md)).
 
 ## Lifecycle (`StartAsync`)
 
