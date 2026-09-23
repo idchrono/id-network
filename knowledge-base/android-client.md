@@ -36,7 +36,10 @@ over a **`LoopbackTun` pair**: a drain task forwards `tunB`'s packets and hop 1'
 traffic exits through the second server. Details:
 
 - Hop 1 registers after hop 0 has its overlay IP; the phone's resolver is pointed at **hop 1's mesh DNS**
-  (falling back to hop 0's) via `Builder.AddDnsServer`, plus a `/32` route for it in split mode.
+  (falling back to hop 0's) via `Builder.AddDnsServer`, plus a `/32` route for it in split mode. That endpoint is
+  also registered on hop 0's `MeshNode` (`AddDnsServers`, a74e6df) — otherwise hop 0 would drop the phone's DNS
+  packets for it as unroutable — and hop 0's `DnsPolicyChanged` is subscribed so a policy change rebuilds the VPN
+  and re-propagates it.
 - Full-tunnel and the apps allowlist come from the **global connection settings** (see below) — the chain's
   `Builder` applies `hop1.FullTunnel` for the default route and `hop0.AllowedApps` for `AddAllowedApplication`.
 - Teardown is cascading and idempotent (hop 1 first, then hop 0); a default-network change force-reconnects the
@@ -68,9 +71,9 @@ is configured:
 So the server's DNS port should be 53 for full-tunnel phones (it is the default; it needs root on the server). A
 non-53 port is still delivered and logged, but names will not resolve on the device.
 
-**Hot changes.** `MeshNode.DnsPolicyChanged` is subscribed while connected and **logs only**: an Android VPN's DNS
-is fixed at `Establish()` time, so a changed (or cleared) endpoint takes effect on the next (re)connect — a network
-handover or the Connect/Disconnect cycle picks it up.
+**Hot changes.** An Android VPN's DNS is fixed at `Establish()` time, so on `DnsPolicyChanged` the service
+**rebuilds the VPN interface in place** (`RebuildTunnelForDnsAsync`: re-`Establish()` with the new or cleared
+`AddDnsServer`, same address and routes) — serialized by a gate (a rebuild already running is skipped) and logged.
 
 ## Configuration storage (`ProfileStore`)
 
