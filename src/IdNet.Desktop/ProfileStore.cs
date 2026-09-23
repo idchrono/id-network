@@ -6,7 +6,7 @@ namespace IdNet.Desktop;
 /// <summary>The connection mode, chosen separately from the profile: <see cref="Split"/> routes only mesh traffic
 /// through the TUN, <see cref="Full"/> routes everything through the mesh's advertised exit node. It is persisted as
 /// the last-selected value (next to the active profile) — never inside a profile.</summary>
-public enum ConnMode { Split, Full }
+public enum ConnMode { Split, Full, Extended }
 
 /// <summary>A saved server configuration the user can name, edit and switch between. Field-for-field the
 /// Android client's <c>Profile</c> (minus the Android-only per-app allowlist, which has no Linux equivalent,
@@ -74,11 +74,13 @@ public static class ProfileStore
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "profiles.json");
 
     /// <summary>The wire name of a <see cref="ConnMode"/> as stored in the file / sent by the web UI.</summary>
-    internal static string ModeName(ConnMode mode) => mode == ConnMode.Full ? "full" : "split";
+    internal static string ModeName(ConnMode mode) => mode == ConnMode.Full ? "full" : mode == ConnMode.Extended ? "extended" : "split";
 
     /// <summary>Parse a stored/selected mode; anything unknown (or a pre-mode file) reads as split.</summary>
     internal static ConnMode ParseMode(string? mode) =>
-        string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase) ? ConnMode.Full : ConnMode.Split;
+        string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase) ? ConnMode.Full
+        : string.Equals(mode, "extended", StringComparison.OrdinalIgnoreCase) ? ConnMode.Extended
+        : ConnMode.Split;
 
     /// <summary>Load the stored profiles, chains and selection; a missing/corrupt file yields a single empty profile (the Droid behaviour,
     /// so the UI always has something to select).</summary>

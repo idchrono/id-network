@@ -1,3 +1,4 @@
+using IdNet.Desktop;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -62,6 +63,8 @@ public sealed class ClientWebServer : IAsyncDisposable
     // connection-time selection (POST /api/selection), not a profile field.
     private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex,
         bool? Stealth, string[]? LocalSubnets);
+    private sealed record AppRuleBody(string? Name, string? ExePath);
+    private sealed record DomainRuleBody(string? Pattern, string? Type);
 
     private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -268,6 +271,64 @@ public sealed class ClientWebServer : IAsyncDisposable
         // ---- log tail ----------------------------------------------------------------------
         _app.MapGet("/api/logs", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, new { lines = AppLog.Snapshot() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
+        // ---- extended mode: processes -------------------------------------------------------
+        _app.MapGet("/api/processes", (HttpContext ctx) =>
+            Authorized(ctx, o.Token) ? Ok(ctx, new { processes = ProcessWatcher.ListRunningProcesses() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
+        // ---- extended mode: app rules -------------------------------------------------------
+        _app.MapGet("/api/app-rules", (HttpContext ctx) =>
+            Authorized(ctx, o.Token) ? Ok(ctx, new { rules = o.App.GetAppRules() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
+        _app.MapPost("/api/app-rules", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var b = await ctx.Request.ReadFromJsonAsync<AppRuleBody>(Json);
+            if (string.IsNullOrWhiteSpace(b?.Name)) return Err(ctx, "'name' is required", StatusCodes.Status400BadRequest);
+            var rule = o.App.AddAppRule(b!.Name!.Trim(), b.ExePath?.Trim());
+            return Ok(ctx, new { rule }, StatusCodes.Status201Created);
+        });
+
+        _app.MapPut("/api/app-rules/{id}", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            return o.App.ToggleAppRule(id) ? Ok(ctx, new { ok = true }) : Err(ctx, $"unknown rule '{id}'", StatusCodes.Status404NotFound);
+        });
+
+        _app.MapDelete("/api/app-rules/{id}", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            return o.App.DeleteAppRule(id) ? Results.NoContent() : Err(ctx, $"unknown rule '{id}'", StatusCodes.Status404NotFound);
+        });
+
+        // ---- extended mode: domain rules ----------------------------------------------------
+        _app.MapGet("/api/domain-rules", (HttpContext ctx) =>
+            Authorized(ctx, o.Token) ? Ok(ctx, new { rules = o.App.GetDomainRules() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
+        _app.MapPost("/api/domain-rules", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var b = await ctx.Request.ReadFromJsonAsync<DomainRuleBody>(Json);
+            if (string.IsNullOrWhiteSpace(b?.Pattern)) return Err(ctx, "'pattern' is required", StatusCodes.Status400BadRequest);
+            var type = string.Equals(b.Type, "exclude", StringComparison.OrdinalIgnoreCase) ? DomainRuleType.Exclude : DomainRuleType.Include;
+            var rule = o.App.AddDomainRule(b!.Pattern!.Trim(), type);
+            return Ok(ctx, new { rule }, StatusCodes.Status201Created);
+        });
+
+        _app.MapPut("/api/domain-rules/{id}", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            return o.App.ToggleDomainRule(id) ? Ok(ctx, new { ok = true }) : Err(ctx, $"unknown rule '{id}'", StatusCodes.Status404NotFound);
+        });
+
+        _app.MapDelete("/api/domain-rules/{id}", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            return o.App.DeleteDomainRule(id) ? Results.NoContent() : Err(ctx, $"unknown rule '{id}'", StatusCodes.Status404NotFound);
+        });
+
+        _app.MapGet("/api/dns-cache", (HttpContext ctx) =>
+            Authorized(ctx, o.Token) ? Ok(ctx, new { entries = Array.Empty<object>() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
         // ---- SSE stream: state + presence + log lines ---------------------------------------
         _app.MapGet("/api/events", async (HttpContext ctx) =>

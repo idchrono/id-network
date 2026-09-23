@@ -15,7 +15,7 @@ public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool FullTunnel, bool Stealth, bool ExitNode = false,
-    IReadOnlyList<string>? LocalSubnets = null);
+    IReadOnlyList<string>? LocalSubnets = null, bool ExtendedMode = false);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
@@ -35,6 +35,8 @@ public sealed class Engine
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
         public int HopIndex; // position in the chain (0 = first hop)
+        public ProcessWatcher? Watcher; // extended mode: per-app PID watcher
+        public DnsInterceptor? Interceptor; // extended mode: DNS interceptor for domain rules
     }
 
     private readonly object _gate = new();
@@ -394,6 +396,20 @@ public sealed class Engine
                 }
             }
 
+            if (s.Params.ExtendedMode)
+            {
+                try
+                {
+                    NetConfig.SetupExtendedRouting(s.Tun.Name, localSubnets: s.Params.LocalSubnets);
+                    AppLog.Add("extended mode ON: per-app and per-domain routing enabled");
+                }
+                catch (Exception ex)
+                {
+                    NetConfig.TeardownExtendedRouting(localSubnets: s.Params.LocalSubnets);
+                    AppLog.Add($"could not enable extended mode: {ex.Message} (tunnel kept up without extended routing)");
+                }
+            }
+
             EnsureLocalDns(s, s.Node.Dns); // the registration already seeded the policy (null = zone-only resolver)
 
             State = TunnelState.Connected;
@@ -449,6 +465,7 @@ public sealed class Engine
         if (s.TornDown) return;
         s.TornDown = true;
         bool wasFullTunnel = s.Params.FullTunnel;
+        bool wasExtended = s.Params.ExtendedMode;
         var localSubnets = s.Params.LocalSubnets;
         lock (_gate) if (ReferenceEquals(_session, s)) _session = null;
         // Session stats BEFORE the node dies: the counters are final and the node object is still ours.
@@ -456,6 +473,10 @@ public sealed class Engine
         try
         {
             s.Cts.Cancel();
+            s.Watcher?.Dispose();
+            s.Watcher = null;
+            s.Interceptor?.Dispose();
+            s.Interceptor = null;
             // Synchronously, under _dnsGate: an in-flight policy hot-swap (OnDnsPolicyChanged -> EnsureLocalDns)
             // must not rebuild the resolver after teardown, and this dispose must not race its rebuild.
             lock (_dnsGate)
@@ -464,6 +485,7 @@ public sealed class Engine
             }
             DnsRedirect.Remove(); // the session is gone: the host's DNS goes back to whatever it had before (idempotent)
             if (wasFullTunnel) NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
+            if (wasExtended) NetConfig.TeardownExtendedRouting(localSubnets: localSubnets);
             try
             {
                 s.Node.LinkLost -= ForwardLinkLost;
