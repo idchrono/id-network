@@ -78,7 +78,7 @@ public sealed class DnsInterceptor : IDisposable
             var (shouldRoute, _) = _engine.Match(domain);
             var upstreams = shouldRoute ? _meshDns : _systemDns;
 
-            byte[] response;
+            byte[]? response = null;
             using var client2 = new UdpClient();
             foreach (var up in upstreams)
             {
@@ -91,7 +91,7 @@ public sealed class DnsInterceptor : IDisposable
                 }
                 catch { continue; }
             }
-            response = BuildNxDomain(query);
+            if (response is null) response = BuildNxDomain(query);
 
             if (shouldRoute && response.Length > 12)
             {
