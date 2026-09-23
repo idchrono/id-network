@@ -49,7 +49,8 @@ public sealed class ProfileSettingsActivity : Activity
         var chainRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         var chainRowLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent);
         chainRowLp.TopMargin = 8; col.AddView(chainRow, chainRowLp);
-        AddButton(chainRow, "New Chain", (_, _) => NewChain());
+        AddButton(chainRow, "New Chain", (_, _) => ShowChainDialog());
+        AddButton(chainRow, "Edit Chain", (_, _) => EditChain());
         AddButton(chainRow, "Delete Chain", (_, _) => ConfirmDeleteChain());
 
         _hint = new TextView(this) { TextSize = 13f };
@@ -139,7 +140,7 @@ public sealed class ProfileSettingsActivity : Activity
         dlg.Show();
     }
 
-    private void NewChain()
+    private void ShowChainDialog(ChainProfile? existing = null)
     {
         if (_profiles.Count < 2) { Toast.MakeText(this, "need at least 2 profiles to create a chain", ToastLength.Long)?.Show(); return; }
 
@@ -151,7 +152,17 @@ public sealed class ProfileSettingsActivity : Activity
         adapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
         hop0Spinner.Adapter = adapter;
         hop1Spinner.Adapter = adapter;
-        if (_profiles.Count > 1) hop1Spinner.SetSelection(1);
+
+        if (existing is not null)
+        {
+            nameInput.Text = existing.Name;
+            for (int i = 0; i < _profiles.Count; i++)
+            {
+                if (_profiles[i].NodeKeyHex == existing.ProfileIds.ElementAtOrDefault(0)) hop0Spinner.SetSelection(i);
+                if (_profiles[i].NodeKeyHex == existing.ProfileIds.ElementAtOrDefault(1)) hop1Spinner.SetSelection(i);
+            }
+        }
+        else if (_profiles.Count > 1) hop1Spinner.SetSelection(1);
 
         var layout = new LinearLayout(this) { Orientation = Orientation.Vertical };
         layout.SetPadding(32, 16, 32, 0);
@@ -163,8 +174,8 @@ public sealed class ProfileSettingsActivity : Activity
         layout.AddView(hop1Spinner);
 
         var dlg = new AlertDialog.Builder(this);
-        dlg.SetTitle("New chain"); dlg.SetView(layout);
-        dlg.SetPositiveButton("Create", (_, _) =>
+        dlg.SetTitle(existing is not null ? "Edit chain" : "New chain"); dlg.SetView(layout);
+        dlg.SetPositiveButton(existing is not null ? "Save" : "Create", (_, _) =>
         {
             var name = nameInput.Text?.Trim();
             if (string.IsNullOrWhiteSpace(name)) { Toast.MakeText(this, "name is required", ToastLength.Short)?.Show(); return; }
@@ -172,19 +183,39 @@ public sealed class ProfileSettingsActivity : Activity
             var hop1Idx = hop1Spinner.SelectedItemPosition;
             if (hop0Idx == hop1Idx) { Toast.MakeText(this, "hop 0 and hop 1 must be different profiles", ToastLength.Long)?.Show(); return; }
 
-            var chain = new ChainProfile
+            if (existing is not null)
             {
-                Name = name,
-                ProfileIds = [_profiles[hop0Idx].NodeKeyHex, _profiles[hop1Idx].NodeKeyHex]
-            };
-            _chains.Add(chain);
-            _activeChain = _chains.Count - 1;
-            ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
-            Refresh();
-            Toast.MakeText(this, $"chain '{name}' created", ToastLength.Short)?.Show();
+                var idx = _chains.IndexOf(existing);
+                if (idx >= 0)
+                {
+                    _chains[idx] = existing with { Name = name, ProfileIds = [_profiles[hop0Idx].NodeKeyHex, _profiles[hop1Idx].NodeKeyHex] };
+                    ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+                    Refresh();
+                    Toast.MakeText(this, $"chain '{name}' updated", ToastLength.Short)?.Show();
+                }
+            }
+            else
+            {
+                var chain = new ChainProfile
+                {
+                    Name = name,
+                    ProfileIds = [_profiles[hop0Idx].NodeKeyHex, _profiles[hop1Idx].NodeKeyHex]
+                };
+                _chains.Add(chain);
+                _activeChain = _chains.Count - 1;
+                ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+                Refresh();
+                Toast.MakeText(this, $"chain '{name}' created", ToastLength.Short)?.Show();
+            }
         });
         dlg.SetNegativeButton("Cancel", (_, _) => { });
         dlg.Show();
+    }
+
+    private void EditChain()
+    {
+        if (_activeChain < 0 || _activeChain >= _chains.Count) { Toast.MakeText(this, "select a chain first", ToastLength.Short)?.Show(); return; }
+        ShowChainDialog(_chains[_activeChain]);
     }
 
     private void ConfirmDeleteChain()

@@ -14,14 +14,10 @@ namespace IdNet.Droid;
 [Activity(Label = "Edit profile", WindowSoftInputMode = SoftInput.AdjustResize, Theme = "@android:style/Theme.Material.Light.NoActionBar")]
 public sealed class ProfileEditActivity : Activity
 {
-    public const string ExtraProfileJson = "profile_json"; // serialized Profile in and out
-    private const int PickAppsRequest = 1;
+    public const string ExtraProfileJson = "profile_json";
 
     private EditText _name = null!, _host = null!, _tcpPort = null!, _udpPort = null!, _pskHex = null!;
-    private CheckBox _fullTunnel = null!;
-    private TextView _appsLabel = null!;
-    private List<string> _selectedApps = [];
-    private Profile _orig = null!; // the profile as opened — Save carries over its non-editable per-client identity
+    private Profile _orig = null!;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -48,36 +44,22 @@ public sealed class ProfileEditActivity : Activity
         // No DNS fields (plan server-controlled-dns): the server is the mesh's DNS authority — the phone's
         // resolver is pointed at the server's endpoint automatically when the tunnel comes up.
 
-        _fullTunnel = new CheckBox(this) { Text = "Full tunnel (all traffic through the exit node)", Checked = p.FullTunnel };
-        form.AddView(_fullTunnel);
-
-        var appsRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        var bApps = new Button(this) { Text = "Apps…" }; bApps.Click += (_, _) => PickApps();
-        appsRow.AddView(bApps, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WrapContent, LinearLayout.LayoutParams.WrapContent));
-        _appsLabel = new TextView(this) { TextSize = 12f };
-        appsRow.AddView(_appsLabel, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent));
-        form.AddView(appsRow);
-        UpdateAppsLabel();
-
         var btnRow = Row(form);
         var btnSave = new Button(this) { Text = "Save" }; btnSave.Click += (_, _) => SaveAndReturn();
-        var saveLp = Lp(0); saveLp.Weight = 1; // primary action gets the wider half
+        var saveLp = Lp(0); saveLp.Weight = 1;
         btnRow.AddView(btnSave, saveLp);
         var bDel = new Button(this) { Text = "Delete" }; bDel.Click += (_, _) => ConfirmDelete();
         btnRow.AddView(bDel, Lp(LinearLayout.LayoutParams.WrapContent));
-
-        _selectedApps = [.. p.Apps]; UpdateAppsLabel();
     }
 
     private void SaveAndReturn()
     {
-        if (!Validate(out var msg)) { Fail(msg); return; } // stay open so the user can fix it
+        if (!Validate(out var msg)) { Fail(msg); return; }
         var updated = new Profile
         {
             Name = _name.Text!.Trim(), Host = (_host.Text ?? "").Trim(), TcpPort = int.Parse(_tcpPort.Text!), UdpPort = int.Parse(_udpPort.Text!),
-            PskHex = Convert.ToHexString(Convert.FromHexString((_pskHex.Text ?? "").Trim())), // normalize hex case for storage/comparison
-            FullTunnel = _fullTunnel.Checked, Stealth = true, Apps = [.. _selectedApps],
-            // Per-client identity is not editable in the form — carry it through unchanged (plan SPLIT T8).
+            PskHex = Convert.ToHexString(Convert.FromHexString((_pskHex.Text ?? "").Trim())),
+            Stealth = true,
             NodeKeyHex = _orig.NodeKeyHex, ClientId = _orig.ClientId, Network = _orig.Network, DeviceName = _orig.DeviceName,
         };
         var data = new Intent(); data.PutExtra(ExtraProfileJson, JsonSerializer.Serialize(updated));
@@ -108,27 +90,6 @@ public sealed class ProfileEditActivity : Activity
     {
         AppLog.Add($"profile validation: {message}");
         Toast.MakeText(this, message, ToastLength.Short)?.Show();
-    }
-
-    private void UpdateAppsLabel() =>
-        _appsLabel.Text = _selectedApps.Count == 0 ? "via VPN apps: ALL" : $"via VPN apps: {_selectedApps.Count} selected";
-
-    /// <summary>Opens the separate app-picker window (live search over a checkbox list) with the current selection;
-    /// OK returns the picked packages, back/Cancel changes nothing. Only launcher-visible packages are listed — no
-    /// QUERY_ALL_PACKAGES permission needed.</summary>
-    private void PickApps()
-    {
-        var i = new Intent(this, typeof(AppPickerActivity));
-        i.PutExtra(AppPickerActivity.ExtraSelectedJson, JsonSerializer.Serialize(_selectedApps));
-        StartActivityForResult(i, PickAppsRequest);
-    }
-
-    protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
-    {
-        base.OnActivityResult(requestCode, resultCode, data);
-        if (requestCode != PickAppsRequest || resultCode != Result.Ok) return; // back/Cancel change nothing
-        if (data?.GetStringExtra(AppPickerActivity.ExtraSelectedJson) is string json)
-        { _selectedApps = JsonSerializer.Deserialize<List<string>>(json) ?? []; UpdateAppsLabel(); } // empty result == ALL, as before
     }
 
     private static LinearLayout Row(LinearLayout parent)

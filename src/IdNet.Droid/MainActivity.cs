@@ -7,6 +7,7 @@ using Android.Graphics;
 using Android.Views;
 using Android.Widget;
 using System.Net;
+using System.Text.Json;
 
 namespace IdNet.Droid;
 
@@ -14,6 +15,7 @@ namespace IdNet.Droid;
 public sealed class MainActivity : Activity
 {
     private const int VpnConsentRequest = 1;
+    private const int PickAppsRequest = 2;
 
     private List<Profile> _profiles = [];
     private List<ChainProfile> _chains = [];
@@ -25,6 +27,9 @@ public sealed class MainActivity : Activity
 
     private Button _toggleBtn = null!, _settingsBtn = null!;
     private TextView _summary = null!, _status = null!;
+    private CheckBox _fullTunnelCb = null!;
+    private TextView _appsLabel = null!;
+    private List<string> _selectedApps = [];
     private LinearLayout _updateRow = null!;
     private TextView _updateText = null!;
     private ProgressBar _updateProgress = null!;
@@ -48,6 +53,23 @@ public sealed class MainActivity : Activity
         _summary = new TextView(this) { TextSize = 13f };
         var sumLp = Lp(LinearLayout.LayoutParams.MatchParent); sumLp.TopMargin = 8;
         form.AddView(_summary, sumLp);
+
+        _fullTunnelCb = new CheckBox(this) { Text = "Full tunnel (all traffic through the exit node)" };
+        var ftLp = Lp(LinearLayout.LayoutParams.MatchParent); ftLp.TopMargin = 16;
+        form.AddView(_fullTunnelCb, ftLp);
+        _fullTunnelCb.CheckedChange += (_, e) =>
+        {
+            var settings = ProfileStore.LoadConnectionSettings(this);
+            ProfileStore.SaveConnectionSettings(this, settings with { FullTunnel = e.IsChecked });
+        };
+
+        var appsRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        var bApps = new Button(this) { Text = "Apps…" }; bApps.Click += (_, _) => PickApps();
+        appsRow.AddView(bApps, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WrapContent, LinearLayout.LayoutParams.WrapContent));
+        _appsLabel = new TextView(this) { TextSize = 12f };
+        appsRow.AddView(_appsLabel, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent));
+        var appsLp = Lp(LinearLayout.LayoutParams.MatchParent); appsLp.TopMargin = 8;
+        form.AddView(appsRow, appsLp);
 
         _toggleBtn = new Button(this) { TextSize = 20f };
         var btnLp = Lp(LinearLayout.LayoutParams.MatchParent); btnLp.TopMargin = 48;
@@ -92,6 +114,10 @@ public sealed class MainActivity : Activity
     {
         base.OnResume();
         ReloadItems();
+        var settings = ProfileStore.LoadConnectionSettings(this);
+        _fullTunnelCb.Checked = settings.FullTunnel;
+        _selectedApps = [.. settings.AllowedApps];
+        UpdateAppsLabel();
         UpdateUi();
     }
 
@@ -155,8 +181,7 @@ public sealed class MainActivity : Activity
         else if (_active < _profiles.Count)
         {
             var p = _profiles[_active];
-            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}{(p.FullTunnel ? " · full tunnel" : "")}" +
-                              $" · apps {(p.Apps.Count == 0 ? "ALL" : p.Apps.Count.ToString())}";
+            _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}";
         }
 
         if (up) _status.Text = $"connected — {IdNetVpnService.ConnectedIp}";
@@ -253,8 +278,9 @@ public sealed class MainActivity : Activity
         if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network))
         { Fail($"profile '{p.Name}': missing node key or network — import a fresh config in ⚙ Settings"); return; }
 
+        var gs = ProfileStore.LoadConnectionSettings(this);
         var cfg = new ConnectionConfig(
-            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, p.FullTunnel, AllowedApps: [.. p.Apps], Stealth: p.Stealth,
+            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, gs.FullTunnel, AllowedApps: [.. gs.AllowedApps], Stealth: p.Stealth,
             NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName);
 
         IdNetVpnService.PendingConfig = cfg;
@@ -297,8 +323,9 @@ public sealed class MainActivity : Activity
         byte[] psk;
         try { psk = Convert.FromHexString(p.PskHex); } catch { return null; }
         if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network)) return null;
+        var gs = ProfileStore.LoadConnectionSettings(this);
         return new ConnectionConfig(
-            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, p.FullTunnel, AllowedApps: [.. p.Apps], Stealth: p.Stealth,
+            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, gs.FullTunnel, AllowedApps: [.. gs.AllowedApps], Stealth: p.Stealth,
             NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName);
     }
 
@@ -319,9 +346,32 @@ public sealed class MainActivity : Activity
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
-        if (requestCode != VpnConsentRequest) return;
-        if (resultCode == Result.Ok) StartVpn(); else _status.Text = "VPN permission denied";
+        if (requestCode == VpnConsentRequest)
+        {
+            if (resultCode == Result.Ok) StartVpn(); else _status.Text = "VPN permission denied";
+            return;
+        }
+        if (requestCode == PickAppsRequest && resultCode == Result.Ok)
+        {
+            if (data?.GetStringExtra(AppPickerActivity.ExtraSelectedJson) is string json)
+            {
+                _selectedApps = JsonSerializer.Deserialize<List<string>>(json) ?? [];
+                var settings = ProfileStore.LoadConnectionSettings(this);
+                ProfileStore.SaveConnectionSettings(this, settings with { AllowedApps = [.. _selectedApps] });
+                UpdateAppsLabel();
+            }
+        }
     }
+
+    private void PickApps()
+    {
+        var i = new Intent(this, typeof(AppPickerActivity));
+        i.PutExtra(AppPickerActivity.ExtraSelectedJson, JsonSerializer.Serialize(_selectedApps));
+        StartActivityForResult(i, PickAppsRequest);
+    }
+
+    private void UpdateAppsLabel() =>
+        _appsLabel.Text = _selectedApps.Count == 0 ? "via VPN apps: ALL" : $"via VPN apps: {_selectedApps.Count} selected";
 
     private void Fail(string message)
     {
