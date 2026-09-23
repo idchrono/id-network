@@ -608,7 +608,7 @@ function renderDnsStatus(data) {
   if (data.doh) {
     const d = data.doh;
     box.append(el("p", "dim", `doh errors: ${d.errorCount}` +
-      (d.lastErrorMessage ? ` — last: ${d.lastErrorMessage}` + (d.lastErrorAtUtc ? ` (${relTime(d.lastErrorAtUtc)})` : "") : ""));
+      (d.lastErrorMessage ? ` — last: ${d.lastErrorMessage}` + (d.lastErrorAtUtc ? ` (${relTime(d.lastErrorAtUtc)})` : "") : "")));
   }
   return box;
 }
