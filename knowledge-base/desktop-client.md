@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-desktop)
 description: Linux desktop client with profiles, embedded web UI, tray, service mode, local DNS resolver, and self-update.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T16:42:40Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -33,14 +33,23 @@ removed, TUN closed). The TUN/routing helpers were factored out of the CLI into 
 
 ## Configuration storage (`ProfileStore`)
 
-Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`** (`{"profiles":[…],"active":"<id>"}`)
-created **0600** — a profile is credential material (it carries the device's private key + network PSK). Missing or
-corrupt file → reseeded with one empty profile, so the UI always has something to select (the Droid behaviour).
+Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`**
+(`{"profiles":[…],"active":"<id>","mode":"split|full","chains":[…]}`) created **0600** — a profile is credential
+material (it carries the device's private key + network PSK). Missing or corrupt file → reseeded with one empty
+profile, so the UI always has something to select (the Droid behaviour).
+
+The store also keeps the **last UI selection**: `active` is the target to connect with next — a profile id or a
+`chain:<id>` chain id — and `mode` is the connection mode. A reopened web UI (or the tray's connect) restores both,
+so the user picks nothing twice. A dangling selection (its profile/chain deleted) falls back to the first profile
+on load.
 
 A `Profile` is field-for-field the Android client's (minus the Android-only per-app allowlist, which has no Linux
 equivalent) plus a stable `Id` the API addresses it by:
 
-- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `FullTunnel`, `Stealth`.
+- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `Stealth`. **No mode field** —
+  full tunnel is a connection-time selection (`ConnMode.Split`/`Full`, the store's `mode`), never a property of a
+  profile; pre-mode files with a per-profile `FullTunnel` key load fine (ignored) and the key is dropped on the
+  next save.
   No DNS fields (plan server-controlled-dns — the server is the DNS authority; old profiles with `dns`/`doh*`
   keys are ignored on load and dropped on the next save; see [the DNS section](#dns-plan-server-controlled-dns)).
 - **Identity (import-only)**: `NodeKeyHex` (the server-minted private key), `ClientId` (revocation target in the
@@ -71,12 +80,14 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 |---|---|
 | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `update` (`offered?` = `{updateId,version,size,sha256,uploadedAtUtc}`, `fileReady`, `version?`, `status`), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
 | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
-| `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
+| `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; `profileId` may be a profile or a `chain:<id>` id (routed to the chain connect); `fullTunnel` is the mode for THIS connection, absent = the persisted mode; **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
 | `POST /api/update` | start the in-band download of the offered build (see below) → 202; **409** + `error` when not connected, no offer, or a download is already running; progress rides the SSE `state` stream |
 | `POST /api/update/apply` | replace the running binary with the verified download and restart the process → 202 `{restarting:true}`; **409** + `error` when no verified file (or the replace failed) |
-| `GET /api/profiles` | `{profiles:[…], activeId}` |
-| `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it) |
+| `GET /api/profiles` | `{profiles:[…], activeId, mode, chains:[…]}` — `activeId`/`mode` are the persisted selection (see above) |
+| `POST /api/selection` | `{profileId?, mode?}` — persist the selection (target = profile id or `chain:<id>`, mode = `split`/`full`); the UI calls it on every dropdown/radio change so a reopened window restores both → 200 `{ok}`; **400** unknown target; **409** mode change while the tunnel is active (disconnect first — the mode radios are disabled in the UI then) |
+| `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it). Profiles carry no mode — a body `fullTunnel` is ignored |
+| `POST /api/chains` / `PUT /api/chains/{id}` / `DELETE /api/chains/{id}` | chain CRUD (exactly 2 hops, both profiles must exist) → 201/200/204; 400 unknown hop; `POST /api/chain-connect` `{profileId (chain id), fullTunnel?}` → 202/409 like `/api/connect` |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
 | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
@@ -153,8 +164,10 @@ idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' [--full-tunnel]
 `--config FILE|URL` (a bare positional path/url works too) is the whole setup: it imports the profile, connects,
 and on a failed initial connect **stays up** — the web UI can fix the profile (bad PSK/host) and retry without
 restarting the service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP;
-anything else is a config file. Without a display the tray simply doesn't start. `cleanup-routing` subcommand =
-crash recovery for leftover full-tunnel rules (also wired as the systemd `ExecStopPost`).
+anything else is a config file. `--full-tunnel` picks the mode for that connection (and persists it as the selected
+mode, so the web UI's mode radio shows full afterwards); the profile itself carries no mode. Without a display the
+tray simply doesn't start. `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules (also wired
+as the systemd `ExecStopPost`).
 
 ## Deep link (`idnet://`) + single instance
 

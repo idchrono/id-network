@@ -7,6 +7,7 @@ const state = {
   profiles: [],
   chains: [],
   activeId: null,
+  mode: "split",
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
 };
@@ -110,7 +111,7 @@ function renderProfiles() {
       (p) => `<tr${p.id === state.activeId ? ' class="active-prof"' : ""}>
         <td class="name">${esc(p.name)}</td>
         <td class="mono">${esc(p.host)}:${esc(p.tcpPort)}</td>
-        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${(p.localSubnets || []).length ? '<span class="badge">lan ' + p.localSubnets.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
+        <td>${(p.localSubnets || []).length ? '<span class="badge">lan ' + p.localSubnets.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
         <td>${p.nodeKeyHex ? '<span class="badge key">device key</span>' : '<span class="badge">no key</span>'}</td>
         <td class="row-actions">
           <button data-edit="${p.id}">edit</button>
@@ -140,13 +141,15 @@ function renderProfiles() {
       .join("");
   }
 
-  syncMode();
+  renderModeRadios();
 }
 
-function syncMode() {
-  const p = selectedProfile();
-  const mode = p && p.fullTunnel ? "full" : "split";
-  $(`#mode-${mode}`).checked = true;
+// The mode is a connection-time selection persisted by the client (not a profile field); the radios always
+// mirror state.mode, and are locked while the tunnel is not idle.
+function renderModeRadios() {
+  $(`#mode-${state.mode === "full" ? "full" : "split"}`).checked = true;
+  const locked = state.st.state !== "idle";
+  document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.disabled = locked; });
 }
 
 function renderConnection() {
@@ -160,11 +163,13 @@ function renderConnection() {
   btn.classList.toggle("active", up || busy);
   btn.disabled = busy && !up;
 
+  renderModeRadios();
+
   if (p) {
     $("#summary").textContent =
       `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
       (s.exitNode ? " · EXIT NODE" : "") +
-      (s.fullTunnel || (p.fullTunnel && !up) ? " · full tunnel" : "") +
+      ((up ? s.fullTunnel : state.mode === "full") ? " · full tunnel" : "") +
       (s.overlayIp ? ` · ${s.overlayIp}/${(s.subnet || "").split("/")[1] || 16}` : "");
   }
 
@@ -284,14 +289,24 @@ async function refreshProfiles() {
   const data = await api("/api/profiles");
   state.profiles = data.profiles || [];
   state.chains = data.chains || [];
-  if (!(state.activeId && (data.profiles.some((p) => p.id === state.activeId) || state.activeId.startsWith("chain:"))))
-    state.activeId = data.activeId;
+  state.mode = data.mode === "full" ? "full" : "split";
+  const valid = state.activeId
+    && (data.profiles.some((p) => p.id === state.activeId)
+        || data.chains.some((c) => "chain:" + c.id === state.activeId));
+  if (!valid) state.activeId = data.activeId;
   renderProfiles();
   renderConnection();
 }
 
+// Persist the selection (target + mode) so a reopened window restores it. Fire-and-forget: a failure just
+// means the client couldn't persist it (it toasts), the local state stays what the user picked.
+function pushSelection() {
+  api("/api/selection", { method: "POST", body: JSON.stringify({ profileId: state.activeId, mode: state.mode }) })
+    .catch((e) => toast(e.message, true));
+}
+
 function openProfileModal(existing) {
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, stealth: false, localSubnets: ["192.168.1.0/24"] };
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", stealth: false, localSubnets: ["192.168.1.0/24"] };
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -304,8 +319,7 @@ function openProfileModal(existing) {
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
     <div class="field"><label>local subnets <span class="dim">(comma-separated CIDR, bypass tunnel in full-tunnel mode)</span></label>
       <input id="f-local-subnets" value="${esc((p.localSubnets || []).join(", "))}" placeholder="192.168.1.0/24, 10.0.0.0/8"></div>
-    <label class="check inline"><input id="f-ft" type="checkbox" class="check"${p.fullTunnel ? " checked" : ""}> full tunnel</label>
-    <p class="dim hint">DNS is served by the mesh server — nothing to configure here (the client points its system DNS at the mesh automatically while connected).</p>
+    <p class="dim hint">DNS is served by the mesh server — nothing to configure here (the client points its system DNS at the mesh automatically while connected). The tunnel mode (split / full) is picked at connect time, not per profile.</p>
     <div class="btns">
       <button id="m-save" class="primary">save</button>
       <button id="m-cancel" class="ghost">cancel</button>
@@ -319,7 +333,6 @@ function openProfileModal(existing) {
       tcpPort: parseInt($("#f-tcp").value, 10),
       udpPort: parseInt($("#f-udp").value, 10),
       pskHex: existing && existing.nodeKeyHex ? existing.pskHex : $("#f-psk").value.trim(),
-      fullTunnel: $("#f-ft").checked,
       stealth: true,
       localSubnets: $("#f-local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
     };
@@ -328,8 +341,9 @@ function openProfileModal(existing) {
         ? (await api("/api/profiles/" + existing.id, { method: "PUT", body: JSON.stringify(body) })).profile
         : (await api("/api/profiles", { method: "POST", body: JSON.stringify(body) })).profile;
       closeModal();
+      if (existing && saved.id === existing.id) state.activeId = saved.id; // editing a profile selects it
       await refreshProfiles();
-      if (existing && saved.id === existing.id) state.activeId = saved.id;
+      pushSelection();
       toast("profile “" + saved.name + "” saved");
     } catch (e) { $("#m-error").textContent = e.message; }
   };
@@ -383,12 +397,12 @@ async function doConnect() {
   const active = state.activeId;
   if (!active) return;
   try {
-    const mode = document.querySelector('input[name="conn-mode"]:checked').value;
+    const full = state.mode === "full";
     if (active.startsWith("chain:")) {
       const chainId = active.slice(6);
-      await api("/api/chain-connect", { method: "POST", body: JSON.stringify({ profileId: chainId, fullTunnel: mode === "full" }) });
+      await api("/api/chain-connect", { method: "POST", body: JSON.stringify({ profileId: chainId, fullTunnel: full }) });
     } else {
-      await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active, fullTunnel: mode === "full" }) });
+      await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active, fullTunnel: full }) });
     }
   } catch (e) { toast(e.message, true); }
 }
@@ -456,8 +470,21 @@ $("#update-btn").onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
-$("#profile-select").onchange = (e) => { state.activeId = e.target.value; renderProfiles(); renderConnection(); };
-document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.onchange = () => renderConnection(); });
+$("#profile-select").onchange = (e) => {
+  state.activeId = e.target.value;
+  renderProfiles();
+  renderConnection();
+  pushSelection();
+};
+// The mode is locked while the tunnel is active (the radios are disabled then); a change persists the selection.
+document.querySelectorAll('input[name="conn-mode"]').forEach((r) => {
+  r.onchange = () => {
+    if (state.st.state !== "idle") { renderModeRadios(); return; }
+    state.mode = r.value;
+    renderConnection();
+    pushSelection();
+  };
+});
 
 $("#profiles").addEventListener("click", (e) => {
   const id = e.target.dataset.edit || e.target.dataset.del;
