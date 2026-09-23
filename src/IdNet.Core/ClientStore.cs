@@ -15,7 +15,8 @@ public sealed record ClientEntry(
     string NodeIdHex,
     string PubKeyHex,
     DateTime CreatedAtUtc,
-    bool Revoked);
+    bool Revoked,
+    string? AssignedIp);
 
 /// <summary>Raised after a client was revoked and persisted: the server-side wiring uses it to evict the live session
 /// (NodeIdHex names the live member). Fired outside the store's lock.</summary>
@@ -39,8 +40,10 @@ public sealed class ClientStore : IClientAdmin
         public string PubKeyHex { get; set; } = "";
         public DateTime CreatedAtUtc { get; set; }
         public bool Revoked { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? AssignedIp { get; set; }
         // In-memory convenience view; never persisted as an object — the file stores the flat row.
-        [JsonIgnore] public ClientEntry Entry => new(ClientId, Name, Network, NodeIdHex, PubKeyHex, CreatedAtUtc, Revoked);
+        [JsonIgnore] public ClientEntry Entry => new(ClientId, Name, Network, NodeIdHex, PubKeyHex, CreatedAtUtc, Revoked, AssignedIp);
     }
 
     private readonly object _gate = new();
@@ -129,6 +132,7 @@ public sealed class ClientStore : IClientAdmin
             if (!row.Revoked)
             {
                 row.Revoked = true;
+                row.AssignedIp = null;
                 PersistLocked();
                 nodeId = row.NodeIdHex; // non-null = a real transition: fire the eviction exactly once
             }
@@ -174,6 +178,29 @@ public sealed class ClientStore : IClientAdmin
     public ClientEntry? FindByNodeId(string networkId, string nodeIdHex)
     {
         lock (_gate) return _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex)?.Entry;
+    }
+
+    /// <summary>Persists an assigned overlay IP for a client so it survives server restarts. The coordination server
+    /// calls this after allocating (or reusing) an IP at registration time.</summary>
+    public void SetAssignedIp(string networkId, string nodeIdHex, string ip)
+    {
+        lock (_gate)
+        {
+            var row = _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex);
+            if (row is null || row.Revoked) return;
+            row.AssignedIp = ip;
+            PersistLocked();
+        }
+    }
+
+    /// <summary>Returns all non-revoked clients in a network that have a persisted IP assignment. Used at startup to
+    /// initialize the sequential allocator past any existing assignments so new clients never collide.</summary>
+    public IReadOnlyList<(string NodeIdHex, string Ip)> GetAssignedIps(string networkId)
+    {
+        lock (_gate)
+            return _rows.Where(r => r.Network == networkId && !r.Revoked && r.AssignedIp is not null)
+                .Select(r => (r.NodeIdHex, r.AssignedIp!))
+                .ToArray();
     }
 
     // ---- internals (callers hold _gate unless noted) ----------------------------------------

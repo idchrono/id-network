@@ -157,6 +157,8 @@ int Serve(string[] a)
     var server = new CoordinationServer(networks, tcp, udp,
         diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null,
         clientLookup: clients.FindByNodeId,
+        persistAssignedIp: clients.SetAssignedIp,
+        assignedIps: clients.GetAssignedIps,
         updates: updates,
         endpointObserved: publicAddress.Observe,
         dnsEndpoint: EndpointFor);
