@@ -19,6 +19,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE_TAG="${IDNET_IMAGE_TAG:-latest}"
+DOCKER_USER="idchrono"
 TARGET=""
 EXIT_NODE=false
 TCP_PORT=7443
@@ -112,20 +113,26 @@ probe_target() {
 
 # ---- local image -----------------------------------------------------------------------------
 IMAGE="idnet-server:$IMAGE_TAG"
+REMOTE_IMAGE="${DOCKER_USER}/idnet-server:${IMAGE_TAG}"
 
 ensure_image() {
-  if $DRY_RUN; then echo "+ ensure local image $IMAGE (build via scripts/container.sh when missing)"; return; fi
-  command -v docker >/dev/null 2>&1 || { echo "error: 'docker' not found locally (the image is pushed with 'docker save')." >&2; exit 1; }
-  if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    echo "== image $IMAGE missing locally — building (scripts/container.sh build --server)"
-    "$REPO_ROOT/scripts/container.sh" build --server
+  if $DRY_RUN; then echo "+ ensure image $REMOTE_IMAGE (pull from hub or build+push)"; return; fi
+  if docker pull "$REMOTE_IMAGE" >/dev/null 2>&1; then
+    echo "-- pulled $REMOTE_IMAGE from hub"
+    docker tag "$REMOTE_IMAGE" "$IMAGE"
+  else
+    command -v docker >/dev/null 2>&1 || { echo "error: 'docker' not found locally." >&2; exit 1; }
+    if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+      echo "== image $IMAGE missing locally — building (scripts/container.sh build --server)"
+      "$REPO_ROOT/scripts/container.sh" build --server
+    fi
   fi
 }
 
 push_image() {
-  if $DRY_RUN; then echo "+ docker save $IMAGE | ssh $TARGET '$REMOTE_ENGINE load'"; return; fi
-  echo "-- pushing $IMAGE to $TARGET"
-  docker save "$IMAGE" | "${SSH[@]}" "$TARGET" "$REMOTE_ENGINE load"
+  if $DRY_RUN; then echo "+ ssh $TARGET '$REMOTE_ENGINE pull $REMOTE_IMAGE'"; return; fi
+  echo "-- pulling $REMOTE_IMAGE on $TARGET"
+  rsh "$REMOTE_ENGINE pull $REMOTE_IMAGE"
 }
 
 # ---- host setup -------------------------------------------------------------------------------
@@ -227,7 +234,7 @@ start_container() {
     -e IDNET_TCP_PORT=$TCP_PORT -e IDNET_UDP_PORT=$UDP_PORT -e IDNET_WEB_PORT=$WEB_PORT \
     -e IDNET_PSK_FILE=/etc/idnet/psk.hex $([[ "$EXIT_NODE" == true ]] && echo "-e IDNET_EXIT_NODE=1 -e IDNET_GATEWAY_KEY=$gw_key") \
     -e IDNET_WEB_TOKEN=\"\$t\" \
-    idnet-server:$IMAGE_TAG"
+    ${DOCKER_USER}/idnet-server:$IMAGE_TAG"
 }
 
 # ---- verify -----------------------------------------------------------------------------------
