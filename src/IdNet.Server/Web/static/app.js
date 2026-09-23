@@ -578,7 +578,7 @@ async function openDns() {
   const card = el("div", "card");
   card.append(
     el("h2", null, "dns"),
-    p("The server answers *.idnet from the live directory and forwards foreign names to the provider below. The endpoint (gateway overlay ip + port) is delivered to members at registration and pushed on every change. Port 53 needs root."),
+    p("The server answers *.idnet from the live directory and forwards foreign names to the provider below. The endpoint (gateway overlay ip + port) is delivered to members at registration and pushed on every change."),
     el("div", "check", (() => { const l = el("label", "inline"); l.append(enable, " serve dns"); return l; })()),
     field("listen port", port),
     el("div", "check", (() => { const l = el("label", "inline"); l.append(useDoh, " dns-over-https for foreign names"); return l; })()),

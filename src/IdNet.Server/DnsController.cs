@@ -118,7 +118,7 @@ public sealed class DnsController : IAsyncDisposable
                 doh?.Dispose();
                 if (_server is { } s) { try { s.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } }
                 _server = null; _doh = null;
-                _lastError = $"cannot bind udp :{settings.Port}: {ex.Message} (port 53 needs root — pick a high port in the web ui)";
+                _lastError = $"cannot bind udp :{settings.Port}: {ex.Message} (pick a different port in the web ui)";
                 return _lastError;
             }
         }
