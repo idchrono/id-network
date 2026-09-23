@@ -227,6 +227,7 @@ public sealed class MeshNode : IAsyncDisposable
         public DateTime LastHandshakeAttemptUtc;      // gates re-initiation of a stalled handshake
         public DateTime LastEncryptedRxUtc = DateTime.UtcNow;  // last frame that AUTHENTICATED from this peer — the staleness clock
         public DateTime LastDataTxUtc;                // last Data frame we sent it ("we're talking, they answer nothing" detector)
+        public DateTime LastKeepaliveTxUtc;           // last keepalive probe we sent (throttle replies to avoid ping-pong)
 
         /// <summary>True when a session exists but authenticated replies stopped while we keep sending: the peer most
         /// likely restarted (its replay window/keys reset), so every frame we send fails its AEAD silently forever.</summary>
@@ -452,7 +453,7 @@ public sealed class MeshNode : IAsyncDisposable
         // has shown plain, mirror it so its wire stays as the operator configured it.
         if (_opt.Stealth && (peer?.LastRxSealed ?? true)) datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
 
-        if (type == UdpType.Data && peer is not null) peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector
+        if (type == UdpType.Data && peer is not null && body.Length > 0) peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector (keepalive probes excluded — they don't expect a reply)
 
         if (!_opt.ForceRelay && peer?.DirectEp is not null)
         {
@@ -580,9 +581,16 @@ public sealed class MeshNode : IAsyncDisposable
 
         if (ipPacket.Length == 0)
         {
-            // A keepalive probe from the peer's sweep: it already refreshed the liveness clock above, and our own
-            // sweep probes this peer on its own cadence. Deliberately NOT answered with a probe — an echo is itself
-            // a probe, so two answering nodes would bounce empty frames at line rate forever.
+            // A keepalive probe from the peer's sweep: it already refreshed the liveness clock above.
+            // Answer with our own keepalive so the sender knows we're alive (otherwise their stale-session
+            // detector fires after 60s of one-way probes). Throttle: only reply if we haven't sent a
+            // keepalive ourselves in the last interval — this prevents runaway ping-pong while still
+            // confirming the session is live.
+            if (peer.SessionReady && peer.Send is not null && DateTime.UtcNow - peer.LastKeepaliveTxUtc >= _keepaliveInterval)
+            {
+                _ = SendFrameAsync(UdpType.Data, nodeIdHex, peer.Send.Seal(KeepaliveProbe), peer, CancellationToken.None);
+                peer.LastKeepaliveTxUtc = DateTime.UtcNow;
+            }
             return;
         }
 
@@ -645,7 +653,10 @@ public sealed class MeshNode : IAsyncDisposable
                         var send = peer.Send; // only probe when the link is idle — recent traffic already keeps NAT bindings warm
                         var lastActivity = peer.LastEncryptedRxUtc > peer.LastDataTxUtc ? peer.LastEncryptedRxUtc : peer.LastDataTxUtc;
                         if (send is not null && DateTime.UtcNow - lastActivity >= _keepaliveInterval)
+                        {
                             await SendFrameAsync(UdpType.Data, peer.NodeIdHex, send.Seal(KeepaliveProbe), peer, ct).ConfigureAwait(false);
+                            peer.LastKeepaliveTxUtc = DateTime.UtcNow;
+                        }
                     }
                     else if (peer.Pending is not null && DateTime.UtcNow - peer.LastHandshakeAttemptUtc < HandshakeRetryAfter * 2)
                     {
