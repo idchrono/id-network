@@ -1,7 +1,8 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-09-24
+completed: 2026-09-24 (2315fe5, d6c86b8)
 ---
 
 # Chain Connection for IdNet.Droid (Android)

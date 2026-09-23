@@ -4,7 +4,7 @@ title: Android client (IdNet.Droid)
 description: .NET for Android client reusing IdNet.Core with platform-specific TUN, DNS-over-HTTPS, and join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-24T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T22:39:54Z }
 ---
 
 # Android client (IdNet.Droid) — architecture
@@ -25,6 +25,32 @@ generated: { by: agent/qwen3.8, at: 2026-09-24T00:00:00Z }
 - Started foreground with type **specialUse** (subtype "vpn" property) — mandatory FGS typing on Android 14+; ongoing notification, tap returns to MainActivity.
 - Manifest: service exported under `BIND_VPN_SERVICE` + intent filter `android.net.VpnService`, which also surfaces it in the system's *Always-on VPN* picker; settings persist in SharedPreferences so unattended restarts work.
 - Consent flow: first launch goes through `VpnService.Prepare()` → system dialog (`OnActivityResult`) before `StartForegroundService`.
+
+## Chain connection (2 hops)
+
+A `ChainProfile` (a name + exactly 2 existing profile ids, persisted by `ProfileStore` alongside the profiles,
+active-chain index included) connects the phone through two servers. Android allows only **one** `VpnService`
+tunnel, so `ConnectChainAsync` runs hop 0 the normal way (real `VpnService` fd via the DeferredTun flow) and hop 1
+over a **`LoopbackTun` pair**: a drain task forwards `tunB`'s packets and hop 1's `MeshNode` gets
+`ProtectSocket: _ => true` (no-op — its traffic is captured by hop 0's VPN and enters hop 0's mesh), so all app
+traffic exits through the second server. Details:
+
+- Hop 1 registers after hop 0 has its overlay IP; the phone's resolver is pointed at **hop 1's mesh DNS**
+  (falling back to hop 0's) via `Builder.AddDnsServer`, plus a `/32` route for it in split mode.
+- Full-tunnel and the apps allowlist come from the **global connection settings** (see below) — the chain's
+  `Builder` applies `hop1.FullTunnel` for the default route and `hop0.AllowedApps` for `AddAllowedApplication`.
+- Teardown is cascading and idempotent (hop 1 first, then hop 0); a default-network change force-reconnects the
+  chain exactly like a single connection (`ForceReconnect`); any hop failure tears the whole chain down.
+- UI: `ProfileSettingsActivity` has **New Chain / Edit Chain** (name + hop pickers dialog) and Delete;
+  `MainActivity`'s spinner lists profiles and chains together (`⛓ Name` prefix) and the summary line shows
+  `chain: {hop0} → {hop1}`. Notifications: "idnet chain: connecting hop 1/2…" / "hop 2/2" / "connected — {ip1}".
+- There is **no MTU adjustment** for the inner hop (no `Builder.SetMtu` call) — the nesting overhead is absorbed
+  by the default MTUs.
+
+**Proxy mode is gone** — the no-VPN `IdNetProxyService` (LoopbackTun + `DrainTunAsync`, no VPN icon) was deleted
+with this work: `ProxyMode` is no longer a field of `Profile` or `ConnectionConfig` and there is no proxy UI;
+only split (apps allowlist) and full tunnel remain.
+
 ## DNS (plan server-controlled-dns)
 
 The app has **no DNS settings** — the server is the mesh's DNS authority. `MeshNode` receives the endpoint
@@ -44,8 +70,7 @@ non-53 port is still delivered and logged, but names will not resolve on the dev
 
 **Hot changes.** `MeshNode.DnsPolicyChanged` is subscribed while connected and **logs only**: an Android VPN's DNS
 is fixed at `Establish()` time, so a changed (or cleared) endpoint takes effect on the next (re)connect — a network
-handover or the Connect/Disconnect cycle picks it up. In **proxy mode** there is no VPN and therefore no phone DNS
-to point; the mesh is reachable by overlay IP only.
+handover or the Connect/Disconnect cycle picks it up.
 
 ## Configuration storage (`ProfileStore`)
 
@@ -84,7 +109,7 @@ imported config (no node key / network) cannot connect — Connect refuses it wi
 
 Full-tunnel mode and per-app selection are **global connection settings** on `MainActivity`, not per-profile fields.
 The main screen shows a **Full tunnel** checkbox and an **Apps** label/button that opens the app picker; both apply to
-whichever profile is currently selected. `ProfileEditActivity` no longer carries these fields — it edits only
+whichever profile **or chain** is currently selected. `ProfileEditActivity` no longer carries these fields — it edits only
 connection identity (name, host, ports, stealth). `ProfileSettingsActivity` handles chain editing for the
 chain-connection feature. The `ProfileStore` persists `fullTunnel` and `selectedApps` as top-level keys in
 SharedPreferences alongside the active profile index, so they survive restarts independently of any single profile.

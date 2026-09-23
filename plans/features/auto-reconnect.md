@@ -17,7 +17,7 @@ When the network drops and comes back while a client is running, the mesh sessio
 - Gap 2 (Android only): the VpnService address is set once at `Establish()`; a server restart resets its IP allocation counter, so re-registration assigns a NEW overlay IP while the phone tunnel keeps the old one → the mesh is broken until a manual disconnect/reconnect. The desktop handles the same event by reconfiguring the interface (Engine.cs:550); Android has no equivalent because the VpnService address cannot change in place.
 - Scope decisions (confirmed with the user): **in-session only** — no auto-connect after process death or machine restart; **bounded retry count** — ~10 attempts / a few minutes, then stop and surface an error.
 - The last-used connection target is already retained in-process: `ConnectionConfig`/`ChainConnectionConfig` records (IdNetVpnService.cs:445-447), `ConnectParams` (Engine.cs:14) and `Session.Params` (Engine.cs:30) — re-establishment reuses them.
-- Related open plan: `plans/features/android-chain-connection.md` — its AC "network change triggers full chain reconnect" refers to the existing `ForceReconnect` path; this plan's re-establishment loop must cover chains on both clients as well.
+- Related completed plan: `plans/archive/features/android-chain-connection.md` — its AC "network change triggers full chain reconnect" refers to the existing `ForceReconnect` path; this plan's re-establishment loop must cover chains on both clients as well.
 
 ## Scope
 

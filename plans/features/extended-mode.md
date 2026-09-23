@@ -1,4 +1,23 @@
+---
+type: feature
+status: in-progress
+created: 2026-09-21
+---
+
 # Extended Mode
+
+## Status: In progress (partially implemented — 4720a7a, 2026-09-24)
+
+**Done** (plan 1 + plan 2 scaffolding):
+- `ConnMode.Extended` — a third connection mode (`split`/`full`/`extended`) persisted with the selection; web UI radio + extended panel.
+- `ConnectParams.ExtendedMode` → `NetConfig.SetupExtendedRouting` on connect (and `TeardownExtendedRouting` on stop): table 200 gets `100.64.0.0/16` + default, local-subnet bypass, an `fwmark 0x4950 → table 200` rule, and the nftables `inet idnet` table with the `idnet_app_pids` / `idnet_domain_ips` sets and their marking chains (`idnet_app_mark` prio 98, `idnet_domain_mark` prio 97).
+- `AppRule`/`DomainRule` models + stores (`~/.config/idnet/app-rules.json`, `domain-rules.json`), full CRUD via the web API (`/api/processes`, `/api/app-rules`, `/api/domain-rules`, `/api/dns-cache`) and the web UI (process picker, rule lists with enable/disable/delete, include/exclude domain rules).
+- `DomainRuleEngine` (include/exclude matching, zone wildcards) and `DnsInterceptor` (local proxy on 127.0.0.1:1053, TTL-tracked cache) are implemented and unit-testable.
+
+**Remaining** (the two runtime wires):
+- Start `ProcessWatcher` on connect in extended mode (scan `/proc`, match rules, `AppRouting.UpdateAppPids`) — today the PID set is never populated, so per-app marking is scaffolding only.
+- Start `DnsInterceptor` + `AppRouting.InstallDnsRedirect` on connect (resolve includes via mesh-DNS, excludes via system DNS, populate `idnet_domain_ips` with TTL) — today the domain IP set is never populated and the `IDNET_EXT_DNS` redirect is never installed.
+- The `Session.Watcher`/`Session.Interceptor` slots and their teardown already exist in `Engine` — only the instantiation is missing.
 
 Per-app and per-domain mesh routing for IdNet.Desktop. Select specific applications and domain zones to route through the idnet mesh; all other traffic remains untouched. Extends the existing Proxy Mode infrastructure (`SO_MARK`, `Rt.Table`, policy routing).
 
