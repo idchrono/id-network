@@ -23,7 +23,7 @@
 
 | Task | Description | Blockers |
 |------|-------------|----------|
-| _(none open)_ | | |
+| [Remove Online Client Updates](tasks/remove-online-client-updates.md) | Полное удаление устаревшего in-band обновления клиентов: UpdateStore, протокольные сообщения, web UI, клиентская загрузка (Desktop/Android), тесты. | Проверить использование Register.Platform и AppVersion.Compare вне update-кода |
 
 ## Bugs
 
