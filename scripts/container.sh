@@ -2,7 +2,7 @@
 # Run idnet in a container — works with EITHER Docker or Podman (auto-detected).
 # Thin wrapper over compose.yaml (engine + PSK handling in one place).
 #
-#   ./scripts/container.sh build  [--tag TAG] [--server|--client]    build image(s) (default: both)
+#   ./scripts/container.sh build  [--tag TAG] [--server|--client] [--push]  build image(s) (default: both)
 #   ./scripts/container.sh serve  [--tcp P] [--udp P] [--exit-node]  run the coordination server (+ web UI)
 #   ./scripts/container.sh logs   [service]                         follow container logs
 #   ./scripts/container.sh ps                                       list idnet containers
@@ -21,6 +21,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PSK_FILE="$REPO_ROOT/idnet-psk.hex"
 IMAGE_TAG="${IDNET_IMAGE_TAG:-latest}"
+DOCKER_USER="idchrono"
 ALL_PROFILES=(--profile server --profile exit --profile node)
 
 usage() { sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
@@ -60,16 +61,29 @@ build_image() { # $1 = dockerfile, $2 = image name ; $BUILD_VERSION already set
   echo "done: $2:$IMAGE_TAG"
 }
 
+push_image() { # $1 = local image name
+  local remote="${DOCKER_USER}/$1:${IMAGE_TAG}"
+  echo "== pushing $remote =="
+  "$ENGINE" tag "$1:$IMAGE_TAG" "$remote"
+  "$ENGINE" push "$remote"
+  echo "pushed: $remote"
+}
+
 # --- subcommands -----------------------------------------------------------------------------------
 cmd_build() {
-  local target=both
+  local target=both push=false
   while [[ $# -gt 0 ]]; do case "$1" in
     --tag) IMAGE_TAG="$2"; shift 2 ;; --server) target=server; shift ;; --client) target=client; shift ;;
+    --push) push=true; shift ;;
     -h|--help) usage; exit 0 ;; *) echo "unknown argument: $1" >&2; usage; exit 2 ;; esac
   done
   BUILD_VERSION="${BUILD_VERSION:-$(date +%Y.%m.%d.%H%M%S)}"   # same stamp as scripts/build.sh
   [[ "$target" != client ]] && build_image Dockerfile.server "idnet-server"
   [[ "$target" != server ]] && build_image Dockerfile "idnet"
+  if [[ "$push" == true ]]; then
+    [[ "$target" != client ]] && push_image "idnet-server"
+    [[ "$target" != server ]] && push_image "idnet"
+  fi
 }
 
 cmd_serve() {

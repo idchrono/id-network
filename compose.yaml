@@ -31,7 +31,7 @@ services:
   # anything else. Data (networks.json, clients.json) persists in the /data volume.
   server:
     profiles: ["server"]
-    image: idnet-server:${IDNET_IMAGE_TAG:-latest}
+    image: idchrono/idnet-server:${IDNET_IMAGE_TAG:-latest}
     build: *server-build
     network_mode: host
     environment:
@@ -51,7 +51,7 @@ services:
   # host loopback + the gateway's overlay IP (mesh members) — never on a public interface.
   exit-node-server:
     profiles: ["exit"]
-    image: idnet-server:${IDNET_IMAGE_TAG:-latest}
+    image: idchrono/idnet-server:${IDNET_IMAGE_TAG:-latest}
     build: *server-build
     user: root
     environment:
@@ -76,7 +76,7 @@ services:
   # container's netns; sibling containers join by sharing it: network_mode: "service:node".
   node:
     profiles: ["node"]
-    image: idnet:${IDNET_IMAGE_TAG:-latest}
+    image: idchrono/idnet:${IDNET_IMAGE_TAG:-latest}
     build: *client-build
     environment:
       IDNET_NODE_CONFIG: ${IDNET_NODE_CONFIG:-}   # join link URL or container file path (else /etc/idnet/node.json)
