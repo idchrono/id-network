@@ -29,7 +29,7 @@
 
 | Bug | Description | Blockers |
 |-----|-------------|----------|
-| _(none yet)_ | | |
+| [DNS Port 53 Bind Failure](bugs/dns-port-53-bind-failure.md) | Server DNS listener fails permanently on unprivileged starts because default port is 53; needs auto-fallback or safe default. | None |
 
 ## Archive
 
