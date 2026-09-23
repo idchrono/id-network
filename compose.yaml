@@ -8,7 +8,8 @@
 # Full guide: knowledge-base/containerization.md
 #
 # The server needs NO shared secret: clients are added in its web UI (each gets a server-minted node key). The web UI
-# is published to the HOST's loopback only (127.0.0.1) — reach it there or tunnel in; the admin code is in the logs.
+# binds the HOST's loopback only (127.0.0.1) — or the exit gateway's overlay IP in the exit profile (mesh-only) —
+# never a public interface. Reach it on the VPS loopback or tunnel in; the admin code is in the logs.
 
 name: idnet
 
@@ -25,30 +26,29 @@ x-psk-env: &psk-env
   IDNET_PSK_FILE: /etc/idnet/psk.hex
 
 services:
-  # Coordination + relay server + web UI. Non-root, no TUN, no privileges — just publish TCP/UDP (for clients) and
-  # map the web port to the host loopback. Data (networks.json, clients.json) persists in the /data volume.
+  # Coordination + relay server + web UI. Non-root, no TUN, no privileges. Host networking: control/data bind the
+  # host ports directly (for clients) and the web UI binds the host loopback only — the server refuses to bind
+  # anything else. Data (networks.json, clients.json) persists in the /data volume.
   server:
     profiles: ["server"]
     image: idnet-server:${IDNET_IMAGE_TAG:-latest}
     build: *server-build
+    network_mode: host
     environment:
       IDNET_WEB_TOKEN: ${IDNET_WEB_TOKEN:-}        # empty -> a code is generated and printed to `docker logs`
-      IDNET_WEB_HOST: 0.0.0.0                      # bridge profile: the published loopback port must reach the container
       IDNET_TCP_PORT: ${IDNET_TCP_PORT:-7443}
       IDNET_UDP_PORT: ${IDNET_UDP_PORT:-7443}
+      IDNET_WEB_PORT: ${IDNET_WEB_PORT:-8787}      # host loopback bind port for the admin UI
       IDNET_PUBLIC_IP: ${IDNET_PUBLIC_IP:-}        # optional pin for the auto-detected server address (CGNAT/VPN)
     volumes:
       - idnet-data:/data
-    ports:
-      - "${IDNET_TCP_PORT:-7443}:7443/tcp"
-      - "${IDNET_UDP_PORT:-7443}:7443/udp"
-      - "127.0.0.1:${IDNET_WEB_PORT:-8787}:8787/tcp"   # admin UI on host loopback only (not exposed externally)
     init: true
     restart: unless-stopped
 
   # Server that is ALSO the internet exit gateway (embedded TUN + iptables MASQUERADE), so members can
   # `up --full-tunnel`. Needs root + NET_ADMIN + /dev/net/tun and the host network for NAT to cover real traffic.
-  # Registers into the default network with its PSK (mount it or export IDNET_PSK_HEX).
+  # Registers into the default network with its PSK (mount it or export IDNET_PSK_HEX). The web UI answers on the
+  # host loopback + the gateway's overlay IP (mesh members) — never on a public interface.
   exit-node-server:
     profiles: ["exit"]
     image: idnet-server:${IDNET_IMAGE_TAG:-latest}

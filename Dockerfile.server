@@ -42,10 +42,9 @@ WORKDIR /app
 COPY --from=build --chown=app:app /app/publish ./
 USER app
 
-# Container defaults (flags/env still win — see `idnet-server --help`): data in /data, web UI on. The web host is
-# NOT defaulted here: the compose `server` (bridge) profile sets IDNET_WEB_HOST=0.0.0.0 so its published loopback
-# port reaches the container, while the `exit` (host-net) profile leaves it unset so the web UI binds to the exit
-# gateway's overlay IP — reachable by mesh members only, never on the public IP.
+# Container defaults (flags/env still win — see `idnet-server --help`): data in /data, web UI on. The web UI's bind
+# address is the server's own call — 127.0.0.1, plus the exit gateway's overlay IP with --exit-node (mesh-only) —
+# and is not configurable; both compose server profiles run host-networked, so that address is a host address.
 ENV IDNET_DATA_DIR=/data \
     IDNET_WEB=1
 VOLUME /data

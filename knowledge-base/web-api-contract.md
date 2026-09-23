@@ -4,7 +4,7 @@ title: Web management API contract
 description: REST/SSE JSON shapes for the server web UI, client CRUD, join links, update artifacts, and DNS-by-name semantics.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
 ---
 
 # Web management API — contract (T0)
@@ -20,8 +20,9 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 
 ## Auth & transport
 
-- Plain HTTP (no TLS) bound to **127.0.0.1 by default**; exposing it on a public interface is an explicit operator
-  choice and requires a token.
+- Plain HTTP (no TLS), bound to **127.0.0.1** — and, with the exit node active, also to the gateway's **overlay IP**
+  (reachable by mesh members over the overlay). It is never bound to a public interface (the bind address is not
+  configurable); the token still guards it.
 - Every request must send `Authorization: Bearer <admin-token>` when a token is configured (serve flag/env — T3).
   Missing/bad token → `401`. **SSE exception:** `EventSource` cannot set headers, so `GET /api/events` also accepts
   `?token=<admin-token>` (checked in constant time); the Bearer header still works there too.

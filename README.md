@@ -53,7 +53,8 @@ The integration test boots a server and two agents entirely in-process (loopback
 ## Run — server (VPS with a public IP)
 
 The server is **container-only** — the `idnet-server` image (`Dockerfile.server`: non-root, data persisted in a
-`/data` volume, web UI mapped to the host's loopback). It needs **no shared PSK up front** — clients are minted in
+`/data` volume, host-networked; the web UI binds the host's loopback — plus the gateway's overlay IP in the exit
+variant, mesh-only — and no public interface). It needs **no shared PSK up front** — clients are minted in
 its admin UI, and a private PSK is generated for the implicit `default` network if none is supplied (its clients and
 the built-in exit node use it). DNS is on by default — it is configured in the web UI (see [DNS](#dns-server-controlled)).
 

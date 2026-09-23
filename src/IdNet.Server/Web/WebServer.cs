@@ -14,8 +14,9 @@ using Microsoft.Extensions.Logging;
 
 namespace IdNet.Server.Web;
 
-/// <summary>Options for the embedded web control plane. Plain HTTP bound to the given host — 127.0.0.1
-/// by default; exposing it elsewhere is an explicit operator choice (--web-host) and the token then matters.
+/// <summary>Options for the embedded web control plane. Plain HTTP bound to the given host — the server passes
+/// 127.0.0.1, or the exit gateway's overlay IP when the exit node is up (the loopback is kept too, for the
+/// ssh -L admin path) — and never anything else.
 /// <see cref="Clients"/> is the clients.json admin (plan SPLIT) — "Add device" / "Revoke" live here, not in the
 /// CLI; <see cref="Admin"/> is the networks.json admin; <see cref="Updates"/> is the updates.json admin
 /// (client-update artifacts — null only in tests that don't wire the store); <see cref="JoinLinks"/> is the
@@ -43,7 +44,9 @@ public sealed class WebServer : IAsyncDisposable
         builder.Logging.ClearProviders(); // the CLI owns the console; no Kestrel noise interleaving [diag] lines
         builder.WebHost.ConfigureKestrel(k =>
         {
-            k.Listen(IPAddress.Parse(o.Host), o.Port);
+            var host = IPAddress.Parse(o.Host);
+            k.Listen(host, o.Port);
+            if (!host.Equals(IPAddress.Loopback)) k.Listen(IPAddress.Loopback, o.Port); // the host loopback stays reachable (ssh -L admin path)
             k.Limits.MaxRequestBodySize = UpdateStore.MaxArtifactBytes; // the admin uploads whole client builds (APK/binary), not JSON
         });
         _app = builder.Build();

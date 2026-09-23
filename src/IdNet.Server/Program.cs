@@ -15,15 +15,16 @@ const string Usage = """
 
       idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
                     [--data DIR] [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose] [--public-ip IP]
-                    [--web [PORT]] [--web-host HOST] [--web-token TOKEN]
+                    [--web [PORT]] [--web-token TOKEN]
 
       --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
                                (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
       --data DIR             data directory holding networks.json + clients.json + dns.json (env IDNET_DATA_DIR, default ./data)
       --networks PATH        networks.json at an explicit path (default <data>/networks.json)
-      --web [PORT]           embedded admin UI (default port 8787, binds 127.0.0.1). The admin code is printed on
-                              startup (or set via --web-token / env IDNET_WEB_TOKEN). Bind other interfaces with
-                              --web-host on purpose — the code then guards the API. Clients are added/revoked here.
+      --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1; with --exit-node it ALSO
+                               binds the gateway's overlay IP (mesh members reach it over the overlay). It never
+                               binds a public interface — that is not configurable. The admin code is printed on
+                               startup (or set via --web-token / env IDNET_WEB_TOKEN). Clients are added/revoked here.
        --public-ip IP         pin the server's WAN address for new client configs + join links (env
                               IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
                               regardless, but a pin always wins — the escape hatch for VPN / CGNAT / multiple egress.
@@ -31,7 +32,7 @@ const string Usage = """
        --verbose              per-connection + UDP counter diagnostics ([diag] lines)
 
       Container form is env-driven (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT (7443), IDNET_DATA_DIR
-      (/data), IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST,
+      (/data), IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
       IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
 
       DNS (zone 'idnet.', foreign-name DoH/upstream) is configured in the web ui — it persists to dns.json in the
@@ -228,7 +229,9 @@ int Serve(string[] a)
             Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}, subnet {gwNode.OverlaySubnet}), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for {ExitNode.OverlaySpace} enabled.");
         }
 
-        // Web control plane: static UI + REST + SSE over the registry contracts, bound to localhost by default.
+        // Web control plane: static UI + REST + SSE over the registry contracts. The bind address is fixed —
+        // 127.0.0.1, plus the exit gateway's overlay IP (mesh-only) when the exit node is up — never a public
+        // interface.
         // The server itself is the live INetworkRegistry; the admin side is the data-dir stores (networks.json +
         // clients.json) — clients are added and revoked ONLY here (plan SPLIT).
         // --web [PORT] wins; else the container env IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787).
@@ -238,9 +241,10 @@ int Serve(string[] a)
         {
             try
             {
-                var explicitWebHost = GetVal(a, "--web-host") ?? Environment.GetEnvironmentVariable("IDNET_WEB_HOST");
-                if (string.IsNullOrEmpty(explicitWebHost)) explicitWebHost = null; // empty = not set (lets `docker run -e IDNET_WEB_HOST=` clear an image default)
-                var webHost = explicitWebHost ?? (overlayIp?.ToString()) ?? "127.0.0.1";
+                // Admin access is mesh/loopback-only and deliberately not configurable: with the exit node up the
+                // web UI binds the gateway's overlay IP (mesh members over the overlay) AND the host loopback
+                // (ssh -L); without it, loopback only. It must never bind a public interface.
+                var webHost = overlayIp?.ToString() ?? "127.0.0.1";
                 _ = IPAddress.Parse(webHost); // fail loud here, not inside Kestrel
                 var token = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN")
                     ?? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();

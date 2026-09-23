@@ -1,7 +1,7 @@
 # Knowledge Base Update Log
 
 ## 2026-09-23
-* **Update**: The image no longer defaults `IDNET_WEB_HOST=0.0.0.0` — the compose `server` (bridge) profile sets it explicitly, and the `exit` (host-net) profile leaves it unset so the web UI binds to the exit gateway's **overlay IP** (mesh-only, never on the public IP). An empty `IDNET_WEB_HOST` is treated as unset. [containerization.md](containerization.md).
+* **Update**: The web UI's bind address is fixed by the server: 127.0.0.1, plus the exit gateway's **overlay IP** (mesh members only) when the exit node is active — never a public interface. `--web-host` / `IDNET_WEB_HOST` are removed from the server (client apps keep theirs). Both compose server profiles now run host-networked: control/data bind the host ports directly, the web UI sits on the host loopback (+ the overlay IP for `exit`), and no ports are published. A co-located node container points its config at the host's bridge IP. [containerization.md](containerization.md).
 
 ## 2026-09-22
 * **Update**: The server is now **container-only** — removed the standalone server deployment paths (`scripts/deploy-server.sh`, `scripts/run-server.sh`, the `server` role of `scripts/install-service.sh`, the `idnet-server` artifact of `scripts/build.sh`). [deploy-run.md](deploy-run.md) is now container-first (with a note for migrating old binary installs), and [containerization.md](containerization.md) is the primary server deployment guide.

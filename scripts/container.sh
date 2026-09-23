@@ -85,11 +85,14 @@ cmd_serve() {
   cat <<EOF
 
 == idnet server up ($ENGINE, profile=$profile) ==
-  control TCP :$tcp   data UDP :$udp   (open BOTH in your firewall; exit-node uses the host network)
+  control TCP :$tcp   data UDP :$udp   (open BOTH in your firewall; the container uses the host network)
+  web ui    : http://127.0.0.1:${IDNET_WEB_PORT:-8787}   (admin code: ./scripts/container.sh logs)
 $( [[ "$profile" == exit ]] \
-   && echo "  (exit gateway on the default network — PSK from ${PSK_FILE})" \
-    || echo "add a client: open the web ui at http://127.0.0.1:${IDNET_WEB_PORT:-8787} (admin code: ./scripts/container.sh logs),"
-     echo "  choose 'Add device', open/scan the one-time join link (or 'Download config'), then on the device:  idnet-desktop --config <link|file>" )
+   && echo "             + the exit gateway's overlay IP (mesh members only; the address is in the logs)"
+     echo "  (exit gateway on the default network — PSK from ${PSK_FILE})" \
+    || true )
+  add a client: 'Add device' → open/scan the one-time join link (or 'Download config'), then on the device:
+  idnet-desktop --config <link|file>
 logs:  ./scripts/container.sh logs
 EOF
 }

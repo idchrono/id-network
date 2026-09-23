@@ -4,7 +4,7 @@ title: Deploy and run
 description: End-to-end deployment guide: the server as a container, client join, verification, revocation, DNS, client systemd service.
 tags: [deployment, operations, guide]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
 ---
 
 # Deploy and run
@@ -61,10 +61,12 @@ Under the hood it is `docker compose --profile server up -d` (env: `IDNET_TCP_PO
 into new configs and join links is auto-detected (IP-echo, then the observed client UDP source); pin it with
 `IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work (CGNAT, no egress). The server runs
 **non-root** with
-its data (`networks.json`, `clients.json`) in the `idnet-data` volume. The web UI is published to the **host's
-loopback only** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps` (or a tunnel, deliberately). The
-admin token is the only guard; pin it with `IDNET_WEB_TOKEN`. Image details, the co-located-server pitfall and
-podman caveats: [containerization.md](./containerization.md).
+its data (`networks.json`, `clients.json`) in the `idnet-data` volume. The server runs **host-networked**: control/
+data bind the host ports directly, and the web UI **binds the host's loopback** (127.0.0.1:8787) — reach it with
+`ssh -L 8787:127.0.0.1:8787 vps` (or a tunnel, deliberately). With `--exit-node` it additionally binds the
+gateway's **overlay IP**, so mesh members can also reach it from inside the mesh — never on the public IP (the
+bind address is not configurable). The admin token is the only guard; pin it with `IDNET_WEB_TOKEN`. Image
+details, co-located-server addressing and podman caveats: [containerization.md](./containerization.md).
 
 ## 3. Add a client (in the web UI)
 

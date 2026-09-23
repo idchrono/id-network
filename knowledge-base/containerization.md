@@ -25,15 +25,13 @@ web UI):
 - **non-root** (`app`, uid 1654) — the plain server binds 7443/8787 (>1024) and writes `/data`, so no host privileges
   are implied. The exit-node compose profile overrides to root at runtime.
 - Data in a **`/data` volume** (`networks.json`, `clients.json`); `VOLUME /data`.
-- Defaults via env (flags still win): `IDNET_DATA_DIR=/data`, `IDNET_WEB=1`. The web **host** is not defaulted in the
-  image: the compose `server` (bridge) profile sets `IDNET_WEB_HOST=0.0.0.0` so its published loopback port reaches
-  the container, while the `exit` (host-net) profile leaves it unset — the web UI then binds to the exit gateway's
-  **overlay IP** (mesh-only; never on the public IP). An empty `IDNET_WEB_HOST` is treated as unset.
-- **Server address** (stamped into new client configs and join links, plan auto-server-address): auto-detected — in
-  the bridge-networked `server` profile the observed UDP source is the container/bridge IP (filtered as private), so
-  the **http echo path** is the one that works; pin the address with `IDNET_PUBLIC_IP` when auto-detection cannot
-  work (CGNAT, no egress). The `exit` profile runs host-networked, where both http and observed sources see the
-  real WAN IP.
+- Defaults via env (flags still win): `IDNET_DATA_DIR=/data`, `IDNET_WEB=1`. The web UI's bind address is fixed by
+  the server — **127.0.0.1**, plus the exit gateway's **overlay IP** with `--exit-node` (mesh members only) — and
+  is not configurable (`--web-host` / `IDNET_WEB_HOST` are gone). Both compose server profiles run host-networked,
+  so that address is a host address: loopback for `server`, loopback + the overlay IP on the gateway TUN for `exit`.
+- **Server address** (stamped into new client configs and join links, plan auto-server-address): auto-detected —
+  both compose server profiles run host-networked, so the http echo and the observed client UDP source both see
+  the real WAN IP; pin the address with `IDNET_PUBLIC_IP` when auto-detection cannot work (CGNAT, no egress).
 - **Healthcheck**: TCP probe of `127.0.0.1:7443` (`bash /dev/tcp`), no extra tooling.
 - `iproute2`/`iptables`/`procps` are installed only for the `--exit-node` variant (embedded gateway TUN + NAT); harmless
   otherwise.
@@ -57,10 +55,12 @@ named by `IDNET_NODE_CONFIG_FILE` (default `./idnet-node.json`) at `/etc/idnet/n
 # VPS: coordination server + web UI (non-root, /data volume):
 ./scripts/container.sh serve --tcp 7443 --udp 7443            # add --exit-node for the gateway variant
 #   admin code: ./scripts/container.sh logs  — then add clients in the web UI (http://127.0.0.1:8787)
-# mesh member in a container — from the one-time join link (no host file needed):
-IDNET_NODE_CONFIG='http://<server>:8787/join/AbC…' IDNET_NODE_CONFIG_FILE=/dev/null docker compose --profile node up -d
-# …or from a config file on the host (the join page's "Download config (.json)"):
+# mesh member in a container — from a config file on the host (the join page's "Download config (.json)"):
 IDNET_NODE_CONFIG_FILE=./idnet-node.json docker compose --profile node up -d
+# …or from the one-time join link when the container can reach the web UI
+# (IDNET_NODE_CONFIG='http://<web-ui>/join/AbC…' IDNET_NODE_CONFIG_FILE=/dev/null). On the VPS the web UI is on
+# the host's loopback (server profile) or the gateway's overlay IP (exit profile), so a co-located node container
+# uses the file flow.
 ./scripts/container.sh logs        # ps / down also available
 ```
 
@@ -82,8 +82,8 @@ Two images, three roles selected by profile:
 
 | profile | image | what it does | privileges |
 |---|---|---|---|
-| `server` | `idnet-server` | coordination + relay + web UI; data in the `/data` volume | none — non-root; publishes TCP/UDP 7443 and the web port **on the host's loopback only** |
-| `exit`   | `idnet-server` | server **and** internet exit gateway (`--exit-node`) | host network, `NET_ADMIN`, `/dev/net/tun`, `net.ipv4.ip_forward=1`; default-network PSK mounted |
+| `server` | `idnet-server` | coordination + relay + web UI; data in the `/data` volume | none — non-root; host networking: control/data on the host ports, web UI on the host loopback only |
+| `exit`   | `idnet-server` | server **and** internet exit gateway (`--exit-node`) | host network, `NET_ADMIN`, `/dev/net/tun`, `net.ipv4.ip_forward=1`; default-network PSK mounted; web UI on the host loopback + the gateway's overlay IP (mesh-only) |
 | `node`   | `idnet`        | mesh node = `idnet-desktop` headless from the web-UI **join link** (or a config file), TUN in the container's netns | `NET_ADMIN`, `/dev/net/tun` |
 
 ```bash
@@ -94,9 +94,9 @@ IDNET_NODE_CONFIG='http://<server>:8787/join/AbC…' IDNET_NODE_CONFIG_FILE=/dev
 docker compose --profile node up -d
 ```
 
-Compose variables (all optional except as noted): `IDNET_IMAGE_TAG`, `IDNET_TCP_PORT`/`IDNET_UDP_PORT` (server
-publishing), `IDNET_WEB_PORT` (default 8787, host-side), `IDNET_WEB_TOKEN` (else a code is generated and printed to the
-logs), `IDNET_NODE_CONFIG` (the node's one-time **join link URL** or a container config-file path, default
+Compose variables (all optional except as noted): `IDNET_IMAGE_TAG`, `IDNET_TCP_PORT`/`IDNET_UDP_PORT` (server bind
+ports — host networking, no published ports), `IDNET_WEB_PORT` (default 8787; the host-loopback bind port of the web
+UI in the `server` profile), `IDNET_WEB_TOKEN` (else a code is generated and printed to the logs), `IDNET_NODE_CONFIG` (the node's one-time **join link URL** or a container config-file path, default
 `/etc/idnet/node.json`; `node` profile — a `http://`/`https://` value is fetched inside the container at startup,
 which burns the link), `IDNET_NODE_CONFIG_FILE` (host file bind-mounted at `/etc/idnet/node.json` for the file flow,
 default `./idnet-node.json`; set it to `/dev/null` when joining from a link so no host file is needed),
@@ -126,41 +126,25 @@ Consequences:
 - Direct peer-to-peer paths work whenever peers can exchange UDP directly; behind docker NAT they typically fall back to
   server relay — which is exactly what the relay exists for.
 
-## Co-located server & node containers: reach the server by container name
+## Co-located server & node containers: point the node at the host's bridge IP
 
-When the server and a node run in containers **on the same host**, the node must reach the server **through the shared
-docker network** (server container's IP, or its compose service name) — not through a host-published port. The reason is
-docker NAT:
-
-- The server learns each node's data-plane endpoint from the **observed source address** of its UDP (`WhoAmI` probes,
-  relayed frames).
-- A container talking to a **host** address (e.g. the bridge gateway `172.17.0.1` with a published port) has its source
-  rewritten by docker's masquerade rules to the host bridge IP. The server then records the node's endpoint as
-  `172.17.0.1:<ephemeral>` — an address where nothing on the host is listening.
-- Result: control plane is fine (registration, presence, directory all work), but the node-to-node data plane **never
-  flows** — every first handshake frame is aimed at that dead endpoint, and relay can't save it either (the server
-  relays to the same recorded endpoint). Symptom: the node's `[diag]` shows repeated
-  `udp: handshake to <peer> went unanswered — re-initiating` while the stats heartbeat's rx counter stays flat.
-
-The fix is addressing, not firewalling:
+Both compose server profiles run **host-networked**, so a server on the same host as a node container is reachable at
+the host's docker bridge IP (default `172.17.0.1`) — not via a published port (there are none) and not via a service
+name (a host-net service is not on the project network). Point the node's config there:
 
 ```bash
-# same compose project — all services share the project network; "server" is a DNS name.
-# The node's config file points at it ("server": "server", container port 7443 — not the host-published one):
+# node.json's "server" = the host's bridge IP (172.17.0.1 on the default bridge), port 7443:
 IDNET_NODE_CONFIG_FILE=./idnet-node.json docker compose --profile node up -d
-# (…or IDNET_NODE_CONFIG='http://server:8787/join/AbC…' IDNET_NODE_CONFIG_FILE=/dev/null for the link)
-
-# or with raw docker, on a shared user-defined network, by the server container's IP:
-docker network create idnet
-docker run -d --network idnet … idnet-server
-docker run -d --network idnet --device /dev/net/tun --cap-add NET_ADMIN -e IDNET_NODE_CONFIG=node.json … \
-    idnet --web off                                     # node.json's "server" = the server container's IP
 ```
 
-A node reaching the server container directly is L2-delivered on the bridge with no host in the path, so the server
-records the node's true container IP and direct paths between co-located nodes work. (A pair where at least one node has
-a clean directory entry self-heals: its first direct frame teaches the other side the real address from the source
-field. A pair where **both** entries are poisoned stays dead — fix the addressing and restart the node containers.)
+(For a one-time **join link** the container must reach the web UI itself — on a VPS that is the host's loopback,
+so a co-located node container uses the file flow above instead.)
+
+Why this works even though it is a "host" address: the server learns each node's data-plane endpoint from the
+**observed source address** of its UDP, and container→host traffic is L2-delivered on the bridge **without** NAT — the
+server records the node's true container IP, so relay and direct paths work. (The old pitfall — a node reaching a
+**host-published** port had its source masqueraded to the bridge gateway, producing a dead recorded endpoint and a
+silent data-plane — no longer applies to the documented compose flow, because the server publishes no ports.)
 
 The usual deployment is unaffected: nodes on other machines reach the VPS server by its public IP, and the server
 records their public endpoints as intended.
