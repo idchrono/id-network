@@ -39,11 +39,14 @@ public sealed record Profile
 
     /// <summary>The device's DNS label from the config — sent as the register hostname. Empty = OS hostname.</summary>
     public string DeviceName { get; init; } = "";
+}
 
-    /// <summary>Run MeshNode without VpnService (no VPN icon in status bar). The mesh still connects and peers are
-    /// reachable by overlay IP, but no system-level tunnel is created — only apps configured to use the SOCKS proxy
-    /// or explicit overlay sockets benefit. Full tunnel and per-app split tunnel are ignored in this mode.</summary>
-    public bool ProxyMode { get; init; }
+/// <summary>An ordered pair of profile IDs forming a 2-hop chain connection. Hop 0 uses VpnService; hop 1 tunnels through it.</summary>
+public sealed record ChainProfile
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public string Name { get; init; } = "";
+    public List<string> ProfileIds { get; init; } = [];
 }
 
 /// <summary>Named profiles persisted as one JSON array in the "idnet" SharedPreferences file. A config saved by a
@@ -52,34 +55,47 @@ public static class ProfileStore
 {
     public const string PrefsFile = "idnet";
 
-    private const string ProfilesKey = "profiles_json", ActiveKey = "active_profile";
+private const string ProfilesKey = "profiles_json", ActiveKey = "active_profile";
+    private const string ChainsKey = "chains_json", ActiveChainKey = "active_chain";
 
-    public static (List<Profile> Profiles, int Active) Load(Context ctx)
+    public static (List<Profile> Profiles, int Active, List<ChainProfile> Chains, int ActiveChain) Load(Context ctx)
     {
         var sp = ctx.GetSharedPreferences(PrefsFile, FileCreationMode.Private)!;
         List<Profile>? list = null;
         if (sp.GetString(ProfilesKey, null) is string json)
-            try { list = JsonSerializer.Deserialize<List<Profile>>(json); } catch (JsonException) { /* corrupt -> reseed below */ }
+            try { list = JsonSerializer.Deserialize<List<Profile>>(json); } catch (JsonException) { }
 
         if (list is null || list.Count == 0)
         {
             list = [];
-            var host = sp.GetString("host", "") ?? ""; // single-config era keys
+            var host = sp.GetString("host", "") ?? "";
             var psk = sp.GetString("psk_hex", "") ?? "";
             if (host.Length > 0 || psk.Length > 0)
                 list.Add(new Profile { Name = host.Length > 0 ? host : "default", Host = host, TcpPort = sp.GetInt("tcp", 7443), UdpPort = sp.GetInt("udp", 7443), PskHex = psk, FullTunnel = sp.GetBoolean("full_tunnel", false) });
             else list.Add(new Profile());
         }
 
-        return (list, Math.Clamp(sp.GetInt(ActiveKey, 0), 0, list.Count - 1));
+        List<ChainProfile>? chains = null;
+        if (sp.GetString(ChainsKey, null) is string chainsJson)
+            try { chains = JsonSerializer.Deserialize<List<ChainProfile>>(chainsJson); } catch (JsonException) { }
+        chains ??= [];
+
+        var activeChain = Math.Clamp(sp.GetInt(ActiveChainKey, -1), -1, chains.Count - 1);
+
+        return (list, Math.Clamp(sp.GetInt(ActiveKey, 0), 0, list.Count - 1), chains, activeChain);
     }
 
-    public static void Save(Context ctx, List<Profile> profiles, int active)
+    public static void Save(Context ctx, List<Profile> profiles, int active, List<ChainProfile>? chains = null, int activeChain = -1)
     {
         var editor = ctx.GetSharedPreferences(PrefsFile, FileCreationMode.Private)?.Edit();
         if (editor is null) return;
         editor.PutString(ProfilesKey, JsonSerializer.Serialize(profiles));
         editor.PutInt(ActiveKey, Math.Clamp(active, 0, profiles.Count - 1));
+        if (chains is not null)
+        {
+            editor.PutString(ChainsKey, JsonSerializer.Serialize(chains));
+            editor.PutInt(ActiveChainKey, Math.Clamp(activeChain, -1, chains.Count - 1));
+        }
         editor.Apply();
     }
 

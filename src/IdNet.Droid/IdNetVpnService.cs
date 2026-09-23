@@ -8,34 +8,25 @@ using System.Net;
 
 namespace IdNet.Droid;
 
-/// <summary>The VPN engine. Lifecycle: connect a MeshNode through a DeferredTun, wait for the overlay IP the server
-/// assigns, configure VpnService.Builder with it, then attach the real tunnel. Core's supervisor keeps the control
-/// channel alive (heartbeat + auto-reconnect); we only add Android plumbing: socket protection, routes/DNS, the
-/// foreground notification, and an immediate reconnect nudge when the phone switches networks.</summary>
 [Service(Name = "network.idnet.app.IdNetVpnService", Exported = true, Permission = global::Android.Manifest.Permission.BindVpnService,
-          ForegroundServiceType = (Android.Content.PM.ForegroundService)(1 << 30))] // specialUse: binding enum lacks it; same constant as in PostNotification
-[IntentFilter(["android.net.VpnService"])] // matches the manifest filter; also surfaces us in Settings -> Always-on VPN
+          ForegroundServiceType = (Android.Content.PM.ForegroundService)(1 << 30))]
+[IntentFilter(["android.net.VpnService"])]
 public sealed class IdNetVpnService : VpnService
 {
     public const string ActionStop = "network.idnet.app.STOP";
     public const string ActionDownloadUpdate = "network.idnet.app.DOWNLOAD_UPDATE";
 
-    /// <summary>Set by MainActivity before starting us; consumed once per session. (Prefs/a config file can replace it later.)</summary>
     public static volatile ConnectionConfig? PendingConfig;
+    public static volatile ChainConnectionConfig? PendingChainConfig;
 
-    // Live connection state for the UI: one toggle button reads this instead of guessing from its own clicks.
     public static volatile bool TunnelUp;
-    public static volatile string? ConnectedIp; // shown next to the status while up
-    public static event Action? StateChanged;  // fires off the UI thread — subscribers must marshal
+    public static volatile string? ConnectedIp;
+    public static event Action? StateChanged;
 
-    // Live update state for the UI: the server offers a newer build at (re)registration (in-band, so it exists
-    // only while the tunnel is up); the APK downloads over the same control channel and lands in UpdateFile,
-    // ready to install even after a disconnect. All statics are read/written on service threads — the activity
-    // marshals via UpdateStateChanged.
     public static volatile Core.UpdateOffer? UpdateOffer;
-    public static volatile string? UpdateFile;     // verified APK on disk (null until a download completes)
-    public static volatile string? UpdateVersion;  // version the UpdateFile carries (kept after the offer clears, so the install row can label it)
-    public static volatile string? UpdateStatus;   // null | "downloading N%" | "ready" | "error: ..."
+    public static volatile string? UpdateFile;
+    public static volatile string? UpdateVersion;
+    public static volatile string? UpdateStatus;
     public static event Action? UpdateStateChanged;
 
     private static void FireUpdate() => UpdateStateChanged?.Invoke();
@@ -52,14 +43,18 @@ public sealed class IdNetVpnService : VpnService
     private ConnectivityManager? _cm;
     private NetworkCallback? _netCb;
 
-    public override IBinder? OnBind(Intent? intent) => null; // started service, never bound
+    private CancellationTokenSource? _chainCts1;
+    private MeshNode? _chainNode1;
+    private ITun? _chainTun1A;
+    private ITun? _chainTun1B;
+    private Task? _chainDrainTask;
+    private bool _isChain;
 
-    // Serialises every start/stop command end-to-end. Without it two near-simultaneous OnStartCommands (double tap,
-    // intent redelivery) both saw _cts == null and spawned TWO MeshNodes sharing one identity — the server bounced them
-    // between connections in an endless reconnect storm with stealth auth failures on every frame.
+    public override IBinder? OnBind(Intent? intent) => null;
+
     private readonly SemaphoreSlim _startGate = new(1);
 
-    public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId) => HandleStartAsync(intent, flags).GetAwaiter().GetResult(); // Android main thread: blocking here is the documented pattern and keeps commands ordered
+    public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId) => HandleStartAsync(intent, flags).GetAwaiter().GetResult();
 
     private async Task<StartCommandResult> HandleStartAsync(Intent? intent, StartCommandFlags flags)
     {
@@ -73,8 +68,6 @@ public sealed class IdNetVpnService : VpnService
         AppLog.Add($"service start: action={intent?.Action ?? "<connect>"} flags={flags}");
         if (intent?.Action == ActionStop)
         {
-            // While the VPN network is up, ConnectivityService keeps a BIND on this service — StopSelf alone never reaches
-            // OnDestroy. Tear down first (closing the tun fd makes the system unbind), then stop for good.
             AppLog.Add("stop requested — tearing down tunnel");
             _ = Task.Run(TeardownAsync);
             StopSelf();
@@ -82,37 +75,41 @@ public sealed class IdNetVpnService : VpnService
         }
         if (intent?.Action == ActionDownloadUpdate)
         {
-            // The update request rides the LIVE tunnel: it must not fall into the "restart the connection" path
-            // below (PendingConfig would silently tear the session down mid-download).
             AppLog.Add("update download requested from the app");
             _ = Task.Run(DownloadUpdateCore);
             return StartCommandResult.NotSticky;
         }
 
-        var cfg = PendingConfig; // null only when the system restarted us after a process kill (no in-memory handoff)
+        var cfg = PendingConfig;
+        var chainCfg = PendingChainConfig;
 
-        if (_cts is not null) // an attempt/supervisor from a previous press (or network switch) is still running —
-        {                     // honour the explicit request: restart with PendingConfig instead of silently ignoring it,
-            AppLog.Add("connection already active — restarting with the new request"); // else pressing Connect after moving Wi-Fi→LTE does nothing until retry luck
-            // Safe to fire-and-forget: every entry point takes _startGate, so a later command waits for this teardown+connect.
-            if (cfg is not null) _ = Task.Run(async () => { await TeardownAsync().ConfigureAwait(false); await ConnectAsync(cfg).ConfigureAwait(false); });
+        if (_cts is not null)
+        {
+            AppLog.Add("connection already active — restarting with the new request");
+            if (cfg is not null || chainCfg is not null)
+                _ = Task.Run(async () => { await TeardownAsync().ConfigureAwait(false); if (chainCfg is not null) await ConnectChainAsync(chainCfg).ConfigureAwait(false); else await ConnectAsync(cfg!).ConfigureAwait(false); });
+            return StartCommandResult.NotSticky;
+        }
+
+        if (chainCfg is not null)
+        {
+            _ = Task.Run(() => ConnectChainAsync(chainCfg));
             return StartCommandResult.NotSticky;
         }
 
         if (cfg is null) { AppLog.Add("ERROR: no connection config supplied (process was killed?) — stopping"); StopSelf(); return StartCommandResult.NotSticky; }
         _ = Task.Run(() => ConnectAsync(cfg));
-        return StartCommandResult.NotSticky; // Core reconnects by itself; no system restart dance needed
+        return StartCommandResult.NotSticky;
     }
 
     private async Task ConnectAsync(ConnectionConfig cfg)
     {
+        _isChain = false;
         try
         {
             AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} stealth={cfg.Stealth} apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} app v{AppVersion.Current} network: {DescribeNetwork()}");
             PostNotification("idnet: connecting…");
 
-            // Per-client identity (plan SPLIT T8): the config's node key IS the device — the server's per-client
-            // record (nodeId + PSK) must match it. No local keypair fallback: re-import a fresh config.
             KeyPair kp;
             var priv = Convert.FromHexString(cfg.NodeKeyHex);
             if (priv.Length != 32) throw new FormatException("node key is not a 32-byte X25519 private key");
@@ -122,47 +119,41 @@ public sealed class IdNetVpnService : VpnService
             _cts = new CancellationTokenSource();
             _deferred = new DeferredTun("idnet");
 
-            // protect() must run before connect(): a socket already routed through our own tunnel can't be moved out of it.
             var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
-            _node.UpdateAvailable += OnServerUpdateOffer; // the server offers a newer build at (re)registration
-            _node.DnsPolicyChanged += OnDnsPolicyChanged; // a DNS change mid-session only takes effect on reconnect — log it
+            _node.UpdateAvailable += OnServerUpdateOffer;
+            _node.DnsPolicyChanged += OnDnsPolicyChanged;
 
             AppLog.Add("registering with coordination server…");
-            await _node.StartAsync(_cts.Token).ConfigureAwait(false); // registers while the DeferredTun buffers everything
+            await _node.StartAsync(_cts.Token).ConfigureAwait(false);
 
             var ip = _node.OverlayIp ?? throw new InvalidOperationException("server did not assign an overlay IP");
             AppLog.Add($"registered — overlay IP {ip}, server v{_node.ServerVersion ?? "?"}; establishing platform tunnel…");
             var builder = new Builder(this)!;
             builder.SetSession("idnet")
-                .AddAddress($"{ip}", 16)          // our assigned address on the /16 mesh
-                .AddRoute("100.64.0.0", 16);      // overlay always goes through the tunnel
-            if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true); // capture everything else too; SetBlocking prevents DNS leaks outside the tunnel
+                .AddAddress($"{ip}", 16)
+                .AddRoute("100.64.0.0", 16);
+            if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true);
 
-            // DNS (plan server-controlled-dns): the server is the mesh's DNS authority and delivered its endpoint
-            // (gateway IP + port) in Registered — point the phone's resolver at it. None delivered (server without
-            // DNS, or no gateway) -> no AddDnsServer at all: the phone keeps its normal DNS, as with an empty profile.
             if (_node.Dns is { } dnsEp)
             {
-                builder.AddDnsServer(dnsEp.Ip); // overlay IP — already covered by the 100.64.0.0/16 route above
-                if (!cfg.FullTunnel && !IsOverlay(IPAddress.Parse(dnsEp.Ip))) builder.AddRoute($"{dnsEp.Ip}", 32); // split mode: a non-overlay endpoint needs its own route
+                builder.AddDnsServer(dnsEp.Ip);
+                if (!cfg.FullTunnel && !IsOverlay(IPAddress.Parse(dnsEp.Ip))) builder.AddRoute($"{dnsEp.Ip}", 32);
                 AppLog.Add($"dns: phone resolver -> {dnsEp.Ip}:{dnsEp.Port} (served by the gateway)" +
                     (dnsEp.Port == 53 ? "" : " — NOTE: Android can only query UDP/53, so a non-53 port will not resolve"));
             }
 
-            // Split tunnel: when specific apps are picked, ONLY their traffic enters the tunnel — every other app keeps
-            // using the phone's normal network. Empty list = no restriction (ALL). Allowed/disallowed lists cannot mix.
             if (cfg.AllowedApps is { Count: > 0 })
                 foreach (var pkg in cfg.AllowedApps)
-                    try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Add($"skipping app {pkg}: {ex.Message}"); } // uninstalled since saved / unknown uid
+                    try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Add($"skipping app {pkg}: {ex.Message}"); }
 
-            var swTun = System.Diagnostics.Stopwatch.StartNew(); // Establish() can hang behind VPN-permission or a stuck tuner — timing makes that visible
-            var pfd = builder.Establish();        // null => platform refused: another VPN owns the slot / consent missing
+            var swTun = System.Diagnostics.Stopwatch.StartNew();
+            var pfd = builder.Establish();
             if (pfd is null) throw new InvalidOperationException("VpnService.Builder established nothing — another VPN holds the slot?");
             AppLog.Add($"tun interface up in {swTun.ElapsedMilliseconds} ms");
-            _deferred.Attach(new AndroidTun(pfd, "idnet")); // buffered packets flush now; traffic starts flowing
+            _deferred.Attach(new AndroidTun(pfd, "idnet"));
 
-            WatchNetworkChanges();                // Wi-Fi <-> LTE handover: reconnect now, don't wait for the 60 s dead-link deadline
+            WatchNetworkChanges();
             AppLog.Add("tunnel established — traffic flows");
             SetState(true, ip.ToString());
             PostNotification($"idnet: connected — {ip}");
@@ -170,35 +161,125 @@ public sealed class IdNetVpnService : VpnService
         catch (OperationCanceledException) { AppLog.Add("connection cancelled (disconnect/teardown)"); }
         catch (Exception ex)
         {
-            var msg = FriendlyError(ex, cfg.ServerEp.Address); // e.g. a LAN address is simply unreachable from mobile data — say so
-            AppLog.Add($"FAILED: {ex}"); // full type + stack into the in-app log, not just the notification shade
-            await TeardownAsync().ConfigureAwait(false); // never leave half-state behind
+            var msg = FriendlyError(ex, cfg.ServerEp.Address);
+            AppLog.Add($"FAILED: {ex}");
+            await TeardownAsync().ConfigureAwait(false);
             PostNotification($"idnet: failed — {msg}");
         }
     }
 
-    /// <summary>Hot DNS-policy change while connected (plan server-controlled-dns). The VPN's resolver is fixed at
-    /// Establish() time — changing it requires re-establishing the tunnel — so this only logs; the new endpoint is
-    /// picked up on the next (re)connect.</summary>
+    private async Task ConnectChainAsync(ChainConnectionConfig chainCfg)
+    {
+        _isChain = true;
+        var hop0 = chainCfg.Hop0;
+        var hop1 = chainCfg.Hop1;
+        try
+        {
+            AppLog.Add($"chain connect: {chainCfg.ChainName} — hop0={hop0.ServerEp} hop1={hop1.ServerEp} app v{AppVersion.Current} network: {DescribeNetwork()}");
+            PostNotification($"idnet chain: connecting hop 1/2…");
+
+            _cts = new CancellationTokenSource();
+            _chainCts1 = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+
+            _deferred = new DeferredTun("idnet0");
+
+            var opt0 = new MeshNode.Options(hop0.ServerEp, hop0.UdpEp, FullTunnel: false, Stealth: hop0.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: m => AppLog.Add($"[hop0] {m}"), NetworkId: hop0.NetworkId, Name: hop0.Name);
+            KeyPair kp0;
+            var priv0 = Convert.FromHexString(hop0.NodeKeyHex);
+            if (priv0.Length != 32) throw new FormatException("hop 0 node key is not a 32-byte X25519 private key");
+            kp0 = KeyPair.FromPrivate(priv0);
+
+            _node = new MeshNode(kp0, hop0.Psk, _deferred, opt0);
+            _node.UpdateAvailable += OnServerUpdateOffer;
+
+            AppLog.Add("chain: registering hop 0…");
+            await _node.StartAsync(_cts.Token).ConfigureAwait(false);
+
+            var ip0 = _node.OverlayIp ?? throw new InvalidOperationException("hop 0 server did not assign an overlay IP");
+            AppLog.Add($"chain hop 0 registered — overlay IP {ip0}");
+
+            PostNotification("idnet chain: connecting hop 2/2…");
+
+            var (tunA, tunB) = LoopbackTun.CreatePair();
+            _chainTun1A = tunA;
+            _chainTun1B = tunB;
+            _chainDrainTask = Task.Run(() => DrainTunAsync(tunB, _chainCts1.Token));
+
+            KeyPair kp1;
+            var priv1 = Convert.FromHexString(hop1.NodeKeyHex);
+            if (priv1.Length != 32) throw new FormatException("hop 1 node key is not a 32-byte X25519 private key");
+            kp1 = KeyPair.FromPrivate(priv1);
+
+            var opt1 = new MeshNode.Options(hop1.ServerEp, hop1.UdpEp, FullTunnel: hop1.FullTunnel, Stealth: hop1.Stealth, ProtectSocket: _ => true, Diag: m => AppLog.Add($"[hop1] {m}"), NetworkId: hop1.NetworkId, Name: hop1.Name);
+            _chainNode1 = new MeshNode(kp1, hop1.Psk, tunA, opt1);
+            _chainNode1.DnsPolicyChanged += OnDnsPolicyChanged;
+
+            AppLog.Add("chain: registering hop 1…");
+            await _chainNode1.StartAsync(_chainCts1.Token).ConfigureAwait(false);
+
+            var ip1 = _chainNode1.OverlayIp ?? throw new InvalidOperationException("hop 1 server did not assign an overlay IP");
+            AppLog.Add($"chain hop 1 registered — overlay IP {ip1}");
+
+            var builder = new Builder(this)!;
+            builder.SetSession($"idnet-chain:{chainCfg.ChainName}")
+                .AddAddress($"{ip0}", 16)
+                .AddRoute("100.64.0.0", 16);
+            if (hop1.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true);
+
+            var dnsEp = _chainNode1.Dns ?? _node.Dns;
+            if (dnsEp is not null)
+            {
+                builder.AddDnsServer(dnsEp.Ip);
+                if (!hop1.FullTunnel && !IsOverlay(IPAddress.Parse(dnsEp.Ip))) builder.AddRoute($"{dnsEp.Ip}", 32);
+                AppLog.Add($"chain dns: phone resolver -> {dnsEp.Ip}:{dnsEp.Port}");
+            }
+
+            if (hop0.AllowedApps is { Count: > 0 })
+                foreach (var pkg in hop0.AllowedApps)
+                    try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Add($"skipping app {pkg}: {ex.Message}"); }
+
+            var swTun = System.Diagnostics.Stopwatch.StartNew();
+            var pfd = builder.Establish();
+            if (pfd is null) throw new InvalidOperationException("VpnService.Builder established nothing — another VPN holds the slot?");
+            AppLog.Add($"chain tun interface up in {swTun.ElapsedMilliseconds} ms");
+            _deferred.Attach(new AndroidTun(pfd, "idnet0"));
+
+            WatchNetworkChanges();
+            AppLog.Add($"chain established — traffic flows through {chainCfg.ChainName}");
+            SetState(true, ip1.ToString());
+            PostNotification($"idnet chain: connected — {ip1}");
+        }
+        catch (OperationCanceledException) { AppLog.Add("chain connection cancelled (disconnect/teardown)"); }
+        catch (Exception ex)
+        {
+            var msg = FriendlyError(ex, hop0.ServerEp.Address);
+            AppLog.Add($"CHAIN FAILED: {ex}");
+            await TeardownAsync().ConfigureAwait(false);
+            PostNotification($"idnet chain: failed — {msg}");
+        }
+    }
+
+    private async Task DrainTunAsync(ITun tun, CancellationToken ct)
+    {
+        try { await tun.RunAsync(static (_, _, _) => default, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { AppLog.Add($"chain drain: {ex.Message}"); }
+    }
+
     private void OnDnsPolicyChanged(DnsEndpoint? dns) =>
         AppLog.Add(dns is null
-            ? "dns: policy cleared — the mesh no longer serves DNS (takes effect on the next reconnect)"
-            : $"dns: policy changed to {dns.Ip}:{dns.Port} (takes effect on the next reconnect)");
+            ? "dns: policy cleared — takes effect on next reconnect"
+            : $"dns: policy changed to {dns.Ip}:{dns.Port} — takes effect on next reconnect");
 
-    /// <summary>The server's Registered reply carried a newer build for this platform. Re-offered on every
-    /// (re)registration until this app catches up, so a stale offer from a reconnect simply refreshes the state.</summary>
     private void OnServerUpdateOffer(Core.UpdateOffer o)
     {
         UpdateOffer = o;
-        if (UpdateStatus is null || UpdateStatus.StartsWith("error")) { UpdateStatus = null; UpdateFile = null; } // a fresh offer supersedes a failed/stale one
+        if (UpdateStatus is null || UpdateStatus.StartsWith("error")) { UpdateStatus = null; UpdateFile = null; }
         AppLog.Add($"update: server offers v{o.Version} (this app is v{AppVersion.Current}) — {o.Size} B, sha256 {o.Sha256[..Math.Min(12, o.Sha256.Length)]}…");
         FireUpdate();
         PostNotification($"idnet: update v{o.Version} available — press Update in the app");
     }
 
-    /// <summary>Downloads the offered APK over the control channel (the tunnel must be up — the offer exists only
-    /// because of it), verifying the SHA-256 the server announced. The verified file is installable afterwards
-    /// even offline; a failed download deletes its partial and reports the error into UpdateStatus.</summary>
     private async Task DownloadUpdateCore()
     {
         var node = _node; var offer = UpdateOffer; var cts = _cts;
@@ -206,7 +287,7 @@ public sealed class IdNetVpnService : VpnService
         if (offer is null) { AppLog.Add("update: no offer from the server yet"); return; }
         if (UpdateStatus is { } s && s.StartsWith("downloading")) { AppLog.Add("update: download already in progress"); return; }
 
-        var dir = GetExternalFilesDir(null)?.Path ?? FilesDir!.Path!; // app-private; no storage permission needed
+        var dir = GetExternalFilesDir(null)?.Path ?? FilesDir!.Path!;
         var dest = Path.Combine(dir, "idnet-update.apk");
         UpdateStatus = "downloading 0%"; FireUpdate();
         AppLog.Add($"update: downloading v{offer.Version} ({offer.Size} B) over the control channel");
@@ -214,7 +295,6 @@ public sealed class IdNetVpnService : VpnService
         {
             await node.DownloadUpdateAsync(offer, dest, pct =>
             {
-                // progress fires per 128 KiB chunk — only surface integer-percent changes
                 if (UpdateStatus != $"downloading {pct}%") { UpdateStatus = $"downloading {pct}%"; FireUpdate(); }
             }, cts.Token).ConfigureAwait(false);
             UpdateFile = dest; UpdateVersion = offer.Version; UpdateStatus = "ready"; FireUpdate();
@@ -223,19 +303,17 @@ public sealed class IdNetVpnService : VpnService
         }
         catch (Exception ex)
         {
-            if (File.Exists(dest)) try { File.Delete(dest); } catch { /* best effort */ }
+            if (File.Exists(dest)) try { File.Delete(dest); } catch { }
             UpdateStatus = $"error: {ex.Message}"; FireUpdate();
             AppLog.Add($"update: FAILED — {ex}");
             PostNotification($"idnet: update failed — {ex.Message}");
         }
     }
 
-    /// <summary>Turns raw socket errors into actionable advice for the common "works on Wi-Fi, fails on LTE" case.</summary>
     internal static string FriendlyError(Exception ex, System.Net.IPAddress host)
     {
-        // Android's SocketException exposes the raw Linux errno, not the managed SocketError enum: 110 ETIMEDOUT, 113 EHOSTUNREACH, 101 ENETUNREACH.
         var se = ex as System.Net.Sockets.SocketException;
-        if (se is not null && IsPrivateLan(host)) // any socket failure against a LAN address from the phone's current network — almost always "wrong network for this host"
+        if (se is not null && IsPrivateLan(host))
             return $"{ex.Message} — {host} is a private LAN address, unreachable from mobile data. Use the server's public IP in ⚙ Settings → Edit and forward its ports on the router.";
         var unreachable = se?.ErrorCode is 110 or 113 or 101;
         if (unreachable)
@@ -243,22 +321,20 @@ public sealed class IdNetVpnService : VpnService
         return ex.Message;
     }
 
-    private static bool IsOverlay(System.Net.IPAddress a) => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && a.GetAddressBytes() is [100, 64, ..]; // 100.64.0.0/16 mesh space (already routed)
+    private static bool IsOverlay(System.Net.IPAddress a) => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && a.GetAddressBytes() is [100, 64, ..];
 
     private static bool IsPrivateLan(System.Net.IPAddress a) =>
-        a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && new byte[] { 10, 127 } .Contains(a.GetAddressBytes()[0]) /* 10/8, loopback */ ||
-        (a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && a.GetAddressBytes() is var b && ((b[0] == 192 && b[1] == 168) || (b[0] == 172 && b[1] >= 16 && b[1] <= 31))) /* RFC1918 */ ||
+        a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && new byte[] { 10, 127 } .Contains(a.GetAddressBytes()[0]) ||
+        (a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && a.GetAddressBytes() is var b && ((b[0] == 192 && b[1] == 168) || (b[0] == 172 && b[1] >= 16 && b[1] <= 31))) ||
         a.IsIPv6LinkLocal;
 
     private void WatchNetworkChanges()
     {
         _cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
-        _netCb = new NetworkCallback(net => { if (IsVpn(net)) return; AppLog.Add($"network change ({DescribeNetwork()}) — forcing reconnect"); _node?.ForceReconnect(); }); // closing the control socket makes Core reconnect on the current network at once
-        try { _cm?.RegisterDefaultNetworkCallback(_netCb); } catch { /* best effort */ }
+        _netCb = new NetworkCallback(net => { if (IsVpn(net)) return; AppLog.Add($"network change ({DescribeNetwork()}) — forcing reconnect"); _node?.ForceReconnect(); });
+        try { _cm?.RegisterDefaultNetworkCallback(_netCb); } catch { }
     }
 
-    /// <summary>True when a network is our own idnet VPN tunnel — its appearance/disappearance must not trigger a forced
-    /// reconnect (that would be reacting to ourselves right after establishing or tearing down).</summary>
     private bool IsVpn(Network? net)
     {
         if (net is null) return false;
@@ -268,11 +344,9 @@ public sealed class IdNetVpnService : VpnService
             var caps = cm?.GetNetworkCapabilities(net);
             return caps is not null && caps.HasTransport(global::Android.Net.TransportType.Vpn);
         }
-        catch { return false; } // conservative: on doubt, allow the reconnect like before
+        catch { return false; }
     }
 
-    /// <summary>Human-readable summary of whichever network is active right now (Wi-Fi vs cellular + interface) —
-    /// the single most useful context line when a connection succeeds on one transport and fails on another.</summary>
     private string DescribeNetwork()
     {
         try
@@ -288,37 +362,53 @@ public sealed class IdNetVpnService : VpnService
                 _ when caps.HasTransport(global::Android.Net.TransportType.Ethernet) => "ethernet",
                 _ => "other"
             };
-            var links = cm.GetLinkProperties(net); // interface name (wlan0/rmnet0) pins down the actual path
+            var links = cm.GetLinkProperties(net);
             return links?.InterfaceName is { Length: > 0 } ifn ? $"{kind} ({ifn})" : kind;
         }
-        catch (Exception ex) { return $"? ({ex.GetType().Name})"; } // never let diagnostics break a connect attempt
+        catch (Exception ex) { return $"? ({ex.GetType().Name})"; }
     }
 
-    private readonly SemaphoreSlim _tdGate = new(1, 1); // serializes teardown: the stop intent and OnDestroy may both fire
+    private readonly SemaphoreSlim _tdGate = new(1, 1);
 
     private async Task TeardownAsync()
     {
         await _tdGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            SetState(false); // UI flips back to "Connect" as soon as teardown begins, even if it was never fully up
+            SetState(false);
             if (_cts is null) return;
-            var swTd = System.Diagnostics.Stopwatch.StartNew(); // each step timed: a hung dispose/close shows up as one huge slice
-            await _cts.CancelAsync().ConfigureAwait(false); // supervisor closes the control socket -> server observes PeerLeft
+            var swTd = System.Diagnostics.Stopwatch.StartNew();
+            await _cts.CancelAsync().ConfigureAwait(false);
 
-            var node = _node; // local capture: field null-state is invalidated by the event unsubscribe below
+            if (_isChain)
+            {
+                var node1 = _chainNode1;
+                if (node1 is not null)
+                {
+                    try { node1.DnsPolicyChanged -= OnDnsPolicyChanged; } catch { }
+                    try { await node1.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"chain teardown: hop1 node dispose failed: {ex.Message}"); }
+                }
+                try { _chainTun1A?.Dispose(); } catch (Exception ex) { AppLog.Add($"chain teardown: tun1A dispose failed: {ex.Message}"); }
+                try { _chainTun1B?.Dispose(); } catch (Exception ex) { AppLog.Add($"chain teardown: tun1B dispose failed: {ex.Message}"); }
+                if (_chainDrainTask is not null) try { await _chainDrainTask.ConfigureAwait(false); } catch { }
+                _chainNode1 = null; _chainTun1A = null; _chainTun1B = null; _chainDrainTask = null;
+                _chainCts1?.Dispose(); _chainCts1 = null;
+            }
+
+            var node = _node;
             if (node is not null)
             {
-                try { node.UpdateAvailable -= OnServerUpdateOffer; } catch { /* never subscribed */ }
-                try { node.DnsPolicyChanged -= OnDnsPolicyChanged; } catch { /* never subscribed */ }
-                try { await node.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); } // closes control TCP -> server sees PeerLeft
+                try { node.UpdateAvailable -= OnServerUpdateOffer; } catch { }
+                try { node.DnsPolicyChanged -= OnDnsPolicyChanged; } catch { }
+                try { await node.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); }
                 AppLog.Add($"teardown: mesh node closed in {swTd.ElapsedMilliseconds} ms");
             }
-            _deferred?.Dispose(); // owns AndroidTun once attached: closes streams + fd, unblocking its reader
+            _deferred?.Dispose();
 
-            if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { /* best effort */ }
-            _cts = null; _node = null;
-            UpdateOffer = null; // the offer lives with the connection; a verified UpdateFile (if any) survives for offline install
+            if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { }
+            _cts?.Dispose();
+            _cts = null; _node = null; _isChain = false;
+            UpdateOffer = null;
             AppLog.Add($"teardown complete in {swTd.ElapsedMilliseconds} ms");
         }
         finally { _tdGate.Release(); }
@@ -326,7 +416,7 @@ public sealed class IdNetVpnService : VpnService
 
     public override void OnDestroy()
     {
-        TeardownAsync().GetAwaiter().GetResult(); // Android lifecycle hook: tear down before the process goes away
+        TeardownAsync().GetAwaiter().GetResult();
         base.OnDestroy();
     }
 
@@ -338,35 +428,29 @@ public sealed class IdNetVpnService : VpnService
         if (nm.GetNotificationChannel(ChannelId) is null)
             nm.CreateNotificationChannel(new NotificationChannel(ChannelId, "idnet VPN", NotificationImportance.Low));
 
-        // Tapping the notification reopens MainActivity. Framework Builder only — no AndroidX dependency needed.
         var tap = PackageManager!.GetLaunchIntentForPackage(PackageName!);
         var pending = PendingIntent.GetActivity(this, 0, tap, PendingIntentFlags.Immutable)!;
         var notif = new Notification.Builder(this, ChannelId)
             .SetContentTitle("idnet")
             .SetContentText(text)
-            .SetSmallIcon(Android.Resource.Drawable.IcSecure) // framework resource: ApplicationInfo.Icon is 0 without a custom launcher icon, and StartForeground rejects that ("Bad notification")
+            .SetSmallIcon(Android.Resource.Drawable.IcSecure)
             .SetOngoing(true)
             .SetContentIntent(pending)
             .Build();
 
-        // Android 14+ requires an explicit FGS type; VPN uses specialUse (0x40000000, manifest declares subtype "vpn").
         StartForeground(1, notif, (Android.Content.PM.ForegroundService)(1 << 30));
     }
 }
 
-/// <summary>One connection attempt's settings. The UI builds this and hands it over via PendingConfig + start intent.
-/// NodeKeyHex/NetworkId are the per-client identity — always present (the UI refuses to connect without them).
-/// DNS is not configured here (plan server-controlled-dns): the server delivers its endpoint in Registered and the
-/// service reads it from the node before Establish().</summary>
-public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", bool ProxyMode = false);
+public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "");
 
-/// <summary>Bridges ConnectivityManager callbacks to a lambda; kept as a field so we can unregister cleanly.</summary>
+public sealed record ChainConnectionConfig(string ChainName, ConnectionConfig Hop0, ConnectionConfig Hop1);
+
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback
 {
-    private readonly Action<Network?> _onNetworkChanged; // the specific network involved — lets us ignore our own tun0 events
+    private readonly Action<Network?> _onNetworkChanged;
     public NetworkCallback(Action<Network?> onNetworkChanged) => _onNetworkChanged = onNetworkChanged;
 
-    // The default-network callback fires for the initial network too — a harmless nudge when nothing is broken.
     public override void OnAvailable(Network? network) => _onNetworkChanged(network);
     public override void OnLost(Network? network) => _onNetworkChanged(network);
 }
