@@ -13,6 +13,8 @@ public sealed class DesktopApp
     private List<ChainProfile> _chains;
     private string? _activeId; // a profile id or a "chain:<id>" chain id — the last-selected connection target
     private ConnMode _mode = ConnMode.Split; // the last-selected mode (chosen separately from the profile)
+    private List<AppRule> _appRules;
+    private List<DomainRule> _domainRules;
 
     public Engine Engine { get; }
 
@@ -25,6 +27,8 @@ public sealed class DesktopApp
         Engine = new Engine();
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId, _mode, _chains) = ProfileStore.Load(_profilesPath);
+        _appRules = AppRuleStore.Load();
+        _domainRules = DomainRuleStore.Load();
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
 
@@ -249,23 +253,25 @@ public sealed class DesktopApp
     public string? RequestConnect(string? profileId, bool? fullTunnelOverride = null)
     {
         string? target;
+        ConnMode mode;
         lock (_gate)
+        {
             target = profileId is null || profileId.Length == 0 ? _activeId : profileId;
+            mode = _mode;
+        }
         if (target is null || target.Length == 0)
             return "no profile available";
         if (target.StartsWith("chain:", StringComparison.Ordinal))
             return RequestChainConnect(target["chain:".Length..], fullTunnelOverride);
 
         Profile? p;
-        ConnMode mode;
         lock (_gate)
-        {
             p = _profiles.FirstOrDefault(x => x.Id == target);
-            mode = _mode;
-        }
         if (p is null)
             return $"unknown profile '{target}'";
-        return RequestConnect(p, fullTunnelOverride ?? mode == ConnMode.Full);
+        var extended = mode == ConnMode.Extended;
+        var full = fullTunnelOverride ?? (!extended && mode == ConnMode.Full);
+        return RequestConnect(p, full, extended);
     }
 
     /// <summary>Connect using a chain profile: resolves each hop's profile into ConnectParams and starts
@@ -318,7 +324,7 @@ public sealed class DesktopApp
     /// <summary>Connect using the given profile in the given mode. A started connection persists the
     /// selection (target + mode), so a reopened UI — or the tray's connect — restores it. Returns an error
     /// message or null when connecting.</summary>
-    public string? RequestConnect(Profile p, bool fullTunnel)
+    public string? RequestConnect(Profile p, bool fullTunnel, bool extendedMode = false)
     {
         if (string.IsNullOrWhiteSpace(p.Host))
             return $"profile '{p.Name}' has no server host — edit it first";
@@ -334,9 +340,9 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            fullTunnel, p.Stealth, ExitNode, p.LocalSubnets));
+            fullTunnel, p.Stealth, ExitNode, p.LocalSubnets, extendedMode));
         if (err is null)
-            PersistSelection(p.Id, fullTunnel ? ConnMode.Full : ConnMode.Split);
+            PersistSelection(p.Id, extendedMode ? ConnMode.Extended : fullTunnel ? ConnMode.Full : ConnMode.Split);
         return err;
     }
 
@@ -361,4 +367,84 @@ public sealed class DesktopApp
         });
 
     public string? GetActiveProfileId() { lock (_gate) return _activeId; }
+
+    // ---- Extended mode: app rules ----------------------------------------------------------
+
+    public IReadOnlyList<AppRule> GetAppRules() { lock (_gate) return _appRules.ToList(); }
+
+    public AppRule AddAppRule(string name, string? exePath)
+    {
+        lock (_gate)
+        {
+            var rule = new AppRule(Guid.NewGuid().ToString("N"), name, exePath, true);
+            _appRules.Add(rule);
+            AppRuleStore.Save(_appRules);
+            return rule;
+        }
+    }
+
+    public bool ToggleAppRule(string id)
+    {
+        lock (_gate)
+        {
+            var idx = _appRules.FindIndex(r => r.Id == id);
+            if (idx < 0) return false;
+            var old = _appRules[idx];
+            _appRules[idx] = old with { Enabled = !old.Enabled };
+            AppRuleStore.Save(_appRules);
+            return true;
+        }
+    }
+
+    public bool DeleteAppRule(string id)
+    {
+        lock (_gate)
+        {
+            var idx = _appRules.FindIndex(r => r.Id == id);
+            if (idx < 0) return false;
+            _appRules.RemoveAt(idx);
+            AppRuleStore.Save(_appRules);
+            return true;
+        }
+    }
+
+    // ---- Extended mode: domain rules -------------------------------------------------------
+
+    public IReadOnlyList<DomainRule> GetDomainRules() { lock (_gate) return _domainRules.ToList(); }
+
+    public DomainRule AddDomainRule(string pattern, DomainRuleType type)
+    {
+        lock (_gate)
+        {
+            var rule = new DomainRule(Guid.NewGuid().ToString("N"), pattern, type, true);
+            _domainRules.Add(rule);
+            DomainRuleStore.Save(_domainRules);
+            return rule;
+        }
+    }
+
+    public bool ToggleDomainRule(string id)
+    {
+        lock (_gate)
+        {
+            var idx = _domainRules.FindIndex(r => r.Id == id);
+            if (idx < 0) return false;
+            var old = _domainRules[idx];
+            _domainRules[idx] = old with { Enabled = !old.Enabled };
+            DomainRuleStore.Save(_domainRules);
+            return true;
+        }
+    }
+
+    public bool DeleteDomainRule(string id)
+    {
+        lock (_gate)
+        {
+            var idx = _domainRules.FindIndex(r => r.Id == id);
+            if (idx < 0) return false;
+            _domainRules.RemoveAt(idx);
+            DomainRuleStore.Save(_domainRules);
+            return true;
+        }
+    }
 }

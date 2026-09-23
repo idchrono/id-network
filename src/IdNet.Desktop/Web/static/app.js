@@ -10,6 +10,8 @@ const state = {
   mode: "split",
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
+  appRules: [],
+  domainRules: [],
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -147,9 +149,49 @@ function renderProfiles() {
 // The mode is a connection-time selection persisted by the client (not a profile field); the radios always
 // mirror state.mode, and are locked while the tunnel is not idle.
 function renderModeRadios() {
-  $(`#mode-${state.mode === "full" ? "full" : "split"}`).checked = true;
+  const mode = state.mode === "extended" ? "extended" : state.mode === "full" ? "full" : "split";
+  $(`#mode-${mode}`).checked = true;
   const locked = state.st.state !== "idle";
   document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.disabled = locked; });
+}
+
+function renderExtendedPanel() {
+  const panel = $("#extended-panel");
+  if (panel) panel.style.display = state.mode === "extended" ? "" : "none";
+  renderAppRules();
+  renderDomainRules();
+}
+
+function renderAppRules() {
+  const tbody = $("#app-rules tbody");
+  if (!tbody) return;
+  $("#app-rules-empty").style.display = state.appRules.length ? "none" : "";
+  tbody.innerHTML = state.appRules
+    .map((r) => `<tr class="${r.enabled ? '' : 'dim'}">
+      <td class="name">${esc(r.name)}</td>
+      <td class="mono dim">${esc(r.exePath || "—")}</td>
+      <td class="row-actions">
+        <button data-app-toggle="${r.id}">${r.enabled ? "disable" : "enable"}</button>
+        <button data-app-del="${r.id}" class="danger">delete</button>
+      </td>
+    </tr>`)
+    .join("");
+}
+
+function renderDomainRules() {
+  const tbody = $("#domain-rules tbody");
+  if (!tbody) return;
+  $("#domain-rules-empty").style.display = state.domainRules.length ? "none" : "";
+  tbody.innerHTML = state.domainRules
+    .map((r) => `<tr class="${r.enabled ? '' : 'dim'}">
+      <td class="name mono">${esc(r.pattern)}</td>
+      <td><span class="badge ${r.type === 'exclude' ? 'key' : ''}">${esc(r.type)}</span></td>
+      <td class="row-actions">
+        <button data-domain-toggle="${r.id}">${r.enabled ? "disable" : "enable"}</button>
+        <button data-domain-del="${r.id}" class="danger">delete</button>
+      </td>
+    </tr>`)
+    .join("");
 }
 
 function renderConnection() {
@@ -263,13 +305,30 @@ async function refreshProfiles() {
   const data = await api("/api/profiles");
   state.profiles = data.profiles || [];
   state.chains = data.chains || [];
-  state.mode = data.mode === "full" ? "full" : "split";
+  state.mode = data.mode === "full" ? "full" : data.mode === "extended" ? "extended" : "split";
   const valid = state.activeId
     && (data.profiles.some((p) => p.id === state.activeId)
         || data.chains.some((c) => "chain:" + c.id === state.activeId));
   if (!valid) state.activeId = data.activeId;
   renderProfiles();
   renderConnection();
+  renderExtendedPanel();
+}
+
+async function refreshAppRules() {
+  try {
+    const data = await api("/api/app-rules");
+    state.appRules = data.rules || [];
+    renderAppRules();
+  } catch {}
+}
+
+async function refreshDomainRules() {
+  try {
+    const data = await api("/api/domain-rules");
+    state.domainRules = data.rules || [];
+    renderDomainRules();
+  } catch {}
 }
 
 // Persist the selection (target + mode) so a reopened window restores it. Fire-and-forget: a failure just
@@ -401,6 +460,8 @@ async function enter(token) {
     renderConnection(); renderPeers(); renderHeader();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
     api("/api/stats").then(renderStats).catch(() => {});
+    refreshAppRules();
+    refreshDomainRules();
     connectSse();
   } catch (e) {
     localStorage.removeItem("idnet.client.token");
@@ -442,6 +503,7 @@ document.querySelectorAll('input[name="conn-mode"]').forEach((r) => {
     if (state.st.state !== "idle") { renderModeRadios(); return; }
     state.mode = r.value;
     renderConnection();
+    renderExtendedPanel();
     pushSelection();
   };
 });
@@ -516,6 +578,85 @@ $("#chains").addEventListener("click", (e) => {
     api("/api/chains/" + delId, { method: "DELETE" })
       .then(() => { toast("chain deleted"); return refreshProfiles(); })
       .catch((err) => toast(err.message, true));
+  }
+});
+
+// ---- extended mode: app rules ---------------------------------------------------------------
+const addAppRuleBtn = $("#add-app-rule");
+if (addAppRuleBtn) addAppRuleBtn.onclick = async () => {
+  let processes = [];
+  try { const d = await api("/api/processes"); processes = d.processes || []; } catch {}
+  const rows = processes.slice(0, 200).map((p) =>
+    `<label class="checkline"><input type="checkbox" class="proc-check" data-name="${esc(p.name)}" data-exe="${esc(p.exePath)}"> ${esc(p.name)} <span class="dim mono">${esc(p.exePath || "")}</span></label>`
+  ).join("");
+  showModal(`
+    <h2>Select application</h2>
+    <div class="field"><input id="proc-search" placeholder="search…"></div>
+    <div id="proc-list" style="max-height:300px;overflow:auto;margin:10px 0">${rows || '<p class="dim">no processes found</p>'}</div>
+    <div class="btns">
+      <button id="proc-add" class="primary">add selected</button>
+      <button id="proc-cancel" class="ghost">cancel</button>
+    </div>`);
+  $("#proc-cancel").onclick = closeModal;
+  $("#proc-search").oninput = (e) => {
+    const q = e.target.value.toLowerCase();
+    document.querySelectorAll("#proc-list label").forEach((l) => {
+      l.style.display = l.textContent.toLowerCase().includes(q) ? "" : "none";
+    });
+  };
+  $("#proc-add").onclick = async () => {
+    const checks = document.querySelectorAll(".proc-check:checked");
+    for (const c of checks) {
+      await api("/api/app-rules", { method: "POST", body: JSON.stringify({ name: c.dataset.name, exePath: c.dataset.exe }) }).catch(() => {});
+    }
+    closeModal();
+    await refreshAppRules();
+    toast("app rule(s) added");
+  };
+};
+
+$("#app-rules").addEventListener("click", (e) => {
+  const toggleId = e.target.dataset.appToggle;
+  const delId = e.target.dataset.appDel;
+  if (toggleId) {
+    api("/api/app-rules/" + toggleId, { method: "PUT" }).then(refreshAppRules).catch((err) => toast(err.message, true));
+  } else if (delId && confirm("delete this app rule?")) {
+    api("/api/app-rules/" + delId, { method: "DELETE" }).then(() => { toast("rule deleted"); return refreshAppRules(); }).catch((err) => toast(err.message, true));
+  }
+});
+
+// ---- extended mode: domain rules ------------------------------------------------------------
+const addDomainRuleBtn = $("#add-domain-rule");
+if (addDomainRuleBtn) addDomainRuleBtn.onclick = () => {
+  showModal(`
+    <h2>Add domain rule</h2>
+    <div class="field"><label>pattern <span class="dim">(.example.com for subdomains)</span></label><input id="dr-pattern" placeholder=".example.com"></div>
+    <div class="field"><label>type</label><select id="dr-type"><option value="include">include</option><option value="exclude">exclude</option></select></div>
+    <div class="btns">
+      <button id="dr-save" class="primary">add</button>
+      <button id="dr-cancel" class="ghost">cancel</button>
+      <p id="dr-error" class="error"></p>
+    </div>`);
+  $("#dr-cancel").onclick = closeModal;
+  $("#dr-save").onclick = async () => {
+    const pattern = $("#dr-pattern").value.trim();
+    if (!pattern) { $("#dr-error").textContent = "pattern is required"; return; }
+    try {
+      await api("/api/domain-rules", { method: "POST", body: JSON.stringify({ pattern, type: $("#dr-type").value }) });
+      closeModal();
+      await refreshDomainRules();
+      toast("domain rule added");
+    } catch (e) { $("#dr-error").textContent = e.message; }
+  };
+};
+
+$("#domain-rules").addEventListener("click", (e) => {
+  const toggleId = e.target.dataset.domainToggle;
+  const delId = e.target.dataset.domainDel;
+  if (toggleId) {
+    api("/api/domain-rules/" + toggleId, { method: "PUT" }).then(refreshDomainRules).catch((err) => toast(err.message, true));
+  } else if (delId && confirm("delete this domain rule?")) {
+    api("/api/domain-rules/" + delId, { method: "DELETE" }).then(() => { toast("rule deleted"); return refreshDomainRules(); }).catch((err) => toast(err.message, true));
   }
 });
 
