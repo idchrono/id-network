@@ -56,6 +56,17 @@ generated if none is supplied (the built-in exit node and that network's clients
 # IDNET_PSK_HEX, mounted read-only)
 ```
 
+Or from any dev machine, without SSHing in first — [`scripts/deploy-server-container.sh`](../scripts/deploy-server-container.sh)
+takes a `user@host` and does the whole job: builds the image locally when missing, pushes it
+(`docker save | ssh … load`), configures the host (ip_forward, `/etc/idnet` + PSK, `/var/lib/idnet`,
+`/dev/net/tun`, removes a legacy binary install, `--firewall` for ufw/firewalld), starts the
+host-networked container and verifies the ports + web API. Re-running updates in place: data, PSK,
+the gateway identity key and the running container's web token all survive.
+
+```bash
+./scripts/deploy-server-container.sh root@1.2.3.4 --exit-node --firewall
+```
+
 Under the hood it is `docker compose --profile server up -d` (env: `IDNET_TCP_PORT` / `IDNET_UDP_PORT` /
 `IDNET_WEB_PORT` / `IDNET_WEB_TOKEN`); the `exit` profile is the gateway variant. The **server address** stamped
 into new configs and join links is auto-detected (IP-echo, then the observed client UDP source); pin it with
