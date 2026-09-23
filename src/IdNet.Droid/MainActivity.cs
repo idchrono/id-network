@@ -30,10 +30,6 @@ public sealed class MainActivity : Activity
     private CheckBox _fullTunnelCb = null!;
     private TextView _appsLabel = null!;
     private List<string> _selectedApps = [];
-    private LinearLayout _updateRow = null!;
-    private TextView _updateText = null!;
-    private ProgressBar _updateProgress = null!;
-    private Button _updateBtn = null!;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -84,26 +80,10 @@ public sealed class MainActivity : Activity
         var stLp = Lp(LinearLayout.LayoutParams.MatchParent); stLp.TopMargin = 24;
         form.AddView(_status, stLp);
 
-        _updateRow = new LinearLayout(this) { Orientation = Orientation.Vertical, Visibility = ViewStates.Gone };
-        var updateTopRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        updateTopRow.SetGravity(Android.Views.GravityFlags.CenterVertical);
-        _updateText = new TextView(this) { TextSize = 14f };
-        _updateBtn = new Button(this);
-        _updateBtn.Click += (_, _) => OnUpdateButton();
-        updateTopRow.AddView(_updateText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WrapContent, 1f));
-        updateTopRow.AddView(_updateBtn, Lp(LinearLayout.LayoutParams.WrapContent));
-        _updateRow.AddView(updateTopRow, Lp(LinearLayout.LayoutParams.MatchParent));
-        _updateProgress = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleHorizontal) { Max = 100, Visibility = ViewStates.Gone };
-        var progLp = Lp(LinearLayout.LayoutParams.MatchParent); progLp.TopMargin = 4;
-        _updateRow.AddView(_updateProgress, progLp);
-        var updLp = Lp(LinearLayout.LayoutParams.MatchParent); updLp.TopMargin = 16;
-        form.AddView(_updateRow, updLp);
-
         var verLine = new TextView(this) { TextSize = 12f }; verLine.Text = $"idnet v{AppVersion.Current}";
         form.AddView(verLine, Lp(LinearLayout.LayoutParams.MatchParent));
 
         IdNetVpnService.StateChanged += OnTunnelState;
-        IdNetVpnService.UpdateStateChanged += OnUpdateState;
         AppLog.Add("app opened");
 
         if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && (int)CheckSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
@@ -124,7 +104,6 @@ public sealed class MainActivity : Activity
     protected override void OnDestroy()
     {
         IdNetVpnService.StateChanged -= OnTunnelState;
-        IdNetVpnService.UpdateStateChanged -= OnUpdateState;
         base.OnDestroy();
     }
 
@@ -163,7 +142,6 @@ public sealed class MainActivity : Activity
     }
 
     private void OnTunnelState() => RunOnUiThread(UpdateUi);
-    private void OnUpdateState() => RunOnUiThread(UpdateUi);
 
     private void UpdateUi()
     {
@@ -187,46 +165,6 @@ public sealed class MainActivity : Activity
         if (up) _status.Text = $"connected — {IdNetVpnService.ConnectedIp}";
         else if (_lastShown is true || WasConnecting) { _status.Text = "disconnected"; WasConnecting = false; }
         _lastShown = up;
-
-        var offer = IdNetVpnService.UpdateOffer;
-        var ready = IdNetVpnService.UpdateFile;
-        var status = IdNetVpnService.UpdateStatus;
-        if (ready is not null && File.Exists(ready))
-        {
-            _updateRow.Visibility = ViewStates.Visible;
-            _updateProgress.Visibility = ViewStates.Gone;
-            _updateText.Text = offer is null ? $"v{AppVersion.Current} → v{IdNetVpnService.UpdateVersion ?? "?"} downloaded — install to apply" : $"v{AppVersion.Current} → v{offer.Version} downloaded — install to apply";
-            _updateBtn.Text = "Install";
-            _updateBtn.Enabled = true;
-            return;
-        }
-        if (offer is null) { _updateRow.Visibility = ViewStates.Gone; return; }
-        _updateRow.Visibility = ViewStates.Visible;
-        if (status is not null && status.StartsWith("downloading"))
-        {
-            var pct = 0;
-            var parts = status.Split(' ', '%');
-            if (parts.Length >= 2 && int.TryParse(parts[1], out var parsed)) pct = parsed;
-            _updateProgress.Visibility = ViewStates.Visible;
-            _updateProgress.Progress = pct;
-            _updateText.Text = $"v{AppVersion.Current} → v{offer.Version} · downloading… {pct}% of {(offer.Size / 1024 / 1024)} MB";
-            _updateBtn.Text = "…";
-            _updateBtn.Enabled = false;
-        }
-        else if (status is not null && status.StartsWith("error"))
-        {
-            _updateProgress.Visibility = ViewStates.Gone;
-            _updateText.Text = $"v{AppVersion.Current} → v{offer.Version} · failed: {status}";
-            _updateBtn.Text = "retry";
-            _updateBtn.Enabled = true;
-        }
-        else
-        {
-            _updateProgress.Visibility = ViewStates.Gone;
-            _updateText.Text = $"v{AppVersion.Current} → v{offer.Version} available ({(offer.Size / 1024 / 1024)} MB)";
-            _updateBtn.Text = "Update";
-            _updateBtn.Enabled = true;
-        }
     }
 
     private string? FindProfileName(string? profileId)
@@ -235,27 +173,6 @@ public sealed class MainActivity : Activity
         for (int i = 0; i < _profiles.Count; i++)
             if (_profiles[i].ClientId == profileId || _profiles[i].NodeKeyHex == profileId) return _profiles[i].Name;
         return null;
-    }
-
-    private void OnUpdateButton()
-    {
-        var ready = IdNetVpnService.UpdateFile;
-        if (ready is not null && File.Exists(ready)) { InstallUpdate(ready); return; }
-        if (IdNetVpnService.UpdateOffer is null) return;
-        AppLog.Add("update: download requested");
-        StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionDownloadUpdate));
-    }
-
-    private void InstallUpdate(string apkPath)
-    {
-        IdnetUpdateProvider.File = apkPath;
-        var uri = Android.Net.Uri.Parse($"content://{IdnetUpdateProvider.Authority}/{System.IO.Path.GetFileName(apkPath)}")!;
-        var intent = new Intent(Intent.ActionView)
-            .SetDataAndType(uri, "application/vnd.android.package-archive")
-            .AddFlags(ActivityFlags.NewTask | ActivityFlags.GrantReadUriPermission);
-        AppLog.Add("update: launching system installer");
-        try { StartActivity(intent); }
-        catch (Exception ex) { Fail($"installer launch failed: {ex.Message}"); }
     }
 
     private bool? _lastShown;

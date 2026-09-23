@@ -39,10 +39,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly Func<string, string, ClientEntry?> _clientLookup;
     // Writes back a persisted IP assignment after allocation so it survives restarts. Wired to ClientStore.SetAssignedIp.
     private readonly Action<string, string, string>? _persistAssignedIp;
-    // Client-update artifacts (null = no update service): at registration a node that reports a platform + version
-    // gets the latest NEWER artifact for that platform offered in Registered; the bytes then stream over the same
-    // authenticated control channel (UpdateRequest -> UpdateData* -> UpdateEnd).
-    private readonly IUpdateSource? _updates;
     private readonly Action<IPEndPoint>? _endpointObserved; // every received datagram's source (plan auto-server-address)
     private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
     private readonly ConcurrentDictionary<string, ExitTrafficCounters> _exitTraffic = new();
@@ -145,9 +141,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// allocating an IP at registration so it survives restarts. null = no persistence (tests).</param>
     /// <param name="assignedIps">Persisted IP assignments per network at startup, used to initialize the sequential
     /// allocator past existing assignments so new clients never collide. null = no pre-seeding (tests).</param>
-    /// <param name="updates">Client-update artifacts (the server's UpdateStore). When provided, a registering node
-    /// that reports a platform + client version gets the latest newer artifact for its platform offered in
-    /// Registered, and may stream it over the control channel. null = no update service.</param>
     /// <param name="endpointObserved">Invoked with the source endpoint of EVERY received UDP datagram (before
     /// parsing — plan auto-server-address): a client's datagram source is by definition the public endpoint it
     /// dials, which the server's PublicAddress detector consumes. Cheap by design — filtering and dedupe live in
@@ -155,13 +148,12 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="dnsEndpoint">(plan server-controlled-dns) Resolves the DNS endpoint served to a registering
     /// network, or null when that network gets none. Stamped into <see cref="Registered.Dns"/> so the client can
     /// point its resolvers at the mesh with no config. null = this server serves no DNS.</param>
-    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, Action<string, string, string>? persistAssignedIp = null, Func<string, IReadOnlyList<(string NodeIdHex, string Ip)>>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, IUpdateSource? updates = null, Action<IPEndPoint>? endpointObserved = null, Func<string, DnsEndpoint?>? dnsEndpoint = null)
+    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, Action<string, string, string>? persistAssignedIp = null, Func<string, IReadOnlyList<(string NodeIdHex, string Ip)>>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<string, DnsEndpoint?>? dnsEndpoint = null)
     {
         if (networks.Count == 0) throw new ArgumentException("at least one network is required");
         _diag = diag; // verbose per-connection / UDP diagnostics for the serve console
         _clientLookup = clientLookup;
         _persistAssignedIp = persistAssignedIp;
-        _updates = updates;
         _endpointObserved = endpointObserved;
         _dnsEndpoint = dnsEndpoint;
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
@@ -256,11 +248,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     case ControlPing when self is not null: // heartbeat reply keeps the node's own liveness clock fresh too
                         await SendOnGateAsync(self, stream, new ControlPong(), ct).ConfigureAwait(false);
                         break;
-                    case UpdateRequest ur when self is not null:
-                        // The requester is already authenticated (this connection registered), so no extra check;
-                        // an unknown/deleted artifact is answered with UpdateError, not a silent ignore.
-                        await StreamUpdateAsync(self, stream, ur.UpdateId, ct).ConfigureAwait(false);
-                        break;
 
                     case ControlUnknown uk: // a newer client build sending a message type this server predates: skip, never fatal
                         _diag?.Invoke($"{remote}: skipping unknown control message type '{uk.Type}' (newer client?)");
@@ -343,22 +330,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             snapshot = net.Members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList(); // this network's directory only
         }
 
-        // Update offer (client self-update): only for nodes that report BOTH a platform and a version — old clients
-        // omit one or both and simply never see the field. The comparison happens here, so a node that is already on
-        // the latest build gets nothing (no pointless field, no client-side logic).
-        UpdateOffer? offer = null;
-        if (_updates is not null && !string.IsNullOrEmpty(reg.Platform) && !string.IsNullOrEmpty(reg.ClientVersion)
-            && _updates.LatestNewer(reg.Platform, reg.ClientVersion) is { } art)
-            offer = new UpdateOffer
-            {
-                UpdateId = art.Id, Platform = art.Platform, Version = art.Version,
-                Size = art.Size, Sha256 = art.Sha256, UploadedAtUtc = art.UploadedAtUtc,
-            };
-
-        // Stamped into Registered (plan server-controlled-dns): the client points its resolvers at this endpoint
-        // with no config. Omitted on the wire when null (JsonIgnore WhenWritingNull) — an old server / DNS-off
-        // server simply delivers nothing, and the client runs without mesh DNS.
-        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, LatestUpdate = offer, Dns = _dnsEndpoint?.Invoke(net.Id) }, ct).ConfigureAwait(false);
+        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Dns = _dnsEndpoint?.Invoke(net.Id) }, ct).ConfigureAwait(false);
 
         // Tell everyone else in THIS network about the newcomer.
         Broadcast(net, new PeerJoined { Peer = ToEntry(net.Members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
@@ -390,42 +362,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     {
         try { await ControlFraming.WriteAsync(stream, new RegisterRejected { Reason = reason }, CancellationToken.None).ConfigureAwait(false); } catch (IOException) { /* client already gone */ }
         RegistrationRefused?.Invoke(new RegistrationRefused(RefusedAddr(client), reg.NodeIdHex ?? "", reg.Hostname ?? "", reason, netId));
-    }
-
-    /// <summary>Serves one update artifact over the caller's control stream: a run of UpdateData frames (128 KiB
-    /// of bytes -> ~175 KiB of base64 JSON, well under the 1 MiB control-frame limit) then one UpdateEnd. Runs in
-    /// the connection's read loop, so the client's request is answered before the next frame is read; TCP back-
-    /// pressure paces a slow phone automatically. Every frame goes through the member's send gate, so directory
-    /// broadcasts interleaved mid-download stay atomic.</summary>
-    private async Task StreamUpdateAsync(Member member, Stream stream, string updateId, CancellationToken ct)
-    {
-        if (_updates is null) return; // defensive: the switch only routes here when wired
-        if (_updates.Find(updateId) is not { } info)
-        {
-            await SendOnGateAsync(member, stream, new UpdateError { UpdateId = updateId, Reason = "unknown update id (deleted on the server?)" }, ct).ConfigureAwait(false);
-            return;
-        }
-
-        const int Chunk = 128 * 1024;
-        var buf = new byte[Chunk];
-        long offset = 0;
-        var who = member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)];
-        _diag?.Invoke($"update: streaming {info.FileName} v{info.Version} ({info.Size} B) to {who}");
-        try
-        {
-            await using var fs = _updates.OpenRead(updateId);
-            while (true)
-            {
-                var n = await fs.ReadAsync(buf.AsMemory(0, Chunk), ct).ConfigureAwait(false);
-                if (n == 0) break;
-                await SendOnGateAsync(member, stream, new UpdateData { UpdateId = updateId, Offset = offset, Data = Convert.ToBase64String(buf, 0, n) }, ct).ConfigureAwait(false);
-                offset += n;
-            }
-        }
-        catch (IOException e) { _diag?.Invoke($"update: stream to {who} aborted — {e.Message}"); return; } // peer vanished; its read loop cleans up
-
-        await SendOnGateAsync(member, stream, new UpdateEnd { UpdateId = updateId, Size = offset, Sha256 = info.Sha256 }, ct).ConfigureAwait(false);
-        _diag?.Invoke($"update: sent {offset} B to {who}");
     }
 
     private Member AddMemberLocked(Net net, Register reg)

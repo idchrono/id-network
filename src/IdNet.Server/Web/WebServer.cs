@@ -27,7 +27,7 @@ namespace IdNet.Server.Web;
 /// tests that don't wire it, which keeps the request-Host fallback. <see cref="DnsStore"/> / <see cref="DnsCtl"/>
 /// are the DNS settings (dns.json) + runtime listener (plan server-controlled-dns) — the <c>/api/dns</c> endpoints
 /// read/apply them (null only in tests that don't wire DNS).</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, PublicAddress? ServerAddress = null, IdNet.Server.DnsStore? DnsStore = null, IdNet.Server.DnsController? DnsCtl = null);
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, PublicAddress? ServerAddress = null, IdNet.Server.DnsStore? DnsStore = null, IdNet.Server.DnsController? DnsCtl = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE, coded exclusively against the management contracts (INetworkRegistry /
@@ -47,7 +47,7 @@ public sealed class WebServer : IAsyncDisposable
             var host = IPAddress.Parse(o.Host);
             k.Listen(host, o.Port);
             if (!host.Equals(IPAddress.Loopback)) k.Listen(IPAddress.Loopback, o.Port); // the host loopback stays reachable (ssh -L admin path)
-            k.Limits.MaxRequestBodySize = UpdateStore.MaxArtifactBytes; // the admin uploads whole client builds (APK/binary), not JSON
+            k.Limits.MaxRequestBodySize = 100L * 1024 * 1024; // reasonable default for admin uploads
         });
         _app = builder.Build();
 
@@ -257,40 +257,6 @@ public sealed class WebServer : IAsyncDisposable
             if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
             return o.Clients.RevokeClient(id, clientId) ? Results.NoContent() : Err(ctx, $"unknown client '{clientId}'", StatusCodes.Status404NotFound);
-        });
-
-        // ---- client updates (server-global artifact store; distributed to clients in-band) ----
-        _app.MapGet("/api/updates", (HttpContext ctx) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            if (o.Updates is not { } u) return Err(ctx, "update store not wired", StatusCodes.Status404NotFound);
-            return Ok(ctx, new { updates = u.List() });
-        });
-
-        // Upload an artifact (multipart: platform, version, file). The version must be the build stamp the
-        // artifact carries — it is what clients compare against, so a wrong stamp offers wrong updates.
-        _app.MapPost("/api/updates", async (HttpContext ctx) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            if (o.Updates is not { } u) return Err(ctx, "update store not wired", StatusCodes.Status404NotFound);
-            if (!ctx.Request.HasFormContentType) return Err(ctx, "multipart/form-data with a 'file' field is required", StatusCodes.Status400BadRequest);
-            var form = await ctx.Request.ReadFormAsync(new Microsoft.AspNetCore.Http.Features.FormOptions { MultipartBodyLengthLimit = UpdateStore.MaxArtifactBytes, ValueLengthLimit = 64 * 1024 });
-            var file = form.Files.GetFile("file");
-            if (file is null || file.Length == 0) return Err(ctx, "'file' (the artifact) is required", StatusCodes.Status400BadRequest);
-            try
-            {
-                using var s = file.OpenReadStream();
-                return Ok(ctx, new { update = u.Add(form["platform"].ToString(), form["version"].ToString(), file.FileName, s) }, StatusCodes.Status201Created);
-            }
-            catch (ArgumentException e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
-            catch (Exception e) { return Err(ctx, $"upload failed: {e.Message}", StatusCodes.Status500InternalServerError); }
-        });
-
-        _app.MapDelete("/api/updates/{id}", (HttpContext ctx, string id) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            if (o.Updates is not { } u) return Err(ctx, "update store not wired", StatusCodes.Status404NotFound);
-            return u.Remove(id) ? Results.NoContent() : Err(ctx, $"unknown update '{id}'", StatusCodes.Status404NotFound);
         });
 
         // ---- DNS (server-global; plan server-controlled-dns) --------------------------------
