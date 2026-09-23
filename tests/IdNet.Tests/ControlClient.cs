@@ -20,7 +20,7 @@ internal static class ControlClient
     /// legacy register and the server refuses it before the MAC is ever checked, so any MAC value is fine there.</summary>
     public static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej)> RawRegisterAsync(
         CoordinationServer server, string nodeIdHex, string pubKeyHex, byte[] psk, string? network, string hostname, CancellationToken ct,
-        string? platform = null, string? clientVersion = null, string? authMac = null, bool gateway = false)
+        string? clientVersion = null, string? authMac = null, bool gateway = false)
     {
         var conn = new TcpClient();
         await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), ct);
@@ -30,7 +30,7 @@ internal static class ControlClient
         await ControlFraming.WriteAsync(stream, new Register
         {
             NodeIdHex = nodeIdHex, PubKeyHex = pubKeyHex, Hostname = hostname, Network = network, AuthMac = mac,
-            Platform = platform, ClientVersion = clientVersion, Gateway = gateway,
+            ClientVersion = clientVersion, Gateway = gateway,
         }, ct);
         var reply = await ControlFraming.ReadAsync(stream, ct);
         return (conn, reply as Registered, reply as RegisterRejected);
@@ -38,61 +38,15 @@ internal static class ControlClient
 
     /// <summary>Dials the control port and registers a freshly MINTED per-client node in <paramref name="network"/>
     /// (the record is created first, so the server admits it); returns the connection, the reply and the identity that
-    /// registered. <paramref name="platform"/> / <paramref name="clientVersion"/> emulate a new client build (the
-    /// update-offer path); omit both to emulate an old client that predates those fields.</summary>
+    /// registered.</summary>
     public static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej, KeyPair Kp)> RegisterAsync(
         MeshServerFixture fx, string? network, string hostname, CancellationToken ct,
-        string? platform = null, string? clientVersion = null, string? name = null)
+        string? clientVersion = null, string? name = null)
     {
         var (cfg, kp) = fx.Mint(network, name);
         var (conn, reg, rej) = await RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(),
-            Convert.FromHexString(cfg.PskHex), cfg.Network, hostname, ct, platform, clientVersion);
+            Convert.FromHexString(cfg.PskHex), cfg.Network, hostname, ct, clientVersion);
         return (conn, reg, rej, kp);
-    }
-
-    /// <summary>Sends UpdateRequest on an open control connection and drains the reply stream: all UpdateData
-    /// chunks reassembled in offset order, the terminating UpdateEnd (or the UpdateError that stands in for it).
-    /// Throws TimeoutException if the server sends neither (an old server without the update frames).</summary>
-    public static async Task<(byte[] Bytes, UpdateEnd? End, UpdateError? Error)> FetchUpdateAsync(
-        TcpClient conn, string updateId, CancellationToken ct, int timeoutMs = 8_000)
-    {
-        var stream = conn.GetStream();
-        await ControlFraming.WriteAsync(stream, new UpdateRequest { UpdateId = updateId }, ct);
-
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs));
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-        var chunks = new SortedDictionary<long, byte[]>();
-        long received = 0;
-        UpdateEnd? end = null;
-        UpdateError? error = null;
-        while (end is null && error is null)
-        {
-            ControlMessage? msg;
-            try { msg = await ControlFraming.ReadAsync(stream, linked.Token); }
-            catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
-            { throw new TimeoutException($"no UpdateEnd/UpdateError for '{updateId}' within {timeoutMs} ms"); }
-            if (msg is null) throw new InvalidOperationException("control stream closed mid-update");
-            switch (msg)
-            {
-                case UpdateData d:
-                    var b = Convert.FromBase64String(d.Data);
-                    chunks[d.Offset] = b;
-                    received += b.Length;
-                    break;
-                case UpdateEnd e: end = e; break;
-                case UpdateError u: error = u; break;
-                default: throw new InvalidOperationException($"unexpected frame {msg.GetType().Name} mid-update");
-            }
-        }
-        var bytes = new byte[received];
-        long pos = 0;
-        foreach (var (off, b) in chunks.OrderBy(x => x.Key))
-        {
-            if (off != pos) throw new InvalidOperationException($"chunk offset gap: expected {pos}, got {off}"); // the server writes contiguous offsets from 0
-            b.CopyTo(bytes, (int)pos);
-            pos += b.Length;
-        }
-        return (bytes, end, error);
     }
 
     /// <summary>Sends one DNS query to a running DnsServer and returns the parsed response (rcode + A answers).
@@ -145,7 +99,6 @@ internal sealed class MeshServerFixture : IAsyncDisposable
     /// <param name="defaultPsk">PSK of the implicit default network (its authorization + stealth key).</param>
     /// <param name="extraNetworks">Extra named networks to host (each gets its own random PSK + a 100.65.x.0/24).</param>
     /// <param name="presenceTimeout">Shorten the presence reaper (null = the 45 s default).</param>
-    /// <param name="updates">Client-update artifacts to serve (null = no update service).</param>
     /// <param name="tcpPort">Control port (0 = ephemeral).</param>
     /// <param name="udpPort">Data port (0 = ephemeral).</param>
     /// <param name="serverDiag">Optional verbose sink (the server's per-connection lines, incl. the plain/stealth
@@ -156,7 +109,6 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         byte[]? defaultPsk = null,
         string[]? extraNetworks = null,
         TimeSpan? presenceTimeout = null,
-        IUpdateSource? updates = null,
         int tcpPort = 0,
         int udpPort = 0,
         Action<string>? serverDiag = null,
@@ -165,24 +117,24 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         var networks = new NetworkStore(null, defaultPsk ?? ControlClient.PskDefault);
         foreach (var n in extraNetworks ?? []) networks.Create(n);
         var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
-        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates, serverDiag, dnsEndpoint);
+        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint);
     }
 
     /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
     /// survive (the production case: clients.json on disk).</summary>
     public static MeshServerFixture Create(
         NetworkStore networks, ClientStore clients,
-        int tcpPort = 0, int udpPort = 0, TimeSpan? presenceTimeout = null, IUpdateSource? updates = null,
+        int tcpPort = 0, int udpPort = 0, TimeSpan? presenceTimeout = null,
         Action<string>? serverDiag = null,
         Func<string, DnsEndpoint?>? dnsEndpoint = null)
-        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, updates, serverDiag, dnsEndpoint);
+        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint);
 
     private static MeshServerFixture Build(
-        NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout, IUpdateSource? updates,
+        NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout,
         Action<string>? serverDiag = null,
         Func<string, DnsEndpoint?>? dnsEndpoint = null)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, presenceTimeout, diag: serverDiag, updates: updates, dnsEndpoint: dnsEndpoint);
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, presenceTimeout, diag: serverDiag, dnsEndpoint: dnsEndpoint);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NetworkId, e.NodeIdHex); // production wiring: drop the live session
         return new MeshServerFixture(networks, clients, server);

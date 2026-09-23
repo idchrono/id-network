@@ -14,7 +14,6 @@ namespace IdNet.Droid;
 public sealed class IdNetVpnService : VpnService
 {
     public const string ActionStop = "network.idnet.app.STOP";
-    public const string ActionDownloadUpdate = "network.idnet.app.DOWNLOAD_UPDATE";
 
     public static volatile ConnectionConfig? PendingConfig;
     public static volatile ChainConnectionConfig? PendingChainConfig;
@@ -22,14 +21,6 @@ public sealed class IdNetVpnService : VpnService
     public static volatile bool TunnelUp;
     public static volatile string? ConnectedIp;
     public static event Action? StateChanged;
-
-    public static volatile Core.UpdateOffer? UpdateOffer;
-    public static volatile string? UpdateFile;
-    public static volatile string? UpdateVersion;
-    public static volatile string? UpdateStatus;
-    public static event Action? UpdateStateChanged;
-
-    private static void FireUpdate() => UpdateStateChanged?.Invoke();
 
     private static void SetState(bool up, string? ip = null)
     {
@@ -71,12 +62,6 @@ public sealed class IdNetVpnService : VpnService
             AppLog.Add("stop requested — tearing down tunnel");
             _ = Task.Run(TeardownAsync);
             StopSelf();
-            return StartCommandResult.NotSticky;
-        }
-        if (intent?.Action == ActionDownloadUpdate)
-        {
-            AppLog.Add("update download requested from the app");
-            _ = Task.Run(DownloadUpdateCore);
             return StartCommandResult.NotSticky;
         }
 
@@ -121,7 +106,6 @@ public sealed class IdNetVpnService : VpnService
 
             var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
-            _node.UpdateAvailable += OnServerUpdateOffer;
             _node.DnsPolicyChanged += OnDnsPolicyChanged;
 
             AppLog.Add("registering with coordination server…");
@@ -190,7 +174,6 @@ public sealed class IdNetVpnService : VpnService
             kp0 = KeyPair.FromPrivate(priv0);
 
             _node = new MeshNode(kp0, hop0.Psk, _deferred, opt0);
-            _node.UpdateAvailable += OnServerUpdateOffer;
 
             AppLog.Add("chain: registering hop 0…");
             await _node.StartAsync(_cts.Token).ConfigureAwait(false);
@@ -270,45 +253,6 @@ public sealed class IdNetVpnService : VpnService
         AppLog.Add(dns is null
             ? "dns: policy cleared — takes effect on next reconnect"
             : $"dns: policy changed to {dns.Ip}:{dns.Port} — takes effect on next reconnect");
-
-    private void OnServerUpdateOffer(Core.UpdateOffer o)
-    {
-        UpdateOffer = o;
-        if (UpdateStatus is null || UpdateStatus.StartsWith("error")) { UpdateStatus = null; UpdateFile = null; }
-        AppLog.Add($"update: server offers v{o.Version} (this app is v{AppVersion.Current}) — {o.Size} B, sha256 {o.Sha256[..Math.Min(12, o.Sha256.Length)]}…");
-        FireUpdate();
-        PostNotification($"idnet: update v{o.Version} available — press Update in the app");
-    }
-
-    private async Task DownloadUpdateCore()
-    {
-        var node = _node; var offer = UpdateOffer; var cts = _cts;
-        if (node is null || cts is null) { AppLog.Add("update: not connected — nothing to download through"); return; }
-        if (offer is null) { AppLog.Add("update: no offer from the server yet"); return; }
-        if (UpdateStatus is { } s && s.StartsWith("downloading")) { AppLog.Add("update: download already in progress"); return; }
-
-        var dir = GetExternalFilesDir(null)?.Path ?? FilesDir!.Path!;
-        var dest = Path.Combine(dir, "idnet-update.apk");
-        UpdateStatus = "downloading 0%"; FireUpdate();
-        AppLog.Add($"update: downloading v{offer.Version} ({offer.Size} B) over the control channel");
-        try
-        {
-            await node.DownloadUpdateAsync(offer, dest, pct =>
-            {
-                if (UpdateStatus != $"downloading {pct}%") { UpdateStatus = $"downloading {pct}%"; FireUpdate(); }
-            }, cts.Token).ConfigureAwait(false);
-            UpdateFile = dest; UpdateVersion = offer.Version; UpdateStatus = "ready"; FireUpdate();
-            AppLog.Add($"update: v{offer.Version} downloaded and verified — {dest} (press Install in the app)");
-            PostNotification($"idnet: update v{offer.Version} ready — press Install in the app");
-        }
-        catch (Exception ex)
-        {
-            if (File.Exists(dest)) try { File.Delete(dest); } catch { }
-            UpdateStatus = $"error: {ex.Message}"; FireUpdate();
-            AppLog.Add($"update: FAILED — {ex}");
-            PostNotification($"idnet: update failed — {ex.Message}");
-        }
-    }
 
     internal static string FriendlyError(Exception ex, System.Net.IPAddress host)
     {
@@ -398,7 +342,6 @@ public sealed class IdNetVpnService : VpnService
             var node = _node;
             if (node is not null)
             {
-                try { node.UpdateAvailable -= OnServerUpdateOffer; } catch { }
                 try { node.DnsPolicyChanged -= OnDnsPolicyChanged; } catch { }
                 try { await node.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); }
                 AppLog.Add($"teardown: mesh node closed in {swTd.ElapsedMilliseconds} ms");
@@ -408,7 +351,6 @@ public sealed class IdNetVpnService : VpnService
             if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { }
             _cts?.Dispose();
             _cts = null; _node = null; _isChain = false;
-            UpdateOffer = null;
             AppLog.Add($"teardown complete in {swTd.ElapsedMilliseconds} ms");
         }
         finally { _tdGate.Release(); }

@@ -47,14 +47,10 @@ public sealed class MeshNode : IAsyncDisposable
     private Stream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
     private long _lastControlActivityUtcTicks = DateTime.UtcNow.Ticks; // refreshed by every received frame incl. Pong
 
-    // The supervisor's pings and a host-initiated UpdateRequest are both writers on _controlStream; interleaved
+    // The supervisor's pings are writers on _controlStream; interleaved
     // length-prefixed frames would corrupt the stream, so every write takes this gate (the server side mirrors it
     // with Member.SendGate).
     private readonly SemaphoreSlim _sendGate = new(1, 1);
-
-    // One in-flight update download at a time: the supervisor's frame loop feeds it, the host awaits it.
-    // Swapped with Interlocked (the memory barrier is what matters); plain reference reads are atomic.
-    private DownloadState? _activeDownload;
 
     // Diagnostics: optional sink + cheap counters so the host app can see what the data plane is actually doing.
     // EVENT-BASED ONLY (handshakes, reconnects, the minute stats heartbeat) — never
@@ -121,15 +117,6 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>The coordination server's build stamp, learned from its Registered reply (null until registered).
     /// Lets clients log/report version parity with the server — a support requirement across phone/CLI builds.</summary>
     public string? ServerVersion { get; private set; }
-
-    /// <summary>A newer client build for this platform is on the server (learned from the Registered reply;
-    /// re-offered on every (re)registration until the client catches up). Null = up to date or the server has
-    /// no update service / this client didn't report a platform.</summary>
-    public UpdateOffer? PendingUpdate { get; private set; }
-
-    /// <summary>Raised on the control thread when a Registered reply carries an offer newer than this build.
-    /// The host app decides the UX (button, notification); the download is <see cref="DownloadUpdateAsync"/>.</summary>
-    public event Action<UpdateOffer>? UpdateAvailable;
 
     /// <summary>Raised when a peer's presence changes as seen through the directory: first sight = joined(true);
     /// PeerLeft from the server = left(false). Endpoint-only refreshes do NOT fire this. Carries the device hostname for display.</summary>
@@ -280,15 +267,6 @@ public sealed class MeshNode : IAsyncDisposable
         ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
         SetDnsPolicy(reg.Dns); // seed the DNS policy from the registration (a pre-DNS server omits it -> null)
         foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion);
-
-        // The server already compared versions before offering, but re-check locally: a stale offer (e.g. from a
-        // server holding an older build than us) must never light up an "update" button that downgrades us.
-        if (reg.LatestUpdate is { } offer && AppVersion.Compare(offer.Version, AppVersion.Current) > 0)
-        {
-            PendingUpdate = offer;
-            Diag?.Invoke($"update: server offers v{offer.Version} (this build is v{AppVersion.Current}) — {offer.Size} B, sha256 {offer.Sha256[..Math.Min(12, offer.Sha256.Length)]}…");
-            UpdateAvailable?.Invoke(offer);
-        }
     }
 
     private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null)
@@ -694,8 +672,7 @@ public sealed class MeshNode : IAsyncDisposable
         var stream = (Stream)new ControlCryptoStream(control.GetStream(), _psk, _opt.Stealth, diag: Diag); // seals every control frame when stealth is on; plain passthrough otherwise
         // The network-bound MAC mixes the target network id into the proof — the only form the server accepts.
         var mac = Membership.ComputeMacForNetwork(_psk, _opt.NetworkId!, NodeIdHex, _kp.Public.ToHex()).ToHex();
-        // Platform + version let the server offer a newer build for this exact client in the Registered reply.
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = string.IsNullOrWhiteSpace(_opt.Name) ? System.Net.Dns.GetHostName() : _opt.Name!.Trim(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, Platform = PlatformName(), Network = _opt.NetworkId, AuthMac = mac }, ct).ConfigureAwait(false);
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = string.IsNullOrWhiteSpace(_opt.Name) ? System.Net.Dns.GetHostName() : _opt.Name!.Trim(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, Network = _opt.NetworkId, AuthMac = mac }, ct).ConfigureAwait(false);
         Diag?.Invoke($"tcp: register sent (stealth={_opt.Stealth}), waiting for answer…");
 
         // A silent server (old build that never answers a rejected register, or a middlebox eating the reply) must not hang us.
@@ -795,18 +772,6 @@ public sealed class MeshNode : IAsyncDisposable
                             await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
                             break;
 
-                        case UpdateData d when _activeDownload is { } dl:
-                            dl.OnChunk(Convert.FromBase64String(d.Data));
-                            break;
-
-                        case UpdateEnd e when _activeDownload is { } dl2:
-                            dl2.OnEnd(e.Size, e.Sha256);
-                            break;
-
-                        case UpdateError u when _activeDownload is { } dl3:
-                            dl3.OnError(u.Reason);
-                            break;
-
                         case ControlPong: break; // liveness clock already refreshed above
                     }
 
@@ -814,12 +779,6 @@ public sealed class MeshNode : IAsyncDisposable
                 }
 
                 if (ct.IsCancellationRequested) return;
-
-                // A dead link kills any in-flight update download: fail it (partial file deleted, the host's await
-                // throws) so nobody waits on a TCS whose frames will never arrive. The re-register below re-offers
-                // the same update, so the user can simply retry.
-                var deadDl = Interlocked.Exchange(ref _activeDownload, null);
-                deadDl?.OnLinkLost();
             }
 
             try { await Task.Delay(backoff, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
@@ -862,169 +821,9 @@ public sealed class MeshNode : IAsyncDisposable
         }
     }
 
-    // ---- update download (in-band, over the control channel) ----------------------------
-
-    /// <summary>The platform label this client reports in Register, for the server's update offers — the same
-    /// vocabulary the server's UpdateStore validates. Computed here so every client build (phone, desktop, CLI)
-    /// reports it without per-app code.</summary>
-    public static string PlatformName() =>
-        OperatingSystem.IsAndroid() ? "android" :
-        OperatingSystem.IsMacOS() ? "darwin" :
-        OperatingSystem.IsLinux() ? "linux" :
-        OperatingSystem.IsWindows() ? "windows" : "unknown";
-
-    /// <summary>Downloads the offered artifact over the control channel (UpdateRequest, then UpdateData chunks,
-    /// then UpdateEnd), streaming to <paramref name="destPath"/> and verifying the offer's SHA-256 over the whole
-    /// file. Exactly one download at a time. A server with no update service answers nothing — the call fails with
-    /// TimeoutException after ~10 s instead of hanging. A dead control link aborts the download (the supervisor
-    /// re-registers and re-offers on its own). Throws on hash/size mismatch, deleting the partial file.
-    /// <paramref name="progress"/> gets an integer 0..100 as chunks land (control thread — marshal it).</summary>
-    public async Task<string> DownloadUpdateAsync(UpdateOffer offer, string destPath, Action<int>? progress = null, CancellationToken ct = default)
-    {
-        if (_controlStream is null) throw new InvalidOperationException("not registered — no control channel");
-        if (_activeDownload is not null) throw new InvalidOperationException("an update download is already in progress");
-
-        var dl = new DownloadState(offer, destPath, progress);
-        Interlocked.Exchange(ref _activeDownload, dl);
-        try
-        {
-            await ControlWriteAsync(new UpdateRequest { UpdateId = offer.UpdateId }, CancellationToken.None).ConfigureAwait(false);
-            await dl.WaitForEndAsync(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
-            return destPath;
-        }
-        finally
-        {
-            // On any exit path make sure the state is torn down and the partial file gone: the supervisor loop
-            // only feeds a download while this reference is set (the CAS clears it only if it is still ours —
-            // a supervisor-side link-loss abort may have swapped it already).
-            Interlocked.CompareExchange(ref _activeDownload, null, dl);
-            dl.EnsureTornDown();
-        }
-    }
-
-    /// <summary>One in-flight update download. Fed ONLY by the control supervisor's frame loop (sequential reads —
-    /// no concurrency inside), set up by <see cref="DownloadUpdateAsync"/> on the host thread before the request
-    /// goes out, so a lock around the mutations is all the synchronization needed. A verified file is marked
-    /// torn-down BEFORE completion so the host's cleanup never deletes the good artifact.</summary>
-    private sealed class DownloadState
-    {
-        private readonly object _gate = new();
-        private readonly UpdateOffer _offer;
-        private readonly string _dest;
-        private readonly Action<int>? _progress;
-        private readonly FileStream _file;
-        private readonly SHA256 _hash = SHA256.Create();
-        private TaskCompletionSource<bool> _end = null!;
-        private CancellationTokenRegistration _ctReg;
-        private bool _started, _tornDown;
-
-        public DownloadState(UpdateOffer offer, string destPath, Action<int>? progress)
-        {
-            _offer = offer; _dest = destPath; _progress = progress;
-            _file = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.Asynchronous);
-            _end = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        }
-
-        /// <summary>The host's awaitable: completes when UpdateEnd verifies, faults on UpdateError / first-chunk
-        /// timeout / link loss, cancels on the caller's token. Call it exactly once, right after the request goes out.</summary>
-        public Task WaitForEndAsync(TimeSpan firstChunkTimeout, CancellationToken ct)
-        {
-            // A server that never answers the request (old build without the update frames) must not hang us.
-            _ = Task.Delay(firstChunkTimeout, ct).ContinueWith(static (t, st) =>
-            {
-                var self = (DownloadState)st!;
-                if (t.IsCanceled) return;
-                lock (self._gate)
-                    if (!self._started && !self._tornDown)
-                        self.FailLocked(new TimeoutException("server did not start the update (old server version?)"));
-            }, this, TaskContinuationOptions.ExecuteSynchronously);
-            // Teardown of the whole node cancels the download too (the link is going away anyway).
-            _ctReg = ct.Register(static st => ((DownloadState)st!).EnsureTornDown(), this);
-            return _end.Task;
-        }
-
-        internal void OnChunk(byte[] data)
-        {
-            lock (_gate)
-            {
-                if (_tornDown) return;
-                _started = true;
-                _file.Write(data, 0, data.Length);
-                _hash.TransformBlock(data, 0, data.Length, null!, 0);
-                long received = _file.Position;
-                _progress?.Invoke(_offer.Size > 0 ? (int)(received * 100 / _offer.Size) : 100);
-            }
-        }
-
-        internal void OnEnd(long size, string sha256)
-        {
-            lock (_gate)
-            {
-                if (_tornDown) return;
-                long received = _file.Position;
-                _file.Flush();
-                _file.Dispose();
-                _hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                var actual = Convert.ToHexString(_hash.Hash!).ToLowerInvariant();
-                if (received != size || !string.Equals(actual, sha256, StringComparison.OrdinalIgnoreCase)
-                    || !string.Equals(actual, _offer.Sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    FailLocked(new InvalidDataException($"update failed integrity check (received {received} B, sha256 {actual[..Math.Min(12, actual.Length)]}…) — file deleted"));
-                    return;
-                }
-                _tornDown = true; // file is final and verified; cleanup must NOT delete it
-                _ctReg.Dispose();
-                _end.TrySetResult(true);
-            }
-        }
-
-        internal void OnError(string reason)
-        {
-            lock (_gate)
-            {
-                if (_tornDown) return;
-                FailLocked(new IOException("server refused the update: " + reason));
-            }
-        }
-
-        internal void OnLinkLost()
-        {
-            lock (_gate)
-            {
-                if (_tornDown) return;
-                FailLocked(new IOException("control link lost during update download"));
-            }
-        }
-
-        /// <summary>Idempotent cleanup (host's finally, or the caller's token): close the file, delete whatever
-        /// partial landed, cancel the waiters. A verified file is already _tornDown and survives.</summary>
-        internal void EnsureTornDown()
-        {
-            lock (_gate)
-            {
-                if (_tornDown) return;
-                _tornDown = true;
-                _ctReg.Dispose();
-                try { _file.Dispose(); } catch { /* already gone */ }
-                try { if (File.Exists(_dest)) File.Delete(_dest); } catch { /* best effort */ }
-                _end.TrySetCanceled();
-            }
-        }
-
-        private void FailLocked(Exception ex)
-        {
-            if (_tornDown) return;
-            _tornDown = true;
-            _ctReg.Dispose();
-            try { _file.Dispose(); } catch { /* already gone */ }
-            try { File.Delete(_dest); } catch { /* best effort */ }
-            _end.TrySetException(ex);
-        }
-    }
-
     // ---- helpers ---------------------------------------------------------------------
 
-    /// <summary>Serializes our control-channel writes (pings, update requests) — see <see cref="_sendGate"/>.</summary>
+    /// <summary>Serializes our control-channel writes (pings) — see <see cref="_sendGate"/>.</summary>
     private async Task ControlWriteAsync(ControlMessage msg, CancellationToken ct)
     {
         var stream = _controlStream;

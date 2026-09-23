@@ -63,13 +63,6 @@ public sealed class DesktopApp
             serverVersion = e.ServerVersion,
             nodeId = e.NodeIdHex.Length > 0 ? e.NodeIdHex : null,
             appVersion = AppVersion.Current,
-            update = new
-            {
-                offered = e.UpdateOffer is { } o ? new { o.UpdateId, o.Version, o.Size, o.Sha256, o.UploadedAtUtc } : null,
-                fileReady = e.UpdateFile is { } f && System.IO.File.Exists(f),
-                version = e.UpdateVersion,
-                status = e.UpdateStatus,
-            },
             peers = e.Peers.Select(p => new
             {
                 nodeId = p.NodeIdHex,
@@ -366,12 +359,6 @@ public sealed class DesktopApp
             try { await Engine.DisconnectAsync(); }
             catch (Exception e) { AppLog.Add($"disconnect: {e.Message}"); }
         });
-
-    /// <summary>Download the server-offered build in-band (see <see cref="Engine.RequestUpdateDownload"/>).</summary>
-    public string? RequestUpdateDownload() => Engine.RequestUpdateDownload();
-
-    /// <summary>Replace the running binary with the verified download and restart the process.</summary>
-    public string? RequestUpdateApply() => Engine.ApplyUpdate();
 
     public string? GetActiveProfileId() { lock (_gate) return _activeId; }
 }
