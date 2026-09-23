@@ -181,6 +181,7 @@ public sealed class IdNetVpnService : VpnService
             kp0 = KeyPair.FromPrivate(priv0);
 
             _node = new MeshNode(kp0, hop0.Psk, _deferred, opt0);
+            _node.DnsPolicyChanged += OnDnsPolicyChanged;
 
             AppLog.Add("chain: registering hop 0…");
             await _node.StartAsync(_cts.Token).ConfigureAwait(false);
@@ -210,13 +211,16 @@ public sealed class IdNetVpnService : VpnService
             var ip1 = _chainNode1.OverlayIp ?? throw new InvalidOperationException("hop 1 server did not assign an overlay IP");
             AppLog.Add($"chain hop 1 registered — overlay IP {ip1}");
 
+            var dnsEp = _chainNode1.Dns ?? _node.Dns;
+            if (dnsEp is not null && IPAddress.TryParse(dnsEp.Ip, out var dnsIp))
+                _node.AddDnsServers([dnsIp]);
+
             var builder = new Builder(this)!;
             builder.SetSession($"idnet-chain:{chainCfg.ChainName}")
                 .AddAddress($"{ip0}", 16)
                 .AddRoute("100.64.0.0", 16);
             if (hop1.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true);
 
-            var dnsEp = _chainNode1.Dns ?? _node.Dns;
             if (dnsEp is not null)
             {
                 builder.AddDnsServer(dnsEp.Ip);
@@ -274,8 +278,8 @@ public sealed class IdNetVpnService : VpnService
         try
         {
             if (_cts is null || _deferred is null) return;
-            if (_isChain) RebuildChainTunnelForDnsAsync(dns);
-            else RebuildSingleTunnelForDnsAsync(dns);
+            if (_isChain) await RebuildChainTunnelForDnsAsync(dns).ConfigureAwait(false);
+            else await RebuildSingleTunnelForDnsAsync(dns).ConfigureAwait(false);
         }
         catch (Exception ex) { AppLog.Add($"dns: tunnel rebuild failed: {ex.Message}"); }
         finally { _dnsRebuildGate.Release(); }
@@ -314,6 +318,10 @@ public sealed class IdNetVpnService : VpnService
         var hop0 = chainCfg.Hop0;
         var hop1 = chainCfg.Hop1;
         var ip0 = _node?.OverlayIp ?? throw new InvalidOperationException("no hop0 overlay IP for DNS rebuild");
+
+        if (dns is not null && IPAddress.TryParse(dns.Ip, out var dnsIp))
+            _node?.AddDnsServers([dnsIp]);
+
         AppLog.Add("dns: rebuilding chain VPN interface…");
         var builder = new Builder(this)!;
         builder.SetSession($"idnet-chain:{chainCfg.ChainName}")

@@ -42,6 +42,7 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly byte[] _psk;
     private readonly ITun _tun;
     private readonly Options _opt;
+    private volatile IReadOnlyList<IPAddress>? _dnsServers;
     private readonly UdpClient _udp = new(AddressFamily.InterNetwork); // bound to an ephemeral port in the ctor
     private TcpClient? _control;   // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
     private Stream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
@@ -174,6 +175,7 @@ public sealed class MeshNode : IAsyncDisposable
         if (string.IsNullOrEmpty(opt.NetworkId))
             throw new ArgumentException("Options.NetworkId is required: import a per-client config from the server's web ui (legacy default-network joins without a record are no longer supported)");
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
+        _dnsServers = opt.DnsServers;
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         NodeIdHex = Identity.Display(kp.Id);
         _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1")); // parse always; sealing is gated by Options.Stealth
@@ -305,6 +307,16 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>True once at least one peer has advertised itself as an internet exit node (full-tunnel target).</summary>
     public bool HasGateway => !_gateways.IsEmpty;
 
+    /// <summary>Adds DNS server IPs that this node should route through its exit peer. Used in chain mode
+    /// where hop0 needs to know about hop1's DNS endpoint (learned after hop1 registers).</summary>
+    public void AddDnsServers(IEnumerable<IPAddress> dnsIps)
+    {
+        var list = _dnsServers?.ToList() ?? [];
+        foreach (var ip in dnsIps)
+            if (!list.Contains(ip)) list.Add(ip);
+        _dnsServers = list;
+    }
+
     // ---- TUN -> encrypted UDP --------------------------------------------------------
 
     private async ValueTask OnTunPacketAsync(byte[] pkt, int len, CancellationToken ct)
@@ -320,7 +332,7 @@ public sealed class MeshNode : IAsyncDisposable
         Peer? peer;
         if (_ipToNode.TryGetValue(ip, out var nodeIdHex))
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
-        else if (_opt.FullTunnel || _opt.DnsServers?.Contains(ip) == true)
+        else if (_opt.FullTunnel || _dnsServers?.Contains(ip) == true)
         {
             peer = PickExitPeer();
             if (peer is null)
