@@ -330,13 +330,18 @@ public sealed class MeshNode : IAsyncDisposable
         // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode (or for a configured resolver),
         // route it through an exit node — the policy's rule for the destination's domain when one is set.
         Peer? peer;
-        if (_ipToNode.TryGetValue(ip, out var nodeIdHex))
+        var isDns = _dnsServers?.Contains(ip) == true;
+        if (isDns && _ipToNode.ContainsKey(ip))
+            Diag?.Invoke($"tun: DNS {ip} found in both _ipToNode and _dnsServers — routing via exit peer");
+        if (!isDns && _ipToNode.TryGetValue(ip, out var nodeIdHex))
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
-        else if (_opt.FullTunnel || _dnsServers?.Contains(ip) == true)
+        else if (_opt.FullTunnel || isDns)
         {
             peer = PickExitPeer();
             if (peer is null)
             {
+                if (isDns)
+                    Diag?.Invoke($"tun: drop DNS {ip} — no exit peer available (chain mode requires hop0 to have a gateway)");
                 var b = ip.GetAddressBytes();
                 if (b[0] == 100 && (b[1] & 0xC0) == 64)
                 {
