@@ -18,7 +18,8 @@
 
 | [OpenWrt Client](features/openwrt-client.md) | Standalone OpenWrt client (`idnet-openwrt`) that joins the mesh, creates a TUN interface and integrates natively with OpenWrt's networking stack (UCI, netifd, dnsmasq, procd). Written in C (or Rust) — no .NET runtime on router hardware; only the `IdNet.Core` protocol logic is reused as reference. | None |
 | [Static IP Lease](features/static-ip-lease.md) | Persist overlay IP assignments in `clients.json` keyed by `nodeIdHex` so clients keep the same mesh IP across server restarts and long disconnections. | None |
-| [Android Chain Connection](features/android-chain-connection.md) | Port chain connection (2-hop nested tunnel) to IdNet.Droid: hop 0 uses VpnService, hop 1 uses LoopbackTun routed through hop 0. Removes proxy mode entirely. | Android single-VpnService constraint |
+| [Android Chain Connection](features/android-chain-connection.md) | Port chain connection (2-hop nested tunnel) to IdNet.Droid: hop 0 uses VpnService, hop 1 uses LoopbackTun routed through hop 0. Moves full-tunnel and apps settings to global connection UI on MainActivity. Adds chain editing. Removes proxy mode entirely. | Android single-VpnService constraint |
+| [Android Connection Settings Refactor](features/android-connection-settings-refactor.md) | Move full-tunnel and apps settings from per-profile editing to global connection settings on the main screen; remove these fields from Profile model; add chain editing in ProfileSettingsActivity. | None |
 
 ## Tasks
 
