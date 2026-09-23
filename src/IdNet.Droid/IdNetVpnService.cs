@@ -33,6 +33,7 @@ public sealed class IdNetVpnService : VpnService
     private DeferredTun? _deferred;
     private ConnectivityManager? _cm;
     private NetworkCallback? _netCb;
+    private ConnectionConfig? _activeCfg;
 
     private CancellationTokenSource? _chainCts1;
     private MeshNode? _chainNode1;
@@ -40,6 +41,8 @@ public sealed class IdNetVpnService : VpnService
     private ITun? _chainTun1B;
     private Task? _chainDrainTask;
     private bool _isChain;
+    private ChainConnectionConfig? _activeChainCfg;
+    private readonly SemaphoreSlim _dnsRebuildGate = new(1, 1);
 
     public override IBinder? OnBind(Intent? intent) => null;
 
@@ -90,6 +93,8 @@ public sealed class IdNetVpnService : VpnService
     private async Task ConnectAsync(ConnectionConfig cfg)
     {
         _isChain = false;
+        _activeCfg = cfg;
+        _activeChainCfg = null;
         try
         {
             AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} stealth={cfg.Stealth} apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} app v{AppVersion.Current} network: {DescribeNetwork()}");
@@ -155,6 +160,8 @@ public sealed class IdNetVpnService : VpnService
     private async Task ConnectChainAsync(ChainConnectionConfig chainCfg)
     {
         _isChain = true;
+        _activeChainCfg = chainCfg;
+        _activeCfg = null;
         var hop0 = chainCfg.Hop0;
         var hop1 = chainCfg.Hop1;
         try
@@ -249,10 +256,86 @@ public sealed class IdNetVpnService : VpnService
         catch (Exception ex) { AppLog.Add($"chain drain: {ex.Message}"); }
     }
 
-    private void OnDnsPolicyChanged(DnsEndpoint? dns) =>
+    private void OnDnsPolicyChanged(DnsEndpoint? dns)
+    {
         AppLog.Add(dns is null
-            ? "dns: policy cleared — takes effect on next reconnect"
-            : $"dns: policy changed to {dns.Ip}:{dns.Port} — takes effect on next reconnect");
+            ? "dns: policy cleared — rebuilding tunnel without DNS"
+            : $"dns: policy changed to {dns.Ip}:{dns.Port} — rebuilding tunnel with new DNS");
+        _ = Task.Run(() => RebuildTunnelForDnsAsync(dns));
+    }
+
+    private async Task RebuildTunnelForDnsAsync(DnsEndpoint? dns)
+    {
+        if (!await _dnsRebuildGate.WaitAsync(0).ConfigureAwait(false))
+        {
+            AppLog.Add("dns: rebuild already in progress — skipping");
+            return;
+        }
+        try
+        {
+            if (_cts is null || _deferred is null) return;
+            if (_isChain) RebuildChainTunnelForDnsAsync(dns);
+            else RebuildSingleTunnelForDnsAsync(dns);
+        }
+        catch (Exception ex) { AppLog.Add($"dns: tunnel rebuild failed: {ex.Message}"); }
+        finally { _dnsRebuildGate.Release(); }
+    }
+
+    private Task RebuildSingleTunnelForDnsAsync(DnsEndpoint? dns)
+    {
+        var cfg = _activeCfg ?? throw new InvalidOperationException("no active config for DNS rebuild");
+        var ip = _node?.OverlayIp ?? throw new InvalidOperationException("no overlay IP for DNS rebuild");
+        AppLog.Add("dns: rebuilding VPN interface…");
+        var builder = new Builder(this)!;
+        builder.SetSession("idnet")
+            .AddAddress($"{ip}", 16)
+            .AddRoute("100.64.0.0", 16);
+        if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true);
+        if (dns is not null)
+        {
+            builder.AddDnsServer(dns.Ip);
+            if (!cfg.FullTunnel && !IsOverlay(IPAddress.Parse(dns.Ip))) builder.AddRoute($"{dns.Ip}", 32);
+        }
+        if (cfg.AllowedApps is { Count: > 0 })
+            foreach (var pkg in cfg.AllowedApps)
+                try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Add($"skipping app {pkg}: {ex.Message}"); }
+        var pfd = builder.Establish();
+        if (pfd is null) { AppLog.Add("dns: VpnService.Builder established nothing during rebuild"); return Task.CompletedTask; }
+        _deferred.Swap(new AndroidTun(pfd, "idnet"));
+        AppLog.Add(dns is null
+            ? "dns: tunnel rebuilt — no DNS server configured"
+            : $"dns: tunnel rebuilt — resolver -> {dns.Ip}:{dns.Port}");
+        return Task.CompletedTask;
+    }
+
+    private Task RebuildChainTunnelForDnsAsync(DnsEndpoint? dns)
+    {
+        var chainCfg = _activeChainCfg ?? throw new InvalidOperationException("no active chain config for DNS rebuild");
+        var hop0 = chainCfg.Hop0;
+        var hop1 = chainCfg.Hop1;
+        var ip0 = _node?.OverlayIp ?? throw new InvalidOperationException("no hop0 overlay IP for DNS rebuild");
+        AppLog.Add("dns: rebuilding chain VPN interface…");
+        var builder = new Builder(this)!;
+        builder.SetSession($"idnet-chain:{chainCfg.ChainName}")
+            .AddAddress($"{ip0}", 16)
+            .AddRoute("100.64.0.0", 16);
+        if (hop1.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true);
+        if (dns is not null)
+        {
+            builder.AddDnsServer(dns.Ip);
+            if (!hop1.FullTunnel && !IsOverlay(IPAddress.Parse(dns.Ip))) builder.AddRoute($"{dns.Ip}", 32);
+        }
+        if (hop0.AllowedApps is { Count: > 0 })
+            foreach (var pkg in hop0.AllowedApps)
+                try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Add($"skipping app {pkg}: {ex.Message}"); }
+        var pfd = builder.Establish();
+        if (pfd is null) { AppLog.Add("dns: VpnService.Builder established nothing during chain rebuild"); return Task.CompletedTask; }
+        _deferred.Swap(new AndroidTun(pfd, "idnet0"));
+        AppLog.Add(dns is null
+            ? "dns: chain tunnel rebuilt — no DNS server configured"
+            : $"dns: chain tunnel rebuilt — resolver -> {dns.Ip}:{dns.Port}");
+        return Task.CompletedTask;
+    }
 
     internal static string FriendlyError(Exception ex, System.Net.IPAddress host)
     {
@@ -351,6 +434,7 @@ public sealed class IdNetVpnService : VpnService
             if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { }
             _cts?.Dispose();
             _cts = null; _node = null; _isChain = false;
+            _activeCfg = null; _activeChainCfg = null;
             AppLog.Add($"teardown complete in {swTd.ElapsedMilliseconds} ms");
         }
         finally { _tdGate.Release(); }

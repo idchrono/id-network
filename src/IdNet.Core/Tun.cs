@@ -159,7 +159,9 @@ public sealed class TunException(int errno, string message) : Exception($"{messa
 
 /// <summary>An ITun stand-in usable before the real device exists: packets written to it are buffered (bounded), and
 /// reads block until a real inner ITun is attached — then everything flows through. Solves Android's chicken-and-egg:
-/// VpnService.Builder needs the overlay IP, but MeshNode only receives that after registering with its TUN in place.</summary>
+/// VpnService.Builder needs the overlay IP, but MeshNode only receives that after registering with its TUN in place.
+/// Also supports hot-swapping the inner device (e.g. Android VPN DNS reconfiguration) via <see cref="Swap"/>: the old
+/// device is disposed, writes route to the new one immediately, and the reader loop picks up the new device automatically.</summary>
 public sealed class DeferredTun : ITun
 {
     private readonly object _gate = new();
@@ -169,6 +171,7 @@ public sealed class DeferredTun : ITun
     private ITun? _inner;
     private TaskCompletionSource<ITun> _attached = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _disposed;
+    private int _generation; // bumped on every Swap so the reader loop detects a new inner
 
     public string Name { get; }
     public DeferredTun(string name) => Name = name;
@@ -185,10 +188,36 @@ public sealed class DeferredTun : ITun
         }
     }
 
+    /// <summary>Hot-swap the inner device: disposes the old one, installs the new one. Writes route to the new device
+    /// immediately. The reader loop in <see cref="RunAsync"/> detects the generation bump and restarts on the new inner.</summary>
+    public void Swap(ITun newInner)
+    {
+        ITun? old;
+        lock (_gate)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(DeferredTun));
+            old = _inner;
+            _inner = newInner;
+            _generation++;
+            _attached = new TaskCompletionSource<ITun>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _attached.SetResult(newInner);
+        }
+        try { old?.Dispose(); } catch { /* best effort */ }
+    }
+
     public async Task RunAsync(Func<byte[], int, CancellationToken, ValueTask> onPacket, CancellationToken ct)
     {
-        var inner = await _attached.Task.WaitAsync(ct).ConfigureAwait(false); // blocks until Attach (or cancellation/shutdown)
-        await inner.RunAsync(onPacket, ct).ConfigureAwait(false);
+        while (!ct.IsCancellationRequested)
+        {
+            int gen;
+            ITun inner;
+            lock (_gate) { gen = _generation; inner = _inner!; }
+            if (inner is null) inner = await _attached.Task.WaitAsync(ct).ConfigureAwait(false);
+            try { await inner.RunAsync(onPacket, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+            catch { /* inner disposed or errored — check for swap */ }
+            lock (_gate) { if (_generation == gen || _disposed) return; } // no swap happened → permanent exit
+        }
     }
 
     public void Write(ReadOnlySpan<byte> ipPacket)
