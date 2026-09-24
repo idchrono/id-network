@@ -24,6 +24,7 @@
 | Task | Description | Blockers |
 |------|-------------|----------|
 | [Rename Client Projects + Extract IdNet.Client.Core](tasks/rename-client-projects.md) | `IdNet.Client` → `IdNet.LinuxClient` (binary `idnet-desktop` → `idnet-linux`), `IdNet.Droid` → `IdNet.DroidClient` (project/namespace only — package id and APK name untouched), and extract the OS-neutral client logic into a shared `IdNet.Client.Core` library with platform seams for the upcoming Windows and macOS clients. | None |
+| [Remove Containerization](tasks/remove-containerization.md) | Delete all container artifacts (both images, compose, entrypoint, `container.sh`, both container deploy scripts) and restore the standalone-binary server deploy (`build.sh` + `install-service.sh server` + new `deploy-server.sh`), with in-place migration for hosts on the container deploys; the client keeps its existing binary flow. | None |
 
 ## Bugs
 
