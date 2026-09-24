@@ -16,7 +16,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Components
 
-* [Coordination server](server.md) — VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS
+* [Coordination server](server.md) — VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS, data-dir backups
 * [Linux desktop client](desktop-client.md) — Profiles, embedded web UI, tray, service mode, local DNS resolver, self-update
 * ~~[macOS client](macos-client.md)~~ — **removed 2026-09-23** (`src/IdNet.Mac` deleted; `MacTun`/`MacNetConfig` remain in `IdNet.Core`) — architecture record kept
 * [Android client](android-client.md) — .NET for Android client with platform-specific TUN, DNS-over-HTTPS, join-link flow
@@ -27,8 +27,8 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Operations & Deployment
 
-* [Deploy and run](deploy-run.md) — End-to-end deployment guide: container server, client join, verification, revocation, client systemd service
-* [Containerization](containerization.md) — Docker and Podman deployment (the only server deployment form): two images, compose profiles, TUN-in-container semantics
+* [Deploy and run](deploy-run.md) — End-to-end deployment guide: one-SSH container deploy (server + client), client join, verification, revocation, backups/restore, client systemd service
+* [Containerization](containerization.md) — Docker and Podman deployment (the only server deployment form): two images, compose profiles, TUN-in-container semantics, deployed systemd service over SSH
 
 ## Security
 

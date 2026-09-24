@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Deploy and run
-description: End-to-end deployment guide: the server as a container, client join, verification, revocation, DNS, client systemd service.
-tags: [deployment, operations, guide]
+description: End-to-end deployment guide: one-SSH container deploy (server + client), client join, verification, revocation, DNS, backups/restore, update/rollback, client systemd service.
+tags: [deployment, operations, guide, systemd]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-24T00:00:00Z }
 ---
 
 # Deploy and run

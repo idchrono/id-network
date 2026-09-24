@@ -1,10 +1,10 @@
 ---
 type: Reference
 title: Web management API contract
-description: REST/SSE JSON shapes for the server web UI, client CRUD, join links, update artifacts, and DNS-by-name semantics.
+description: REST/SSE JSON shapes for the server web UI, client CRUD, join links, update artifacts, backups, and DNS-by-name semantics.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-24T00:00:00Z }
 ---
 
 # Web management API — contract (T0)

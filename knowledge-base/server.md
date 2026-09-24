@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: VPS coordination server with registry, IP allocation, registration, relay, web admin UI, and embedded DNS.
-tags: [server, coordination, registry]
+description: VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS, and data-dir backups.
+tags: [server, coordination, registry, backups]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-24T00:00:00Z }
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -93,6 +93,37 @@ same authenticated control connection until `UpdateEnd{Size, Sha256}` (unknown i
 no separate credential — the channel is already PSK-authenticated, and the client re-verifies size + hash before
 trusting the bytes. See [wire-protocol.md](./wire-protocol.md).
 
+## Backups (data-dir snapshot, web-UI managed)
+
+`idnet-server` wires a **`BackupService`** (`src/IdNet.Server/BackupService.cs`) over the data dir. A backup is a
+single **tar.gz snapshot** of the whole credential-bearing data dir — `networks.json` (incl. every network's PSK),
+`clients.json`, `updates.json` + `updates/`, the gateway key, `dns.json`, and the `backups.json` manifest —
+**minus the backup directory itself** (so a snapshot never nests its predecessors). It is a **full credential
+dump**: restoring it is restoring the entire server's identity, so the download is Bearer-gated and served
+`no-store`. The tar is written by the dependency-free **`TarGz`** writer (`src/IdNet.Server/TarGz.cs`, ustar
+records, deterministic member order, no external `tar` binary).
+
+The **web UI is the only control surface** (there is no CLI backup command): configure (enabled / interval in
+hours 1–8760 / retention 1–100 / optional target dir), **Create now**, and download/delete archives. Endpoints
+(`GET/PATCH /api/backups[/config]`, `POST /api/backups`, `GET/DELETE /api/backups/{fileName}`) — see
+[web-api-contract.md](./web-api-contract.md). Behavior:
+
+- Settings persist to `<data>/backups.json` before the response; a scheduler loop creates a snapshot every
+  `IntervalHours` while enabled (re-reading the config every 60 s while disabled) and prunes to the newest `Keep`.
+- The **manifest** (`backups.json`) rows carry `fileName` / `createdAtUtc` / `sizeBytes` / `sha256` and are
+  **reconciled against the directory on load** — an archive deleted out-of-band (or a dir restored from an older
+  backup) is reflected, not trusted blindly. Archives are newest-first in the listing.
+- A write in progress goes to `<name>.part` (never looks like a finished archive) and is renamed into place on
+  success; `running` in the config response is true while a snapshot is in flight (the UI keeps its button off).
+- The `Completed` event (result + optional error) drives the web UI's SSE toast; the UI refetches
+  `GET /api/backups` after.
+
+**Restore is a deploy-side operation, not a server API**: `scripts/deploy-container.sh <host> --restore FILE`
+uploads the archive over ssh stdin and runs `/opt/idnet/idnet-restore` — stop the unit, **safety-copy** the data
+dir to `/var/lib/idnet.pre-restore-<stamp>`, extract the archive, fix ownership, start. Restoring an *older*
+backup is supported (it is just a newer copy of an older state). See [deploy-run.md](./deploy-run.md) and
+[containerization.md](./containerization.md).
+
 ## UDP loop: whoami + relay
 
 ```csharp
@@ -117,7 +148,10 @@ A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (car
 ## Concurrency & robustness notes
 - Registry mutations take `_gate`; broadcasts (`SafeSendAsync`) swallow per-peer send failures (a vanished peer is cleaned up by its own read loop).
 - The server holds no session keys — relayed bytes are opaque ciphertext.
-- **Single instance, in-memory state**: no persistence or HA; a restart forces all nodes to re-register and re-handshake.
+- **Single instance; the member directory is in-memory**: networks (ids, subnets, **PSKs**) persist in
+  `networks.json` across restarts (and are covered by [backups](#backups-data-dir-snapshot-web-ui-managed)),
+  but the live member directory, leases and punch hints do not — a restart forces all nodes to re-register and
+  re-handshake.
 
 ## Presence notifications (`PresenceChanged`)
 

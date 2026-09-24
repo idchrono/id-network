@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Containerization (Docker / Podman)
-description: Docker and Podman deployment with two images, compose profiles, TUN-in-container semantics, and exit-node setup.
-tags: [docker, podman, deployment, containers]
+description: Docker and Podman deployment: two images, compose profiles, TUN-in-container semantics, exit-node setup, and the deployed systemd service (server + client over SSH).
+tags: [docker, podman, deployment, containers, systemd]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-24T00:00:00Z }
 ---
 
 # Containerization (Docker / Podman)
@@ -40,11 +40,17 @@ registry needed):
   otherwise.
 
 **`idnet`** (`Dockerfile`, from `mcr.microsoft.com/dotnet/runtime`). Published to Docker Hub as `idchrono/idnet`: the `idnet-desktop` binary run headless, joined
-via the entrypoint (`docker/entrypoint-node.sh`): `IDNET_NODE_CONFIG` is either a **one-time join link URL** (fetched
-inside the container at startup — which burns the link) or a container config-file path (default
-`/etc/idnet/node.json`, the file compose mounts). Runs as **root inside the container** because TUN creation and `ip`
+via the entrypoint (`docker/entrypoint-node.sh`). `IDNET_NODE_CONFIG` is either a **one-time join link URL** (fetched
+at startup — which burns the link; the deployed-client deploy instead fetches it on the operator's machine at deploy
+time and uploads the resulting JSON, so a restart never re-fetches) or a container config-file path (default
+`/etc/idnet/node.json`, the file compose mounts). `IDNET_NODE_CONFIG=off` starts `idnet-desktop` **without**
+`--config` — a web-UI-driven, not-yet-joined instance (the deployed client's no-config mode). The entrypoint also
+passes `cleanup-routing` straight to `idnet-desktop` (the deployed client's `ExecStopPost` crash recovery) and
+execs any other unrecognized argument (`docker run idnet iptables …`) for debug access. Runs as **root inside the
+container** because TUN creation and `ip`
 calls need `CAP_NET_ADMIN`, which is granted per-container (compose), so no host privileges are implied. `iproute2`
-for TUN addressing/routes.
++ `iptables` in the image (DNS redirect, exit-node NAT — they shell out to it; on a pure iptables-legacy host the
+nft chains would be invisible, logged as a non-fatal warning).
 
 Secrets are **never baked into an image**: `.dockerignore` excludes `idnet-psk*.hex`/`*.psk`. The exit profile
 bind-mounts the default network's PSK read-only at `/etc/idnet/psk.hex`; the `node` profile bind-mounts the host file
