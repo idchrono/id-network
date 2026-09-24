@@ -29,6 +29,10 @@ RUN dotnet publish src/IdNet.Server/IdNet.Server.csproj -c Release -o /app/publi
 
 # aspnet (not plain runtime): the server embeds the ASP.NET Core web UI (Microsoft.AspNetCore.App framework ref).
 FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET_VERSION}
+# The build stamp as an image label: the target-side update check (idnet-update.sh) reads it from a
+# pulled image without parsing tags (plan container-deploy). Re-declared: ARG does not cross stages.
+ARG BUILD_VERSION=container
+LABEL org.opencontainers.image.version=$BUILD_VERSION
 # iproute2/iptables/procps — only used by `--exit-node` (embedded gateway TUN + NAT/forwarding); harmless otherwise.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends iproute2 iptables procps \

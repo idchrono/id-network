@@ -77,7 +77,11 @@ public sealed class NetworkStore : INetworkAdmin
                 _rows.AddRange(file.Networks);
             }
             if (_rows.All(r => r.Id != NetworkInfo.DefaultNetworkId)) // the default network is never optional (the exit node lives there)
+            {
                 _rows.Insert(0, new Row { Id = NetworkInfo.DefaultNetworkId, Name = "Default", PskHex = Convert.ToHexString(defaultPsk).ToLowerInvariant(), Subnet = DefaultSubnet });
+                PersistLocked(); // the minted default PSK must reach disk at first boot — a backup taken before the
+                                 // first web-UI mutation must already carry it (plan container-deploy, backups)
+            }
             ValidateAllLocked();
         }
     }

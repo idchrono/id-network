@@ -49,6 +49,27 @@ public class ClientConfigTests
     }
 
     [Fact]
+    public void KeyPair_Save_Is_Atomic_Round_Trips_And_Leaves_No_Tmp()
+    {
+        // Plan container-deploy (backups prerequisite): the exit gateway's key lives in the data dir — a crash
+        // mid-save must not leave a torn file, so Save writes tmp + rename like the other stores.
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-kp-{Guid.NewGuid():N}");
+        var path = Path.Combine(dir, "gateway-key.json");
+        try
+        {
+            var kp = KeyPair.Generate();
+            kp.Save(path);
+            var loaded = KeyPair.Load(path);
+            Assert.Equal(kp.Private.ToHex(), loaded.Private.ToHex());
+            Assert.Equal(kp.Public.ToHex(), loaded.Public.ToHex());
+            Assert.False(File.Exists(path + ".tmp"), "the tmp file must be renamed away, not left behind");
+            kp.Save(path); // overwrite path (re-save on an existing file)
+            Assert.Equal(Identity.Display(kp.Id), Identity.Display(KeyPair.Load(path).Id));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
     public void Defaults_Applied_When_Omitted_And_Unknown_Fields_Ignored() // older clients must read newer server output
     {
         var back = ClientConfig.Parse("""{"server":"h","pskHex":"aa","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1","network":"default","futureField":42}""");

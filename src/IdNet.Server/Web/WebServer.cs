@@ -26,8 +26,10 @@ namespace IdNet.Server.Web;
 /// is the auto-detected WAN address (plan auto-server-address) stamped into new configs and join links — null in
 /// tests that don't wire it, which keeps the request-Host fallback. <see cref="DnsStore"/> / <see cref="DnsCtl"/>
 /// are the DNS settings (dns.json) + runtime listener (plan server-controlled-dns) — the <c>/api/dns</c> endpoints
-/// read/apply them (null only in tests that don't wire DNS).</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, PublicAddress? ServerAddress = null, IdNet.Server.DnsStore? DnsStore = null, IdNet.Server.DnsController? DnsCtl = null);
+/// read/apply them (null only in tests that don't wire DNS). <see cref="Backups"/> is the in-server backup
+/// service (plan container-deploy) — the <c>/api/backups*</c> endpoints manage it and its <c>Completed</c> event
+/// feeds the SSE <c>backup</c> event (null only in tests that don't wire it).</summary>
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, PublicAddress? ServerAddress = null, IdNet.Server.DnsStore? DnsStore = null, IdNet.Server.DnsController? DnsCtl = null, BackupService? Backups = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE, coded exclusively against the management contracts (INetworkRegistry /
@@ -80,6 +82,9 @@ public sealed class WebServer : IAsyncDisposable
     // The full DNS settings (plan server-controlled-dns): the UI always submits the complete form, so PUT is a
     // whole-state replace, not a merge. PlainUpstream is optional ("ip" or "ip:port"); null/empty = no plain upstream.
     private sealed record DnsBody(bool Enabled, int Port, bool UseDoh, string? DohUrl, string? PlainUpstream);
+    // Partial backup config (plan container-deploy): nulls keep the current values; the service throws
+    // ArgumentException out of range, which the endpoint maps to 400.
+    private sealed record BackupConfigBody(bool? Enabled, int? IntervalHours, int? Keep, string? Directory);
 
     private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -349,6 +354,59 @@ public sealed class WebServer : IAsyncDisposable
             };
         }
 
+        // ---- backups (server-global; plan container-deploy) ---------------------------------
+        // The server snapshots its own data dir on a schedule; this is the whole management surface — configure
+        // (enabled / interval / retention), create now, list, download, delete. A backup is a FULL CREDENTIAL
+        // DUMP (every network's PSK + all client records): the download is Bearer-gated + no-store.
+        _app.MapGet("/api/backups", (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Backups is not { } b) return Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            return Ok(ctx, new { config = b.Config, running = b.Running, backups = b.List() });
+        });
+
+        _app.MapPatch("/api/backups/config", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Backups is not { } b) return Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            var body = await ctx.Request.ReadFromJsonAsync<BackupConfigBody>(Json);
+            if (body is null) return Err(ctx, "a JSON body with the backup settings is required", StatusCodes.Status400BadRequest);
+            try { return Ok(ctx, new { config = b.UpdateConfig(body.Enabled, body.IntervalHours, body.Keep, body.Directory) }); }
+            catch (ArgumentException e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+        });
+
+        // Create now: blocks until the snapshot is done (201 with the row) or 409 while one is already running
+        // (the single-flight gate). Large data dirs take a while — the UI keeps its button disabled for the round trip.
+        _app.MapPost("/api/backups", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Backups is not { } b) return Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            if (b.Running) return Err(ctx, "a backup is already running", StatusCodes.Status409Conflict);
+            try { return Ok(ctx, new { backup = await b.CreateAsync(ctx.RequestAborted) }, StatusCodes.Status201Created); }
+            catch (InvalidOperationException) { return Err(ctx, "a backup is already running", StatusCodes.Status409Conflict); }
+            catch (OperationCanceledException) { throw; } // client went away — ASP.NET handles the abort
+        });
+
+        _app.MapGet("/api/backups/{fileName}", (HttpContext ctx, string fileName) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Backups is not { } b) return Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            if (b.Find(fileName) is not { } info) return Err(ctx, $"unknown backup '{fileName}'", StatusCodes.Status404NotFound);
+            ctx.Response.Headers.CacheControl = "no-store"; // a credential dump must never sit in a cache
+            // The fileName is server-generated (idnet-backup-<digits>.tar.gz) — safe to quote verbatim.
+            ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"{info.FileName}\"";
+            return Results.File(
+                new FileStream(Path.Combine(b.BackupDirectory, info.FileName), FileMode.Open, FileAccess.Read, FileShare.Read),
+                "application/gzip");
+        });
+
+        _app.MapDelete("/api/backups/{fileName}", (HttpContext ctx, string fileName) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Backups is not { } b) return Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            return b.Delete(fileName) ? Results.NoContent() : Err(ctx, $"unknown backup '{fileName}'", StatusCodes.Status404NotFound);
+        });
+
         // ---- SSE presence stream (bridges INetworkRegistry.PresenceChanged) ---------------
         _app.MapGet("/api/events", async (HttpContext ctx) =>
         {
@@ -363,6 +421,10 @@ public sealed class WebServer : IAsyncDisposable
             Action? onAddress = address is null ? null
                 : () => _ = Push(ctx, gate, "address", new { host = address.Current, source = address.Source });
             if (onAddress is not null) address!.Changed += onAddress;
+            var backups = o.Backups; // null in tests that don't wire the service — no backup events then
+            Action<BackupResult>? onBackup = backups is null ? null
+                : r => _ = Push(ctx, gate, "backup", new { status = r.Status, fileName = r.FileName });
+            if (onBackup is not null) backups!.Completed += onBackup;
             try
             {
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so clients see the stream as open (not after the first 15 s ping)
@@ -378,6 +440,7 @@ public sealed class WebServer : IAsyncDisposable
             {
                 o.Registry.PresenceChanged -= onPresence;
                 if (onAddress is not null) address!.Changed -= onAddress;
+                if (onBackup is not null) backups!.Completed -= onBackup;
             }
         });
 

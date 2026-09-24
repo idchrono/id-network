@@ -1,0 +1,429 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace IdNet.Server;
+
+/// <summary>The persisted backup settings (backups.json in the data dir). <see cref="Directory"/> empty =
+/// the default <c>&lt;data&gt;/backups</c>; a non-empty value must be an absolute path (it may live outside
+/// the data dir, e.g. a bigger disk).</summary>
+public sealed record BackupConfig(bool Enabled, int IntervalHours, int Keep, string Directory);
+
+/// <summary>One backup archive (the backups.json manifest row and the web UI table row).</summary>
+public sealed record BackupInfo(string FileName, DateTime CreatedAtUtc, long SizeBytes, string Sha256);
+
+/// <summary>The outcome of a backup run — the SSE `backup` event payload ({ "status", "fileName" }).</summary>
+public sealed record BackupResult(bool Completed, string? FileName, string? Error)
+{
+    public string Status => Completed ? "completed" : "failed";
+}
+
+/// <summary>In-server backups (plan container-deploy): the server snapshots its own data directory on a
+/// schedule and the web UI manages everything — configure (enabled / interval / retention), create now,
+/// list, download, delete. One implementation serves the binary and the container deploy alike (same
+/// binary, same data dir); there is no target-side backup timer or script.
+///
+/// A backup is a tar.gz of the whole data dir (networks.json with every network's PSK, clients.json,
+/// updates.json + updates/, the gateway key, dns.json, backups.json) minus the backup directory itself
+/// and stray *.tmp files. The stores persist atomically (tmp+rename), so a snapshot is always a set of
+/// complete files. The manifest (backups.json) is reconciled against the directory at load — a manually
+/// deleted file drops out of the list.
+///
+/// A backup is a FULL CREDENTIAL DUMP: archives are 0600 on the target and the download endpoint is
+/// Bearer-gated + no-store.</summary>
+public class BackupService
+{
+    public const int MinIntervalHours = 1;
+    public const int MaxIntervalHours = 8760; // a year
+    public const int MinKeep = 1;
+    public const int MaxKeep = 100;
+    public const string DefaultFileNamePrefix = "idnet-backup-";
+    private const string ManifestName = "backups.json";
+    private const string TmpSuffix = ".tmp";
+    private const string PartSuffix = ".part"; // a <name>.part never looks like a finished archive
+    private const int SchedulerIdleSeconds = 60; // re-read the config this often while disabled
+
+    /// <summary>Raised after every run (scheduled or manual) — the web UI bridges it to the SSE `backup` event.</summary>
+    public event Action<BackupResult>? Completed;
+
+    // Mutable internal row: the JSON (de)serializer needs plain setters.
+    private sealed class EntryRow
+    {
+        public string FileName { get; set; } = "";
+        public DateTime CreatedAtUtc { get; set; }
+        public long SizeBytes { get; set; }
+        public string Sha256 { get; set; } = "";
+        [JsonIgnore] public BackupInfo Info => new(FileName, CreatedAtUtc, SizeBytes, Sha256);
+    }
+
+    private sealed class StoredFile
+    {
+        public bool Enabled { get; set; } = true;
+        public int IntervalHours { get; set; } = 24;
+        public int Keep { get; set; } = 14;
+        public string Directory { get; set; } = "";
+        public List<EntryRow> Entries { get; set; } = [];
+    }
+
+    private readonly object _gate = new();
+    private readonly string _dataDir;
+    private readonly string _manifest;
+    private readonly List<EntryRow> _entries = new();
+    private StoredFile _file;
+    private readonly Func<DateTimeOffset> _clock;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly Action<string>? _log;
+    private int _creating; // 0/1 single-flight gate
+
+    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
+
+    /// <param name="dataDir">The server's data dir — the thing being backed up (backups.json lives in it).</param>
+    /// <param name="log">Console sink (the server's [backup] lines); null = silent.</param>
+    /// <param name="clock">Injectable clock (tests); default UtcNow.</param>
+    /// <param name="delay">Injectable scheduler delay (tests); default Task.Delay.</param>
+    public BackupService(string dataDir, Action<string>? log = null, Func<DateTimeOffset>? clock = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        _dataDir = Path.GetFullPath(dataDir);
+        _manifest = Path.Combine(_dataDir, ManifestName);
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _delay = delay ?? ((ts, ct) => Task.Delay(ts, ct));
+        _log = log;
+        _file = new StoredFile();
+        Directory.CreateDirectory(_dataDir);
+        if (File.Exists(_manifest))
+        {
+            _file = JsonSerializer.Deserialize<StoredFile>(File.ReadAllText(_manifest), Json) ?? new StoredFile();
+            ValidateConfigLocked();
+            _entries.AddRange(_file.Entries);
+            ReconcileLocked(); // a manually deleted archive drops out of the list
+            PersistLocked();   // the reconciled manifest is the canonical one from now on
+        }
+        else
+        {
+            PersistLocked();   // a fresh install gets the default config (enabled, 24 h, keep 14) on disk
+        }
+    }
+
+    /// <summary>The effective backup directory: the configured one, or <c>&lt;data&gt;/backups</c>.</summary>
+    public string BackupDirectory
+    {
+        get { lock (_gate) return EffectiveDirectoryLocked(); }
+    }
+
+    public BackupConfig Config
+    {
+        get { lock (_gate) return SnapshotConfigLocked(); }
+    }
+
+    /// <summary>true while a backup run is in progress (the UI disables "Create now" on it).</summary>
+    public bool Running => Volatile.Read(ref _creating) != 0;
+
+    // ---- config ----------------------------------------------------------------------------
+
+    /// <summary>Partial config update: nulls keep the current values. Throws ArgumentException out of range
+    /// (intervalHours 1..8760, keep 1..100, directory must be absolute when non-empty) — the API maps it to 400.</summary>
+    public BackupConfig UpdateConfig(bool? enabled = null, int? intervalHours = null, int? keep = null, string? directory = null)
+    {
+        if (intervalHours is int i && i is < MinIntervalHours or > MaxIntervalHours)
+            throw new ArgumentException($"intervalHours must be {MinIntervalHours}..{MaxIntervalHours}, got {i}");
+        if (keep is int k && k is < MinKeep or > MaxKeep)
+            throw new ArgumentException($"keep must be {MinKeep}..{MaxKeep}, got {k}");
+        if (directory is { Length: > 0 } d && !Path.IsPathRooted(d.Trim()))
+            throw new ArgumentException("'directory' must be an absolute path (or empty for the data-dir default)");
+        lock (_gate)
+        {
+            if (enabled is bool e) _file.Enabled = e;
+            if (intervalHours is int ih) _file.IntervalHours = ih;
+            if (keep is int kp) _file.Keep = kp;
+            if (directory is not null) _file.Directory = directory.Trim();
+            _file.Entries = [.. _entries];
+            PersistLocked();
+            return SnapshotConfigLocked();
+        }
+    }
+
+    // ---- create / list / delete ------------------------------------------------------------
+
+    /// <summary>Snapshot the data dir into <c>&lt;dir&gt;/idnet-backup-&lt;stamp&gt;.tar.gz</c> (0600, atomic
+    /// .part+rename), record it, apply retention. Single-flight: a second call while one runs throws
+    /// InvalidOperationException (the API maps it to 409). The run itself is <see cref="CreateCoreAsync"/>
+    /// (virtual, so tests can gate it deterministically) with the slot held for its whole duration.</summary>
+    public async Task<BackupInfo> CreateAsync(CancellationToken ct = default)
+    {
+        if (Interlocked.Exchange(ref _creating, 1) != 0)
+            throw new InvalidOperationException("a backup is already running");
+        BackupResult result = new(false, null, "cancelled");
+        try
+        {
+            var info = await CreateCoreAsync(ct).ConfigureAwait(false);
+            Log($"created {info.FileName} ({info.SizeBytes} bytes)");
+            result = new BackupResult(true, info.FileName, null);
+            return info;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log($"backup failed: {ex.Message}");
+            result = new BackupResult(false, null, ex.Message);
+            throw;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _creating, 0);
+            if (!ct.IsCancellationRequested)
+                Completed?.Invoke(result); // the web UI bridges this to the SSE `backup` event (shutdown: no event)
+        }
+    }
+
+    /// <summary>The actual snapshot run — virtual so tests can gate it (the single-flight slot stays held by
+    /// <see cref="CreateAsync"/> for its whole duration, which is what the 409 path observes).</summary>
+    protected virtual Task<BackupInfo> CreateCoreAsync(CancellationToken ct) => Task.Run(() => CreateNow(), ct);
+
+    /// <summary>The directory scan joined with the manifest (files gone from disk are not listed).</summary>
+    public IReadOnlyList<BackupInfo> List()
+    {
+        lock (_gate)
+        {
+            var dir = EffectiveDirectoryLocked();
+            return _entries.Where(e => File.Exists(Path.Combine(dir, e.FileName)))
+                           .OrderByDescending(e => e.CreatedAtUtc)
+                           .Select(e => e.Info).ToArray();
+        }
+    }
+
+    /// <summary>The exact manifest entry for <paramref name="fileName"/> (no traversal), or null when unknown.
+    /// The download endpoint resolves through it, so a path-shaped name can never reach the file system.</summary>
+    public BackupInfo? Find(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) || fileName.Contains('/') || fileName.Contains('\\') || fileName.Contains(".."))
+            return null;
+        lock (_gate)
+        {
+            var e = _entries.FirstOrDefault(x => x.FileName == fileName);
+            return e is not null && File.Exists(Path.Combine(EffectiveDirectoryLocked(), fileName)) ? e.Info : null;
+        }
+    }
+
+    /// <summary>Delete one manifest entry (exact fileName — no traversal). False when unknown.</summary>
+    public bool Delete(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) || fileName.Contains('/') || fileName.Contains('\\') || fileName.Contains(".."))
+            return false;
+        lock (_gate)
+        {
+            var i = _entries.FindIndex(e => e.FileName == fileName);
+            if (i < 0) return false;
+            var e = _entries[i];
+            _entries.RemoveAt(i);
+            var path = Path.Combine(EffectiveDirectoryLocked(), fileName);
+            try { File.Delete(path); } catch { /* already gone; the manifest row is what matters */ }
+            PersistLocked();
+            return true;
+        }
+    }
+
+    // ---- scheduler -------------------------------------------------------------------------
+
+    /// <summary>The background loop: while enabled, run a backup at every interval boundary (a fresh
+    /// install with no archives backs up immediately); while disabled, sleep and re-read the config.
+    /// A failed run is logged and the loop continues (the next interval retries).</summary>
+    public async Task RunAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var now = _clock().UtcDateTime;
+            bool due;
+            TimeSpan wait;
+            lock (_gate)
+            {
+                ValidateConfigLocked();
+                var next = NextRunLocked(now);
+                due = _file.Enabled && next <= now;
+                wait = due ? TimeSpan.Zero
+                    : _file.Enabled ? next - now
+                    : TimeSpan.FromSeconds(SchedulerIdleSeconds);
+            }
+            try { await _delay(wait, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+            if (!due) continue; // the clock or the config moved while waiting — recompute
+            try { await CreateAsync(ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { Log($"scheduled run failed: {ex.Message}"); }
+        }
+    }
+
+    // ---- internals (callers hold _gate unless noted) ----------------------------------------
+
+    private static BackupConfig SnapshotConfigLocked(StoredFile f) => new(f.Enabled, f.IntervalHours, f.Keep, f.Directory);
+
+    private BackupConfig SnapshotConfigLocked() => SnapshotConfigLocked(_file);
+
+    private string EffectiveDirectoryLocked()
+    {
+        var d = string.IsNullOrEmpty(_file.Directory) ? Path.Combine(_dataDir, "backups") : Path.GetFullPath(_file.Directory);
+        Directory.CreateDirectory(d);
+        return d;
+    }
+
+    private void ValidateConfigLocked()
+    {
+        if (_file.IntervalHours is < MinIntervalHours or > MaxIntervalHours)
+            throw new InvalidDataException($"backups file: intervalHours {_file.IntervalHours} out of range {MinIntervalHours}..{MaxIntervalHours}");
+        if (_file.Keep is < MinKeep or > MaxKeep)
+            throw new InvalidDataException($"backups file: keep {_file.Keep} out of range {MinKeep}..{MaxKeep}");
+    }
+
+    /// <summary>Next run = the newest archive's time + the interval; no archives yet = now.</summary>
+    private DateTimeOffset NextRunLocked(DateTimeOffset now)
+    {
+        if (_entries.Count == 0) return now;
+        var newest = _entries.Max(e => new DateTimeOffset(e.CreatedAtUtc, TimeSpan.Zero));
+        return newest.AddHours(_file.IntervalHours);
+    }
+
+    private BackupInfo CreateNow()
+    {
+        string dir, fileName;
+        lock (_gate)
+        {
+            ValidateConfigLocked();
+            dir = EffectiveDirectoryLocked();
+            fileName = UniqueNameLocked(_clock().UtcDateTime);
+        }
+        // the .part file is <name>.tar.gz.part (never a final-looking name); rename publishes it atomically
+        var part = Path.Combine(dir, fileName + PartSuffix);
+        try
+        {
+            long size;
+            string sha;
+            CreateArchive(dir, fileName, part, out size, out sha);
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                File.SetUnixFileMode(part, (UnixFileMode)(0x100 | 0x040 | 0x020)); // 0600: a credential dump
+            File.Move(part, Path.Combine(dir, fileName), overwrite: false);
+            var created = _clock().UtcDateTime;
+            var info = new BackupInfo(fileName, created, size, sha);
+            lock (_gate)
+            {
+                _entries.Add(new EntryRow { FileName = fileName, CreatedAtUtc = created, SizeBytes = size, Sha256 = sha });
+                ApplyRetentionLocked();
+                PersistLocked();
+            }
+            return info;
+        }
+        finally
+        {
+            try { if (File.Exists(part)) File.Delete(part); } catch { /* already renamed or gone */ }
+        }
+    }
+
+    private string UniqueNameLocked(DateTimeOffset now)
+    {
+        for (int k = 0; k < 1000; k++)
+        {
+            var name = $"{DefaultFileNamePrefix}{now.AddSeconds(k):yyyy.MM.dd-HHmmss}.tar.gz";
+            if (!File.Exists(Path.Combine(EffectiveDirectoryLocked(), name))) return name;
+        }
+        throw new InvalidOperationException("could not allocate a free backup file name (1000 consecutive seconds taken)");
+    }
+
+    /// <summary>Walk the data dir (all directories + files, minus the backup dir and *.tmp) and write the
+    /// ustar archive into <paramref name="part"/>. Directory entries precede files. SHA-256 is computed
+    /// over the archive bytes as they are written.</summary>
+    private void CreateArchive(string dir, string fileName, string part, out long size, out string sha)
+    {
+        var root = _dataDir;
+        var isBackupPath = (string p) =>
+        {
+            var full = Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return full.StartsWith(dir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        };
+        var directories = Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
+                                   .Where(d => !isBackupPath(d)).ToArray();
+        var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+                             .Where(f => !isBackupPath(f) && !f.EndsWith(TmpSuffix, StringComparison.OrdinalIgnoreCase))
+                             .ToArray();
+
+        using var shaAlg = SHA256.Create();
+        // the part stream must be closed (buffer flushed to disk) before the size/hash are read below
+        using (var partFs = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.Asynchronous))
+        using (var tee = new TeeHashStream(partFs, shaAlg))
+        using (var gz = new GZipStream(tee, CompressionLevel.Optimal, leaveOpen: true)) // the archive is tar.gz
+        {
+            foreach (var d in directories)
+            {
+                var rel = Path.GetRelativePath(root, d).Replace('\\', '/');
+                TarGz.WriteHeader(gz, rel + "/", directory: true, 0, new DateTimeOffset(File.GetLastWriteTimeUtc(d)).ToUnixTimeSeconds());
+            }
+            foreach (var f in files)
+            {
+                var rel = Path.GetRelativePath(root, f).Replace('\\', '/');
+                var fi = new FileInfo(f);
+                var mtime = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeSeconds();
+                using var src = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
+                TarGz.WriteFileEntry(gz, rel, fi.Length, mtime, src);
+            }
+            // end blocks: the same convention WriteTar uses (two zero blocks)
+            var zeros = new byte[512];
+            gz.Write(zeros, 0, 512);
+            gz.Write(zeros, 0, 512);
+        }
+        size = new FileInfo(part).Length;
+        sha = Convert.ToHexString(shaAlg.Hash!).ToLowerInvariant(); // the final hash block was fed in TeeHashStream.Dispose
+    }
+
+    private void ApplyRetentionLocked()
+    {
+        var keep = _file.Keep;
+        var excess = _entries.Count - keep;
+        if (excess <= 0) return;
+        var doomed = _entries.OrderBy(e => e.CreatedAtUtc).Take(excess).ToArray(); // oldest first
+        foreach (var e in doomed)
+        {
+            _entries.Remove(e);
+            try { File.Delete(Path.Combine(EffectiveDirectoryLocked(), e.FileName)); } catch { /* already gone */ }
+        }
+    }
+
+    private void ReconcileLocked()
+    {
+        var dir = EffectiveDirectoryLocked();
+        for (int i = _entries.Count - 1; i >= 0; i--)
+            if (!File.Exists(Path.Combine(dir, _entries[i].FileName))) _entries.RemoveAt(i);
+    }
+
+    private void PersistLocked()
+    {
+        _file.Entries = [.. _entries];
+        var tmp = _manifest + TmpSuffix;
+        File.WriteAllText(tmp, JsonSerializer.Serialize(_file, Json) + "\n");
+        File.Move(tmp, _manifest, overwrite: true); // atomic on POSIX, same convention as the other stores
+    }
+
+    private void Log(string message)
+    {
+        if (_log is not null) _log($"[backup] {message}");
+    }
+
+    /// <summary>Copies every write to the inner stream AND feeds the hash (the archive's SHA-256 in one pass).</summary>
+    private sealed class TeeHashStream(Stream inner, HashAlgorithm hash) : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            inner.Write(buffer, offset, count);
+            hash.TransformBlock(buffer, offset, count, null!, 0);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            base.Dispose(disposing);
+        }
+    }
+}

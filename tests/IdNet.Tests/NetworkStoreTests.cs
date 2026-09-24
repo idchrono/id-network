@@ -82,6 +82,45 @@ public class NetworkStoreTests
     }
 
     [Fact]
+    public void Ctor_Persists_Minted_Default_Row_When_File_Absent()
+    {
+        // Plan container-deploy (backups prerequisite): a fresh single-network server must have its minted
+        // default PSK on disk at first boot — before any web-UI mutation — or a backup captures nothing.
+        var path = TempPath();
+        try
+        {
+            new NetworkStore(path, DefaultPsk);
+            Assert.True(File.Exists(path), "networks.json must appear at first boot when the ctor minted the default row");
+
+            var reloaded = new NetworkStore(path, new byte[32]); // a different PSK argument — the file's row wins
+            var def = reloaded.Snapshot().Single(n => n.Id == NetworkInfo.DefaultNetworkId);
+            Assert.Equal(DefaultPsk, def.Psk);
+            Assert.Equal(NetworkStore.DefaultSubnet, def.Subnet);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Ctor_Leaves_Existing_Default_Row_Untouched()
+    {
+        var path = TempPath();
+        try
+        {
+            // a persisted default PSK different from the constructor's argument
+            File.WriteAllText(path,
+                """{"networks":[{"id":"default","name":"Default","pskHex":"ff11","subnet":"100.64.0.0/16"}]}""");
+            var store = new NetworkStore(path, DefaultPsk);
+            var def = store.Snapshot().Single(n => n.Id == NetworkInfo.DefaultNetworkId);
+            Assert.Equal(Convert.FromHexString("ff11"), def.Psk); // the file's row wins
+            // the ctor rewrote nothing: the on-disk bytes are exactly what was there
+            var text = File.ReadAllText(path);
+            Assert.Contains("\"ff11\"", text);
+            Assert.DoesNotContain(Convert.ToHexString(DefaultPsk).ToLowerInvariant(), text);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Ctor_Rejects_Corrupt_Or_Garbage_Files()
     {
         var path = TempPath();

@@ -207,6 +207,15 @@ function connectSse() {
     loadClients(d.networkId); // contract: events are cache invalidation — refetch for truth
   });
   es.addEventListener("address", () => refreshServerAddress()); // the auto-detected server ip changed — update the read-only line
+  es.addEventListener("backup", (ev) => {
+    let d;
+    try { d = JSON.parse(ev.data); } catch { return; }
+    toast(d.status === "completed"
+      ? `backup created: ${d.fileName || ""}`
+      : "backup failed");
+    // contract: events are cache invalidation — refetch for truth while the dialog is the open modal
+    if (backupsCard && backupsCard.isConnected && !$("#modal").classList.contains("hidden")) openBackups();
+  });
   es.onopen = () => { setConn(true); loadClients(state.netId); };
   es.onerror = () => setConn(false); // EventSource reconnects on its own
 }
@@ -611,6 +620,110 @@ function renderDnsStatus(data) {
       (d.lastErrorMessage ? ` — last: ${d.lastErrorMessage}` + (d.lastErrorAtUtc ? ` (${relTime(d.lastErrorAtUtc)})` : "") : "")));
   }
   return box;
+}
+
+// ---- backups (server-global; plan container-deploy) --------------------------------------
+// The server snapshots its own data directory (a FULL CREDENTIAL DUMP — every network's PSK + all
+// client records) on a schedule; this dialog is the whole management surface: schedule/retention,
+// create now, download, delete. Events are cache invalidation — the `backup` SSE event refetches
+// while the dialog is open. Restore is a host-side operation (the deploy script), never the UI.
+
+let backupsCard = null;
+
+$("#backups").onclick = () => openBackups();
+
+async function openBackups() {
+  let data;
+  try { data = await api("/api/backups"); }
+  catch (e) { toast(e.message, true); return; }
+  const c = data.config;
+
+  const enable = el("input"); enable.type = "checkbox"; enable.className = "check"; enable.checked = c.enabled;
+  const interval = el("input"); interval.type = "number"; interval.min = "1"; interval.max = "8760"; interval.value = c.intervalHours;
+  const keep = el("input"); keep.type = "number"; keep.min = "1"; keep.max = "100"; keep.value = c.keep;
+  const dir = el("input"); dir.placeholder = "absolute path — default: a backups/ subdir of the data dir"; dir.value = c.directory || "";
+
+  const save = el("button", "ghost", "save settings");
+  const create = el("button", "primary", data.running ? "creating…" : "create now");
+  create.disabled = data.running;
+  create.title = "snapshot the data dir now — every network's PSK and all client records land in the archive";
+  const close = el("button", "ghost", "close");
+  const err = el("p", "error");
+  close.onclick = closeModal;
+  save.onclick = async () => {
+    err.textContent = "";
+    const body = {
+      enabled: enable.checked,
+      intervalHours: parseInt(interval.value, 10),
+      keep: parseInt(keep.value, 10),
+      directory: dir.value.trim(),
+    };
+    try {
+      save.disabled = true;
+      await api("/api/backups/config", { method: "PATCH", body: JSON.stringify(body) });
+      toast("backup settings saved");
+      openBackups(); // refresh in place
+    } catch (e) { err.textContent = e.message; }
+    save.disabled = false;
+  };
+  create.onclick = async () => {
+    err.textContent = "";
+    create.disabled = true;
+    create.textContent = "creating…"; // the POST blocks until the snapshot is done — stay disabled for the round trip
+    try {
+      const res = await api("/api/backups", { method: "POST" });
+      toast(`backup created: ${res.backup.fileName}`);
+      openBackups();
+    } catch (e) {
+      err.textContent = e.message;
+      create.disabled = false;
+      create.textContent = "create now";
+    }
+  };
+
+  const table = el("table");
+  table.append(el("thead", null, el("tr", null,
+    el("th", null, "created"), el("th", null, "size"), el("th", null, "sha-256"), el("th", null, ""))));
+  const tb = el("tbody");
+  for (const b of data.backups) {
+    const sha = el("span", "mono dim", b.sha256.slice(0, 16) + "…");
+    const copySha = el("button", "ghost", "copy");
+    copySha.title = "copy the full sha-256";
+    copySha.onclick = () => navigator.clipboard.writeText(b.sha256).then(() => toast("sha-256 copied"));
+    // A plain link (the Bearer-token query fallback the SSE stream uses) — the browser streams the
+    // archive to disk without buffering it through the page.
+    const dl = el("a", "ghost", "download");
+    dl.href = `/api/backups/${encodeURIComponent(b.fileName)}?token=${encodeURIComponent(state.token)}`;
+    dl.title = "download the archive — a full credential dump, store it safely";
+    const del = el("button", "ghost danger", "delete");
+    del.title = "delete the archive and its manifest entry";
+    del.onclick = () => {
+      if (!confirm(`delete ${b.fileName}? this cannot be undone.`)) return;
+      api(`/api/backups/${encodeURIComponent(b.fileName)}`, { method: "DELETE" })
+        .then(() => { toast("backup deleted"); openBackups(); })
+        .catch((e) => toast(e.message, true));
+    };
+    tb.append(el("tr", null,
+      el("td", "dim", b.createdAtUtc ? new Date(b.createdAtUtc).toLocaleString() : "—"),
+      el("td", "dim", formatBytes(b.sizeBytes)),
+      el("td", null, sha, " ", copySha),
+      el("td", "row-actions", dl, del)));
+  }
+  table.append(tb);
+
+  backupsCard = el("div", "card");
+  backupsCard.append(
+    el("h2", null, "backups"),
+    p("The server snapshots its own data directory on a schedule — a full credential dump (every network's PSK + all client records). Archives are kept for the retention below and can be downloaded or deleted here. Restoring one is a host-side operation (the deploy script), not this ui — the server keeps writing the very files a restore overwrites."),
+    el("div", "check", (() => { const l = el("label", "inline"); l.append(enable, " run scheduled backups"); return l; })()),
+    field("interval (hours)", interval),
+    field("keep (count)", keep),
+    field("directory (optional)", dir),
+    el("div", "btns", create, save, close, err),
+    el("h3", null, "archives"),
+    data.backups.length ? table : p("nothing yet — use “create now”."),
+  );
+  modal(backupsCard);
 }
 
 // ---- init ------------------------------------------------------------------------------

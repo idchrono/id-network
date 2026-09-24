@@ -117,6 +117,11 @@ int Serve(string[] a)
     // and the bytes stream over the already-authenticated control channel (no extra port, works with stealth).
     var updates = new UpdateStore(dataDir);
 
+    // In-server backups (plan container-deploy): the server snapshots its own data directory on a schedule —
+    // a tar.gz of the whole dir (every network's PSK + all client records). The web UI (when up) is the
+    // management surface; the same binary serves the plain deploy, so the feature is always constructed.
+    var backups = new BackupService(dataDir, log: m => Console.WriteLine(m));
+
     // DNS (plan server-controlled-dns): the server is the mesh's single DNS authority — settings live in dns.json
     // (web UI is the sole editor; sane defaults on a fresh install) and the runtime listener is owned by a
     // DnsController so the web UI can toggle/rebind it without a restart.
@@ -206,6 +211,14 @@ int Serve(string[] a)
         else if (dnsStore.Current.Enabled)
             Console.WriteLine($"dns       : udp :{dnsCtl.Port}  zone '{DnsServer.Zone}.'  (endpoint is pushed to members once the gateway registers)");
 
+        // Backups (plan container-deploy): start the schedule loop under the main CTS and echo the persisted
+        // settings — the web ui (when up) edits them; the loop re-reads the config every pass.
+        _ = Task.Run(() => backups.RunAsync(cts.Token), cts.Token);
+        var bcfg = backups.Config;
+        Console.WriteLine(bcfg.Enabled
+            ? $"backups  : every {bcfg.IntervalHours} h, keep {bcfg.Keep} → {backups.BackupDirectory}  (a full credential dump — managed in the web ui)"
+            : $"backups  : off   (managed in the web ui)");
+
         if (exitNode)
         {
             var gwKp = KeyPair.LoadOrCreate(gwKeyPath);
@@ -251,7 +264,7 @@ int Serve(string[] a)
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, updates, joinLinks, ServerAddress: publicAddress, DnsStore: dnsStore, DnsCtl: dnsCtl));
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, updates, joinLinks, ServerAddress: publicAddress, DnsStore: dnsStore, DnsCtl: dnsCtl, Backups: backups));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
                 Console.WriteLine("            (add/revoke clients, upload client updates here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");

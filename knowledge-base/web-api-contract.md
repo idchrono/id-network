@@ -258,10 +258,61 @@ Validation → `400`: `port` outside 1..65535; `useDoh: true` with a non-absolut
 reason — the settings stay saved, the listener is down until the port is fixed. On success the new endpoint is
 pushed to the members as a `DnsPolicy` and the response is the updated state (GET shape).
 
+### Backups — the in-server backup service (plan container-deploy)
+
+The server snapshots its own data directory (a `tar.gz` of the whole dir: `networks.json` with **every network's
+PSK**, `clients.json`, `updates.json` + `updates/`, the gateway key, `dns.json`, `backups.json` — minus the backup
+directory itself and stray `*.tmp`) on a schedule. These endpoints are the whole management surface; a backup is a
+**full credential dump**, so the download is Bearer-gated + `no-store`. All five answer `503` "backups are not
+wired on this server" when the service is not constructed (test-only — the shipped server always wires it).
+
+### GET /api/backups — config + archive list
+
+```json
+{
+  "config":  { "enabled": true, "intervalHours": 24, "keep": 14, "directory": "" },
+  "running": false,
+  "backups": [ {
+    "fileName": "idnet-backup-2026.09.23-120000.tar.gz",
+    "createdAtUtc": "2026-09-23T12:00:00Z",
+    "sizeBytes": 48213,
+    "sha256": "…"
+  } ]
+}
+```
+
+`directory` empty = the default `<data>/backups`. `running` is true while a snapshot is in flight (the UI keeps
+its "create now" button disabled on it). `backups` is newest first and joined with the directory — a file deleted
+out from under the manifest drops out of the list.
+
+### PATCH /api/backups/config — save the settings
+
+Partial body (nulls/omitted keep the current values): `{ "enabled"?, "intervalHours"?, "keep"?, "directory"? }`.
+Out of range → `400` (`intervalHours` 1..8760, `keep` 1..100, `directory` must be absolute when non-empty) with the
+reason as `error`. The settings persist to `<data>/backups.json` before the response; the scheduler loop picks the
+change up on its next pass. Response: `{ "config": { …the updated settings… } }`.
+
+### POST /api/backups — create now
+
+Runs a snapshot synchronously (single-flight): `201 { "backup": { …the list row… } }` when it finishes, `409`
+"a backup is already running" while one is in flight (scheduled or manual). A large data dir can take a while —
+the request stays open until the archive is written and recorded.
+
+### GET /api/backups/{fileName} — download the archive
+
+Streams the archive: `Content-Type: application/gzip`, `Content-Disposition: attachment; filename="…"`,
+`Cache-Control: no-store`. `fileName` must be an exact manifest entry (no path separators — a traversal-shaped
+name is `404`), and the file must still exist on disk. Unknown or deleted → `404`. The Bearer token may also be
+sent as `?token=…` (the same fallback the SSE stream uses — a plain `<a href>` download).
+
+### DELETE /api/backups/{fileName} — delete an archive
+
+Deletes the manifest entry and the file (exact entry only, no traversal). Unknown → `404`. Response `204` empty.
+
 ### GET /api/events — presence stream (SSE)
 
-Bridges `INetworkRegistry.PresenceChanged` and the WAN-address detector's `Changed` (plan auto-server-address).
-Two event types, extensible later:
+Bridges `INetworkRegistry.PresenceChanged`, the WAN-address detector's `Changed` (plan auto-server-address) and
+the backup service's `Completed` (plan container-deploy). Three event types, extensible later:
 
 ```
 event: presence
@@ -269,15 +320,19 @@ data: {"joined":true,"networkId":"home-net","nodeIdHex":"9f2b…","name":"alice-
 
 event: address
 data: {"host":"203.0.113.7","source":"http"}
+
+event: backup
+data: {"status":"completed","fileName":"idnet-backup-2026.09.23-120000.tar.gz"}
 ```
 
 The `address` event carries the detector's new value (see `GET /api/server/address`) and only fires while the
-detector is wired (the shipped server always is).
+detector is wired (the shipped server always is). The `backup` event fires after every run (scheduled or manual)
+with `status` `completed` | `failed` (`fileName` on success) and only fires while the backup service is wired.
 
 The stream opens with a `: connected` comment line (flushed immediately so clients observe the stream as open before
 the first data), then a `: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle.
-Clients treat events as cache invalidation: on any `presence` event, refetch that network's devices (the payload is
-enough for a toast meanwhile).
+Clients treat events as cache invalidation: on any `presence` event, refetch that network's devices; on a `backup`
+event, refetch `GET /api/backups` (the payload is enough for a toast meanwhile).
 
 ## Endpoint → interface map (for track B wiring)
 
@@ -290,7 +345,8 @@ enough for a toast meanwhile).
 | GET/POST /api/updates, DELETE /api/updates/{id} | `IUpdateAdmin` (updates.json store, `UpdateStore`) |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
 | GET/PUT /api/dns | `DnsStore` (dns.json) + `DnsController` (live listener) + `INetworkRegistry` (endpoint = gateway presence); PUT pushes a `DnsPolicy` through the coordination server |
-| GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` |
+| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
+| GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` |
 
 ## DNS (track C, T6/T7 — rewritten by plan server-controlled-dns)
 

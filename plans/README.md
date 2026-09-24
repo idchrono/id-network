@@ -14,7 +14,6 @@
 | Feature | Description | Blockers |
 |---------|-------------|----------|
 | [Extended Mode](features/extended-mode.md) | Per-app and per-domain mesh routing: select specific applications and domain zones to route through the idnet mesh while all other traffic remains untouched. Replaces/augments current Proxy Mode with nftables-based process marking and DNS interception. | None |
-| [Container Deploy](features/container-deploy.md) | One-SSH install of the **server and the desktop client** as containers on a shared script foundation (`scripts/lib/deploy-common.sh`: stamped images, `docker save\|ssh load` transfer, engine auto-install, one systemd unit per container, host-dir state, env file, `--update`/`--remove [--purge-data]`): the server adds in-web-UI backups (schedule/retention/create now/download, restore via script), opt-in auto-update timer (registry or newer local image) and default-on firewall; the client runs as a **host-network** container (`--device /dev/net/tun --cap-add NET_ADMIN`, `iptables` in the image, optional config upload from file or join-link URL, `--full-tunnel`/`--exit-node`), with namespaced host paths so server and client coexist on one host. | None |
 
 | [OpenWrt Client](features/openwrt-client.md) | Standalone OpenWrt client (`idnet-openwrt`) that joins the mesh, creates a TUN interface and integrates natively with OpenWrt's networking stack (UCI, netifd, dnsmasq, procd). Written in C (or Rust) — no .NET runtime on router hardware; only the `IdNet.Core` protocol logic is reused as reference. | None |
 
@@ -34,6 +33,7 @@
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Container Deploy](archive/features/container-deploy.md) | feature | 2026-09-24 (commit pending) |
 | [Join Links](archive/features/join-links.md) | feature | 2026-09-21 (0e1c325) |
 | [Auto Server Address](archive/features/auto-server-address.md) | feature | 2026-09-22 (d0ecd15) |
 | [DNS Improvements](archive/tasks/dns-improvements.md) | task | 2026-09-21 (c2e472d) |

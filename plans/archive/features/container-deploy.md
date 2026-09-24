@@ -1,5 +1,7 @@
 # Container Deploy — the server and the client run as containers, installed over SSH in one step
 
+## Status: Completed (2026-09-24 — commit pending)
+
 Two deploy forms, one shared foundation.
 
 **Server.** Today the server can run as a container **locally** (`Dockerfile.server` + `compose.yaml`,

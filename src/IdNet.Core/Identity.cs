@@ -23,8 +23,11 @@ public sealed record KeyPair(byte[] Private, byte[] Public)
 
     public void Save(string path)
     {
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(new Persisted(Private.ToHex(), Public.ToHex())));
+        var dir = System.IO.Path.GetDirectoryName(path);
+        if (dir.Length > 0) Directory.CreateDirectory(dir);
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(new Persisted(Private.ToHex(), Public.ToHex())));
+        File.Move(tmp, path, overwrite: true); // atomic on POSIX: a crash mid-write can't leave a torn gateway key
     }
 
     public static KeyPair Load(string path)
