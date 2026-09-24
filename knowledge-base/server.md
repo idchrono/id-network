@@ -57,12 +57,20 @@ uint _nextIp;   // monotonic counter into 100.64.0.0/16
 
 ## Overlay IP allocation
 
-Sequential from a counter:
+Sequential from a counter, **seeded from persisted assignments** at startup:
 ```csharp
+// On construction: seed _nextIp past any existing lease so new clients never collide
+foreach (var (_, ip) in assignedIps?.Invoke(netId) ?? [])
+    if (TryParseOverlay(ip, out var n) && n > _nextIp) _nextIp = n;
+
 uint n = ++_nextIp;                       // first assignment → 100.64.0.1
 return $"100.64.{(n >> 8) & 0xFF}.{n & 0xFF}";
 ```
 A re-registering member (same `nodeIdHex`) keeps its previously assigned IP (`AddMemberLocked` only runs for new ids). Freed IPs are **not** recycled in this MVP — the counter is monotonic.
+
+### Static IP lease persistence
+
+After allocating an IP at registration, the server calls `_persistAssignedIp(networkId, nodeIdHex, ip)` (wired to `ClientStore.SetAssignedIp`) so the assignment survives restarts and long disconnections. At startup, `assignedIps` (wired to `ClientStore.GetAssignedIps`) seeds each network's allocator past existing leases. The persistence lives in `<data>/clients.json` alongside the client records.
 
 ## Registration flow
 
@@ -78,26 +86,11 @@ A re-registering member (same `nodeIdHex`) keeps its previously assigned IP (`Ad
 
 On TCP disconnect (`HandleControlAsync` finally), the member is removed and `PeerLeft` is broadcast. **Revoke** (web UI) marks the record revoked, evicts the live session the same way (`EvictMember`), and makes the next (re)registration hit step 2's revoked branch — the config stops working.
 
-## Client-update distribution (in-band)
-
-`idnet-server` wires an `UpdateStore` (`<data>/updates.json` manifest + `<data>/updates/` artifact files) into the
-`CoordinationServer` (constructor's `updates` parameter; a server built without one simply never offers). The web UI's
-**client updates** section manages it (`GET/POST /api/updates`, `DELETE /api/updates/{id}` — see
-[web-api-contract.md](./web-api-contract.md)); one build per platform is server-global, not per-network.
-
-On registration, a node that reports **both** `Platform` and `ClientVersion` gets `Registered.LatestUpdate` set when
-the store holds a build for that platform strictly newer (`AppVersion.Compare`) than the reported version — so old
-clients and up-to-date clients never see the field. The artifact itself is pulled on demand: the node sends
-`UpdateRequest{UpdateId}` and the server streams the file back as `UpdateData` chunks (128 KiB, base64) over the
-same authenticated control connection until `UpdateEnd{Size, Sha256}` (unknown id → `UpdateError`). No extra ports,
-no separate credential — the channel is already PSK-authenticated, and the client re-verifies size + hash before
-trusting the bytes. See [wire-protocol.md](./wire-protocol.md).
-
 ## Backups (data-dir snapshot, web-UI managed)
 
 `idnet-server` wires a **`BackupService`** (`src/IdNet.Server/BackupService.cs`) over the data dir. A backup is a
 single **tar.gz snapshot** of the whole credential-bearing data dir — `networks.json` (incl. every network's PSK),
-`clients.json`, `updates.json` + `updates/`, the gateway key, `dns.json`, and the `backups.json` manifest —
+`clients.json`, the gateway key, `dns.json`, and the `backups.json` manifest —
 **minus the backup directory itself** (so a snapshot never nests its predecessors). It is a **full credential
 dump**: restoring it is restoring the entire server's identity, so the download is Bearer-gated and served
 `no-store`. The tar is written by the dependency-free **`TarGz`** writer (`src/IdNet.Server/TarGz.cs`, ustar
@@ -123,6 +116,7 @@ uploads the archive over ssh stdin and runs `/opt/idnet/idnet-restore` — stop 
 dir to `/var/lib/idnet.pre-restore-<stamp>`, extract the archive, fix ownership, start. Restoring an *older*
 backup is supported (it is just a newer copy of an older state). See [deploy-run.md](./deploy-run.md) and
 [containerization.md](./containerization.md).
+
 
 ## UDP loop: whoami + relay
 

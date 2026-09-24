@@ -44,13 +44,10 @@
       <div class="mode-row">
         <label class="checkline"><input type="radio" name="conn-mode" id="mode-split" class="check" value="split"> split <span class="dim">(mesh devices only)</span></label>
         <label class="checkline"><input type="radio" name="conn-mode" id="mode-full" class="check" value="full"> full tunnel <span class="dim">(route everything through the mesh's exit node)</span></label>
+        <label class="checkline"><input type="radio" name="conn-mode" id="mode-extended" class="check" value="extended"> extended <span class="dim">(per-app and per-domain routing)</span></label>
       </div>
       <p id="summary" class="dim mono"></p>
       <p id="status" class="status"></p>
-      <div id="update-row" class="update-row hidden">
-        <span id="update-text" class="dim mono"></span>
-        <button id="update-btn" class="primary">Update</button>
-      </div>
       <table id="profiles">
         <thead>
           <tr><th>name</th><th>server</th><th>flags</th><th>identity</th><th></th></tr>
@@ -67,6 +64,34 @@
         <tbody></tbody>
       </table>
       <p class="dim hint">A chain connects through two servers sequentially using nested TUN devices. Select a chain from the dropdown above and click Connect.</p>
+    </section>
+
+    <section class="card-block" id="extended-panel" style="display:none">
+      <h2>Extended Mode</h2>
+      <h3 style="margin:12px 0 8px">App Rules</h3>
+      <div class="net-head">
+        <span class="dim">Route specific applications through the mesh</span>
+        <span class="spacer"></span>
+        <button id="add-app-rule" class="ghost">+ select app</button>
+      </div>
+      <table id="app-rules">
+        <thead><tr><th>name</th><th>path</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="app-rules-empty" class="dim">no app rules configured.</p>
+
+      <h3 style="margin:16px 0 8px">Domain Rules</h3>
+      <div class="net-head">
+        <span class="dim">Route traffic to specific domains through the mesh</span>
+        <span class="spacer"></span>
+        <button id="add-domain-rule" class="ghost">+ add domain</button>
+      </div>
+      <table id="domain-rules">
+        <thead><tr><th>pattern</th><th>type</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="domain-rules-empty" class="dim">no domain rules configured.</p>
+      <p class="dim hint">Use <code>.example.com</code> for all subdomains, or <code>example.com</code> for exact match only. Exclude rules take priority over include.</p>
     </section>
 
     <section class="card-block">

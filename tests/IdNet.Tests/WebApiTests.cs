@@ -27,7 +27,7 @@ public class WebApiTests : IAsyncLifetime
     {
         _registry.AddNetwork(new NetworkInfo(NetworkInfo.DefaultNetworkId, "Default", "100.64.0.0/16"));
         _registry.AddNetwork(new NetworkInfo("home-net", "Home", "100.64.1.0/24"));
-        _web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients, null, _joinLinks));
+        _web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients, _joinLinks));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
         return Task.CompletedTask;
@@ -397,7 +397,7 @@ public class WebApiTests : IAsyncLifetime
     {
         // WebOptions.JoinLinkTtl overrides the store's 10-min default (injectable per the plan).
         var web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients,
-            null, new JoinLinkStore(), TimeSpan.FromMilliseconds(300)));
+            new JoinLinkStore(), TimeSpan.FromMilliseconds(300)));
         web.Start();
         try
         {
@@ -442,7 +442,7 @@ public class WebApiTests : IAsyncLifetime
     public async Task Server_Address_Endpoint_Reports_A_Wired_Detector()
     {
         var web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients,
-            null, new JoinLinkStore(), null, PublicAddress.Create("203.0.113.7")));
+            new JoinLinkStore(), null, PublicAddress.Create("203.0.113.7")));
         web.Start();
         try
         {
@@ -466,7 +466,7 @@ public class WebApiTests : IAsyncLifetime
         // The detected WAN address beats the request Host (the test client dials 127.0.0.1) AND the body field,
         // which is no longer part of the API — old UIs sending it are simply ignored.
         var web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients,
-            null, new JoinLinkStore(), null, PublicAddress.Create("203.0.113.7")));
+            new JoinLinkStore(), null, PublicAddress.Create("203.0.113.7")));
         web.Start();
         try
         {
@@ -508,7 +508,7 @@ public class WebApiTests : IAsyncLifetime
     {
         var detector = PublicAddress.Create(null); // no http in tests — drive it through Observe
         var web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients,
-            null, new JoinLinkStore(), null, detector));
+            new JoinLinkStore(), null, detector));
         web.Start();
         try
         {

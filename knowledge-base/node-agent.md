@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T22:39:54Z }
 ---
 
 # Node agent (`MeshNode`)
@@ -125,7 +125,7 @@ Experimental — validated in-process, not against every NAT/firewall combinatio
 
 ## Chain connection (nested TUN)
 
-The desktop client supports connecting through a chain of two servers using nested TUN devices (`ChainProfile` in `ProfileStore`). The first tunnel (`idnet0`) connects to Server-A normally; the second tunnel's sockets are bound to `idnet0` via `ProtectSocket`, so all application traffic exits through Server-B. Per-hop fwmarks (`0x4944` + hop index) and routing tables keep each layer's traffic on the correct interface. MTU is computed dynamically (base 1400 minus per-layer overhead). On any link failure the entire chain tears down and reconnects from scratch. Proxy mode was removed as part of this feature — `Socks5Proxy.cs` is deleted, `ProxyMode`/`ProxyPort` fields are gone from Desktop `Profile` and `ConnectParams`, and fwmark `0x4950` is freed. Android retains its own proxy fields for platform-specific use.
+The desktop client supports connecting through a chain of two servers using nested TUN devices (`ChainProfile` in `ProfileStore`). The first tunnel (`idnet0`) connects to Server-A normally; the second tunnel's sockets are bound to `idnet0` via `ProtectSocket`, so all application traffic exits through Server-B. Per-hop fwmarks (`0x4944` + hop index) and routing tables keep each layer's traffic on the correct interface. MTU is computed dynamically (base 1400 minus per-layer overhead). On any link failure the entire chain tears down and reconnects from scratch. Proxy mode was removed as part of this feature — `Socks5Proxy.cs` is deleted, `ProxyMode`/`ProxyPort` fields are gone from Desktop `Profile` and `ConnectParams`, and fwmark `0x4950` is freed (extended mode later reuses `0x4950` as its app/domain mark, see [desktop-client.md](desktop-client.md#extended-mode-per-app-and-per-domain-routing)). Android got the same chain connection (VpnService hop 0 + `LoopbackTun` hop 1, see [android-client.md](android-client.md)) and its proxy mode was removed too.
 
 ## Multiple exit nodes
 

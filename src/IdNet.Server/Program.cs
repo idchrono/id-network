@@ -112,15 +112,11 @@ int Serve(string[] a)
     // from the networks store and stamped into the generated config.
     var clients = new ClientStore(clientsPath, tcp, udp, id => store.Snapshot().First(n => n.Id == id).Psk);
 
-    // Client-update artifacts: uploads live in <data>/updates/ + updates.json (managed in the web ui). At
-    // registration a node that reports a platform + version is offered the latest newer build for its platform,
-    // and the bytes stream over the already-authenticated control channel (no extra port, works with stealth).
-    var updates = new UpdateStore(dataDir);
-
     // In-server backups (plan container-deploy): the server snapshots its own data directory on a schedule —
     // a tar.gz of the whole dir (every network's PSK + all client records). The web UI (when up) is the
     // management surface; the same binary serves the plain deploy, so the feature is always constructed.
     var backups = new BackupService(dataDir, log: m => Console.WriteLine(m));
+
 
     // DNS (plan server-controlled-dns): the server is the mesh's single DNS authority — settings live in dns.json
     // (web UI is the sole editor; sane defaults on a fresh install) and the runtime listener is owned by a
@@ -162,7 +158,8 @@ int Serve(string[] a)
     var server = new CoordinationServer(networks, tcp, udp,
         diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null,
         clientLookup: clients.FindByNodeId,
-        updates: updates,
+        persistAssignedIp: clients.SetAssignedIp,
+        assignedIps: clients.GetAssignedIps,
         endpointObserved: publicAddress.Observe,
         dnsEndpoint: EndpointFor);
     dnsCtl = new DnsController(server, verbose ? m => Console.WriteLine($"[diag] {m}") : null);
@@ -195,7 +192,7 @@ int Serve(string[] a)
         Console.WriteLine($"idnet-server v{AppVersion.Current} listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
         foreach (var n in networks)
             Console.WriteLine($"network    : '{n.Id}' — {n.Name}  subnet={n.Subnet}");
-        Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json, dns.json, updates.json — clients, dns and update artifacts are managed in the web ui)");
+        Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json, dns.json — clients and dns are managed in the web ui)");
         // Echo the key actually in use: every "membership MAC mismatch" rejection means client ≠ this value, so printing it
         // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
         // (Other networks' PSKs live in the networks file only — not printed.)
@@ -264,10 +261,10 @@ int Serve(string[] a)
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, updates, joinLinks, ServerAddress: publicAddress, DnsStore: dnsStore, DnsCtl: dnsCtl, Backups: backups));
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, DnsStore: dnsStore, DnsCtl: dnsCtl, Backups: backups));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
-                Console.WriteLine("            (add/revoke clients, upload client updates here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
+                Console.WriteLine("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
             }
             catch (Exception ex)
             {

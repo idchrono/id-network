@@ -1,7 +1,8 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-09-22
+completed: 2026-09-23 (cc924cb)
 ---
 
 # Chain Connection (Nested TUN)

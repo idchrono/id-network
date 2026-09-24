@@ -18,8 +18,7 @@ namespace IdNet.Server.Web;
 /// 127.0.0.1, or the exit gateway's overlay IP when the exit node is up (the loopback is kept too, for the
 /// ssh -L admin path) — and never anything else.
 /// <see cref="Clients"/> is the clients.json admin (plan SPLIT) — "Add device" / "Revoke" live here, not in the
-/// CLI; <see cref="Admin"/> is the networks.json admin; <see cref="Updates"/> is the updates.json admin
-/// (client-update artifacts — null only in tests that don't wire the store); <see cref="JoinLinks"/> is the
+/// CLI; <see cref="Admin"/> is the networks.json admin; <see cref="JoinLinks"/> is the
 /// one-time join-link store (plan join-links) — the "Add device" response carries a link into it instead of the
 /// config, and the public <c>/join/…</c> endpoints redeem from it (null only in tests that don't wire it).
 /// <see cref="JoinLinkTtl"/> is null by default = the store's own default (10 minutes); <see cref="ServerAddress"/>
@@ -29,7 +28,7 @@ namespace IdNet.Server.Web;
 /// read/apply them (null only in tests that don't wire DNS). <see cref="Backups"/> is the in-server backup
 /// service (plan container-deploy) — the <c>/api/backups*</c> endpoints manage it and its <c>Completed</c> event
 /// feeds the SSE <c>backup</c> event (null only in tests that don't wire it).</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, IUpdateAdmin? Updates = null, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, PublicAddress? ServerAddress = null, IdNet.Server.DnsStore? DnsStore = null, IdNet.Server.DnsController? DnsCtl = null, BackupService? Backups = null);
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, PublicAddress? ServerAddress = null, IdNet.Server.DnsStore? DnsStore = null, IdNet.Server.DnsController? DnsCtl = null, BackupService? Backups = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE, coded exclusively against the management contracts (INetworkRegistry /
@@ -49,7 +48,7 @@ public sealed class WebServer : IAsyncDisposable
             var host = IPAddress.Parse(o.Host);
             k.Listen(host, o.Port);
             if (!host.Equals(IPAddress.Loopback)) k.Listen(IPAddress.Loopback, o.Port); // the host loopback stays reachable (ssh -L admin path)
-            k.Limits.MaxRequestBodySize = UpdateStore.MaxArtifactBytes; // the admin uploads whole client builds (APK/binary), not JSON
+            k.Limits.MaxRequestBodySize = 100L * 1024 * 1024; // reasonable default for admin uploads
         });
         _app = builder.Build();
 
@@ -262,40 +261,6 @@ public sealed class WebServer : IAsyncDisposable
             if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             if (o.Registry.FindNetwork(id) is null) return Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
             return o.Clients.RevokeClient(id, clientId) ? Results.NoContent() : Err(ctx, $"unknown client '{clientId}'", StatusCodes.Status404NotFound);
-        });
-
-        // ---- client updates (server-global artifact store; distributed to clients in-band) ----
-        _app.MapGet("/api/updates", (HttpContext ctx) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            if (o.Updates is not { } u) return Err(ctx, "update store not wired", StatusCodes.Status404NotFound);
-            return Ok(ctx, new { updates = u.List() });
-        });
-
-        // Upload an artifact (multipart: platform, version, file). The version must be the build stamp the
-        // artifact carries — it is what clients compare against, so a wrong stamp offers wrong updates.
-        _app.MapPost("/api/updates", async (HttpContext ctx) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            if (o.Updates is not { } u) return Err(ctx, "update store not wired", StatusCodes.Status404NotFound);
-            if (!ctx.Request.HasFormContentType) return Err(ctx, "multipart/form-data with a 'file' field is required", StatusCodes.Status400BadRequest);
-            var form = await ctx.Request.ReadFormAsync(new Microsoft.AspNetCore.Http.Features.FormOptions { MultipartBodyLengthLimit = UpdateStore.MaxArtifactBytes, ValueLengthLimit = 64 * 1024 });
-            var file = form.Files.GetFile("file");
-            if (file is null || file.Length == 0) return Err(ctx, "'file' (the artifact) is required", StatusCodes.Status400BadRequest);
-            try
-            {
-                using var s = file.OpenReadStream();
-                return Ok(ctx, new { update = u.Add(form["platform"].ToString(), form["version"].ToString(), file.FileName, s) }, StatusCodes.Status201Created);
-            }
-            catch (ArgumentException e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
-            catch (Exception e) { return Err(ctx, $"upload failed: {e.Message}", StatusCodes.Status500InternalServerError); }
-        });
-
-        _app.MapDelete("/api/updates/{id}", (HttpContext ctx, string id) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            if (o.Updates is not { } u) return Err(ctx, "update store not wired", StatusCodes.Status404NotFound);
-            return u.Remove(id) ? Results.NoContent() : Err(ctx, $"unknown update '{id}'", StatusCodes.Status404NotFound);
         });
 
         // ---- DNS (server-global; plan server-controlled-dns) --------------------------------

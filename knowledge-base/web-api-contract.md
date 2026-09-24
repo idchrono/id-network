@@ -190,36 +190,6 @@ Marks the record revoked and evicts the live session (the server closes the cont
 `PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
 (re)registration is refused with `client revoked`.
 
-### GET /api/updates — uploaded client-update artifacts (IUpdateAdmin.List)
-
-```json
-{ "updates": [ {
-    "id": "u-1a2b3c",
-    "platform": "android",
-    "version": "2026.09.18.120000",
-    "fileName": "idnet.apk",
-    "size": 48230412,
-    "sha256": "…",
-    "uploadedAtUtc": "2026-09-18T11:00:00Z"
-} ] }
-```
-
-### POST /api/updates — upload an artifact (IUpdateAdmin.Add)
-
-`multipart/form-data` with fields `platform` (`android` | `darwin` | `linux` | `windows`), `version` (the build
-stamp the artifact carries — clients compare against it) and `file` (the artifact). Size + SHA-256 are computed
-server-side while copying (512 MB hard cap). Response `201`: `{ "update": { …same shape as the list row… } }`.
-`400` on a bad platform/version, an empty file, a non-multipart body or a duplicate `(platform, version)`
-(delete it first).
-
-### DELETE /api/updates/{id} — remove an artifact (IUpdateAdmin.Remove)
-
-Deletes the manifest row and the file. Unknown id → `404`. Response `204` empty.
-
-Client updates are distributed to the mesh **in-band** (see [wire-protocol.md](./wire-protocol.md) — the
-`registered.latestUpdate` offer and the `upd-*` frames over the control channel); these endpoints only manage the
-server-side store. The store is server-global, not per-network: one build per platform serves every network.
-
 ### GET /api/dns — DNS state (plan server-controlled-dns)
 
 The mesh's DNS is server-global and configured only here. `503` when the server was built without the DNS wiring
@@ -261,7 +231,7 @@ pushed to the members as a `DnsPolicy` and the response is the updated state (GE
 ### Backups — the in-server backup service (plan container-deploy)
 
 The server snapshots its own data directory (a `tar.gz` of the whole dir: `networks.json` with **every network's
-PSK**, `clients.json`, `updates.json` + `updates/`, the gateway key, `dns.json`, `backups.json` — minus the backup
+PSK**, `clients.json`, the gateway key, `dns.json`, `backups.json` — minus the backup
 directory itself and stray `*.tmp`) on a schedule. These endpoints are the whole management surface; a backup is a
 **full credential dump**, so the download is Bearer-gated + `no-store`. All five answer `503` "backups are not
 wired on this server" when the service is not constructed (test-only — the shipped server always wires it).
@@ -342,7 +312,6 @@ event, refetch `GET /api/backups` (the payload is enough for a toast meanwhile).
 | POST/PATCH/DELETE /api/networks… | `INetworkAdmin` (T2 storage) |
 | POST /api/networks/{id}/clients, GET …/clients, DELETE …/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) + `JoinLinkStore` (mint/redeem) |
 | GET /join/{token}, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use) + revocation check via `IClientAdmin` |
-| GET/POST /api/updates, DELETE /api/updates/{id} | `IUpdateAdmin` (updates.json store, `UpdateStore`) |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
 | GET/PUT /api/dns | `DnsStore` (dns.json) + `DnsController` (live listener) + `INetworkRegistry` (endpoint = gateway presence); PUT pushes a `DnsPolicy` through the coordination server |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |

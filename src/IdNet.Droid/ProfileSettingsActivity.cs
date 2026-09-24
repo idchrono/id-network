@@ -8,8 +8,6 @@ using IdNet.Core;
 
 namespace IdNet.Droid;
 
-/// <summary>All profile management in one friendly place: the list (tap = make active), plus New / Import / Edit / Delete.
-/// Changes persist to ProfileStore immediately, so MainActivity just reloads them when it resumes.</summary>
 [Activity(Label = "Profiles", Theme = "@android:style/Theme.Material.Light.NoActionBar")]
 public sealed class ProfileSettingsActivity : Activity
 {
@@ -17,23 +15,24 @@ public sealed class ProfileSettingsActivity : Activity
     private const int EditProfileRequest = 3;
 
     private List<Profile> _profiles = [];
+    private List<ChainProfile> _chains = [];
     private ArrayAdapter<string> _adapter = null!;
     private ListView _list = null!;
     private TextView _hint = null!;
-    private int _active; // index the main screen would connect with (persisted on every change)
+    private int _active;
+    private int _activeChain = -1;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
-        (_profiles, _active) = ProfileStore.Load(this);
+        (_profiles, _active, _chains, _activeChain) = ProfileStore.Load(this);
 
         var col = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        col.SetPadding(32, 96, 32, 16); // top padding clears the status bar — controls under it swallow taps
+        col.SetPadding(32, 96, 32, 16);
 
         var title = new TextView(this) { TextSize = 20f } ; title.Text = "Profiles";
         col.AddView(title);
 
-        // Actions sit on top — right under the heading, always reachable without scrolling past a long list.
         var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         var lpRow = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent);
         lpRow.TopMargin = 16; col.AddView(row, lpRow);
@@ -43,11 +42,22 @@ public sealed class ProfileSettingsActivity : Activity
         AddButton(row, "Edit", (_, _) => OpenEditor(_list.CheckedItemPosition >= 0 ? _list.CheckedItemPosition : _active));
         AddButton(row, "Delete", (_, _) => ConfirmDelete(_list.CheckedItemPosition >= 0 ? _list.CheckedItemPosition : _active));
 
+        var chainTitle = new TextView(this) { TextSize = 20f }; chainTitle.Text = "Chains";
+        var chainTopLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent);
+        chainTopLp.TopMargin = 24; col.AddView(chainTitle, chainTopLp);
+
+        var chainRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        var chainRowLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent);
+        chainRowLp.TopMargin = 8; col.AddView(chainRow, chainRowLp);
+        AddButton(chainRow, "New Chain", (_, _) => ShowChainDialog());
+        AddButton(chainRow, "Edit Chain", (_, _) => EditChain());
+        AddButton(chainRow, "Delete Chain", (_, _) => ConfirmDeleteChain());
+
         _hint = new TextView(this) { TextSize = 13f };
         col.AddView(_hint);
 
         _list = new ListView(this);
-        _adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleListItemSingleChoice, new List<string>()); // mutable backing list — the string[] ctor wraps a fixed-size list and clear() would throw
+        _adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleListItemSingleChoice, new List<string>());
         _list.Adapter = _adapter;
         _list.ChoiceMode = ChoiceMode.Single;
         _list.ItemClick += (_, e) => { SetActive(e.Position); };
@@ -57,71 +67,199 @@ public sealed class ProfileSettingsActivity : Activity
         Refresh();
     }
 
-    private string[] DisplayNames() => _profiles.Select(p => $"{p.Name}   ·   {p.Host}:{p.TcpPort}").ToArray();
+    private string[] DisplayNames()
+    {
+        var names = new List<string>();
+        foreach (var p in _profiles) names.Add($"{p.Name}   ·   {p.Host}:{p.TcpPort}");
+        foreach (var c in _chains) names.Add($"⛓ {c.Name}");
+        return [.. names];
+    }
 
     private void Refresh()
     {
-        _adapter.Clear(); foreach (var n in DisplayNames()) _adapter.Add(n); // rebuild rows from the current list
-        if (_active < _profiles.Count) _list.SetItemChecked(_active, true);
-        var p = _active < _profiles.Count ? _profiles[_active] : null;
-        _hint.Text = p is null ? "no profiles yet — press New or Import" : $"tap a profile to connect with it · active: {p.Name}";
+        _adapter.Clear(); foreach (var n in DisplayNames()) _adapter.Add(n);
+        var selIndex = _activeChain >= 0 ? _profiles.Count + _activeChain : _active;
+        if (selIndex >= 0 && selIndex < _adapter.Count) _list.SetItemChecked(selIndex, true);
+
+        if (_activeChain >= 0 && _activeChain < _chains.Count)
+        {
+            var c = _chains[_activeChain];
+            var hop0Name = FindProfileName(c.ProfileIds.ElementAtOrDefault(0)) ?? "?";
+            var hop1Name = FindProfileName(c.ProfileIds.ElementAtOrDefault(1)) ?? "?";
+            _hint.Text = $"chain active: {c.Name} ({hop0Name} → {hop1Name})";
+        }
+        else
+        {
+            var p = _active < _profiles.Count ? _profiles[_active] : null;
+            _hint.Text = p is null ? "no profiles yet — press New or Import" : $"tap a profile to connect with it · active: {p.Name}";
+        }
+    }
+
+    private string? FindProfileName(string? profileId)
+    {
+        if (profileId is null) return null;
+        for (int i = 0; i < _profiles.Count; i++)
+            if (_profiles[i].ClientId == profileId || _profiles[i].NodeKeyHex == profileId) return _profiles[i].Name;
+        return null;
     }
 
     private void SetActive(int index)
     {
-        if (index >= _profiles.Count) return;
-        _active = index;
-        ProfileStore.Save(this, _profiles, _active); // the main screen picks this up on resume
+        if (index < _profiles.Count)
+        {
+            _active = index;
+            _activeChain = -1;
+        }
+        else
+        {
+            _activeChain = index - _profiles.Count;
+        }
+        ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
         Refresh();
-        Toast.MakeText(this, $"active: {_profiles[index].Name}", ToastLength.Short)?.Show();
+        if (_activeChain >= 0 && _activeChain < _chains.Count)
+            Toast.MakeText(this, $"active chain: {_chains[_activeChain].Name}", ToastLength.Short)?.Show();
+        else if (_active < _profiles.Count)
+            Toast.MakeText(this, $"active: {_profiles[_active].Name}", ToastLength.Short)?.Show();
     }
 
     private void NewProfile()
     {
         var input = new EditText(this) { Hint = "e.g. home-vps", InputType = InputTypes.ClassText };
-        var dlg = new AlertDialog.Builder(this); // statement-per-call: the fluent setters are nullable-annotated
+        var dlg = new AlertDialog.Builder(this);
         dlg.SetTitle("New profile"); dlg.SetView(input);
         dlg.SetPositiveButton("Add", (_, _) =>
             {
-                if (input.Text?.Trim() is not ({ Length: > 0 } name)) return; // positive callback runs on the UI thread after dismiss
+                if (input.Text?.Trim() is not ({ Length: > 0 } name)) return;
                 var unique = ProfileStore.UniqueName(_profiles, name);
                 _profiles.Add(new Profile { Name = unique });
-                ProfileStore.Save(this, _profiles, _active);
+                ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
                 Refresh();
-                OpenEditor(_profiles.Count - 1); // a brand-new profile is empty — go straight into filling it in
+                OpenEditor(_profiles.Count - 1);
             });
         dlg.SetNegativeButton("Cancel", (_, _) => { });
         dlg.Show();
     }
 
-    /// <summary>Opens the system document picker (visual file browser) to choose a server-generated config JSON
-    /// (the web UI's "Add device" — embeds the node key + network PSK). Kills manual hex-key retyping that caused
-    /// most "MAC mismatch" failures.</summary>
-    private void ImportConfig()
+    private void ShowChainDialog(ChainProfile? existing = null)
     {
-        var pick = new Intent(Intent.ActionOpenDocument)!; // SAF: no storage permission needed, user picks explicitly
-        pick.AddCategory(Intent.CategoryOpenable);
-        pick.SetType("*/*"); // the concrete filter goes in ExtraMimeTypes — many providers report .json as application/octet-stream
-        pick.PutExtra(Intent.ExtraMimeTypes, ["application/json", "text/plain", "text/json"]);
-        try { StartActivityForResult(pick, FilePickRequest); }
-        catch (Exception ex) { AppLog.Add($"file picker error: {ex}"); Toast.MakeText(this, "no file picker available", ToastLength.Long)?.Show(); } // rare: device without a SAF provider
+        if (_profiles.Count < 2) { Toast.MakeText(this, "need at least 2 profiles to create a chain", ToastLength.Long)?.Show(); return; }
+
+        var nameInput = new EditText(this) { Hint = "Chain name", InputType = InputTypes.ClassText };
+        var hop0Spinner = new Spinner(this);
+        var hop1Spinner = new Spinner(this);
+        var profileNames = _profiles.Select(p => $"{p.Name} ({p.Host})").ToList();
+        var adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, profileNames);
+        adapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+        hop0Spinner.Adapter = adapter;
+        hop1Spinner.Adapter = adapter;
+
+        if (existing is not null)
+        {
+            nameInput.Text = existing.Name;
+            for (int i = 0; i < _profiles.Count; i++)
+            {
+                if (_profiles[i].NodeKeyHex == existing.ProfileIds.ElementAtOrDefault(0)) hop0Spinner.SetSelection(i);
+                if (_profiles[i].NodeKeyHex == existing.ProfileIds.ElementAtOrDefault(1)) hop1Spinner.SetSelection(i);
+            }
+        }
+        else if (_profiles.Count > 1) hop1Spinner.SetSelection(1);
+
+        var layout = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        layout.SetPadding(32, 16, 32, 0);
+        layout.AddView(new TextView(this) { Text = "Name:" });
+        layout.AddView(nameInput);
+        layout.AddView(new TextView(this) { Text = "Hop 0 (entry):" });
+        layout.AddView(hop0Spinner);
+        layout.AddView(new TextView(this) { Text = "Hop 1 (exit):" });
+        layout.AddView(hop1Spinner);
+
+        var dlg = new AlertDialog.Builder(this);
+        dlg.SetTitle(existing is not null ? "Edit chain" : "New chain"); dlg.SetView(layout);
+        dlg.SetPositiveButton(existing is not null ? "Save" : "Create", (_, _) =>
+        {
+            var name = nameInput.Text?.Trim();
+            if (string.IsNullOrWhiteSpace(name)) { Toast.MakeText(this, "name is required", ToastLength.Short)?.Show(); return; }
+            var hop0Idx = hop0Spinner.SelectedItemPosition;
+            var hop1Idx = hop1Spinner.SelectedItemPosition;
+            if (hop0Idx == hop1Idx) { Toast.MakeText(this, "hop 0 and hop 1 must be different profiles", ToastLength.Long)?.Show(); return; }
+
+            if (existing is not null)
+            {
+                var idx = _chains.IndexOf(existing);
+                if (idx >= 0)
+                {
+                    _chains[idx] = existing with { Name = name, ProfileIds = [_profiles[hop0Idx].NodeKeyHex, _profiles[hop1Idx].NodeKeyHex] };
+                    ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+                    Refresh();
+                    Toast.MakeText(this, $"chain '{name}' updated", ToastLength.Short)?.Show();
+                }
+            }
+            else
+            {
+                var chain = new ChainProfile
+                {
+                    Name = name,
+                    ProfileIds = [_profiles[hop0Idx].NodeKeyHex, _profiles[hop1Idx].NodeKeyHex]
+                };
+                _chains.Add(chain);
+                _activeChain = _chains.Count - 1;
+                ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+                Refresh();
+                Toast.MakeText(this, $"chain '{name}' created", ToastLength.Short)?.Show();
+            }
+        });
+        dlg.SetNegativeButton("Cancel", (_, _) => { });
+        dlg.Show();
     }
 
-    private void ImportFromUri(global::Android.Net.Uri uri) // System.Uri vs Android.Net.Uri — both namespaces are imported
+    private void EditChain()
+    {
+        if (_activeChain < 0 || _activeChain >= _chains.Count) { Toast.MakeText(this, "select a chain first", ToastLength.Short)?.Show(); return; }
+        ShowChainDialog(_chains[_activeChain]);
+    }
+
+    private void ConfirmDeleteChain()
+    {
+        if (_activeChain < 0 || _activeChain >= _chains.Count) { Toast.MakeText(this, "select a chain first", ToastLength.Short)?.Show(); return; }
+        var chain = _chains[_activeChain];
+        var dlg = new AlertDialog.Builder(this);
+        dlg.SetTitle($"Delete chain '{chain.Name}'?");
+        dlg.SetMessage("The chain configuration will be removed. Profiles are not affected.");
+        dlg.SetPositiveButton("Delete", (_, _) =>
+        {
+            _chains.RemoveAt(_activeChain);
+            _activeChain = -1;
+            ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+            Refresh();
+        });
+        dlg.SetNegativeButton("Cancel", (_, _) => { });
+        dlg.Show();
+    }
+
+    private void ImportConfig()
+    {
+        var pick = new Intent(Intent.ActionOpenDocument)!;
+        pick.AddCategory(Intent.CategoryOpenable);
+        pick.SetType("*/*");
+        pick.PutExtra(Intent.ExtraMimeTypes, ["application/json", "text/plain", "text/json"]);
+        try { StartActivityForResult(pick, FilePickRequest); }
+        catch (Exception ex) { AppLog.Add($"file picker error: {ex}"); Toast.MakeText(this, "no file picker available", ToastLength.Long)?.Show(); }
+    }
+
+    private void ImportFromUri(global::Android.Net.Uri uri)
     {
         string json;
         try
         {
-            using var stream = ContentResolver!.OpenInputStream(uri)!; // SAF content:// grant lives only for this read
+            using var stream = ContentResolver!.OpenInputStream(uri)!;
             json = new System.IO.StreamReader(stream).ReadToEnd();
         }
-        catch (Exception ex) // unreadable file — report, never crash the picker flow
+        catch (Exception ex)
         {
             AppLog.Add($"config import error: {ex}");
             Toast.MakeText(this, "bad config file", ToastLength.Long)?.Show();
             return;
         }
-        // Parse + import off the UI thread: the import's hostname fix does a DNS lookup.
         _ = Task.Run(() =>
         {
             ClientConfig cfg;
@@ -132,16 +270,13 @@ public sealed class ProfileSettingsActivity : Activity
         });
     }
 
-    /// <summary>"Paste": a one-time link (…/join/…) or a raw config JSON typed/pasted (usually copied from a
-    /// messenger) — the copy-paste twin of the file Import. A link is fetched (and thereby consumed) first; the
-    /// import itself runs off the UI thread (the hostname fix inside it does a DNS lookup).</summary>
     private void PasteLink()
     {
-        var clip = (GetSystemService(Context.ClipboardService) as global::Android.Content.ClipboardManager) // not the Android.Text one (IME)
+        var clip = (GetSystemService(Context.ClipboardService) as global::Android.Content.ClipboardManager)
             ?.PrimaryClip?.GetItemAt(0)?.CoerceToText(this)?.Trim();
         var input = new EditText(this) { InputType = InputTypes.ClassText | InputTypes.TextFlagMultiLine };
         if (clip is not null) input.Text = clip;
-        var dlg = new AlertDialog.Builder(this); // statement-per-call: the fluent setters are nullable-annotated
+        var dlg = new AlertDialog.Builder(this);
         dlg.SetTitle("Paste a one-time link or config JSON");
         dlg.SetView(input);
         dlg.SetPositiveButton("Import", (_, _) => _ = ImportPastedAsync(input.Text?.ToString()));
@@ -157,10 +292,10 @@ public sealed class ProfileSettingsActivity : Activity
         try
         {
             cfg = value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                ? await ClientConfig.FetchAsync(value) // the fetch consumes the one-time token on the server
+                ? await ClientConfig.FetchAsync(value)
                 : ClientConfig.Parse(value);
         }
-        catch (Exception ex) // bad url, 404 (expired/used), unreachable server, or malformed JSON
+        catch (Exception ex)
         {
             AppLog.Add($"paste import: {ex.Message}");
             Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show();
@@ -170,8 +305,6 @@ public sealed class ProfileSettingsActivity : Activity
         ApplyImport(imp);
     }
 
-    /// <summary>Shared tail of every import path (file / paste / deep link): make the new profile active,
-    /// refresh, toast — or surface the import's error (e.g. an unresolvable hostname).</summary>
     private void ApplyImport(ProfileImport imp)
     {
         if (imp.Error is not null)
@@ -185,14 +318,14 @@ public sealed class ProfileSettingsActivity : Activity
         Toast.MakeText(this, $"'{imp.Profile!.Name}' imported — press Connect on the main screen", ToastLength.Long)?.Show();
     }
 
-    private int _editTarget; // which list slot the open editor belongs to — CheckedItemPosition alone is unreliable after New
+    private int _editTarget;
 
     private void OpenEditor(int index)
     {
         if (index < 0 || index >= _profiles.Count) return;
         _editTarget = index;
         var i = new Intent(this, typeof(ProfileEditActivity));
-        i.PutExtra(ProfileEditActivity.ExtraProfileJson, JsonSerializer.Serialize(_profiles[index])); // editor works on a copy; nothing changes until Save
+        i.PutExtra(ProfileEditActivity.ExtraProfileJson, JsonSerializer.Serialize(_profiles[index]));
         StartActivityForResult(i, EditProfileRequest);
     }
 
@@ -200,7 +333,7 @@ public sealed class ProfileSettingsActivity : Activity
     {
         if (index < 0 || index >= _profiles.Count) return;
         if (_profiles.Count <= 1) { Toast.MakeText(this, "cannot delete the last profile", ToastLength.Short)?.Show(); return; }
-        var dlg = new AlertDialog.Builder(this); // statement-per-call: the fluent setters are nullable-annotated
+        var dlg = new AlertDialog.Builder(this);
         dlg.SetTitle($"Delete profile '{_profiles[index].Name}'?");
         dlg.SetMessage("The saved configuration will be removed from this phone.");
         dlg.SetPositiveButton("Delete", (_, _) => DeleteAt(index));
@@ -211,15 +344,15 @@ public sealed class ProfileSettingsActivity : Activity
     private void DeleteAt(int index)
     {
         _profiles.RemoveAt(index);
-        if (_active >= _profiles.Count) _active = _profiles.Count - 1; // keep the persisted pointer inside the list
-        ProfileStore.Save(this, _profiles, _active);
-        Refresh(); // ListView redraws from the adapter — no stale rows left behind
+        if (_active >= _profiles.Count) _active = _profiles.Count - 1;
+        ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+        Refresh();
     }
 
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
-        if (resultCode != Result.Ok || data is null) return; // cancelled dialogs change nothing
+        if (resultCode != Result.Ok || data is null) return;
 
         switch (requestCode)
         {
@@ -229,7 +362,7 @@ public sealed class ProfileSettingsActivity : Activity
                     ApplyEdited(updated, _editTarget);
                 break;
             case FilePickRequest:
-                ImportFromUri(data.Data!); // SAF content:// grant lives only for this read
+                ImportFromUri(data.Data!);
                 break;
         }
     }
@@ -238,9 +371,9 @@ public sealed class ProfileSettingsActivity : Activity
     {
         if (idx < 0 || idx >= _profiles.Count) return;
         var oldName = _profiles[idx].Name;
-        if (updated.Name != oldName && _profiles.Any(p => p.Name == updated.Name)) updated = updated with { Name = ProfileStore.UniqueName(_profiles, updated.Name) }; // keep the list unambiguous
+        if (updated.Name != oldName && _profiles.Any(p => p.Name == updated.Name)) updated = updated with { Name = ProfileStore.UniqueName(_profiles, updated.Name) };
         _profiles[idx] = updated;
-        ProfileStore.Save(this, _profiles, _active);
+        ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
         Refresh();
     }
 
@@ -248,6 +381,7 @@ public sealed class ProfileSettingsActivity : Activity
     {
         var b = new Button(this) { Text = text };
         b.Click += handler;
-        row.AddView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WrapContent, 1f)); // equal-width friendly buttons
+        row.AddView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WrapContent, 1f));
+        return;
     }
 }

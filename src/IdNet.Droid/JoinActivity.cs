@@ -45,7 +45,7 @@ public sealed class JoinActivity : Activity
                 var cfg = await ClientConfig.FetchAsync(url); // throws with the readable reason (expired/used/offline)
                 RunOnUiThread(() =>
                 {
-                    var (profiles, _) = ProfileStore.Load(this);
+                    var (profiles, _, _, _) = ProfileStore.Load(this);
                     var imp = ProfileImport.FromConfig(this, profiles, cfg); // persists it as the active profile
                     if (imp.Error is not null) { FinishWithError(imp.Error); return; }
                     Toast.MakeText(this, $"profile '{imp.Profile!.Name}' imported — press Connect", ToastLength.Long)?.Show();

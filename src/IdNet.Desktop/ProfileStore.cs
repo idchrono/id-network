@@ -3,8 +3,14 @@ using IdNet.Core;
 
 namespace IdNet.Desktop;
 
+/// <summary>The connection mode, chosen separately from the profile: <see cref="Split"/> routes only mesh traffic
+/// through the TUN, <see cref="Full"/> routes everything through the mesh's advertised exit node. It is persisted as
+/// the last-selected value (next to the active profile) — never inside a profile.</summary>
+public enum ConnMode { Split, Full, Extended }
+
 /// <summary>A saved server configuration the user can name, edit and switch between. Field-for-field the
-/// Android client's <c>Profile</c> (minus the Android-only per-app allowlist, which has no Linux equivalent),
+/// Android client's <c>Profile</c> (minus the Android-only per-app allowlist, which has no Linux equivalent,
+/// and minus the mode — full tunnel is a connection-time selection, see <see cref="ConnMode"/>),
 /// plus a stable <see cref="Id"/> the web API addresses it by.</summary>
 public sealed record Profile
 {
@@ -15,7 +21,6 @@ public sealed record Profile
     public int TcpPort { get; init; } = 7443;
     public int UdpPort { get; init; } = 7443;
     public string PskHex { get; init; } = "";
-    public bool FullTunnel { get; init; }
 
     /// <summary>Obfuscate both planes against Deep Packet Inspection (ChaCha20-Poly1305 + random padding). The server
     /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
@@ -57,18 +62,29 @@ public sealed record ChainProfile(
 );
 
 /// <summary>Named profiles persisted as one JSON file at <c>~/.config/idnet/profiles.json</c> (same shape the
-/// Android client keeps in SharedPreferences, flattened into one object). The web-UI one-time config is
-/// credential material (it carries the device's private key) — the store file is created 0600 for the same reason.</summary>
+/// Android client keeps in SharedPreferences, flattened into one object), plus the last UI selection —
+/// the active profile (or a <c>chain:&lt;id&gt;</c> chain) and the connection mode. The web-UI one-time
+/// config is credential material (it carries the device's private key) — the store file is created 0600 for
+/// the same reason.</summary>
 public static class ProfileStore
 {
-    private sealed record FileShape(List<Profile> Profiles, string? Active, List<ChainProfile>? Chains);
+    private sealed record FileShape(List<Profile> Profiles, string? Active, string? Mode, List<ChainProfile>? Chains);
 
     public static string DefaultPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "profiles.json");
 
-    /// <summary>Load the stored profiles and chains; a missing/corrupt file yields a single empty profile (the Droid behaviour,
+    /// <summary>The wire name of a <see cref="ConnMode"/> as stored in the file / sent by the web UI.</summary>
+    internal static string ModeName(ConnMode mode) => mode == ConnMode.Full ? "full" : mode == ConnMode.Extended ? "extended" : "split";
+
+    /// <summary>Parse a stored/selected mode; anything unknown (or a pre-mode file) reads as split.</summary>
+    internal static ConnMode ParseMode(string? mode) =>
+        string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase) ? ConnMode.Full
+        : string.Equals(mode, "extended", StringComparison.OrdinalIgnoreCase) ? ConnMode.Extended
+        : ConnMode.Split;
+
+    /// <summary>Load the stored profiles, chains and selection; a missing/corrupt file yields a single empty profile (the Droid behaviour,
     /// so the UI always has something to select).</summary>
-    public static (List<Profile> Profiles, string? ActiveId, List<ChainProfile> Chains) Load(string? path = null)
+    public static (List<Profile> Profiles, string? ActiveId, ConnMode Mode, List<ChainProfile> Chains) Load(string? path = null)
     {
         path ??= DefaultPath;
         FileShape? shape = null;
@@ -78,16 +94,19 @@ public static class ProfileStore
 
         var list = (shape?.Profiles is { Count: > 0 } p ? p : []).ToList();
         if (list.Count == 0) list.Add(new Profile());
-        var active = shape?.Active is string a && list.Any(p => p.Id == a) ? a : list[0].Id;
         var chains = shape?.Chains?.Where(c => c.ProfileIds.Count == 2 && c.ProfileIds.All(id => list.Any(p => p.Id == id))).ToList() ?? [];
-        return (list, active, chains);
+        // The selection is a profile id or a "chain:<id>" chain id; a dangling one falls back to the first profile.
+        var active = shape?.Active is string a
+            && (a.StartsWith("chain:", StringComparison.Ordinal) ? chains.Any(c => "chain:" + c.Id == a) : list.Any(p => p.Id == a))
+            ? a : list[0].Id;
+        return (list, active, ParseMode(shape?.Mode), chains);
     }
 
-    public static void Save(List<Profile> profiles, string? activeId, List<ChainProfile>? chains = null, string? path = null)
+    public static void Save(List<Profile> profiles, string? activeId, ConnMode mode, List<ChainProfile>? chains = null, string? path = null)
     {
         path ??= DefaultPath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(profiles, activeId, chains), new JsonSerializerOptions { WriteIndented = false }));
+        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(profiles, activeId, ModeName(mode), chains), new JsonSerializerOptions { WriteIndented = false }));
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid())
             try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
     }
@@ -101,7 +120,6 @@ public static class ProfileStore
         TcpPort = cfg.TcpPort,
         UdpPort = cfg.UdpPort,
         PskHex = cfg.PskHex,
-        FullTunnel = false,
         Stealth = cfg.Stealth,
         NodeKeyHex = cfg.NodeKeyHex,
         ClientId = cfg.ClientId,

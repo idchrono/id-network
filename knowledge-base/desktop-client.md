@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Linux desktop client (idnet-desktop)
-description: Linux desktop client with profiles, embedded web UI, tray, service mode, local DNS resolver, and self-update.
+description: Linux desktop client with profiles, embedded web UI, tray, service mode, local DNS resolver, and per-app/per-domain extended routing.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T22:39:54Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -33,14 +33,23 @@ removed, TUN closed). The TUN/routing helpers were factored out of the CLI into 
 
 ## Configuration storage (`ProfileStore`)
 
-Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`** (`{"profiles":[…],"active":"<id>"}`)
-created **0600** — a profile is credential material (it carries the device's private key + network PSK). Missing or
-corrupt file → reseeded with one empty profile, so the UI always has something to select (the Droid behaviour).
+Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`**
+(`{"profiles":[…],"active":"<id>","mode":"split|full","chains":[…]}`) created **0600** — a profile is credential
+material (it carries the device's private key + network PSK). Missing or corrupt file → reseeded with one empty
+profile, so the UI always has something to select (the Droid behaviour).
+
+The store also keeps the **last UI selection**: `active` is the target to connect with next — a profile id or a
+`chain:<id>` chain id — and `mode` is the connection mode. A reopened web UI (or the tray's connect) restores both,
+so the user picks nothing twice. A dangling selection (its profile/chain deleted) falls back to the first profile
+on load.
 
 A `Profile` is field-for-field the Android client's (minus the Android-only per-app allowlist, which has no Linux
 equivalent) plus a stable `Id` the API addresses it by:
 
-- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `FullTunnel`, `Stealth`.
+- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `Stealth`. **No mode field** —
+  full tunnel is a connection-time selection (`ConnMode.Split`/`Full`, the store's `mode`), never a property of a
+  profile; pre-mode files with a per-profile `FullTunnel` key load fine (ignored) and the key is dropped on the
+  next save.
   No DNS fields (plan server-controlled-dns — the server is the DNS authority; old profiles with `dns`/`doh*`
   keys are ignored on load and dropped on the next save; see [the DNS section](#dns-plan-server-controlled-dns)).
 - **Identity (import-only)**: `NodeKeyHex` (the server-minted private key), `ClientId` (revocation target in the
@@ -69,17 +78,21 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 
 | endpoint | what it does |
 |---|---|
-| `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `update` (`offered?` = `{updateId,version,size,sha256,uploadedAtUtc}`, `fileReady`, `version?`, `status`), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
+| `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
 | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
-| `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
+| `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; `profileId` may be a profile or a `chain:<id>` id (routed to the chain connect); `fullTunnel` is the mode for THIS connection, absent = the persisted mode; the persisted `extended` mode also applies (single-profile connects only); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
-| `POST /api/update` | start the in-band download of the offered build (see below) → 202; **409** + `error` when not connected, no offer, or a download is already running; progress rides the SSE `state` stream |
-| `POST /api/update/apply` | replace the running binary with the verified download and restart the process → 202 `{restarting:true}`; **409** + `error` when no verified file (or the replace failed) |
-| `GET /api/profiles` | `{profiles:[…], activeId}` |
-| `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it) |
+| `GET /api/profiles` | `{profiles:[…], activeId, mode, chains:[…]}` — `activeId`/`mode` are the persisted selection (see above; `mode` = `split`/`full`/`extended`) |
+| `POST /api/selection` | `{profileId?, mode?}` — persist the selection (target = profile id or `chain:<id>`, mode = `split`/`full`/`extended`); the UI calls it on every dropdown/radio change so a reopened window restores both → 200 `{ok}`; **400** unknown target; **409** mode change while the tunnel is active (disconnect first — the mode radios are disabled in the UI then) |
+| `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it). Profiles carry no mode — a body `fullTunnel` is ignored |
+| `POST /api/chains` / `PUT /api/chains/{id}` / `DELETE /api/chains/{id}` | chain CRUD (exactly 2 hops, both profiles must exist) → 201/200/204; 400 unknown hop; `POST /api/chain-connect` `{profileId (chain id), fullTunnel?}` → 202/409 like `/api/connect` |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
 | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
+| `GET /api/processes` | `{processes:[{pid,name,exePath,cmdline}]}` — the running process list for the extended-mode app picker (static scan, no auth beyond the token like the rest) |
+| `GET/POST/PUT/DELETE /api/app-rules` | extended-mode app rules: `GET` `{rules:[{id,name,exePath,enabled}]}`; `POST` `{name, exePath?}` → 201; `PUT /{id}` toggles `enabled`; `DELETE /{id}` → 204 (404 unknown) |
+| `GET/POST/PUT/DELETE /api/domain-rules` | extended-mode domain rules: `GET` `{rules:[{id,pattern,type,enabled}]}`; `POST` `{pattern, type: include\|exclude}` → 201; `PUT /{id}` toggles `enabled`; `DELETE /{id}` → 204 (404 unknown) |
+| `GET /api/dns-cache` | `{cache}` — the `DnsInterceptor`'s resolved-IP cache (domain → IP + expiry); empty until the interceptor runs (see Extended mode) |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
 Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
@@ -112,6 +125,36 @@ The policy is applied on a worker thread (`Engine.EnsureLocalDns`, serialized wi
 `_dnsGate`) and **hot-swaps mid-session**: a new endpoint rebinds the resolver's upstream, a cleared policy
 removes the redirection and leaves the zone-only resolver. Everything DNS is **best effort** — a bind failure
 (port taken) or an iptables failure logs and continues; the tunnel never comes down over DNS.
+
+## Extended mode (per-app and per-domain routing)
+
+A third connection mode — `ConnMode.Extended`, the web UI's "extended" radio (persisted with the selection,
+like split/full). Only *marked* traffic is routed into the mesh; everything else stays untouched. On connect,
+`ConnectParams.ExtendedMode` switches `NetConfig.SetupExtendedRouting` (on stop, `TeardownExtendedRouting`,
+which runs first inside setup — idempotent) in place of the plain split routing:
+
+- **table 200** gets `100.64.0.0/16` + `default`, the per-profile local-subnet bypasses (`to <cidr> lookup main`),
+  the mesh's own fwmark rule, and a **`fwmark 0x4950` → table 200** rule for marked packets.
+- **nftables `inet idnet`** (Core's `AppRouting`): dynamic set `idnet_app_pids` (type `pid`) marked by chain
+  `idnet_app_mark` (hook output, prio 98), and interval set `idnet_domain_ips` (type `ipv4_addr`) marked by chain
+  `idnet_domain_mark` (prio 97) with per-element `timeout <ttl>s` eviction. Both chains set mark `0x4950`
+  (`AppRouting.Mark`), distinct from the data-plane fwmark 99.
+- **Rule management is tunnel-independent** — it works while disconnected: `AppRule` (`name`/`exePath?`,
+  persisted at `~/.config/idnet/app-rules.json`) and `DomainRule` (`pattern` `example.com` exact /
+  `.example.com` zone, `include`/`exclude`, persisted at `~/.config/idnet/domain-rules.json`), CRUD through
+  `DesktopApp` → the API above → the web UI's extended panel (searchable process picker from `/api/processes`,
+  rule tables with enable/disable/delete, include/exclude domain lists). `DomainRuleEngine` orders matching
+  exclude-first, then include by specificity.
+
+**Current state — the two runtime wires are not connected yet** (plan
+[`extended-mode`](../plans/features/extended-mode.md), partial since 4720a7a): `ProcessWatcher` (scans
+`/proc/*/comm`/`exe`, diff-detects PIDs, feeds `AppRouting.UpdateAppPids`) and `DnsInterceptor` (local UDP/TCP
+proxy on `127.0.0.1:1053` that resolves include-matches through the mesh DNS and everything else through system
+DNS, then populates `idnet_domain_ips` with the answer's TTL) are implemented but **never started** —
+`AppRouting.InstallDnsRedirect` (the `IDNET_EXT_DNS` nat chain that REDIRECTs marked port-53 traffic to the
+interceptor) likewise. `Engine` already carries the `Session.Watcher`/`Session.Interceptor` slots and disposes
+them in teardown; until they are instantiated on connect, both nftables sets stay empty and extended mode
+delivers exactly the split-tunnel overlay routing — no app or domain is actually marked.
 
 ## Traffic and link statistics (`StatsStore`)
 
@@ -153,8 +196,10 @@ idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' [--full-tunnel]
 `--config FILE|URL` (a bare positional path/url works too) is the whole setup: it imports the profile, connects,
 and on a failed initial connect **stays up** — the web UI can fix the profile (bad PSK/host) and retry without
 restarting the service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP;
-anything else is a config file. Without a display the tray simply doesn't start. `cleanup-routing` subcommand =
-crash recovery for leftover full-tunnel rules (also wired as the systemd `ExecStopPost`).
+anything else is a config file. `--full-tunnel` picks the mode for that connection (and persists it as the selected
+mode, so the web UI's mode radio shows full afterwards); the profile itself carries no mode. Without a display the
+tray simply doesn't start. `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules (also wired
+as the systemd `ExecStopPost`).
 
 ## Deep link (`idnet://`) + single instance
 
@@ -183,27 +228,11 @@ interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful teardown), `Ex
 the `tun` module load at boot. The UI token is printed to the journal:
 `journalctl -u idnet-desktop | grep 'web ui'`.
 
-## In-band self-update (plan SELF-UPDATE)
-
-Same flow as Android (see [android-client.md](./android-client.md)): the server offers a newer build in
-`registered.latestUpdate` when this client's `platform` (`linux`) + `clientVersion` are behind, and the web UI's
-Connection card shows an update row — **Update** (download), progress, **Install** (apply).
-
-- **Download** (`Engine.RequestUpdateDownload`) streams the artifact over the control channel into
-  `$TMPDIR/idnet-update-<version>.bin`, verifying `size` + `sha256` over the reassembled bytes (Core's
-  `MeshNode.DownloadUpdateAsync`). A verified file stays on disk after a disconnect — applying it needs no tunnel.
-- **Apply** (`Engine.ApplyUpdate`) replaces the running binary: copy to `<binary>.new` (same directory → same
-  filesystem → atomic `rename` over the live path, whose running inode stays alive) → restore the exec bits →
-  restart. Under systemd (a unit name found in `/proc/self/cgroup`) it runs `systemctl restart <unit>`; otherwise it
-  re-execs the same binary with the same arguments, then exits. The TUN dies with the old process; the new one
-  starts **idle** — connect again after the restart.
-- The offer re-checks `AppVersion.Compare` locally, so dev builds never suggest an update and a mis-stamped older
-  upload can't trigger one.
-
 ## MVP limits
 
 - One tunnel at a time (one `Engine`); multiple networks = multiple profiles, not concurrent sessions.
-- No per-app split tunnel (Android's allowed-apps list has no Linux equivalent here — full-tunnel or not).
+- Extended mode is scaffolding only for now: the mode, routing, nftables marking and rule management exist, but
+  `ProcessWatcher`/`DnsInterceptor` are not started on connect, so nothing is actually marked yet (see above).
 - Tray via `libappindicator3` only (GNOME/KDE ship it as `libayatana-appindicator3`); no DBus menu, no system-tray
   fallback. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
 - The `IDNETDNS` redirection (see above) needs root/CAP_NET_ADMIN like the rest of the client; without it the local

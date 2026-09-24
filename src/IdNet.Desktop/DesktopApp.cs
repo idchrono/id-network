@@ -11,7 +11,10 @@ public sealed class DesktopApp
     private readonly string _profilesPath;
     private List<Profile> _profiles;
     private List<ChainProfile> _chains;
-    private string? _activeId;
+    private string? _activeId; // a profile id or a "chain:<id>" chain id — the last-selected connection target
+    private ConnMode _mode = ConnMode.Split; // the last-selected mode (chosen separately from the profile)
+    private List<AppRule> _appRules;
+    private List<DomainRule> _domainRules;
 
     public Engine Engine { get; }
 
@@ -23,7 +26,9 @@ public sealed class DesktopApp
     {
         Engine = new Engine();
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
-        (_profiles, _activeId, _chains) = ProfileStore.Load(_profilesPath);
+        (_profiles, _activeId, _mode, _chains) = ProfileStore.Load(_profilesPath);
+        _appRules = AppRuleStore.Load();
+        _domainRules = DomainRuleStore.Load();
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
 
@@ -62,13 +67,6 @@ public sealed class DesktopApp
             serverVersion = e.ServerVersion,
             nodeId = e.NodeIdHex.Length > 0 ? e.NodeIdHex : null,
             appVersion = AppVersion.Current,
-            update = new
-            {
-                offered = e.UpdateOffer is { } o ? new { o.UpdateId, o.Version, o.Size, o.Sha256, o.UploadedAtUtc } : null,
-                fileReady = e.UpdateFile is { } f && System.IO.File.Exists(f),
-                version = e.UpdateVersion,
-                status = e.UpdateStatus,
-            },
             peers = e.Peers.Select(p => new
             {
                 nodeId = p.NodeIdHex,
@@ -82,7 +80,33 @@ public sealed class DesktopApp
 
     public object GetProfiles()
     {
-        lock (_gate) return new { profiles = _profiles.ToList(), activeId = _activeId, chains = _chains.ToList() };
+        lock (_gate) return new { profiles = _profiles.ToList(), activeId = _activeId, mode = ProfileStore.ModeName(_mode), chains = _chains.ToList() };
+    }
+
+    /// <summary>Persist the UI's selection: which target to connect with next (a profile id or a
+    /// <c>chain:&lt;id&gt;</c> chain id; null keeps the current one) and the connection mode. The mode cannot be
+    /// changed while the tunnel is active — disconnect first. Returns an error message or null when persisted.</summary>
+    public string? SetSelection(string? profileId, ConnMode mode)
+    {
+        lock (_gate)
+        {
+            if (profileId is not null && profileId.Length > 0)
+            {
+                if (profileId.StartsWith("chain:", StringComparison.Ordinal))
+                {
+                    if (_chains.All(c => "chain:" + c.Id != profileId))
+                        return $"unknown chain '{profileId["chain:".Length..]}'";
+                }
+                else if (_profiles.All(p => p.Id != profileId))
+                    return $"unknown profile '{profileId}'";
+            }
+            if (mode != _mode && Engine.State != TunnelState.Idle)
+                return "the mode cannot be changed while the tunnel is active — disconnect first";
+            if (profileId is not null && profileId.Length > 0) _activeId = profileId;
+            _mode = mode;
+            ProfileStore.Save(_profiles, _activeId, _mode, _chains, _profilesPath);
+            return null;
+        }
     }
 
     public ChainProfile UpsertChain(ChainProfile chain)
@@ -106,7 +130,7 @@ public sealed class DesktopApp
                 _chains[_chains.IndexOf(existing)] = chain;
                 result = chain;
             }
-            ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _mode, _chains, _profilesPath);
             return result;
         }
     }
@@ -118,7 +142,7 @@ public sealed class DesktopApp
             var i = _chains.FindIndex(c => c.Id == id);
             if (i < 0) return false;
             _chains.RemoveAt(i);
-            ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _mode, _chains, _profilesPath);
             AppLog.Add($"chain '{id}' deleted");
             return true;
         }
@@ -152,7 +176,7 @@ public sealed class DesktopApp
                 result = p;
             }
             if (_activeId is null || !_profiles.Any(x => x.Id == _activeId)) _activeId = result.Id;
-            ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _mode, _chains, _profilesPath);
             return result;
         }
     }
@@ -169,7 +193,7 @@ public sealed class DesktopApp
             _profiles.RemoveAt(i);
             if (_profiles.Count == 0) _profiles.Add(new Profile());
             if (_activeId == id) _activeId = _profiles[0].Id;
-            ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _mode, _chains, _profilesPath);
             AppLog.Add($"profile '{name}' deleted");
             return true;
         }
@@ -207,7 +231,7 @@ public sealed class DesktopApp
                 result = imported;
             }
             _activeId = result.Id;
-            ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _mode, _chains, _profilesPath);
         }
         AppLog.Add($"imported config '{result.Name}' (server {cfg.Server}, network '{cfg.Network}')");
         return result;
@@ -223,21 +247,31 @@ public sealed class DesktopApp
         return ImportConfig(cfg.ToJson());
     }
 
-    /// <summary>Connect using the active (or given) profile. <paramref name="fullTunnelOverride"/> is the UI's
-    /// quick-toggle; absent = the profile's stored value.
-    /// Returns an error message or null when connecting.</summary>
+    /// <summary>Connect using the active (or given) target — a profile id, or a <c>chain:&lt;id&gt;</c> chain id.
+    /// <paramref name="fullTunnelOverride"/> is a mode chosen explicitly for this connection; absent = the
+    /// persisted mode. Returns an error message or null when connecting.</summary>
     public string? RequestConnect(string? profileId, bool? fullTunnelOverride = null)
     {
-        Profile? p;
+        string? target;
+        ConnMode mode;
         lock (_gate)
         {
-            p = profileId is null || profileId.Length == 0
-                ? _profiles.FirstOrDefault(x => x.Id == _activeId)
-                : _profiles.FirstOrDefault(x => x.Id == profileId);
+            target = profileId is null || profileId.Length == 0 ? _activeId : profileId;
+            mode = _mode;
         }
+        if (target is null || target.Length == 0)
+            return "no profile available";
+        if (target.StartsWith("chain:", StringComparison.Ordinal))
+            return RequestChainConnect(target["chain:".Length..], fullTunnelOverride);
+
+        Profile? p;
+        lock (_gate)
+            p = _profiles.FirstOrDefault(x => x.Id == target);
         if (p is null)
-            return profileId is null || profileId.Length == 0 ? "no profile available" : $"unknown profile '{profileId}'";
-        return RequestConnect(p, fullTunnelOverride);
+            return $"unknown profile '{target}'";
+        var extended = mode == ConnMode.Extended;
+        var full = fullTunnelOverride ?? (!extended && mode == ConnMode.Full);
+        return RequestConnect(p, full, extended);
     }
 
     /// <summary>Connect using a chain profile: resolves each hop's profile into ConnectParams and starts
@@ -246,14 +280,17 @@ public sealed class DesktopApp
     {
         ChainProfile? chain;
         List<Profile> profilesCopy;
+        ConnMode mode;
         lock (_gate)
         {
             chain = _chains.FirstOrDefault(c => c.Id == chainId);
             profilesCopy = _profiles.ToList();
+            mode = _mode;
         }
         if (chain is null) return $"unknown chain '{chainId}'";
         if (chain.ProfileIds.Count != 2) return $"chain '{chain.Name}' must have exactly 2 hops";
 
+        var fullTunnel = fullTunnelOverride ?? mode == ConnMode.Full;
         var hops = new List<ConnectParams>();
         foreach (var pid in chain.ProfileIds)
         {
@@ -273,17 +310,21 @@ public sealed class DesktopApp
                 p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
                 p.NodeKeyHex, p.Network,
                 string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-                fullTunnelOverride ?? p.FullTunnel, p.Stealth, ExitNode, p.LocalSubnets));
+                fullTunnel, p.Stealth, ExitNode, p.LocalSubnets));
         }
 
         var err = Engine.ConnectChain(hops);
         if (err is not null) return err;
 
+        PersistSelection("chain:" + chain.Id, fullTunnel ? ConnMode.Full : ConnMode.Split);
         AppLog.Add($"chain connect: '{chain.Name}' ({chain.ProfileIds.Count} hops)");
         return null;
     }
 
-    public string? RequestConnect(Profile p, bool? fullTunnelOverride = null)
+    /// <summary>Connect using the given profile in the given mode. A started connection persists the
+    /// selection (target + mode), so a reopened UI — or the tray's connect — restores it. Returns an error
+    /// message or null when connecting.</summary>
+    public string? RequestConnect(Profile p, bool fullTunnel, bool extendedMode = false)
     {
         if (string.IsNullOrWhiteSpace(p.Host))
             return $"profile '{p.Name}' has no server host — edit it first";
@@ -299,19 +340,23 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            fullTunnelOverride ?? p.FullTunnel, p.Stealth, ExitNode, p.LocalSubnets));
+            fullTunnel, p.Stealth, ExitNode, p.LocalSubnets, extendedMode));
         if (err is null)
-        {
-            lock (_gate)
-            {
-                if (!ReferenceEquals(_activeId, p.Id))
-                {
-                    _activeId = p.Id;
-                    ProfileStore.Save(_profiles, _activeId, _chains, _profilesPath);
-                }
-            }
-        }
+            PersistSelection(p.Id, extendedMode ? ConnMode.Extended : fullTunnel ? ConnMode.Full : ConnMode.Split);
         return err;
+    }
+
+    /// <summary>Persist the last-used selection (target + mode) so a reopened UI — or the tray's connect —
+    /// restores it. A no-op when nothing changed.</summary>
+    private void PersistSelection(string targetId, ConnMode mode)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_activeId, targetId) && _mode == mode) return;
+            _activeId = targetId;
+            _mode = mode;
+            ProfileStore.Save(_profiles, _activeId, _mode, _chains, _profilesPath);
+        }
     }
 
     public void RequestDisconnect() =>
@@ -321,11 +366,85 @@ public sealed class DesktopApp
             catch (Exception e) { AppLog.Add($"disconnect: {e.Message}"); }
         });
 
-    /// <summary>Download the server-offered build in-band (see <see cref="Engine.RequestUpdateDownload"/>).</summary>
-    public string? RequestUpdateDownload() => Engine.RequestUpdateDownload();
-
-    /// <summary>Replace the running binary with the verified download and restart the process.</summary>
-    public string? RequestUpdateApply() => Engine.ApplyUpdate();
-
     public string? GetActiveProfileId() { lock (_gate) return _activeId; }
+
+    // ---- Extended mode: app rules ----------------------------------------------------------
+
+    public IReadOnlyList<AppRule> GetAppRules() { lock (_gate) return _appRules.ToList(); }
+
+    public AppRule AddAppRule(string name, string? exePath)
+    {
+        lock (_gate)
+        {
+            var rule = new AppRule(Guid.NewGuid().ToString("N"), name, exePath, true);
+            _appRules.Add(rule);
+            AppRuleStore.Save(_appRules);
+            return rule;
+        }
+    }
+
+    public bool ToggleAppRule(string id)
+    {
+        lock (_gate)
+        {
+            var idx = _appRules.FindIndex(r => r.Id == id);
+            if (idx < 0) return false;
+            var old = _appRules[idx];
+            _appRules[idx] = old with { Enabled = !old.Enabled };
+            AppRuleStore.Save(_appRules);
+            return true;
+        }
+    }
+
+    public bool DeleteAppRule(string id)
+    {
+        lock (_gate)
+        {
+            var idx = _appRules.FindIndex(r => r.Id == id);
+            if (idx < 0) return false;
+            _appRules.RemoveAt(idx);
+            AppRuleStore.Save(_appRules);
+            return true;
+        }
+    }
+
+    // ---- Extended mode: domain rules -------------------------------------------------------
+
+    public IReadOnlyList<DomainRule> GetDomainRules() { lock (_gate) return _domainRules.ToList(); }
+
+    public DomainRule AddDomainRule(string pattern, DomainRuleType type)
+    {
+        lock (_gate)
+        {
+            var rule = new DomainRule(Guid.NewGuid().ToString("N"), pattern, type, true);
+            _domainRules.Add(rule);
+            DomainRuleStore.Save(_domainRules);
+            return rule;
+        }
+    }
+
+    public bool ToggleDomainRule(string id)
+    {
+        lock (_gate)
+        {
+            var idx = _domainRules.FindIndex(r => r.Id == id);
+            if (idx < 0) return false;
+            var old = _domainRules[idx];
+            _domainRules[idx] = old with { Enabled = !old.Enabled };
+            DomainRuleStore.Save(_domainRules);
+            return true;
+        }
+    }
+
+    public bool DeleteDomainRule(string id)
+    {
+        lock (_gate)
+        {
+            var idx = _domainRules.FindIndex(r => r.Id == id);
+            if (idx < 0) return false;
+            _domainRules.RemoveAt(idx);
+            DomainRuleStore.Save(_domainRules);
+            return true;
+        }
+    }
 }

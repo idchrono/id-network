@@ -4,7 +4,7 @@ title: Android client (IdNet.Droid)
 description: .NET for Android client reusing IdNet.Core with platform-specific TUN, DNS-over-HTTPS, and join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-09-23T22:39:54Z }
 ---
 
 # Android client (IdNet.Droid) — architecture
@@ -25,6 +25,35 @@ generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
 - Started foreground with type **specialUse** (subtype "vpn" property) — mandatory FGS typing on Android 14+; ongoing notification, tap returns to MainActivity.
 - Manifest: service exported under `BIND_VPN_SERVICE` + intent filter `android.net.VpnService`, which also surfaces it in the system's *Always-on VPN* picker; settings persist in SharedPreferences so unattended restarts work.
 - Consent flow: first launch goes through `VpnService.Prepare()` → system dialog (`OnActivityResult`) before `StartForegroundService`.
+
+## Chain connection (2 hops)
+
+A `ChainProfile` (a name + exactly 2 existing profile ids, persisted by `ProfileStore` alongside the profiles,
+active-chain index included) connects the phone through two servers. Android allows only **one** `VpnService`
+tunnel, so `ConnectChainAsync` runs hop 0 the normal way (real `VpnService` fd via the DeferredTun flow) and hop 1
+over a **`LoopbackTun` pair**: a drain task forwards `tunB`'s packets and hop 1's `MeshNode` gets
+`ProtectSocket: _ => true` (no-op — its traffic is captured by hop 0's VPN and enters hop 0's mesh), so all app
+traffic exits through the second server. Details:
+
+- Hop 1 registers after hop 0 has its overlay IP; the phone's resolver is pointed at **hop 1's mesh DNS**
+  (falling back to hop 0's) via `Builder.AddDnsServer`, plus a `/32` route for it in split mode. That endpoint is
+  also registered on hop 0's `MeshNode` (`AddDnsServers`, a74e6df) — otherwise hop 0 would drop the phone's DNS
+  packets for it as unroutable — and hop 0's `DnsPolicyChanged` is subscribed so a policy change rebuilds the VPN
+  and re-propagates it.
+- Full-tunnel and the apps allowlist come from the **global connection settings** (see below) — the chain's
+  `Builder` applies `hop1.FullTunnel` for the default route and `hop0.AllowedApps` for `AddAllowedApplication`.
+- Teardown is cascading and idempotent (hop 1 first, then hop 0); a default-network change force-reconnects the
+  chain exactly like a single connection (`ForceReconnect`); any hop failure tears the whole chain down.
+- UI: `ProfileSettingsActivity` has **New Chain / Edit Chain** (name + hop pickers dialog) and Delete;
+  `MainActivity`'s spinner lists profiles and chains together (`⛓ Name` prefix) and the summary line shows
+  `chain: {hop0} → {hop1}`. Notifications: "idnet chain: connecting hop 1/2…" / "hop 2/2" / "connected — {ip1}".
+- There is **no MTU adjustment** for the inner hop (no `Builder.SetMtu` call) — the nesting overhead is absorbed
+  by the default MTUs.
+
+**Proxy mode is gone** — the no-VPN `IdNetProxyService` (LoopbackTun + `DrainTunAsync`, no VPN icon) was deleted
+with this work: `ProxyMode` is no longer a field of `Profile` or `ConnectionConfig` and there is no proxy UI;
+only split (apps allowlist) and full tunnel remain.
+
 ## DNS (plan server-controlled-dns)
 
 The app has **no DNS settings** — the server is the mesh's DNS authority. `MeshNode` receives the endpoint
@@ -42,10 +71,9 @@ is configured:
 So the server's DNS port should be 53 for full-tunnel phones (it is the default; it needs root on the server). A
 non-53 port is still delivered and logged, but names will not resolve on the device.
 
-**Hot changes.** `MeshNode.DnsPolicyChanged` is subscribed while connected and **logs only**: an Android VPN's DNS
-is fixed at `Establish()` time, so a changed (or cleared) endpoint takes effect on the next (re)connect — a network
-handover or the Connect/Disconnect cycle picks it up. In **proxy mode** there is no VPN and therefore no phone DNS
-to point; the mesh is reachable by overlay IP only.
+**Hot changes.** An Android VPN's DNS is fixed at `Establish()` time, so on `DnsPolicyChanged` the service
+**rebuilds the VPN interface in place** (`RebuildTunnelForDnsAsync`: re-`Establish()` with the new or cleared
+`AddDnsServer`, same address and routes) — serialized by a gate (a rebuild already running is skipped) and logged.
 
 ## Configuration storage (`ProfileStore`)
 
@@ -80,28 +108,14 @@ minted); the PSK field is shown as "from imported config". There is no other joi
 imported config (no node key / network) cannot connect — Connect refuses it with a hint to import a fresh config.
 (The removed legacy form — manual `Host` + `PSK` + a locally generated keypair — is no longer accepted by the server.)
 
-## In-band self-update (plan SELF-UPDATE)
+## Connection settings (global, not per-profile)
 
-The server can push a newer APK to a connected phone without any extra port: the admin uploads the build to the
-server's web UI (client updates section), and every phone that reports `platform: android` in `register` and a
-`clientVersion` older than the uploaded build gets a `latestUpdate` offer in its `registered` reply. Tapping **Update**
-in the app sends `upd-req` down the already-authenticated control channel and receives the APK as `upd-data` chunks
-(128 KiB each, base64, under the 1 MiB frame cap) until `upd-end`; the app verifies `size` + `sha256` over the
-reassembled bytes before trusting anything (a failed download deletes the partial file).
-
-- The APK lands in the app's external files dir (`idnet-update.apk`); a verified file stays on disk after a disconnect
-  and can be installed offline.
-- **Install** hands the file to the system package installer as a `content://` URI via `IdnetUpdateProvider` — a
-  minimal in-house `ContentProvider` (the project stays AndroidX-free) that serves exactly that one file. `file://`
-  URIs are rejected by Android 7+, and the installer needs a URI with granted read permission.
-- The manifest carries `REQUEST_INSTALL_PACKAGES`; on Android 11+ the package installer shows its own
-  "install apps from this source" consent screen when the per-app permission is missing (the .NET binding does not
-  expose `Settings.CanInstallPackages`, and no AndroidX is added for it).
-- **Signature check still applies**: an update only installs if it is signed with the SAME key as the installed APK —
-  a differently-signed build fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (uninstall + install needed instead).
-- The offer is re-sent on every (re)registration until the client catches up; the app re-checks
-  `AppVersion.Compare(offer, current) > 0` locally, so dev builds (`"dev"` sorts above any numeric stamp) never
-  auto-suggest an update, and a mis-stamped older upload can't trigger one.
+Full-tunnel mode and per-app selection are **global connection settings** on `MainActivity`, not per-profile fields.
+The main screen shows a **Full tunnel** checkbox and an **Apps** label/button that opens the app picker; both apply to
+whichever profile **or chain** is currently selected. `ProfileEditActivity` no longer carries these fields — it edits only
+connection identity (name, host, ports, stealth). `ProfileSettingsActivity` handles chain editing for the
+chain-connection feature. The `ProfileStore` persists `fullTunnel` and `selectedApps` as top-level keys in
+SharedPreferences alongside the active profile index, so they survive restarts independently of any single profile.
 
 ## Build & usage
 

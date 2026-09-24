@@ -184,4 +184,104 @@ public class MultiNetworkTests
             Assert.False(server.TryResolve("nope", "alice-pc", out _));
         }
     }
+
+    [Fact]
+    public async Task Static_Ip_Persists_Across_Server_Restart()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var networks = new NetworkStore(null, ControlClient.PskDefault);
+        var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
+
+        string assignedIp;
+        KeyPair kp;
+        await using (var fx = MeshServerFixture.Create(networks, clients))
+        {
+            var (conn, reg, rej, k) = await ControlClient.RegisterAsync(fx, "default", "persist-test", cts.Token);
+            using (conn)
+            {
+                Assert.Null(rej);
+                Assert.NotNull(reg);
+                assignedIp = reg!.AssignedIp;
+                kp = k;
+            }
+        }
+
+        await using (var fx2 = MeshServerFixture.Create(networks, clients))
+        {
+            var nodeId = Identity.Display(kp.Id);
+            var mac = Membership.ComputeMacForNetwork(ControlClient.PskDefault, "default", nodeId, kp.Public.ToHex()).ToHex();
+            var (conn2, reg2, rej2) = await ControlClient.RawRegisterAsync(fx2.Server, nodeId, kp.Public.ToHex(),
+                ControlClient.PskDefault, "default", "persist-test", cts.Token, authMac: mac);
+            using (conn2)
+            {
+                Assert.Null(rej2);
+                Assert.NotNull(reg2);
+                Assert.Equal(assignedIp, reg2!.AssignedIp);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task New_Client_Does_Not_Collide_With_Persisted_Ip()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var networks = new NetworkStore(null, ControlClient.PskDefault);
+        var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
+
+        string firstIp;
+        await using (var fx = MeshServerFixture.Create(networks, clients))
+        {
+            var (conn, reg, rej, _) = await ControlClient.RegisterAsync(fx, "default", "first-client", cts.Token);
+            using (conn)
+            {
+                Assert.Null(rej);
+                firstIp = reg!.AssignedIp;
+            }
+        }
+
+        await using (var fx2 = MeshServerFixture.Create(networks, clients))
+        {
+            var (conn2, reg2, rej2, _) = await ControlClient.RegisterAsync(fx2, "default", "second-client", cts.Token);
+            using (conn2)
+            {
+                Assert.Null(rej2);
+                Assert.NotEqual(firstIp, reg2!.AssignedIp);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Revoked_Client_Ip_Is_Reused_By_New_Client()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var networks = new NetworkStore(null, ControlClient.PskDefault);
+        var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
+
+        string revokedIp;
+        ClientConfig revokedCfg;
+        await using (var fx = MeshServerFixture.Create(networks, clients))
+        {
+            var (cfg, kp) = fx.Mint("default", "to-revoke");
+            revokedCfg = cfg;
+            var mac = Membership.ComputeMacForNetwork(ControlClient.PskDefault, "default", Identity.Display(kp.Id), kp.Public.ToHex()).ToHex();
+            var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(),
+                ControlClient.PskDefault, "default", "to-revoke", cts.Token, authMac: mac);
+            using (conn)
+            {
+                Assert.Null(rej);
+                revokedIp = reg!.AssignedIp;
+            }
+            clients.RevokeClient("default", cfg.ClientId!);
+        }
+
+        await using (var fx2 = MeshServerFixture.Create(networks, clients))
+        {
+            var (conn2, reg2, rej2, _) = await ControlClient.RegisterAsync(fx2, "default", "after-revoke", cts.Token);
+            using (conn2)
+            {
+                Assert.Null(rej2);
+                Assert.Equal(revokedIp, reg2!.AssignedIp);
+            }
+        }
+    }
 }

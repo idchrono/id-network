@@ -32,7 +32,7 @@ public class DnsWebApiTests : IAsyncLifetime
         _store = new DnsStore(null);
         _ctl = new DnsController(_registry);
         _web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients,
-            null, null, null, null, DnsStore: _store, DnsCtl: _ctl));
+            null, null, null, DnsStore: _store, DnsCtl: _ctl));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
         return Task.CompletedTask;
@@ -92,7 +92,7 @@ public class DnsWebApiTests : IAsyncLifetime
         var d = await GetAsync();
         var s = d.GetProperty("settings");
         Assert.True(s.GetProperty("enabled").GetBoolean());
-        Assert.Equal(53, s.GetProperty("port").GetInt32());
+        Assert.Equal(5353, s.GetProperty("port").GetInt32());
         Assert.True(s.GetProperty("useDoh").GetBoolean());
         Assert.Equal("https://cloudflare-dns.com/dns-query", s.GetProperty("dohUrl").GetString());
         Assert.False(s.TryGetProperty("plainUpstream", out _)); // null omitted

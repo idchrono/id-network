@@ -13,21 +13,20 @@
 
 | Feature | Description | Blockers |
 |---------|-------------|----------|
-| [Extended Mode](features/extended-mode.md) | Per-app and per-domain mesh routing: select specific applications and domain zones to route through the idnet mesh while all other traffic remains untouched. Replaces/augments current Proxy Mode with nftables-based process marking and DNS interception. | None |
-
+| [Extended Mode](features/extended-mode.md) | Per-app and per-domain mesh routing: select specific applications and domain zones to route through the idnet mesh while all other traffic remains untouched, via nftables process marking and a local DNS interceptor. **In progress** — mode, routing/nftables scaffolding and rule management (store + API + web UI) are in (4720a7a); `ProcessWatcher`/`DnsInterceptor` still need to be started on connect. | None |
 | [OpenWrt Client](features/openwrt-client.md) | Standalone OpenWrt client (`idnet-openwrt`) that joins the mesh, creates a TUN interface and integrates natively with OpenWrt's networking stack (UCI, netifd, dnsmasq, procd). Written in C (or Rust) — no .NET runtime on router hardware; only the `IdNet.Core` protocol logic is reused as reference. | None |
+| [In-Session Auto-Reconnect](features/auto-reconnect.md) | Detect in-session tunnel death (silent TUN pump exit, overlay IP reassignment) in IdNet.Droid and IdNet.Desktop and re-establish the connection with the same profile/chain: bounded retries (10 attempts, 1s→30s backoff) then a visible "press Connect" error. In-session only — no auto-connect after process death. | None |
+| [Mesh Inter-Device Access](features/mesh-inter-device-access.md) | Enable seamless SSH/RDP/arbitrary TCP access between mesh peers via overlay IP and `*.idnet` DNS on Desktop and Android. Includes peer list UI, CLI, and optional per-peer access control. No protocol changes — leverages existing P2P transport. | None |
 
 ## Tasks
 
 | Task | Description | Blockers |
 |------|-------------|----------|
-| _(none open)_ | | |
 
 ## Bugs
 
 | Bug | Description | Blockers |
 |-----|-------------|----------|
-| _(none yet)_ | | |
 
 ## Archive
 
@@ -41,4 +40,8 @@
 | [Android DNS-over-HTTPS](archive/tasks/android-dns-over-https.md) | task | 2026-09-22 (c34e51f) |
 | [Server-Controlled DNS](archive/features/server-controlled-dns.md) | feature | 2026-09-23 (1801df0) |
 | [Chain Connection](archive/features/chain-connection.md) | feature | 2026-09-23 (cc924cb) |
-| [Chain Connection](archive/features/chain-connection.md) | feature | 2026-09-23 (cc924cb) |
+| [DNS Port 53 Bind Failure](archive/bugs/dns-port-53-bind-failure.md) | bug | 2026-09-24 (0244dff) |
+| [Remove Online Client Updates](archive/tasks/remove-online-client-updates.md) | task | 2026-09-24 (284f97b) |
+| [Static IP Lease](archive/features/static-ip-lease.md) | feature | 2026-09-24 (b6be180) |
+| [Android Connection Settings Refactor](archive/features/android-connection-settings-refactor.md) | feature | 2026-09-24 (d6c86b8) |
+| [Android Chain Connection](archive/features/android-chain-connection.md) | feature | 2026-09-24 (2315fe5, d6c86b8) |

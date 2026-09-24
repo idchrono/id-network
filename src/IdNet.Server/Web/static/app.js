@@ -453,81 +453,6 @@ function confirmRevoke(c) {
   modal(card);
 }
 
-// ---- client updates (artifact store; distributed to clients in-band) ----------------------
-
-$("#updates").onclick = () => openUpdates();
-
-async function openUpdates() {
-  let data;
-  try { data = await api("/api/updates"); }
-  catch (e) { toast(e.message, true); return; }
-  const list = data.updates || [];
-
-  const table = el("table");
-  table.append(el("thead", null, el("tr", null,
-    el("th", null, "platform"), el("th", null, "version"), el("th", null, "file"),
-    el("th", null, "size"), el("th", null, "uploaded"), el("th", null, ""))));
-  const tb = el("tbody");
-  for (const u of list) {
-    const del = el("button", "ghost danger", "delete");
-    del.onclick = () => {
-      if (!confirm(`delete the ${u.platform} v${u.version} artifact? in-flight downloads of it fail.`)) return;
-      api(`/api/updates/${encodeURIComponent(u.id)}`, { method: "DELETE" })
-        .then(() => { toast("artifact deleted"); openUpdates(); })
-        .catch((e) => toast(e.message, true));
-    };
-    tb.append(el("tr", null,
-      el("td", null, el("span", "badge", u.platform)),
-      el("td", "mono", u.version),
-      el("td", "mono dim", u.fileName),
-      el("td", "dim", (u.size / 1024 / 1024).toFixed(1) + " MB"),
-      el("td", "dim", relTime(u.uploadedAtUtc)),
-      el("td", "row-actions", del)));
-  }
-  table.append(tb);
-
-  const plat = el("select");
-  for (const p of ["android", "linux", "darwin", "windows"]) plat.append(el("option", null, p));
-  const ver = el("input"); ver.placeholder = "build stamp, e.g. 2026.09.18.120000";
-  const file = el("input"); file.type = "file";
-
-  const err = el("p", "error");
-  const upload = el("button", "primary", "upload");
-  const close = el("button", "ghost", "close");
-  close.onclick = closeModal;
-  upload.onclick = async () => {
-    err.textContent = "";
-    if (!file.files[0]) { err.textContent = "pick a file (APK or single-file binary)"; return; }
-    if (!ver.value.trim()) { err.textContent = "version is required — the build stamp the file carries"; return; }
-    const fd = new FormData();
-    fd.append("platform", plat.value);
-    fd.append("version", ver.value.trim());
-    fd.append("file", file.files[0], file.files[0].name);
-    try {
-      upload.disabled = true;
-      const res = await fetch("/api/updates", { method: "POST", body: fd, headers: { Authorization: "Bearer " + state.token } });
-      let body = null;
-      try { body = await res.json(); } catch { /* no body */ }
-      if (!res.ok) throw new Error((body && body.error) || "HTTP " + res.status);
-      toast(`uploaded ${file.files[0].name} for ${plat.value} v${body.update.version}`);
-      openUpdates(); // refresh the modal in place
-    } catch (e) { err.textContent = e.message; upload.disabled = false; }
-  };
-
-  const card = el("div", "card");
-  card.append(
-    el("h2", null, "client updates"),
-    p("Upload the newest client build. Connected clients are offered it at (re)registration (by platform + version) and download it over the already-authenticated control channel — no public port needed. The version must be the build's own stamp (the app shows it as “v…”; the build prints it)."),
-    field("platform", plat),
-    field("version", ver),
-    field("file", file),
-    el("div", "btns", upload, close, err),
-    el("h3", null, "uploaded"),
-    list.length ? table : p("nothing uploaded yet."),
-  );
-  modal(card);
-}
-
 // ---- DNS (server-global; plan server-controlled-dns) ----------------------------------
 // The server is the mesh's single DNS authority: it answers *.idnet from the live directory and
 // forwards foreign names to a DoH provider (or a plain-UDP upstream). The served endpoint — the
@@ -587,7 +512,7 @@ async function openDns() {
   const card = el("div", "card");
   card.append(
     el("h2", null, "dns"),
-    p("The server answers *.idnet from the live directory and forwards foreign names to the provider below. The endpoint (gateway overlay ip + port) is delivered to members at registration and pushed on every change. Port 53 needs root."),
+    p("The server answers *.idnet from the live directory and forwards foreign names to the provider below. The endpoint (gateway overlay ip + port) is delivered to members at registration and pushed on every change."),
     el("div", "check", (() => { const l = el("label", "inline"); l.append(enable, " serve dns"); return l; })()),
     field("listen port", port),
     el("div", "check", (() => { const l = el("label", "inline"); l.append(useDoh, " dns-over-https for foreign names"); return l; })()),

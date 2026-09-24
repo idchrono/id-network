@@ -7,8 +7,11 @@ const state = {
   profiles: [],
   chains: [],
   activeId: null,
+  mode: "split",
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
+  appRules: [],
+  domainRules: [],
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -56,7 +59,7 @@ function connectSse() {
   es = new EventSource("/api/events?token=" + encodeURIComponent(state.token));
   es.addEventListener("state", (e) => {
     state.st = JSON.parse(e.data);
-    renderConnection(); renderUpdate(); renderPeers(); renderHeader();
+    renderConnection(); renderPeers(); renderHeader();
     api("/api/stats").then(renderStats).catch(() => {}); // transitions (connect/disconnect) re-baseline the stats card
   });
   es.addEventListener("stats", (e) => renderStats(JSON.parse(e.data))); // 1 Hz while a session is live
@@ -110,7 +113,7 @@ function renderProfiles() {
       (p) => `<tr${p.id === state.activeId ? ' class="active-prof"' : ""}>
         <td class="name">${esc(p.name)}</td>
         <td class="mono">${esc(p.host)}:${esc(p.tcpPort)}</td>
-        <td>${p.fullTunnel ? '<span class="badge">full</span> ' : ""}${(p.localSubnets || []).length ? '<span class="badge">lan ' + p.localSubnets.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
+        <td>${(p.localSubnets || []).length ? '<span class="badge">lan ' + p.localSubnets.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
         <td>${p.nodeKeyHex ? '<span class="badge key">device key</span>' : '<span class="badge">no key</span>'}</td>
         <td class="row-actions">
           <button data-edit="${p.id}">edit</button>
@@ -140,13 +143,55 @@ function renderProfiles() {
       .join("");
   }
 
-  syncMode();
+  renderModeRadios();
 }
 
-function syncMode() {
-  const p = selectedProfile();
-  const mode = p && p.fullTunnel ? "full" : "split";
+// The mode is a connection-time selection persisted by the client (not a profile field); the radios always
+// mirror state.mode, and are locked while the tunnel is not idle.
+function renderModeRadios() {
+  const mode = state.mode === "extended" ? "extended" : state.mode === "full" ? "full" : "split";
   $(`#mode-${mode}`).checked = true;
+  const locked = state.st.state !== "idle";
+  document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.disabled = locked; });
+}
+
+function renderExtendedPanel() {
+  const panel = $("#extended-panel");
+  if (panel) panel.style.display = state.mode === "extended" ? "" : "none";
+  renderAppRules();
+  renderDomainRules();
+}
+
+function renderAppRules() {
+  const tbody = $("#app-rules tbody");
+  if (!tbody) return;
+  $("#app-rules-empty").style.display = state.appRules.length ? "none" : "";
+  tbody.innerHTML = state.appRules
+    .map((r) => `<tr class="${r.enabled ? '' : 'dim'}">
+      <td class="name">${esc(r.name)}</td>
+      <td class="mono dim">${esc(r.exePath || "—")}</td>
+      <td class="row-actions">
+        <button data-app-toggle="${r.id}">${r.enabled ? "disable" : "enable"}</button>
+        <button data-app-del="${r.id}" class="danger">delete</button>
+      </td>
+    </tr>`)
+    .join("");
+}
+
+function renderDomainRules() {
+  const tbody = $("#domain-rules tbody");
+  if (!tbody) return;
+  $("#domain-rules-empty").style.display = state.domainRules.length ? "none" : "";
+  tbody.innerHTML = state.domainRules
+    .map((r) => `<tr class="${r.enabled ? '' : 'dim'}">
+      <td class="name mono">${esc(r.pattern)}</td>
+      <td><span class="badge ${r.type === 'exclude' ? 'key' : ''}">${esc(r.type)}</span></td>
+      <td class="row-actions">
+        <button data-domain-toggle="${r.id}">${r.enabled ? "disable" : "enable"}</button>
+        <button data-domain-del="${r.id}" class="danger">delete</button>
+      </td>
+    </tr>`)
+    .join("");
 }
 
 function renderConnection() {
@@ -160,11 +205,13 @@ function renderConnection() {
   btn.classList.toggle("active", up || busy);
   btn.disabled = busy && !up;
 
+  renderModeRadios();
+
   if (p) {
     $("#summary").textContent =
       `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
       (s.exitNode ? " · EXIT NODE" : "") +
-      (s.fullTunnel || (p.fullTunnel && !up) ? " · full tunnel" : "") +
+      ((up ? s.fullTunnel : state.mode === "full") ? " · full tunnel" : "") +
       (s.overlayIp ? ` · ${s.overlayIp}/${(s.subnet || "").split("/")[1] || 16}` : "");
   }
 
@@ -173,33 +220,7 @@ function renderConnection() {
   st.className = "status " + (up ? "ok" : String(s.status).startsWith("error") ? "err" : "");
 }
 
-// Self-update row: offer (download it, in-band) / progress / verified file (install = binary replace + restart).
-// A verified file stays actionable after a disconnect — applying it needs no tunnel.
-function renderUpdate() {
-  const row = $("#update-row");
-  const u = state.st.update;
-  const btn = $("#update-btn");
-  const txt = $("#update-text");
-  if (!u || (!u.offered && !u.fileReady)) { row.classList.add("hidden"); return; }
-  row.classList.remove("hidden");
-  if (u.fileReady) {
-    txt.textContent = `v${u.version || "?"} downloaded — install to apply (restarts the client)`;
-    btn.textContent = "Install";
-    btn.disabled = false;
-  } else if (u.status && u.status.startsWith("downloading")) {
-    txt.textContent = u.status + " (over the tunnel)";
-    btn.textContent = "…";
-    btn.disabled = true;
-  } else if (u.status && u.status.startsWith("error")) {
-    txt.textContent = u.status;
-    btn.textContent = "retry";
-    btn.disabled = false;
-  } else if (u.offered) {
-    txt.textContent = `update available: v${state.st.appVersion || "?"} → v${u.offered.version} (${Math.max(1, Math.round(u.offered.size / 1048576))} MB)`;
-    btn.textContent = "Update";
-    btn.disabled = false;
-  } else { row.classList.add("hidden"); return; }
-}
+// Self-update row removed.
 
 function renderPeers() {
   const peers = state.st.peers || [];
@@ -284,14 +305,41 @@ async function refreshProfiles() {
   const data = await api("/api/profiles");
   state.profiles = data.profiles || [];
   state.chains = data.chains || [];
-  if (!(state.activeId && (data.profiles.some((p) => p.id === state.activeId) || state.activeId.startsWith("chain:"))))
-    state.activeId = data.activeId;
+  state.mode = data.mode === "full" ? "full" : data.mode === "extended" ? "extended" : "split";
+  const valid = state.activeId
+    && (data.profiles.some((p) => p.id === state.activeId)
+        || data.chains.some((c) => "chain:" + c.id === state.activeId));
+  if (!valid) state.activeId = data.activeId;
   renderProfiles();
   renderConnection();
+  renderExtendedPanel();
+}
+
+async function refreshAppRules() {
+  try {
+    const data = await api("/api/app-rules");
+    state.appRules = data.rules || [];
+    renderAppRules();
+  } catch {}
+}
+
+async function refreshDomainRules() {
+  try {
+    const data = await api("/api/domain-rules");
+    state.domainRules = data.rules || [];
+    renderDomainRules();
+  } catch {}
+}
+
+// Persist the selection (target + mode) so a reopened window restores it. Fire-and-forget: a failure just
+// means the client couldn't persist it (it toasts), the local state stays what the user picked.
+function pushSelection() {
+  api("/api/selection", { method: "POST", body: JSON.stringify({ profileId: state.activeId, mode: state.mode }) })
+    .catch((e) => toast(e.message, true));
 }
 
 function openProfileModal(existing) {
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", fullTunnel: false, stealth: false, localSubnets: ["192.168.1.0/24"] };
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", stealth: false, localSubnets: ["192.168.1.0/24"] };
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -304,8 +352,7 @@ function openProfileModal(existing) {
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
     <div class="field"><label>local subnets <span class="dim">(comma-separated CIDR, bypass tunnel in full-tunnel mode)</span></label>
       <input id="f-local-subnets" value="${esc((p.localSubnets || []).join(", "))}" placeholder="192.168.1.0/24, 10.0.0.0/8"></div>
-    <label class="check inline"><input id="f-ft" type="checkbox" class="check"${p.fullTunnel ? " checked" : ""}> full tunnel</label>
-    <p class="dim hint">DNS is served by the mesh server — nothing to configure here (the client points its system DNS at the mesh automatically while connected).</p>
+    <p class="dim hint">DNS is served by the mesh server — nothing to configure here (the client points its system DNS at the mesh automatically while connected). The tunnel mode (split / full) is picked at connect time, not per profile.</p>
     <div class="btns">
       <button id="m-save" class="primary">save</button>
       <button id="m-cancel" class="ghost">cancel</button>
@@ -319,7 +366,6 @@ function openProfileModal(existing) {
       tcpPort: parseInt($("#f-tcp").value, 10),
       udpPort: parseInt($("#f-udp").value, 10),
       pskHex: existing && existing.nodeKeyHex ? existing.pskHex : $("#f-psk").value.trim(),
-      fullTunnel: $("#f-ft").checked,
       stealth: true,
       localSubnets: $("#f-local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
     };
@@ -328,8 +374,9 @@ function openProfileModal(existing) {
         ? (await api("/api/profiles/" + existing.id, { method: "PUT", body: JSON.stringify(body) })).profile
         : (await api("/api/profiles", { method: "POST", body: JSON.stringify(body) })).profile;
       closeModal();
+      if (existing && saved.id === existing.id) state.activeId = saved.id; // editing a profile selects it
       await refreshProfiles();
-      if (existing && saved.id === existing.id) state.activeId = saved.id;
+      pushSelection();
       toast("profile “" + saved.name + "” saved");
     } catch (e) { $("#m-error").textContent = e.message; }
   };
@@ -383,12 +430,12 @@ async function doConnect() {
   const active = state.activeId;
   if (!active) return;
   try {
-    const mode = document.querySelector('input[name="conn-mode"]:checked').value;
+    const full = state.mode === "full";
     if (active.startsWith("chain:")) {
       const chainId = active.slice(6);
-      await api("/api/chain-connect", { method: "POST", body: JSON.stringify({ profileId: chainId, fullTunnel: mode === "full" }) });
+      await api("/api/chain-connect", { method: "POST", body: JSON.stringify({ profileId: chainId, fullTunnel: full }) });
     } else {
-      await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active, fullTunnel: mode === "full" }) });
+      await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active, fullTunnel: full }) });
     }
   } catch (e) { toast(e.message, true); }
 }
@@ -410,9 +457,11 @@ async function enter(token) {
     await refreshProfiles();
     $("#gate").classList.add("hidden");
     $("#app").classList.remove("hidden");
-    renderConnection(); renderUpdate(); renderPeers(); renderHeader();
+    renderConnection(); renderPeers(); renderHeader();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
     api("/api/stats").then(renderStats).catch(() => {});
+    refreshAppRules();
+    refreshDomainRules();
     connectSse();
   } catch (e) {
     localStorage.removeItem("idnet.client.token");
@@ -442,22 +491,22 @@ $("#toggle").onclick = () => {
   else doConnect();
 };
 
-$("#update-btn").onclick = async () => {
-  const u = state.st.update;
-  if (!u) return;
-  try {
-    if (u.fileReady) {
-      if (!confirm("Install the update now? The client binary is replaced and the process restarts.")) return;
-      await api("/api/update/apply", { method: "POST" });
-      toast("installing — the client will restart…");
-    } else {
-      await api("/api/update", { method: "POST" }); // progress arrives over SSE (state events)
-    }
-  } catch (e) { toast(e.message, true); }
+$("#profile-select").onchange = (e) => {
+  state.activeId = e.target.value;
+  renderProfiles();
+  renderConnection();
+  pushSelection();
 };
-
-$("#profile-select").onchange = (e) => { state.activeId = e.target.value; renderProfiles(); renderConnection(); };
-document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.onchange = () => renderConnection(); });
+// The mode is locked while the tunnel is active (the radios are disabled then); a change persists the selection.
+document.querySelectorAll('input[name="conn-mode"]').forEach((r) => {
+  r.onchange = () => {
+    if (state.st.state !== "idle") { renderModeRadios(); return; }
+    state.mode = r.value;
+    renderConnection();
+    renderExtendedPanel();
+    pushSelection();
+  };
+});
 
 $("#profiles").addEventListener("click", (e) => {
   const id = e.target.dataset.edit || e.target.dataset.del;
@@ -529,6 +578,85 @@ $("#chains").addEventListener("click", (e) => {
     api("/api/chains/" + delId, { method: "DELETE" })
       .then(() => { toast("chain deleted"); return refreshProfiles(); })
       .catch((err) => toast(err.message, true));
+  }
+});
+
+// ---- extended mode: app rules ---------------------------------------------------------------
+const addAppRuleBtn = $("#add-app-rule");
+if (addAppRuleBtn) addAppRuleBtn.onclick = async () => {
+  let processes = [];
+  try { const d = await api("/api/processes"); processes = d.processes || []; } catch {}
+  const rows = processes.slice(0, 200).map((p) =>
+    `<label class="checkline"><input type="checkbox" class="proc-check" data-name="${esc(p.name)}" data-exe="${esc(p.exePath)}"> ${esc(p.name)} <span class="dim mono">${esc(p.exePath || "")}</span></label>`
+  ).join("");
+  showModal(`
+    <h2>Select application</h2>
+    <div class="field"><input id="proc-search" placeholder="search…"></div>
+    <div id="proc-list" style="max-height:300px;overflow:auto;margin:10px 0">${rows || '<p class="dim">no processes found</p>'}</div>
+    <div class="btns">
+      <button id="proc-add" class="primary">add selected</button>
+      <button id="proc-cancel" class="ghost">cancel</button>
+    </div>`);
+  $("#proc-cancel").onclick = closeModal;
+  $("#proc-search").oninput = (e) => {
+    const q = e.target.value.toLowerCase();
+    document.querySelectorAll("#proc-list label").forEach((l) => {
+      l.style.display = l.textContent.toLowerCase().includes(q) ? "" : "none";
+    });
+  };
+  $("#proc-add").onclick = async () => {
+    const checks = document.querySelectorAll(".proc-check:checked");
+    for (const c of checks) {
+      await api("/api/app-rules", { method: "POST", body: JSON.stringify({ name: c.dataset.name, exePath: c.dataset.exe }) }).catch(() => {});
+    }
+    closeModal();
+    await refreshAppRules();
+    toast("app rule(s) added");
+  };
+};
+
+$("#app-rules").addEventListener("click", (e) => {
+  const toggleId = e.target.dataset.appToggle;
+  const delId = e.target.dataset.appDel;
+  if (toggleId) {
+    api("/api/app-rules/" + toggleId, { method: "PUT" }).then(refreshAppRules).catch((err) => toast(err.message, true));
+  } else if (delId && confirm("delete this app rule?")) {
+    api("/api/app-rules/" + delId, { method: "DELETE" }).then(() => { toast("rule deleted"); return refreshAppRules(); }).catch((err) => toast(err.message, true));
+  }
+});
+
+// ---- extended mode: domain rules ------------------------------------------------------------
+const addDomainRuleBtn = $("#add-domain-rule");
+if (addDomainRuleBtn) addDomainRuleBtn.onclick = () => {
+  showModal(`
+    <h2>Add domain rule</h2>
+    <div class="field"><label>pattern <span class="dim">(.example.com for subdomains)</span></label><input id="dr-pattern" placeholder=".example.com"></div>
+    <div class="field"><label>type</label><select id="dr-type"><option value="include">include</option><option value="exclude">exclude</option></select></div>
+    <div class="btns">
+      <button id="dr-save" class="primary">add</button>
+      <button id="dr-cancel" class="ghost">cancel</button>
+      <p id="dr-error" class="error"></p>
+    </div>`);
+  $("#dr-cancel").onclick = closeModal;
+  $("#dr-save").onclick = async () => {
+    const pattern = $("#dr-pattern").value.trim();
+    if (!pattern) { $("#dr-error").textContent = "pattern is required"; return; }
+    try {
+      await api("/api/domain-rules", { method: "POST", body: JSON.stringify({ pattern, type: $("#dr-type").value }) });
+      closeModal();
+      await refreshDomainRules();
+      toast("domain rule added");
+    } catch (e) { $("#dr-error").textContent = e.message; }
+  };
+};
+
+$("#domain-rules").addEventListener("click", (e) => {
+  const toggleId = e.target.dataset.domainToggle;
+  const delId = e.target.dataset.domainDel;
+  if (toggleId) {
+    api("/api/domain-rules/" + toggleId, { method: "PUT" }).then(refreshDomainRules).catch((err) => toast(err.message, true));
+  } else if (delId && confirm("delete this domain rule?")) {
+    api("/api/domain-rules/" + delId, { method: "DELETE" }).then(() => { toast("rule deleted"); return refreshDomainRules(); }).catch((err) => toast(err.message, true));
   }
 });
 

@@ -17,7 +17,7 @@ public class DnsStoreTests
         Assert.Equal(DnsSettings.Defaults, store.Current);
         var d = DnsSettings.Defaults;
         Assert.True(d.Enabled);
-        Assert.Equal(53, d.Port);
+        Assert.Equal(5353, d.Port);
         Assert.True(d.UseDoh);
         Assert.Equal("https://cloudflare-dns.com/dns-query", d.DohUrl);
         Assert.Null(d.PlainUpstream);
@@ -61,7 +61,7 @@ public class DnsStoreTests
         {
             File.WriteAllText(path, """{"enabled":true,"port":0,"useDoh":true,"dohUrl":"","plainUpstream":"  "}""");
             var s = new DnsStore(path).Current;
-            Assert.Equal(53, s.Port); // port 0 is not bindable by choice — clamp to the default
+            Assert.Equal(5353, s.Port); // port 0 is not bindable by choice — clamp to the default
             Assert.Equal("https://cloudflare-dns.com/dns-query", s.DohUrl); // blank URL clamps to the default
             Assert.Null(s.PlainUpstream); // blank upstream normalizes to null
         }

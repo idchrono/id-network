@@ -36,6 +36,19 @@ public readonly record struct OverlaySubnet(uint Base, int Prefix, string Cidr)
         var v = Base + offset;
         return $"{(v >> 24) & 0xFF}.{(v >> 16) & 0xFF}.{(v >> 8) & 0xFF}.{v & 0xFF}";
     }
+
+    /// <summary>The 1-based host offset for an IP within this subnet, or null when the address falls outside it.
+    /// Used to initialize the sequential allocator past any already-persisted assignments so new clients never
+    /// collide with existing ones.</summary>
+    public uint? OffsetOf(string ip)
+    {
+        if (!System.Net.IPAddress.TryParse(ip, out var addr)) return null;
+        var b = addr.GetAddressBytes();
+        if (b.Length != 4) return null;
+        uint v = ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+        if (v <= Base || v >= Base + Hosts + 1) return null; // outside [base+1 .. base+hosts]
+        return v - Base;
+    }
 }
 
 /// <summary>Persisted configuration of hosted networks (the networks.json file) and the <see cref="INetworkAdmin"/>

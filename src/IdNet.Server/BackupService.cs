@@ -25,7 +25,7 @@ public sealed record BackupResult(bool Completed, string? FileName, string? Erro
 /// binary, same data dir); there is no target-side backup timer or script.
 ///
 /// A backup is a tar.gz of the whole data dir (networks.json with every network's PSK, clients.json,
-/// updates.json + updates/, the gateway key, dns.json, backups.json) minus the backup directory itself
+/// the gateway key, dns.json, backups.json) minus the backup directory itself
 /// and stray *.tmp files. The stores persist atomically (tmp+rename), so a snapshot is always a set of
 /// complete files. The manifest (backups.json) is reconciled against the directory at load — a manually
 /// deleted file drops out of the list.
