@@ -17,11 +17,13 @@
 | [OpenWrt Client](features/openwrt-client.md) | Standalone OpenWrt client (`idnet-openwrt`) that joins the mesh, creates a TUN interface and integrates natively with OpenWrt's networking stack (UCI, netifd, dnsmasq, procd). Written in C (or Rust) — no .NET runtime on router hardware; only the `IdNet.Core` protocol logic is reused as reference. | None |
 | [In-Session Auto-Reconnect](features/auto-reconnect.md) | Detect in-session tunnel death (silent TUN pump exit, overlay IP reassignment) in IdNet.Droid and IdNet.Client and re-establish the connection with the same profile/chain: bounded retries (10 attempts, 1s→30s backoff) then a visible "press Connect" error. In-session only — no auto-connect after process death. | None |
 | [Mesh Inter-Device Access](features/mesh-inter-device-access.md) | Enable seamless SSH/RDP/arbitrary TCP access between mesh peers via overlay IP and `*.idnet` DNS on Desktop and Android. Includes peer list UI, CLI, and optional per-peer access control. No protocol changes — leverages existing P2P transport. | None |
+| [Windows Client](features/windows-client.md) | Headless `IdNet.WinClient` (`idnet-win.exe`) with the Linux client's base logic — profiles, join links, connect/disconnect, chains, embedded web UI, single instance, deep links — on a Wintun adapter with `netsh`/P-Invoke routing. No GUI, no extended mode. Built on the shared `IdNet.Client.Core`. | Depends on the `rename-client-projects` task; exit-node NAT on Windows may be refused initially |
 
 ## Tasks
 
 | Task | Description | Blockers |
 |------|-------------|----------|
+| [Rename Client Projects + Extract IdNet.Client.Core](tasks/rename-client-projects.md) | `IdNet.Client` → `IdNet.LinuxClient` (binary `idnet-desktop` → `idnet-linux`), `IdNet.Droid` → `IdNet.DroidClient` (project/namespace only — package id and APK name untouched), and extract the OS-neutral client logic into a shared `IdNet.Client.Core` library with platform seams for the upcoming Windows and macOS clients. | None |
 
 ## Bugs
 
