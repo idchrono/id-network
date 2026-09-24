@@ -1,6 +1,6 @@
 # Container Deploy — the server and the client run as containers, installed over SSH in one step
 
-## Status: Completed (2026-09-24 — commit pending)
+## Status: Completed (2026-09-24 — 034e97c)
 
 Two deploy forms, one shared foundation.
 

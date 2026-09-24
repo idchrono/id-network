@@ -33,7 +33,7 @@
 
 | Item | Kind | Completed |
 |------|------|-----------|
-| [Container Deploy](archive/features/container-deploy.md) | feature | 2026-09-24 (commit pending) |
+| [Container Deploy](archive/features/container-deploy.md) | feature | 2026-09-24 (034e97c) |
 | [Join Links](archive/features/join-links.md) | feature | 2026-09-21 (0e1c325) |
 | [Auto Server Address](archive/features/auto-server-address.md) | feature | 2026-09-22 (d0ecd15) |
 | [DNS Improvements](archive/tasks/dns-improvements.md) | task | 2026-09-21 (c2e472d) |
