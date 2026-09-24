@@ -1,0 +1,315 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using IdNet.Server;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>BackupService (plan container-deploy): in-server backups — config store, single-flight
+/// CreateAsync, the scheduler (injectable clock), retention, exclusions, manifest reconciliation,
+/// and a valid ustar archive every time.</summary>
+public class BackupServiceTests
+{
+    private sealed class TempDataDir : IDisposable
+    {
+        public string Path { get; }
+        public TempDataDir()
+        {
+            Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"idnet-backups-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(Path);
+        }
+        public void Dispose() { try { Directory.Delete(Path, recursive: true); } catch { } }
+    }
+
+    private static void SeedDataDir(string dir)
+    {
+        File.WriteAllText(Path.Combine(dir, "networks.json"), """{"networks":[{"id":"default","name":"Default","pskHex":"aa","subnet":"100.64.0.0/16"}]}""");
+        File.WriteAllText(Path.Combine(dir, "clients.json"), """{"clients":[]}""");
+        Directory.CreateDirectory(Path.Combine(dir, "updates"));
+        File.WriteAllText(Path.Combine(dir, "updates", "u-1a2b3c_idnet-desktop"), "artifact-bytes");
+    }
+
+    /// <summary>Minimal in-test tar reader (header + data walk) — no system dependency for the unit level;
+    /// the system-`tar` interop is covered by TarGzTests.</summary>
+    private static Dictionary<string, byte[]> ExtractTar(byte[] tar)
+    {
+        var outMap = new Dictionary<string, byte[]>();
+        for (int off = 0; off + 512 <= tar.Length;)
+        {
+            if (tar[off] == 0) break; // end block
+            string Field(int o, int n) => Encoding.ASCII.GetString(tar, off + o, n).TrimEnd('\0', ' ');
+            var size = Convert.ToInt64(Field(124, 11), 8);
+            var name = Field(0, 100);
+            var prefix = Field(345, 155);
+            if (prefix.Length > 0) name = prefix + "/" + name;
+            if (tar[off + 156] == (byte)'0' && size > 0)
+            {
+                var data = new byte[size];
+                Array.Copy(tar, off + 512, data, 0, (int)size);
+                outMap[name] = data;
+            }
+            off += 512 + (int)((size + 511) / 512 * 512);
+        }
+        return outMap;
+    }
+
+    private static byte[] ReadArchive(BackupService svc, BackupInfo info)
+        => TarGz.ReadGz(File.OpenRead(Path.Combine(svc.BackupDirectory, info.FileName)));
+
+    // ---- create ------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Create_Produces_A_Entry_A_Valid_Archive_And_A_Manifest_Row()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var svc = new BackupService(td.Path);
+
+        var info = await svc.CreateAsync();
+        Assert.StartsWith(BackupService.DefaultFileNamePrefix, info.FileName);
+        Assert.EndsWith(".tar.gz", info.FileName);
+        Assert.True(File.Exists(Path.Combine(svc.BackupDirectory, info.FileName)));
+        Assert.True(info.SizeBytes > 0);
+
+        // the recorded SHA-256 is the archive's actual hash
+        var bytes = await File.ReadAllBytesAsync(Path.Combine(svc.BackupDirectory, info.FileName));
+        var sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        Assert.Equal(sha, info.Sha256);
+
+        // the archive is a valid tar with the data dir's content (updates/ included, recursively)
+        var files = ExtractTar(ReadArchive(svc, info));
+        Assert.Equal("""{"networks":[{"id":"default","name":"Default","pskHex":"aa","subnet":"100.64.0.0/16"}]}""", Encoding.UTF8.GetString(files["networks.json"]));
+        Assert.Equal("""{"clients":[]}""", Encoding.UTF8.GetString(files["clients.json"]));
+        Assert.Equal("artifact-bytes", Encoding.UTF8.GetString(files["updates/u-1a2b3c_idnet-desktop"]));
+        Assert.True(files.ContainsKey("backups.json"), "the manifest itself is part of the snapshot");
+
+        // the manifest row landed on disk (a reload sees it)
+        var reloaded = new BackupService(td.Path);
+        var listed = reloaded.List();
+        var row = Assert.Single(listed);
+        Assert.Equal((info.FileName, info.SizeBytes, info.Sha256), (row.FileName, row.SizeBytes, row.Sha256));
+    }
+
+    [Fact]
+    public async Task Create_Excludes_The_Backup_Dir_And_Tmp_Files()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        File.WriteAllText(Path.Combine(td.Path, "stray.tmp"), "not part of any store");
+        File.WriteAllText(Path.Combine(td.Path, "updates", "u-x.tmp"), "half-written artifact");
+        var svc = new BackupService(td.Path);
+        var first = await svc.CreateAsync(); // puts a real archive into the backup dir
+        var second = await svc.CreateAsync(); // a later run must not back up the earlier archives
+
+        var files = ExtractTar(ReadArchive(svc, second));
+        Assert.False(files.Keys.Any(k => k.EndsWith(".tmp")), $"stray .tmp files leaked into the archive: {string.Join(", ", files.Keys)}");
+        Assert.False(files.Keys.Any(k => k.StartsWith("backups/")), "the backup dir must not back up itself");
+        Assert.False(files.Keys.Select(Path.GetFileName).Contains(first.FileName), "an earlier archive must not be re-archived");
+    }
+
+    [Fact]
+    public async Task Custom_Directory_Outside_The_Data_Dir_Is_Honored()
+    {
+        using var td = new TempDataDir();
+        using var other = new TempDataDir();
+        SeedDataDir(td.Path);
+        var svc = new BackupService(td.Path);
+        var cfg = svc.UpdateConfig(directory: other.Path);
+        Assert.Equal(other.Path, cfg.Directory);
+        Assert.Equal(other.Path, svc.BackupDirectory);
+
+        var info = await svc.CreateAsync();
+        Assert.True(File.Exists(Path.Combine(other.Path, info.FileName)));
+        Assert.False(Directory.Exists(Path.Combine(td.Path, "backups")));
+    }
+
+    // ---- retention ----------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Retention_Trimmes_The_Oldest_Beyond_Keep()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var t = new DateTime(2026, 9, 23, 0, 0, 0, DateTimeKind.Utc);
+        Func<DateTimeOffset> clock = () => new DateTimeOffset(t, TimeSpan.Zero);
+        var slow = new BackupService(td.Path, clock: clock);
+        slow.UpdateConfig(keep: 2);
+        var names = new List<string>();
+        for (int i = 0; i < 4; i++)
+        {
+            t = t.AddHours(1);
+            names.Add((await slow.CreateAsync()).FileName);
+        }
+        Assert.Equal(2, slow.List().Count);
+        var kept = slow.List().Select(b => b.FileName).ToList(); // newest first
+        Assert.Equal([names[3], names[2]], kept);
+        Assert.False(File.Exists(Path.Combine(slow.BackupDirectory, names[0])));
+        Assert.False(File.Exists(Path.Combine(slow.BackupDirectory, names[1])));
+    }
+
+    // ---- manifest reconciliation / delete ------------------------------------------------------
+
+    [Fact]
+    public async Task Manifest_Reconciles_With_The_Directory_On_Load()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var svc = new BackupService(td.Path);
+        var info = await svc.CreateAsync();
+        Assert.Single(svc.List());
+
+        File.Delete(Path.Combine(svc.BackupDirectory, info.FileName)); // an operator deleted it by hand
+        var reloaded = new BackupService(td.Path);
+        Assert.Empty(reloaded.List()); // the row dropped out of the manifest
+        var manifest = File.ReadAllText(Path.Combine(td.Path, "backups.json"));
+        Assert.DoesNotContain(info.FileName, manifest);
+    }
+
+    [Fact]
+    public async Task Delete_Only_Exact_Manifest_Entries()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var svc = new BackupService(td.Path);
+        var info = await svc.CreateAsync();
+
+        Assert.True(svc.Delete(info.FileName));
+        Assert.False(File.Exists(Path.Combine(svc.BackupDirectory, info.FileName)));
+        Assert.Empty(svc.List());
+        Assert.False(svc.Delete(info.FileName), "a deleted entry is unknown now");
+        Assert.False(svc.Delete("../networks.json"), "no traversal through the manifest");
+        Assert.False(svc.Delete("backups/elsewhere.tar.gz"));
+        Assert.False(svc.Delete("nope.tar.gz"));
+        // the data dir itself is untouched by a manifest delete
+        Assert.True(File.Exists(Path.Combine(td.Path, "networks.json")));
+    }
+
+    // ---- config ------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(null, 0, null)]
+    [InlineData(null, 8761, null)]
+    [InlineData(null, null, 0)]
+    [InlineData(null, null, 101)]
+    public async Task Config_Validation_Bounds(bool? enabled, int? interval, int? keep)
+    {
+        using var td = new TempDataDir();
+        var svc = new BackupService(td.Path);
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await Task.Run(() => svc.UpdateConfig(enabled, interval, keep)));
+    }
+
+    [Fact]
+    public async Task Config_Validation_Rejects_Relative_Directory()
+    {
+        using var td = new TempDataDir();
+        var svc = new BackupService(td.Path);
+        Assert.Throws<ArgumentException>(() => svc.UpdateConfig(directory: "relative/backups"));
+    }
+
+    [Fact]
+    public async Task Config_Persists_And_Reloads()
+    {
+        using var td = new TempDataDir();
+        var svc = new BackupService(td.Path);
+        var cfg = svc.UpdateConfig(enabled: false, intervalHours: 6, keep: 3);
+        Assert.Equal((false, 6, 3), (cfg.Enabled, cfg.IntervalHours, cfg.Keep));
+        var reloaded = new BackupService(td.Path);
+        Assert.Equal((false, 6, 3), (reloaded.Config.Enabled, reloaded.Config.IntervalHours, reloaded.Config.Keep));
+    }
+
+    // ---- single-flight -----------------------------------------------------------------------
+
+    [Fact]
+    public async Task CreateAsync_While_A_Run_Is_In_Flight_Throws()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        // a large incompressible update artifact makes the run take long enough to observe the in-flight state
+        var big = Path.Combine(td.Path, "updates", "u-big_idnet-desktop");
+        var data = new byte[1536 * 1024 * 1024];
+        Random.Shared.NextBytes(data); // random = incompressible, so the archive stays ~1.5 GB
+        await File.WriteAllBytesAsync(big, data);
+
+        var svc = new BackupService(td.Path);
+        var run = svc.CreateAsync();
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (!svc.Running && DateTime.UtcNow < deadline) await Task.Delay(10);
+        Assert.True(svc.Running, "the run should still be in flight with a 1.5 GB artifact");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => svc.CreateAsync());
+
+        var info = await run;
+        Assert.True(info.SizeBytes > 1500 * 1024 * 1024, $"archive {info.SizeBytes} bytes");
+    }
+
+    // ---- scheduler ---------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Scheduler_Runs_Only_When_Enabled_And_Then_At_The_Interval()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var t = new DateTime(2026, 9, 23, 0, 0, 0, DateTimeKind.Utc);
+        var clock = () => new DateTimeOffset(t, TimeSpan.Zero);
+        // the fake delay "passes" the requested time by advancing the fake clock
+        // (clamped far from the DateTime overflow the idle spin would otherwise reach).
+        // It must yield to the thread pool: an already-completed task would let RunAsync's
+        // while-loop spin synchronously on the caller's thread and never return. And it must
+        // cost some real time: a zero-cost interval wait would let the loop race through dozens
+        // of 24 h boundaries before the test observes it, and retention would trim the very
+        // archives the assertions read.
+        var delay = async (TimeSpan span, CancellationToken ct) =>
+        {
+            t = t.Add(span);
+            if (t.Year > 3000) t = new DateTime(3000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            await Task.Delay(50, ct).ConfigureAwait(false);
+        };
+        var svc = new BackupService(td.Path, clock: clock, delay: delay);
+        svc.UpdateConfig(intervalHours: 24, keep: 10);
+        svc.UpdateConfig(enabled: false); // start disabled
+
+        using var cts = new CancellationTokenSource();
+        var loop = svc.RunAsync(cts.Token);
+        try
+        {
+            // while disabled: the loop only idles — let it spin (fake time races ahead) and check nothing was made
+            var idleDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < idleDeadline) await Task.Delay(10);
+            Assert.Empty(svc.List());
+
+            var atEnable = t;
+            svc.UpdateConfig(enabled: true);
+            // enabled + no archives yet = due at the very next loop pass (a fresh install backs up
+            // immediately). The loop then races through the 24 h boundaries in fake time, so wait for
+            // two archives and stop the loop to freeze the state before reading it.
+            await WaitUntilAsync(() => svc.List().Count >= 2, TimeSpan.FromSeconds(15));
+            cts.Cancel();
+            try { await loop; } catch (OperationCanceledException) { }
+
+            // the first archive was made right after the enable — inside one interval, not at a later
+            // boundary — and the second is exactly the interval later
+            var listed = svc.List(); // newest first
+            var b1 = listed[^1];
+            var b2 = listed[^2];
+            Assert.InRange(b1.CreatedAtUtc, atEnable, atEnable.AddHours(1));
+            Assert.Equal(TimeSpan.FromHours(24), b2.CreatedAtUtc - b1.CreatedAtUtc);
+        }
+        finally
+        {
+            cts.Cancel();
+            try { await loop; } catch (OperationCanceledException) { }
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> cond, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (!cond())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("the scheduler condition was not met in time");
+            await Task.Delay(10);
+        }
+    }
+}

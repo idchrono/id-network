@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Deploy and run
-description: End-to-end deployment guide: the server as a container, client join, verification, revocation, DNS, client systemd service.
-tags: [deployment, operations, guide]
+description: End-to-end deployment guide: one-SSH container deploy (server + client), client join, verification, revocation, DNS, backups/restore, update/rollback, client systemd service.
+tags: [deployment, operations, guide, systemd]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-24T00:00:00Z }
 ---
 
 # Deploy and run
@@ -56,28 +56,43 @@ generated if none is supplied (the built-in exit node and that network's clients
 # IDNET_PSK_HEX, mounted read-only)
 ```
 
-Or from any dev machine, without SSHing in first — [`scripts/deploy-server-container.sh`](../scripts/deploy-server-container.sh)
-takes a `user@host` and does the whole job: pulls the image from Docker Hub (`idchrono/idnet-server`), or builds +
-pushes it locally when the Hub image is unavailable, then configures the host (ip_forward, `/etc/idnet` + PSK,
-`/var/lib/idnet`, `/dev/net/tun`, removes a legacy binary install, `--firewall` for ufw/firewalld), starts the
-host-networked container and verifies the ports + web API. Re-running updates in place: data, PSK,
-the gateway identity key and the running container's web token all survive.
+Or from any dev machine, without SSHing in first — [`scripts/deploy-container.sh`](../scripts/deploy-container.sh)
+takes a `user@host` and does the whole trip: builds the stamped image locally (or reuses it), transfers it with
+`docker save | gzip | ssh docker load` (the engine is auto-installed when missing), installs a **systemd unit**
+(`idnet-server.service`) driving an ephemeral container with the state in the host dir `/var/lib/idnet`, opens the
+firewall ports (ufw/firewalld, default-on), starts it and waits for the image's healthcheck.
 
 ```bash
-./scripts/deploy-server-container.sh root@1.2.3.4 --exit-node --firewall
+./scripts/deploy-container.sh root@1.2.3.4                      # plain server
+./scripts/deploy-container.sh root@1.2.3.4 --exit-node          # + embedded exit gateway (PSK, TUN, ip_forward)
+./scripts/deploy-container.sh vps --registry ghcr.io/me --auto-update   # + daily auto-update timer
 ```
 
-Under the hood it is `docker compose --profile server up -d` (env: `IDNET_TCP_PORT` / `IDNET_UDP_PORT` /
-`IDNET_WEB_PORT` / `IDNET_WEB_TOKEN`); the `exit` profile is the gateway variant. The **server address** stamped
-into new configs and join links is auto-detected (IP-echo, then the observed client UDP source); pin it with
-`IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work (CGNAT, no egress). The server runs
-**non-root** with
-its data (`networks.json`, `clients.json`) in the `idnet-data` volume. The server runs **host-networked**: control/
-data bind the host ports directly, and the web UI **binds the host's loopback** (127.0.0.1:8787) — reach it with
-`ssh -L 8787:127.0.0.1:8787 vps` (or a tunnel, deliberately). With `--exit-node` it additionally binds the
-gateway's **overlay IP**, so mesh members can also reach it from inside the mesh — never on the public IP (the
-bind address is not configurable). The admin token is the only guard; pin it with `IDNET_WEB_TOKEN`. Image
-details, co-located-server addressing and podman caveats: [containerization.md](./containerization.md).
+- The plain server runs **non-root** (no PSK file — it mints its own into the data dir; a 0600 root file would be
+  unreadable to it). `--exit-node` runs root with `NET_ADMIN` + `/dev/net/tun` and the network PSK mounted
+  (`--psk-file PATH` installs yours, else one is generated on the target and kept there).
+- The **server address** stamped into new configs and join links is auto-detected (IP-echo, then the observed
+  client UDP source); pin it with `IDNET_PUBLIC_IP` (env in the unit) / `--public-ip` (flag) when auto-detection
+  cannot work (CGNAT, no egress).
+- The container is **host-networked**: control/data bind the host ports directly, and the web UI **binds the
+  host's loopback** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps` (deliberately never public).
+  With `--exit-node` it additionally binds the gateway's **overlay IP** (mesh-only; the bind address is not
+  configurable). The pinned admin token is the only guard; pass `--web-token CODE` to pin one (sent over ssh
+  stdin, never argv/logs), else it is generated and printed once.
+- **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
+  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing). Restore it with
+  `./scripts/deploy-container.sh vps --restore idnet-backup-….tar.gz` (uploaded over ssh stdin, run through
+  `/opt/idnet/idnet-restore`: stop → safety-copy the data dir → extract → start).
+- **Update** = re-run the script: a new stamp (new `BUILD_VERSION`) transfers only when it differs, rewrites the
+  env tag and restarts; data, the running container's web token and the backup config survive. Rollback = re-run
+  with the older stamp (its image is still in the local store). `--auto-update` adds a daily systemd timer
+  (`/opt/idnet/idnet-update.sh`) that pulls the registry's latest (or scans the local store), bumps the env tag,
+  restarts and prunes to the two newest stamps; any failure keeps the running image. `--remove [--purge-data]`
+  tears the unit (and optionally the data dir, PSK and images) down.
+
+The `compose.yaml` profiles remain the LOCAL flow (multi-container on one machine); the deployed service is a plain
+`docker run` under systemd — one container, one unit, easy to audit. Image details, co-located-server addressing
+and podman caveats: [containerization.md](./containerization.md).
 
 ## 3. Add a client (in the web UI)
 
@@ -223,6 +238,37 @@ sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json --full
 
 `--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself
 installs idempotent MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext
-— only run it on hosts you trust. See [node-agent.md](./node-agent.md#exit-node--full-tunnel) for how routing and
-loop-avoidance work. (The VPS server's own exit role is the compose `exit` profile — see
+— only run it on hosts you trust. See [node-agent.md](./node-agent#exit-node--full-tunnel) for how routing and
+loop-avoidance work. (The VPS server's own exit role is the deploy script's `--exit-node` — see
 [containerization.md](./containerization.md).)
+
+## Run the client as a systemd container service (Debian/Ubuntu)
+
+The container form of the binary flow above: [`scripts/deploy-client-container.sh`](../scripts/deploy-client-container.sh)
+installs the `idnet` image under a generated **systemd unit** (`idnet-client.service`) on the user's own Linux
+machine. The container runs on **`--network host`** with `NET_ADMIN` + `/dev/net/tun`, so — unlike the compose
+`node` profile, which only covers the container's netns — the mesh tunnels the **whole host**: full-tunnel policy
+routing, the system DNS redirect and exit-node NAT act on the host directly, exactly like the native binary.
+The web UI lands on the host's `127.0.0.1:8788` (`ssh -L 8788:127.0.0.1:8788 host`); state lives in the host dir
+`/var/lib/idnet-client`. The binary flow (`deploy-desktop.sh` / `install-service.sh`) stays untouched; when a
+binary `idnet-desktop.service` is present the deploy removes it and says so.
+
+```bash
+# the config is the credential: the web UI's one-time join link (burned HERE, at deploy time) or a saved JSON:
+./scripts/deploy-client-container.sh my-laptop --config 'http://vps.example.com:8787/join/AbC…'
+./scripts/deploy-client-container.sh my-laptop --config ./office.json --full-tunnel   # whole host through the mesh
+./scripts/deploy-client-container.sh exit-vps --config ./gw.json --exit-node          # egress for other members
+# without --config the client starts config-less (web-UI driven, no mesh until a link is burned in the UI)
+```
+
+- `--full-tunnel` adds `ExecStopPost=… cleanup-routing` (crash recovery of the host's default route); caveat: with
+  no exit node in the mesh yet, the host's internet is down until one joins — the deploy prints this.
+- `--exit-node` persists `net.ipv4.ip_forward=1` on the host (the runtime NAT chains are installed by the client).
+- **Privilege class**: host-net + `NET_ADMIN` = full control of the host's networking (it can remove the host's
+  routes/rules) — the same class the native binary client already holds (`cap_net_admin+ep`), not a new one.
+- **Update** = re-run the script (new `BUILD_VERSION` stamp → transfer only when it differs, restart). The
+  in-app in-band self-update (web UI → Apply update) is **not** the container update path — it re-execs the
+  container's binary and the image is restored on the next container start. `--remove [--purge-data]` tears the
+  unit (and optionally the state dir + images) down; it never touches the server deploy's paths.
+- Firewall is **opt-in** (`--firewall`, web port only): the client needs no inbound ports beyond the loopback web
+  UI — mesh traffic is outbound + TUN.

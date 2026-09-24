@@ -14,7 +14,6 @@
 | Feature | Description | Blockers |
 |---------|-------------|----------|
 | [Extended Mode](features/extended-mode.md) | Per-app and per-domain mesh routing: select specific applications and domain zones to route through the idnet mesh while all other traffic remains untouched, via nftables process marking and a local DNS interceptor. **In progress** — mode, routing/nftables scaffolding and rule management (store + API + web UI) are in (4720a7a); `ProcessWatcher`/`DnsInterceptor` still need to be started on connect. | None |
-| [Container Deploy](features/container-deploy.md) | One-SSH install of the **server and the desktop client** as containers on a shared script foundation (`scripts/lib/deploy-common.sh`: stamped images, `docker save\|ssh load` transfer, engine auto-install, one systemd unit per container, host-dir state, env file, `--update`/`--remove [--purge-data]`): the server adds in-web-UI backups (schedule/retention/create now/download, restore via script), opt-in auto-update timer (registry or newer local image) and default-on firewall; the client runs as a **host-network** container (`--device /dev/net/tun --cap-add NET_ADMIN`, `iptables` in the image, optional config upload from file or join-link URL, `--full-tunnel`/`--exit-node`), with namespaced host paths so server and client coexist on one host. | None |
 | [OpenWrt Client](features/openwrt-client.md) | Standalone OpenWrt client (`idnet-openwrt`) that joins the mesh, creates a TUN interface and integrates natively with OpenWrt's networking stack (UCI, netifd, dnsmasq, procd). Written in C (or Rust) — no .NET runtime on router hardware; only the `IdNet.Core` protocol logic is reused as reference. | None |
 | [In-Session Auto-Reconnect](features/auto-reconnect.md) | Detect in-session tunnel death (silent TUN pump exit, overlay IP reassignment) in IdNet.Droid and IdNet.Desktop and re-establish the connection with the same profile/chain: bounded retries (10 attempts, 1s→30s backoff) then a visible "press Connect" error. In-session only — no auto-connect after process death. | None |
 | [Mesh Inter-Device Access](features/mesh-inter-device-access.md) | Enable seamless SSH/RDP/arbitrary TCP access between mesh peers via overlay IP and `*.idnet` DNS on Desktop and Android. Includes peer list UI, CLI, and optional per-peer access control. No protocol changes — leverages existing P2P transport. | None |
@@ -33,6 +32,7 @@
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Container Deploy](archive/features/container-deploy.md) | feature | 2026-09-24 (034e97c) |
 | [Join Links](archive/features/join-links.md) | feature | 2026-09-21 (0e1c325) |
 | [Auto Server Address](archive/features/auto-server-address.md) | feature | 2026-09-22 (d0ecd15) |
 | [DNS Improvements](archive/tasks/dns-improvements.md) | task | 2026-09-21 (c2e472d) |

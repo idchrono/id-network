@@ -25,9 +25,15 @@ RUN dotnet publish src/IdNet.Desktop/IdNet.Desktop.csproj -c Release -o /app/pub
 
 # aspnet (not plain runtime): the desktop client embeds its local web UI (Microsoft.AspNetCore.App framework ref).
 FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET_VERSION}
-# iproute2 — the client shells out to `ip` for TUN addressing/routes.
+# The build stamp as an image label: the deploy scripts compare stamps as plain strings (plan
+# container-deploy). Re-declared: ARG does not cross stages.
+ARG BUILD_VERSION=container
+LABEL org.opencontainers.image.version=$BUILD_VERSION
+# iproute2 — the client shells out to `ip` for TUN addressing/routes. iptables — the DNS redirect and
+# the exit-node NAT (both run in the HOST's tables under host networking; harmless for the plain node
+# profile — plan container-deploy).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends iproute2 \
+ && apt-get install -y --no-install-recommends iproute2 iptables \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

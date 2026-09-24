@@ -261,7 +261,26 @@ IDNET_NODE_CONFIG='http://vps.example.com:8787/join/AbC…' docker compose --pro
 Every member is a **per-client record** added in the server's web UI — run `idnet-desktop --config FILE|URL` on the
 device (host or its own container, or the `node` profile). The web UI is published to the **host's loopback only** —
 reach it there or tunnel in.
-Image details, the co-located-server pitfall and podman caveats: [knowledge-base/containerization.md](./knowledge-base/containerization.md).
+
+### Remote deploy — one SSH command (server and client)
+
+The compose profiles are the local flow; for a VPS (or a workstation) the deploy scripts do the whole trip over
+SSH — build the stamped image here, transfer it (`docker save | gzip | ssh docker load`, engine auto-installed),
+run it under a **systemd unit** with the state in a **host directory** (survives container removal/update):
+
+```bash
+./scripts/deploy-container.sh root@1.2.3.4 --exit-node        # server (unit idnet-server.service, state /var/lib/idnet)
+./scripts/deploy-client-container.sh my-laptop --config 'http://1.2.3.4:8787/join/AbC…' --full-tunnel
+                                                              # client (unit idnet-client.service, host network, whole host tunneled)
+```
+
+Re-running a deploy **is** the update (transfer only when the stamp changed; data + tokens survive);
+`--remove [--purge-data]` tears it down. Server extras: in-web-UI **backups** (schedule/retention/Create now/
+Download — the archive is a full credential dump; `deploy-container.sh host --restore FILE` puts it back),
+opt-in `--auto-update` (daily timer: registry or newer local image, rollback headroom kept), default-on firewall
+(web port never opened — `ssh -L`). Image details, the deployed-unit shape, restore/rollback and podman notes:
+[knowledge-base/containerization.md](./knowledge-base/containerization.md); step-by-step:
+[knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
 
 ## Exit node & full tunnel
 

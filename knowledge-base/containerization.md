@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Containerization (Docker / Podman)
-description: Docker and Podman deployment with two images, compose profiles, TUN-in-container semantics, and exit-node setup.
-tags: [docker, podman, deployment, containers]
+description: Docker and Podman deployment: two images, compose profiles, TUN-in-container semantics, exit-node setup, and the deployed systemd service (server + client over SSH).
+tags: [docker, podman, deployment, containers, systemd]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T15:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-24T00:00:00Z }
 ---
 
 # Containerization (Docker / Podman)
@@ -22,8 +22,9 @@ into that network).
 ## Images
 
 **`idnet-server`** (`Dockerfile.server`, from `mcr.microsoft.com/dotnet/aspnet` — the server embeds the ASP.NET Core
-web UI). Published to Docker Hub as `idchrono/idnet-server`; `scripts/container.sh build --push` pushes it, and
-`scripts/deploy-server-container.sh` pulls it from the hub instead of transferring via `docker save | ssh load`:
+web UI). Published to Docker Hub as `idchrono/idnet-server`; `scripts/container.sh build --push` pushes it, and the
+deployed service (`scripts/deploy-container.sh`, below) builds + transfers it via `docker save | ssh load` (no
+registry needed):
 - **non-root** (`app`, uid 1654) — the plain server binds 7443/8787 (>1024) and writes `/data`, so no host privileges
   are implied.
 - Data in a **`/data` volume** (`networks.json`, `clients.json`); `VOLUME /data`.
@@ -39,11 +40,17 @@ web UI). Published to Docker Hub as `idchrono/idnet-server`; `scripts/container.
   otherwise.
 
 **`idnet`** (`Dockerfile`, from `mcr.microsoft.com/dotnet/runtime`). Published to Docker Hub as `idchrono/idnet`: the `idnet-desktop` binary run headless, joined
-via the entrypoint (`docker/entrypoint-node.sh`): `IDNET_NODE_CONFIG` is either a **one-time join link URL** (fetched
-inside the container at startup — which burns the link) or a container config-file path (default
-`/etc/idnet/node.json`, the file compose mounts). Runs as **root inside the container** because TUN creation and `ip`
+via the entrypoint (`docker/entrypoint-node.sh`). `IDNET_NODE_CONFIG` is either a **one-time join link URL** (fetched
+at startup — which burns the link; the deployed-client deploy instead fetches it on the operator's machine at deploy
+time and uploads the resulting JSON, so a restart never re-fetches) or a container config-file path (default
+`/etc/idnet/node.json`, the file compose mounts). `IDNET_NODE_CONFIG=off` starts `idnet-desktop` **without**
+`--config` — a web-UI-driven, not-yet-joined instance (the deployed client's no-config mode). The entrypoint also
+passes `cleanup-routing` straight to `idnet-desktop` (the deployed client's `ExecStopPost` crash recovery) and
+execs any other unrecognized argument (`docker run idnet iptables …`) for debug access. Runs as **root inside the
+container** because TUN creation and `ip`
 calls need `CAP_NET_ADMIN`, which is granted per-container (compose), so no host privileges are implied. `iproute2`
-for TUN addressing/routes.
++ `iptables` in the image (DNS redirect, exit-node NAT — they shell out to it; on a pure iptables-legacy host the
+nft chains would be invisible, logged as a non-fatal warning).
 
 Secrets are **never baked into an image**: `.dockerignore` excludes `idnet-psk*.hex`/`*.psk`. The exit profile
 bind-mounts the default network's PSK read-only at `/etc/idnet/psk.hex`; the `node` profile bind-mounts the host file
@@ -164,6 +171,75 @@ network namespace. It registers into the **default network** with that network's
 - Debian's iptables is the nft backend; the host kernel needs `ip_tables`/`iptable_nat` modules (present on standard
   distro kernels). Failures are non-fatal warnings, same as on bare metal.
 - Host networking means ports 7443 bind directly on the host — no compose port mapping applies to that profile.
+
+## Deployed as a systemd service (server, over SSH)
+
+`scripts/deploy-container.sh <host>` (plan container-deploy) is the one-SSH install of the deployed server —
+the compose profiles above stay the LOCAL flow; the deployed service is a plain `docker run` under one generated
+systemd unit, easy to audit:
+
+- **Unit**: `/etc/systemd/system/idnet-server.service` — `docker run --rm --init --name idnet-server`,
+  `Restart=always`, `RestartSec=3`, `ExecStopPost=docker rm -f`. The container is ephemeral; the state is the host
+  dir **`/var/lib/idnet`** (mounted at `/data`, chown 1654) — `docker rm -f` + restart, a reinstall or an update
+  never touches it, and every client keeps working.
+- **Env file**: `/etc/idnet/container.env` (0600) carries `IDNET_IMAGE_TAG` (the stamp) + the pinned
+  `IDNET_WEB_TOKEN` (and `IDNET_REGISTRY` with `--registry`). The unit reads it via `EnvironmentFile` and systemd
+  substitutes the tag/token in `ExecStart` — secrets never appear in the unit file, argv or logs (ssh stdin only).
+  A re-deploy without `--web-token` keeps the running container's token, then the env file's.
+- **Image transfer, not a registry, is the default**: build locally with the `YYYY.MM.DD.HHMMSS` stamp
+  (`$BUILD_VERSION`), `docker save | gzip | ssh docker load`; `:latest` follows the stamp. The transfer is
+  idempotent — it runs only when the target's env tag differs or the stamped image is missing there. `--registry
+  REG` additionally pushes `REG/idnet-server:<stamp>` + `:latest`.
+- **Host setup**: data dir + `chown 1654`; firewall ports opened by default (ufw/firewalld; `--no-firewall` to
+  skip — the web port is NEVER opened, loopback only); a legacy binary install (`idnet-server.service` +
+  `/usr/local/bin/idnet-server`) is detected and removed. `--exit-node` additionally: `/dev/net/tun` (mknod +
+  `/etc/modules-load.d/idnet.conf`), `net.ipv4.ip_forward=1` persisted, the network PSK file (`/etc/idnet/psk.hex`,
+  0600, `--psk-file` or generated) and the unit's root/`NET_ADMIN`/host-net shape. The PLAIN server has no PSK file
+  at all — it mints its own into `<data>/networks.json` (a 0600 root file would be unreadable to uid 1654).
+- **Backups**: the server's in-web-UI feature (schedule/retention, Create now, Download) — archives are
+  sha-256-listed tar.gz credential dumps of `/var/lib/idnet` in `<data>/backups/` (0600). Restore:
+  `deploy-container.sh <host> --restore FILE` (ssh stdin → `/opt/idnet/idnet-restore`: stop → safety-copy the data
+  dir to `/var/lib/idnet.pre-restore-<stamp>` → extract → start; restoring an older backup is supported).
+- **Update / rollback**: re-run the script (new stamp) — transfer only when it differs, env tag rewrite, restart.
+  Rollback = re-run with the older stamp (the image is still in the local store). `--auto-update` installs
+  `/opt/idnet/idnet-update.sh` + a daily randomized `idnet-server-update.timer`: registry pull (when `--registry`)
+  or local-store scan → env tag bump → restart → prune to the two newest stamps; any failure keeps the running
+  image (reason in the journal).
+- **Removal**: `--remove` (unit + container + env file + staging) / `--remove --purge-data` (+ data dir, PSK,
+  images).
+- **Podman**: the deploy auto-detects the engine (docker → podman → installs docker via apt/dnf/yum); podman needs
+  no change for the plain server (non-root). The `--exit-node` variant needs a **rootful** podman (same NAT
+  requirement as the compose `exit` profile).
+
+## Deployed client (host network)
+
+`scripts/deploy-client-container.sh <host>` installs the `idnet` client image under
+`/etc/systemd/system/idnet-client.service` on the user's own Linux machine — the container form of the binary
+`install-service.sh` flow (which stays untouched):
+
+- **Shape**: `docker run --rm --init --name idnet-client --network host --device /dev/net/tun --cap-add NET_ADMIN`
+  (+ `--sysctl net.ipv4.ip_forward=1` + `--exit-node` for the exit variant; `ExecStopPost=… cleanup-routing` for
+  `--full-tunnel`), `Restart=always`. Host networking means TUN creation, policy routing, the DNS redirect and
+  exit-node NAT all act on the **host** exactly like the native binary — the whole host is tunneled, not just the
+  container's netns.
+- **Host paths** (coexist with the server deploy's): state `/var/lib/idnet-client` → `/root/.config/idnet`
+  (profiles/stats/socket); config `/etc/idnet/client.json` (0600, uploaded over ssh stdin from a local file or a
+  **join-link URL fetched on the operator's machine at deploy time** — the one-time link is burned there, so a
+  container restart never re-fetches it) bind-mounted read-only at `/etc/idnet/node.json`; env file
+  `/etc/idnet/client.env` (0600: `IDNET_IMAGE_TAG` + `IDNET_WEB_TOKEN`); web UI on the host's `127.0.0.1:8788`.
+  Without a config the unit adds `-e IDNET_NODE_CONFIG=off` (the entrypoint starts `idnet-desktop` without
+  `--config` — a web-UI-driven, not-yet-joined instance).
+- **Privilege class**: host-net + `NET_ADMIN` = full control of the host's networking (it can remove the host's
+  routes/rules) — the same class the native binary client already holds (`cap_net_admin+ep`), not a new one.
+- **iptables in the image**: the client image ships `iptables` (nft backend) for the DNS redirect and exit-node
+  MASQUERADE, which shell out to it. A host running pure iptables-legacy would not see the nft chains — standard
+  distro kernels have both; the failure is a non-fatal logged warning (same class as bare metal).
+- **Update / rollback / removal**: same lifecycle as the server deploy (re-run = update; rollback = re-run the
+  older stamp; `--remove [--purge-data]` never touches the server deploy's paths). The **in-app in-band
+  self-update is not the container update path**: it re-execs the container's binary, and the image is restored on
+  the next container start — only the deploy script changes the image.
+- **Podman**: rootful for `--exit-node` (NAT); the plain node works rootless when `/dev/net/tun` is accessible
+  (same as the compose `node` profile).
 
 ## Persistence & lifecycle
 
