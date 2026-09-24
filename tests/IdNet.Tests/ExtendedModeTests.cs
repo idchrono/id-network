@@ -1,6 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
-using IdNet.Desktop;
+using IdNet.Client;
 using IdNet.Core;
 using Xunit;
 

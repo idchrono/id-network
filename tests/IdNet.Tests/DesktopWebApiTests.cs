@@ -2,8 +2,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using IdNet.Core;
-using IdNet.Desktop;
-using IdNet.Desktop.Web;
+using IdNet.Client;
+using IdNet.Client.Web;
 using Xunit;
 
 namespace IdNet.Tests;

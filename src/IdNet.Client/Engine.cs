@@ -3,7 +3,7 @@ using System.IO;
 using System.Net;
 using IdNet.Core;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 public enum TunnelState { Idle, Connecting, Connected }
 

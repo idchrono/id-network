@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 public enum DomainRuleType { Include, Exclude }
 

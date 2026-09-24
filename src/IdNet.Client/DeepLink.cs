@@ -1,6 +1,6 @@
 using System.Web;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 /// <summary>Parses the <c>idnet://</c> deep link the join page's "Open in idnet app" button fires
 /// (<c>idnet://join?url=&lt;config url&gt;</c>) into the config URL it carries — the single source of truth,

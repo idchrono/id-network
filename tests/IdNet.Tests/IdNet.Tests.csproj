@@ -23,7 +23,7 @@
     <!-- WebApiTests exercises the embedded ASP.NET control plane (plan T3/T4, now in IdNet.Server) over real HTTP. -->
     <ProjectReference Include="..\..\src\IdNet.Server\IdNet.Server.csproj" />
     <!-- DesktopWebApiTests / DesktopProfileTests exercise the idnet-desktop web UI and profile store. -->
-    <ProjectReference Include="..\..\src\IdNet.Desktop\IdNet.Desktop.csproj" />
+    <ProjectReference Include="..\..\src\IdNet.Client\IdNet.Client.csproj" />
   </ItemGroup>
 
 </Project>

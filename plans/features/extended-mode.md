@@ -19,7 +19,7 @@ created: 2026-09-21
 - Start `DnsInterceptor` + `AppRouting.InstallDnsRedirect` on connect (resolve includes via mesh-DNS, excludes via system DNS, populate `idnet_domain_ips` with TTL) — today the domain IP set is never populated and the `IDNET_EXT_DNS` redirect is never installed.
 - The `Session.Watcher`/`Session.Interceptor` slots and their teardown already exist in `Engine` — only the instantiation is missing.
 
-Per-app and per-domain mesh routing for IdNet.Desktop. Select specific applications and domain zones to route through the idnet mesh; all other traffic remains untouched. Extends the existing Proxy Mode infrastructure (`SO_MARK`, `Rt.Table`, policy routing).
+Per-app and per-domain mesh routing for IdNet.Client. Select specific applications and domain zones to route through the idnet mesh; all other traffic remains untouched. Extends the existing Proxy Mode infrastructure (`SO_MARK`, `Rt.Table`, policy routing).
 
 ## Plan 1: Per-Application Rules
 
@@ -29,7 +29,7 @@ Use `nftables` to mark traffic of specific processes by executable name/path. Ma
 
 ### Backend
 
-#### 1. Model `AppRule` (`IdNet.Desktop/AppRules.cs`)
+#### 1. Model `AppRule` (`IdNet.Client/AppRules.cs`)
 
 ```csharp
 record AppRule(string Id, string Name, string? ExePath, bool Enabled);
@@ -37,7 +37,7 @@ record AppRule(string Id, string Name, string? ExePath, bool Enabled);
 
 Persisted in `~/.config/idnet/app-rules.json` alongside profiles.
 
-#### 2. Class `ProcessWatcher` (`IdNet.Desktop/ProcessWatcher.cs`)
+#### 2. Class `ProcessWatcher` (`IdNet.Client/ProcessWatcher.cs`)
 
 - Reads `/proc/*/comm` and `/proc/*/exe` (readlink)
 - Matches against rules by name or full path
@@ -91,7 +91,7 @@ DNS-based routing: intercept DNS queries, resolve matching domains through mesh-
 
 ### Backend
 
-#### 1. Model `DomainRule` (`IdNet.Desktop/DomainRules.cs`)
+#### 1. Model `DomainRule` (`IdNet.Client/DomainRules.cs`)
 
 ```csharp
 record DomainRule(string Id, string Pattern, DomainRuleType Type, bool Enabled);
@@ -101,14 +101,14 @@ enum DomainRuleType { Include, Exclude }
 - `Pattern`: `"example.com"` (exact) or `".example.com"` (zone = all subdomains)
 - Persisted in `~/.config/idnet/domain-rules.json`
 
-#### 2. Class `DomainRuleEngine` (`IdNet.Desktop/DomainRuleEngine.cs`)
+#### 2. Class `DomainRuleEngine` (`IdNet.Client/DomainRuleEngine.cs`)
 
 - Sorted rule list: exclude first, then include by specificity
 - `Match(string domain) -> (bool shouldRoute, string matchedPattern)`
 - `.example.com` matches `sub.example.com`, `a.b.example.com`
 - `example.com` matches only `example.com` (no subdomains)
 
-#### 3. Class `DnsInterceptor` (`IdNet.Desktop/DnsInterceptor.cs`)
+#### 3. Class `DnsInterceptor` (`IdNet.Client/DnsInterceptor.cs`)
 
 - Local DNS proxy on `127.0.0.1:<port>` (e.g. 1053)
 - Intercepts DNS from marked processes (via iptables REDIRECT of port 53)

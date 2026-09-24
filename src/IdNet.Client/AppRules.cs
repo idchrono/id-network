@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 public sealed record AppRule(string Id, string Name, string? ExePath, bool Enabled);
 

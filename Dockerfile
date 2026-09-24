@@ -11,14 +11,14 @@ WORKDIR /src
 # restore first — only the desktop client project (+ its Core reference) is needed for this image
 COPY Directory.Build.props ./
 COPY src/IdNet.Core/IdNet.Core.csproj src/IdNet.Core/
-COPY src/IdNet.Desktop/IdNet.Desktop.csproj src/IdNet.Desktop/
-RUN dotnet restore src/IdNet.Desktop/IdNet.Desktop.csproj --nologo
+COPY src/IdNet.Client/IdNet.Client.csproj src/IdNet.Client/
+RUN dotnet restore src/IdNet.Client/IdNet.Client.csproj --nologo
 
 COPY src/ src/
 
 # Version stamping mirrors scripts/build.sh: exact YYYY.MM.DD.HHMMSS in InformationalVersion, no .pdb.
 ARG BUILD_VERSION=container
-RUN dotnet publish src/IdNet.Desktop/IdNet.Desktop.csproj -c Release -o /app/publish --no-self-contained --nologo \
+RUN dotnet publish src/IdNet.Client/IdNet.Client.csproj -c Release -o /app/publish --no-self-contained --nologo \
       -p:InformationalVersion="$BUILD_VERSION" \
       -p:IncludeSourceRevisionInInformationalVersion=false \
       -p:DebugType=none

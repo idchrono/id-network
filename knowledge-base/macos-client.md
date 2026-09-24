@@ -15,7 +15,7 @@ generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
 > `NetConfig` still dispatches to on macOS, plus their off-macOS unit tests (`MacTunFramingTests`,
 > `MacNetConfigTests`). This document is kept as the architecture record of the removed client.
 
-The `IdNet.Desktop` / `IdNet.Droid` analogue for macOS: one self-contained binary (**`idnet-mac`**,
+The `IdNet.Client` / `IdNet.Droid` analogue for macOS: one self-contained binary (**`idnet-mac`**,
 `src/IdNet.Mac`) that reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `ClientConfig`)
 and swaps only the platform glue for Darwin. It had the same front doors as the Linux desktop client:
 

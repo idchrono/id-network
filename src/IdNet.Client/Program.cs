@@ -3,8 +3,8 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using IdNet.Core;
-using IdNet.Desktop;
-using IdNet.Desktop.Web;
+using IdNet.Client;
+using IdNet.Client.Web;
 
 // idnet-desktop — the idnet mesh client for Linux desktops (the IdNet.Droid analogue): profiles, one-time config
 // import, connect/disconnect, a local web UI (same pattern as the server's admin UI) and an optional tray icon.

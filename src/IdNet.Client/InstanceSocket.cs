@@ -1,7 +1,7 @@
 using System.Net.Sockets;
 using System.Text;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 /// <summary>Single-instance control socket (plan join-links, deep-link phase). The <c>idnet://</c> URL-scheme
 /// handler spawns a SECOND process, so exactly one process may own the app: the owner binds

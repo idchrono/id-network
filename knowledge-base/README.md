@@ -20,9 +20,9 @@ src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Contro
 src/IdNet.Server/   Program.cs   # -> idnet-server: serve (env-driven, no-args) + embedded web UI + DNS + exit node. Linux.
                       DnsStore.cs DnsController.cs   # the mesh's DNS: dns.json persistence + the runtime listener
 src/IdNet.Server/Web/  WebServer.cs static/   # embedded web UI (Kestrel) + static SPA, token-gated
-src/IdNet.Desktop/  Program.cs   # -> idnet-desktop (the Linux client): profiles + local web UI + tray, or headless service from --config FILE
-src/IdNet.Desktop/  DesktopApp.cs Engine.cs ProfileStore.cs Tray.cs AppLog.cs
-src/IdNet.Desktop/Web/  ClientWebServer.cs static/   # local token-gated web UI (Kestrel) + static SPA
+src/IdNet.Client/  Program.cs   # -> idnet-desktop (the Linux client): profiles + local web UI + tray, or headless service from --config FILE
+src/IdNet.Client/  DesktopApp.cs Engine.cs ProfileStore.cs Tray.cs AppLog.cs
+src/IdNet.Client/Web/  ClientWebServer.cs static/   # local token-gated web UI (Kestrel) + static SPA
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegrationTests.cs RegistryContractTests.cs
                       NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
                        DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs

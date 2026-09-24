@@ -1,4 +1,4 @@
-using IdNet.Desktop;
+using IdNet.Client;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -11,7 +11,7 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-namespace IdNet.Desktop.Web;
+namespace IdNet.Client.Web;
 
 /// <summary>Options for the desktop client's embedded web control plane. Plain HTTP bound to the given host —
 /// 127.0.0.1 by default (reach it from elsewhere via an SSH tunnel, exactly like the server's admin UI);
@@ -377,7 +377,7 @@ public sealed class ClientWebServer : IAsyncDisposable
         });
 
         // ---- Static UI (embedded; the catch-all loses to the more specific /api routes) ----
-        var ui = EmbeddedUi.Load(typeof(ClientWebServer).Assembly, "IdNet.Desktop.Web.static.");
+        var ui = EmbeddedUi.Load(typeof(ClientWebServer).Assembly, "IdNet.Client.Web.static.");
         _app.MapGet("/", () => ui.Serve("index.html"));
         _app.MapGet("/{*file}", (string file) => ui.Serve(file));
 
@@ -398,7 +398,7 @@ public sealed class ClientWebServer : IAsyncDisposable
     }
 }
 
-/// <summary>The UI files embedded in the binary (<c>IdNet.Desktop.Web.static.*</c>), served from memory through a
+/// <summary>The UI files embedded in the binary (<c>IdNet.Client.Web.static.*</c>), served from memory through a
 /// catch-all route — the same stand-in for UseStaticFiles the server uses (flat layout, no traversal, small set).</summary>
 internal sealed class EmbeddedUi
 {

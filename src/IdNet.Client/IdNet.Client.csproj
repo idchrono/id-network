@@ -6,7 +6,7 @@
          The same binary doubles as a headless service: 'idnet-desktop' with a config file argument joins
          straight from a web-UI config (no profiles needed), the tray skips itself without a display. -->
     <AssemblyName>idnet-desktop</AssemblyName>
-    <RootNamespace>IdNet.Desktop</RootNamespace>
+    <RootNamespace>IdNet.Client</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <!-- Local web control plane: minimal ASP.NET Core embedded in the same binary (same pattern as IdNet.Server). -->

@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 /// <summary>Process-wide ring buffer of timestamped lines, shown in the web UI's log panel and mirrored to
 /// stderr (so a systemd-managed run shows up in the journal). Deliberately static and lock-based: it must be

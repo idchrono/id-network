@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <!-- Server role only (plan SPLIT T4): coordination + relay + web UI + DNS + exit node. The Linux client is
-          src/IdNet.Desktop (a separate `idnet-desktop` binary); this one is `idnet-server`. -->
+          src/IdNet.Client (a separate `idnet-desktop` binary); this one is `idnet-server`. -->
     <AssemblyName>idnet-server</AssemblyName>
     <RootNamespace>IdNet.Server</RootNamespace>
   </PropertyGroup>

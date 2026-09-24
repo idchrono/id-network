@@ -3,7 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using IdNet.Core;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 public sealed class DnsInterceptor : IDisposable
 {

@@ -1,7 +1,7 @@
 using System.Text.Json;
 using IdNet.Core;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 /// <summary>The connection mode, chosen separately from the profile: <see cref="Split"/> routes only mesh traffic
 /// through the TUN, <see cref="Full"/> routes everything through the mesh's advertised exit node. It is persisted as

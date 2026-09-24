@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using IdNet.Core;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 /// <summary>Locally-observed loss: local drops by reason + decrypt failures + stale sessions. End-to-end UDP
 /// loss has no ACK in the protocol, so it is NOT measured — the UI says so instead of faking a rate.</summary>

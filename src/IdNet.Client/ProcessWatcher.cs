@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 public sealed class ProcessWatcher : IDisposable
 {

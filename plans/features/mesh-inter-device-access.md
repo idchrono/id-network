@@ -18,7 +18,7 @@ Enable seamless SSH, RDP, and arbitrary TCP/UDP access between devices in an IdN
 - **No inter-peer firewall exists today.** All authenticated members of a network can reach all others freely. This is fine for single-user meshes but risky when multiple untrusted devices share a network.
 - **Routing gap on Desktop (split mode).** In non-full-tunnel mode only `100.64.0.0/16` routes through the TUN (`NetConfig.cs:27-33`). This is correct for mesh access, but local subnets bypass the tunnel — so a user on `192.168.1.0/24` cannot reach a peer whose LAN is also `192.168.1.0/24` without full-tunnel or explicit route. This plan does NOT solve LAN-to-LAN; it focuses on overlay-to-overlay access.
 - **Android gap.** VpnService.Builder adds `100.64.0.0/16` route (`IdNetVpnService.cs:117-132`), so overlay IPs are reachable. However, Android's VpnService captures app traffic — SSH/RDP apps must not be excluded by split-tunnel `AllowedApps`. Current UX doesn't surface this clearly.
-- **Scope platforms:** IdNet.Desktop (Linux/macOS) and IdNet.Droid (Android). Server and OpenWrt are out of scope for v1.
+- **Scope platforms:** IdNet.Client (Linux/macOS) and IdNet.Droid (Android). Server and OpenWrt are out of scope for v1.
 
 ## Scope
 
@@ -99,7 +99,7 @@ Rules are loaded once on connect and hot-reloaded on file change (FileSystemWatc
 - Frontend: "Peers" tab/panel with sortable table, copy buttons (IP, DNS name, SSH command template), per-peer block/allow toggle.
 - SSE event `peers` for live updates (reuse existing SSE infrastructure).
 
-**CLI** (`IdNet.Desktop` or separate `idnet` binary):
+**CLI** (`IdNet.Client` or separate `idnet` binary):
 - `idnet peers` — calls local web API `/api/peers`, prints table.
 - `idnet access-rules list|add|remove` — manage rules.
 

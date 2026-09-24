@@ -1,6 +1,6 @@
 using IdNet.Core;
 
-namespace IdNet.Desktop;
+namespace IdNet.Client;
 
 /// <summary>The desktop client's orchestrator: owns the profile store and the tunnel <see cref="Engine"/>, and is the
 /// single surface the web API (and tests) drive. Profile edits are persisted immediately (0600 file — the imported

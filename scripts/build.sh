@@ -11,7 +11,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-$(command -v dotnet || true)}"
-DESKTOP_PROJ="src/IdNet.Desktop/IdNet.Desktop.csproj"   # -> idnet-desktop (the Linux client: web UI + tray; also a headless service)
+DESKTOP_PROJ="src/IdNet.Client/IdNet.Client.csproj"   # -> idnet-desktop (the Linux client: web UI + tray; also a headless service)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
 CONFIG="Release"
 OUT="$REPO_ROOT/artifacts"

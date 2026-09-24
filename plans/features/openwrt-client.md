@@ -1,6 +1,6 @@
 # OpenWrt Client — idnet mesh client for OpenWrt routers
 
-A standalone OpenWrt client (`idnet-openwrt`) that joins the mesh, creates a TUN interface, and integrates natively with OpenWrt's networking stack (UCI, netifd, dnsmasq, procd). No dependency on `IdNet.Desktop` code — only `IdNet.Core` protocol logic is reused as reference. Language: C (or Rust) to avoid .NET runtime dependency on router hardware.
+A standalone OpenWrt client (`idnet-openwrt`) that joins the mesh, creates a TUN interface, and integrates natively with OpenWrt's networking stack (UCI, netifd, dnsmasq, procd). No dependency on `IdNet.Client` code — only `IdNet.Core` protocol logic is reused as reference. Language: C (or Rust) to avoid .NET runtime dependency on router hardware.
 
 ## Target flows
 
@@ -235,7 +235,7 @@ If extracting from `IdNet.Core` is too costly, implement the minimum viable prot
 - Targets OpenWrt 23.05+ (fw4/nftables) and 22.03 (fw3/iptables). Firewall commands abstract over both.
 - Architectures: mipsel, mips, arm, aarch64, x86_64 (standard OpenWrt targets). Cross-compiled via OpenWrt SDK.
 - Server protocol: identical to existing clients (uses `libidnet` which implements the same wire format as `IdNet.Core.MeshNode`). No server changes needed.
-- Coexists with `IdNet.Desktop` on the same mesh network — they are just different clients of the same server.
+- Coexists with `IdNet.Client` on the same mesh network — they are just different clients of the same server.
 
 ## Docs
 
@@ -245,7 +245,7 @@ If extracting from `IdNet.Core` is too costly, implement the minimum viable prot
 
 ## Phases
 
-1. **libidnet**: Implement or extract the mesh protocol C library. Verify against the existing server (interop test with `IdNet.Desktop` or `IdNet.Core` test harness). This is the largest and riskiest phase.
+1. **libidnet**: Implement or extract the mesh protocol C library. Verify against the existing server (interop test with `IdNet.Client` or `IdNet.Core` test harness). This is the largest and riskiest phase.
 2. **Core daemon**: TUN creation, UCI config reading, libidnet integration, overlay IP assignment, basic split-mode routing. Manual testing: `idnet-openwrt daemon` + verify ping to another mesh peer.
 3. **DNS + dnsmasq integration**: Local resolver on 5353, automatic dnsmasq UCI manipulation on connect/disconnect. Verify: `nslookup peer.network.idnet 127.0.0.1 -p 5353` and transparent resolution from LAN clients.
 4. **Routing modes**: Full-tunnel and exit-node NAT. Cleanup-routing command. Verify: default route shifts on full-tunnel, LAN clients get internet through exit node.
