@@ -6,18 +6,23 @@ created: 2026-09-21
 
 # Extended Mode
 
-## Status: In progress (partially implemented — 4720a7a, 2026-09-24)
+## Status: Implemented (runtime wiring complete, 2026-09-24)
 
-**Done** (plan 1 + plan 2 scaffolding):
+**Done**:
 - `ConnMode.Extended` — a third connection mode (`split`/`full`/`extended`) persisted with the selection; web UI radio + extended panel.
-- `ConnectParams.ExtendedMode` → `NetConfig.SetupExtendedRouting` on connect (and `TeardownExtendedRouting` on stop): table 200 gets `100.64.0.0/16` + default, local-subnet bypass, an `fwmark 0x4950 → table 200` rule, and the nftables `inet idnet` table with the `idnet_app_pids` / `idnet_domain_ips` sets and their marking chains (`idnet_app_mark` prio 98, `idnet_domain_mark` prio 97).
-- `AppRule`/`DomainRule` models + stores (`~/.config/idnet/app-rules.json`, `domain-rules.json`), full CRUD via the web API (`/api/processes`, `/api/app-rules`, `/api/domain-rules`, `/api/dns-cache`) and the web UI (process picker, rule lists with enable/disable/delete, include/exclude domain rules).
-- `DomainRuleEngine` (include/exclude matching, zone wildcards) and `DnsInterceptor` (local proxy on 127.0.0.1:1053, TTL-tracked cache) are implemented and unit-testable.
+- `ConnectParams.ExtendedMode` → `NetConfig.SetupExtendedRouting` on connect (and `TeardownExtendedRouting` on stop): table 200 gets `100.64.0.0/16` + default, local-subnet bypass, an `fwmark 0x4950 → table 200` rule, and the nftables `inet idnet` table with its marking chains (`idnet_app_mark` prio 98, `idnet_domain_mark` prio 97) + the dynamic `idnet_domain_ips` set.
+- **Design change vs. this plan**: nftables has no PID matching — `type pid` / `meta pid` do not exist (verified against nftables 1.1.x; the original scaffolding could never be installed). Per-app marking therefore rides on cgroup v2: matched processes are moved into `/sys/fs/cgroup/idnet/apps` and one static rule marks every socket whose cgroup's first path component is `idnet`: `socket cgroupv2 level 1 "idnet" meta mark set 0x4950`.
+- **Runtime wiring (the former "remaining")**: on connect in extended mode the Engine starts a `ProcessWatcher` that converges the cgroup leaf's membership onto "PIDs matching any enabled rule" every 2 s (remembering each PID's origin cgroup and restoring it when the process stops matching or on disconnect), and — with enabled domain rules + an active server DNS policy — a `DnsInterceptor` on 127.0.0.1:1053 plus the `IDNET_EXT_DNS` nat redirect of marked :53 traffic to it. Includes resolve via mesh-DNS (the policy endpoint, hot-swapped with `DnsPolicyChanged`; a late-arriving policy activates domain rules without reconnect), excludes/no-match via the real system resolver (`/etc/resolv.conf`). Resolved include-domain IPs enter `idnet_domain_ips` with their actual DNS TTL (clamped 30 s–86400 s; kernel-side element timeout does the eviction).
+- The interceptor's own upstream sockets carry mark `0x4951`, exempted from the system-DNS redirect chain (`IDNETDNS`) so excluded domains resolve off-mesh.
+- `AppRule`/`DomainRule` models + stores, full CRUD via web API and UI; `/api/dns-cache` returns the live TTL-tracked cache.
 
-**Remaining** (the two runtime wires):
-- Start `ProcessWatcher` on connect in extended mode (scan `/proc`, match rules, `AppRouting.UpdateAppPids`) — today the PID set is never populated, so per-app marking is scaffolding only.
-- Start `DnsInterceptor` + `AppRouting.InstallDnsRedirect` on connect (resolve includes via mesh-DNS, excludes via system DNS, populate `idnet_domain_ips` with TTL) — today the domain IP set is never populated and the `IDNET_EXT_DNS` redirect is never installed.
-- The `Session.Watcher`/`Session.Interceptor` slots and their teardown already exist in `Engine` — only the instantiation is missing.
+**Known limitations**:
+- Per-app routing needs root (cgroup writes) and a cgroup v2 hierarchy; without it extended mode still works for domain rules (logged).
+- Sockets already open in long-running apps keep their old cgroup until they make new connections (kernel behavior of `sk_cgrp`).
+- App/domain rule edits mid-session apply on the next connect (rules are snapshotted at connect time).
+- The nft level match counts path components from the hierarchy root — assumes a bare-metal layout where `/sys/fs/cgroup/idnet/...` sits at depth 1.
+
+**Optional polish (not blocking)**: SSE `app-rules` event for live UI updates, zone-tree view with conflict highlighting, "apply to subdomains" checkbox in the add-domain form (the `.zone` pattern is accepted directly today).
 
 Per-app and per-domain mesh routing for IdNet.Client. Select specific applications and domain zones to route through the idnet mesh; all other traffic remains untouched. Extends the existing Proxy Mode infrastructure (`SO_MARK`, `Rt.Table`, policy routing).
 
