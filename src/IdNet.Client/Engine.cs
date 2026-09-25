@@ -44,6 +44,10 @@ public sealed class Engine
     private Session? _session;
     private List<Session>? _chain; // non-null when a chain connection is active
 
+    // In-session auto-reconnect (plan auto-reconnect): the TUN device can die mid-session (fd read error, interface reset) while the node keeps "running" — this loop re-establishes the session with its captured params. Bounded by MeshNode.MaxReconnectAttempts; user Connect/Disconnect/Shutdown cancels it via _reconCts.
+    private CancellationTokenSource? _reconCts; // non-null while ReconnectAsync runs (under _gate) — doubles as the idempotent "loop armed" flag
+    private int _reconAttempts;                 // failures in the current sequence: reset when a session reaches Connected, and on arm for each fresh failure sequence
+
     /// <summary>A tunnel session's identity + start time — for the stats session record.</summary>
     public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel, bool Stealth);
 
@@ -139,8 +143,10 @@ public sealed class Engine
 
     /// <summary>Start joining. Returns a human-readable error (state stays Idle) or null once the session is running
     /// (state Connecting — it flips to Connected on its own once the server hands out the overlay IP). All fallible
-    /// work (DNS, keys, TUN) happens OUTSIDE the state lock; the lock only swaps the session.</summary>
-    public string? Connect(ConnectParams p)
+    /// work (DNS, keys, TUN) happens OUTSIDE the state lock; the lock only swaps the session. A user Connect supersedes an armed auto-reconnect loop.</summary>
+    public string? Connect(ConnectParams p) { DisarmReconnectLoop("user connect"); return ConnectCore(p); }
+
+    private string? ConnectCore(ConnectParams p)
     {
         IPEndPoint tcpEp, udpEp;
         try { tcpEp = NetConfig.ResolveEp(p.Host, p.TcpPort); udpEp = NetConfig.ResolveEp(p.Host, p.UdpPort); }
@@ -225,6 +231,7 @@ public sealed class Engine
     /// in reverse order.</summary>
     public async Task DisconnectAsync()
     {
+        DisarmReconnectLoop("user disconnect"); // no reconnect loop survives an intentional disconnect — silent, no further attempts
         List<Session>? chain;
         Session? session;
         lock (_gate) { chain = _chain; session = _session; }
@@ -245,6 +252,7 @@ public sealed class Engine
     /// <summary>Hard shutdown used at process exit: tears down whatever session exists, best effort, no await storms.</summary>
     public void Shutdown()
     {
+        DisarmReconnectLoop("shutdown"); // no reconnect loop may outlive the process
         List<Session>? chain;
         Session? session;
         lock (_gate) { chain = _chain; session = _session; }
@@ -425,6 +433,7 @@ public sealed class Engine
         try
         {
             _ = Task.Run(() => s.Node.StartAsync(ct), ct);
+            WatchForTunnelDeath(s, ct); // plan auto-reconnect: a pump exit that is not our own teardown re-establishes the session
 
             var ip = await NetConfig.WaitForOverlayIpAsync(s.Node, TimeSpan.FromSeconds(15));
             if (ct.IsCancellationRequested) return;
@@ -493,6 +502,7 @@ public sealed class Engine
 
             EnsureLocalDns(s, s.Node.Dns); // the registration already seeded the policy (null = zone-only resolver)
 
+            _reconAttempts = 0; // plan auto-reconnect: only a session that reached Connected resets the re-establishment budget — sessions that die before this cannot mint fresh windows
             State = TunnelState.Connected;
             Status = $"connected — {ip}";
             FireStateChanged();
@@ -539,6 +549,111 @@ public sealed class Engine
         AppLog.Add($"connect failed: {message}");
         s.Cts.Cancel();
         await TeardownAsync(s, $"error: {message}");
+    }
+
+    // ---- in-session auto-reconnect (plan auto-reconnect) ----------------------------------------------
+
+    /// <summary>Watches a session's TUN pump for an exit that is NOT our own cancellation — the tunnel-died signal. StartAsync assigns Node.TunPump only after registration completes, so poll briefly until it exists; if registration fails first this watch simply exits with the session's teardown.</summary>
+    private void WatchForTunnelDeath(Session s, CancellationToken ct)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!ct.IsCancellationRequested && s.Node.TunPump is null) await Task.Delay(50, ct).ConfigureAwait(false); // StartAsync assigns the pump right after registration
+                var pump = s.Node.TunPump; if (pump is null || ct.IsCancellationRequested) return;
+                try { await pump.ConfigureAwait(false); } catch (OperationCanceledException) { /* intentional teardown */ return; } catch { /* unexpected fault — a dead read loop means the tunnel died either way */ }
+            }
+            catch (OperationCanceledException) { return; } // session torn down while waiting for registration to finish
+
+            if (!s.Cts.IsCancellationRequested && IsCurrentSession(s)) ArmReconnect("tun pump exited");
+        });
+    }
+
+    /// <summary>True when this session is still THE active one — a stale pump exit from an already-superseded session must not re-arm with its old params.</summary>
+    private bool IsCurrentSession(Session s) { lock (_gate) return ReferenceEquals(_session, s) || (_chain is not null && _chain.Contains(s)); }
+
+    /// <summary>Arms the bounded re-establishment loop — idempotent (two chain hops can die at once). Captures the dying session's immutable ConnectParams under _gate before any teardown; each attempt tears down what remains and reconnects from scratch.</summary>
+    private void ArmReconnect(string reason)
+    {
+        ConnectParams? single = null; IReadOnlyList<ConnectParams>? hops = null; CancellationTokenSource cts;
+        lock (_gate)
+        {
+            if (_reconCts is not null) return; // already armed — idempotent
+            var cur = _session; var chain = _chain;
+            single = cur?.Params; hops = chain is null ? null : chain.Select(x => x.Params).ToList();
+            if (single is null && hops is null) { AppLog.Add($"reconnect: tunnel died ({reason}) but no active session to re-establish — not arming"); return; }
+            cts = new CancellationTokenSource(); _reconCts = cts;
+        }
+        _reconAttempts = 0; // one budget per failure sequence (reset only by a Connected state that held, or on arm for the next sequence)
+        AppLog.Add($"tunnel lost mid-session ({reason}) — auto-reconnecting (up to {MeshNode.MaxReconnectAttempts} attempts)");
+        State = TunnelState.Connecting; Status = "reconnecting…"; FireStateChanged();
+        _ = Task.Run(() => ReconnectAsync(cts, single, hops));
+    }
+
+    /// <summary>The bounded re-establishment loop: tear down what remains of the dead session (stats end reason "tunnel lost" keeps stats.json honest), reconnect with the captured params, and wait for it to actually reach Connected — Connect() returns as soon as the pump exists, so a registration failure only surfaces 15 s later inside PumpAsync. Exhaustion → Idle + visible error; cancellation (user intent) → silent exit.</summary>
+    private async Task ReconnectAsync(CancellationTokenSource cts, ConnectParams? single, IReadOnlyList<ConnectParams>? hops)
+    {
+        var ct = cts.Token;
+        try
+        {
+            while (!ct.IsCancellationRequested && _reconAttempts < MeshNode.MaxReconnectAttempts)
+            {
+                await TeardownCurrentAsync("tunnel lost").ConfigureAwait(false); // clean slate (no-op when already down — a failed attempt's own FailAsync tears it down)
+
+                State = TunnelState.Connecting;
+                Status = $"reconnecting… (attempt {_reconAttempts + 1}/{MeshNode.MaxReconnectAttempts})";
+                FireStateChanged();
+
+                string? err = hops is not null ? ConnectChainCore(hops) : ConnectCore(single!);
+                if (err is not null) { AppLog.Add($"reconnect attempt {_reconAttempts + 1} failed: {err}"); _reconAttempts++; }
+                else if (!await AwaitSessionSettledAsync(ct).ConfigureAwait(false)) { AppLog.Add($"reconnect attempt {_reconAttempts + 1} did not reach a connected session (registration failure or teardown)"); _reconAttempts++; }
+                else return; // live and Connected — its own pump watch re-arms on the next death, budget already reset there
+
+                if (ct.IsCancellationRequested) return;   // user Stop/Connect landed mid-attempt: no further attempts, silent exit
+                try { await Task.Delay(MeshNode.ReconnectBackoff(_reconAttempts), ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+            }
+
+            if (ct.IsCancellationRequested) return; // user intent — silent exit
+            State = TunnelState.Idle;
+            Status = $"error: reconnect failed after {MeshNode.MaxReconnectAttempts} attempts — press Connect";
+            FireStateChanged();
+        }
+        finally
+        {
+            lock (_gate) { if (ReferenceEquals(_reconCts, cts)) _reconCts = null; } // a superseding user connect already took the slot out from under us
+        }
+    }
+
+    /// <summary>Waits for a freshly started session to either reach Connected or die. Connect() returns as soon as the pump task exists — registration failures surface 15 s later inside PumpAsync, so an auto-reconnect attempt cannot be judged by its return value alone.</summary>
+    private async Task<bool> AwaitSessionSettledAsync(CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(40); // > the pump's 15 s overlay-IP wait + margin for interface setup
+        while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+        {
+            if (State == TunnelState.Connected) return true;   // live session — its own pump watch re-arms on the next death
+            bool gone = false; lock (_gate) gone = _session is null && _chain is null;  // teardown ran before Connected: registration failure, or a user disconnect racing us (which also cancels ct)
+            if (gone || State == TunnelState.Idle) return false;
+            try { await Task.Delay(250, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return false; }
+        }
+        return State == TunnelState.Connected; // timeout: judge by current state — a session stuck in Connecting past the deadline is not one we can count on
+    }
+
+    /// <summary>Tears down whatever session/chain is currently active, with an end reason that keeps stats.json honest (plan auto-reconnect risk note). No-op when idle.</summary>
+    private async Task TeardownCurrentAsync(string reason)
+    {
+        List<Session>? chain; Session? session;
+        lock (_gate) { chain = _chain; session = _session; }
+        if (chain is not null) await TeardownChainAsync(chain, reason).ConfigureAwait(false);
+        else if (session is not null && !session.TornDown) await TeardownAsync(session, reason).ConfigureAwait(false);
+    }
+
+    /// <summary>Cancels an armed reconnect loop. Called on user Connect/Disconnect and Shutdown — no reconnect loop survives intentional teardown.</summary>
+    private void DisarmReconnectLoop(string why)
+    {
+        CancellationTokenSource? cts; lock (_gate) { if (_reconCts is null) return; cts = _reconCts; _reconCts = null; }
+        AppLog.Add($"auto-reconnect loop stopped ({why})");
+        try { cts.Cancel(); } catch (ObjectDisposedException) { /* already gone */ }
     }
 
     private async Task TeardownAsync(Session s, string finalStatus, bool logFinal = true)
@@ -589,8 +704,10 @@ public sealed class Engine
     private void FireStateChanged() => StateChanged?.Invoke();
 
     /// <summary>Connect a chain of hops sequentially: each hop's MeshNode sockets are bound to the previous hop's
-    /// TUN device via ProtectSocket (SO_BINDTODEVICE). Returns an error message or null when the chain is running.</summary>
-    public string? ConnectChain(IReadOnlyList<ConnectParams> hops)
+    /// TUN device via ProtectSocket (SO_BINDTODEVICE). Returns an error message or null when the chain is running. A user Connect supersedes an armed auto-reconnect loop.</summary>
+    public string? ConnectChain(IReadOnlyList<ConnectParams> hops) { DisarmReconnectLoop("user connect"); return ConnectChainCore(hops); }
+
+    private string? ConnectChainCore(IReadOnlyList<ConnectParams> hops)
     {
         if (hops.Count < 2) return "chain requires at least 2 hops";
         lock (_gate)
@@ -704,6 +821,8 @@ public sealed class Engine
                 FireStateChanged();
 
                 _ = Task.Run(() => s.Node.StartAsync(ct), ct);
+                WatchForTunnelDeath(s, ct); // plan auto-reconnect: death of ANY hop's pump re-establishes the whole chain
+
                 var ip = await NetConfig.WaitForOverlayIpAsync(s.Node, TimeSpan.FromSeconds(15));
                 if (ct.IsCancellationRequested) return;
                 if (ip is null)
@@ -735,6 +854,7 @@ public sealed class Engine
 
             EnsureLocalDns(lastHop, lastHop.Node.Dns); // the registration already seeded the policy (null = zone-only resolver)
 
+            _reconAttempts = 0; // plan auto-reconnect: only a chain that reached Connected resets the re-establishment budget
             State = TunnelState.Connected;
             Status = $"chain connected ({sessions.Count} hops) — {lastHop.ConfiguredIp}";
             FireStateChanged();

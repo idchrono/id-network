@@ -44,6 +44,12 @@ public sealed class IdNetVpnService : VpnService
     private ChainConnectionConfig? _activeChainCfg;
     private readonly SemaphoreSlim _dnsRebuildGate = new(1, 1);
 
+    // In-session auto-reconnect (plan auto-reconnect): a live tunnel can die without user action — the system tears the VPN fd away on Wi-Fi↔LTE handover / airplane mode, and a server restart reassigns overlay IPs. The loop below rebuilds the session with the same config, bounded by MeshNode.MaxReconnectAttempts so a permanently broken setup ends in a visible "press Connect" state instead of retrying forever.
+    private readonly object _reconLock = new();
+    private CancellationTokenSource? _reconCts;   // non-null while ReestablishLoopAsync runs — doubles as the idempotent "loop armed" flag
+    private volatile int _reconAttempts;          // failures in the current sequence: reset on arm (a fresh failure sequence), on success, and by OnAvailable re-arm
+    private TaskCompletionSource<bool>? _pokeTcs; // completed to cut a backoff delay short when a new default network appears mid-loop
+
     public override IBinder? OnBind(Intent? intent) => null;
 
     private readonly SemaphoreSlim _startGate = new(1);
@@ -63,6 +69,7 @@ public sealed class IdNetVpnService : VpnService
         if (intent?.Action == ActionStop)
         {
             AppLog.Add("stop requested — tearing down tunnel");
+            CancelReconnectLoop("user disconnect"); // a user Disconnect at any point cancels the loop: no further attempts, no notification spam
             _ = Task.Run(TeardownAsync);
             StopSelf();
             return StartCommandResult.NotSticky;
@@ -74,10 +81,13 @@ public sealed class IdNetVpnService : VpnService
         if (_cts is not null)
         {
             AppLog.Add("connection already active — restarting with the new request");
+            CancelReconnectLoop("new connect request"); // a user Connect supersedes an armed loop (its in-flight attempt, if any, gets torn down below)
             if (cfg is not null || chainCfg is not null)
                 _ = Task.Run(async () => { await TeardownAsync().ConfigureAwait(false); if (chainCfg is not null) await ConnectChainAsync(chainCfg).ConfigureAwait(false); else await ConnectAsync(cfg!).ConfigureAwait(false); });
             return StartCommandResult.NotSticky;
         }
+
+        CancelReconnectLoop("new connect request"); // loop in a backoff delay with the tunnel down: supersede it before starting fresh, so its next attempt can't race this one
 
         if (chainCfg is not null)
         {
@@ -90,7 +100,8 @@ public sealed class IdNetVpnService : VpnService
         return StartCommandResult.NotSticky;
     }
 
-    private async Task ConnectAsync(ConnectionConfig cfg)
+    /// <param name="reestablishing">True when called from the auto-reconnect loop: a failure is then surfaced by the loop's own "reconnecting…" notification instead of this method's user-facing "failed — …" one.</param>
+    private async Task<bool> ConnectAsync(ConnectionConfig cfg, bool reestablishing = false)
     {
         _isChain = false;
         _activeCfg = cfg;
@@ -142,22 +153,29 @@ public sealed class IdNetVpnService : VpnService
             AppLog.Add($"tun interface up in {swTun.ElapsedMilliseconds} ms");
             _deferred.Attach(new AndroidTun(pfd, "idnet"));
 
+            // Plan auto-reconnect: from this moment a pump exit that is NOT our own teardown = dead tunnel → re-establish with the same config. The IP watch dies with this session's CTS and restarts (with a fresh baseline) on every successful connect below.
+            WatchForTunnelDeath(_node?.TunPump, _cts);
+            StartIpReassignmentWatch(ip, null);
+
             WatchNetworkChanges();
             AppLog.Add("tunnel established — traffic flows");
             SetState(true, ip.ToString());
             PostNotification($"idnet: connected — {ip}");
+            return true;
         }
-        catch (OperationCanceledException) { AppLog.Add("connection cancelled (disconnect/teardown)"); }
+        catch (OperationCanceledException) { AppLog.Add("connection cancelled (disconnect/teardown)"); return false; }
         catch (Exception ex)
         {
             var msg = FriendlyError(ex, cfg.ServerEp.Address);
             AppLog.Add($"FAILED: {ex}");
             await TeardownAsync().ConfigureAwait(false);
-            PostNotification($"idnet: failed — {msg}");
+            if (!reestablishing) PostNotification($"idnet: failed — {msg}"); // loop-initiated failures are surfaced by the loop's own "reconnecting…" line
+            return false;
         }
     }
 
-    private async Task ConnectChainAsync(ChainConnectionConfig chainCfg)
+    /// <param name="reestablishing">True when called from the auto-reconnect loop — see <see cref="ConnectAsync"/>.</param>
+    private async Task<bool> ConnectChainAsync(ChainConnectionConfig chainCfg, bool reestablishing = false)
     {
         _isChain = true;
         _activeChainCfg = chainCfg;
@@ -236,21 +254,29 @@ public sealed class IdNetVpnService : VpnService
             AppLog.Add($"chain tun interface up in {swTun.ElapsedMilliseconds} ms");
             _deferred.Attach(new AndroidTun(pfd, "idnet0"));
 
+            // Plan auto-reconnect: death of EITHER hop (tun EOF or IP reassignment) re-establishes the whole chain from the same config.
+            WatchForTunnelDeath(_node?.TunPump, _cts);              // hop 0 — the VpnService fd behind the DeferredTun
+            WatchForTunnelDeath(_chainNode1?.TunPump, _chainCts1);  // hop 1 — the LoopbackTun pair
+
             _node.DnsPolicyChanged += OnDnsPolicyChanged;
             _chainNode1.DnsPolicyChanged += OnDnsPolicyChanged;
+
+            StartIpReassignmentWatch(ip0, ip1);   // a server restart resets its IP allocation counter — either hop's reassignment breaks the chain
 
             WatchNetworkChanges();
             AppLog.Add($"chain established — traffic flows through {chainCfg.ChainName}");
             SetState(true, ip1.ToString());
             PostNotification($"idnet chain: connected — {ip1}");
+            return true;
         }
-        catch (OperationCanceledException) { AppLog.Add("chain connection cancelled (disconnect/teardown)"); }
+        catch (OperationCanceledException) { AppLog.Add("chain connection cancelled (disconnect/teardown)"); return false; }
         catch (Exception ex)
         {
             var msg = FriendlyError(ex, hop0.ServerEp.Address);
             AppLog.Add($"CHAIN FAILED: {ex}");
             await TeardownAsync().ConfigureAwait(false);
-            PostNotification($"idnet chain: failed — {msg}");
+            if (!reestablishing) PostNotification($"idnet chain: failed — {msg}"); // loop-initiated failures are surfaced by the loop's own "reconnecting…" line
+            return false;
         }
     }
 
@@ -367,7 +393,9 @@ public sealed class IdNetVpnService : VpnService
     private void WatchNetworkChanges()
     {
         _cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
-        _netCb = new NetworkCallback(net => { if (IsVpn(net)) return; AppLog.Add($"network change ({DescribeNetwork()}) — forcing reconnect"); _node?.ForceReconnect(); });
+        _netCb = new NetworkCallback(
+            net => { if (IsVpn(net)) return; AppLog.Add($"network available ({DescribeNetwork()})"); ReconnectOnNewNetwork(); },   // plan auto-reconnect: re-arm the loop on a fresh default network
+            net => { if (IsVpn(net)) return; AppLog.Add($"network change ({DescribeNetwork()}) — forcing reconnect"); _node?.ForceReconnect(); });
         try { _cm?.RegisterDefaultNetworkCallback(_netCb); } catch { }
     }
 
@@ -402,6 +430,116 @@ public sealed class IdNetVpnService : VpnService
             return links?.InterfaceName is { Length: > 0 } ifn ? $"{kind} ({ifn})" : kind;
         }
         catch (Exception ex) { return $"? ({ex.GetType().Name})"; }
+    }
+
+    // ---- in-session auto-reconnect (plan auto-reconnect) ----------------------------------------------
+
+    /// <summary>Arms the re-establishment loop — idempotent: only one loop at a time. Captures the active config NOW, before any teardown clears it (TeardownAsync nulls _activeCfg/_activeChainCfg). A fresh arm is always a fresh failure sequence following an established session, so the attempt budget resets here.</summary>
+    private void ArmReconnect(string reason)
+    {
+        bool isChain; CancellationTokenSource cts; ConnectionConfig? single; ChainConnectionConfig? chainCfg;
+        lock (_reconLock)
+        {
+            if (_reconCts is not null) return; // already armed — both chain hops can die in the same instant, and a pump-death + IP-reassignment pair can race too
+            isChain = _isChain; single = _activeCfg; chainCfg = _activeChainCfg;
+            if (single is null && chainCfg is null) { AppLog.Add($"reconnect: tunnel died ({reason}) but no active config to re-establish — not arming"); return; }
+            cts = new CancellationTokenSource();
+            _reconCts = cts;
+        }
+        _reconAttempts = 0; // one 10-attempt budget per failure sequence (reset only by a Connected state that held, or OnAvailable re-arm)
+        var label = isChain ? "idnet chain" : "idnet";
+        AppLog.Add($"tunnel lost mid-session ({reason}) — auto-reconnecting (up to {MeshNode.MaxReconnectAttempts} attempts)");
+        PostNotification($"{label}: reconnecting…");
+        _ = Task.Run(() => ReestablishLoopAsync(cts, isChain ? chainCfg : null, single));
+    }
+
+    /// <summary>The bounded re-establishment loop: teardown + full connect with the captured config (the existing user-facing flow), retrying failures on a capped exponential backoff. Exits on success — the live session's own pump watch arms again if it dies later; on cancellation (user Stop/Connect) — silently, no spam; or on budget exhaustion — visible "press Connect" state.</summary>
+    private async Task ReestablishLoopAsync(CancellationTokenSource cts, ChainConnectionConfig? chainCfg, ConnectionConfig? cfg)
+    {
+        var ct = cts.Token;
+        try
+        {
+            while (!ct.IsCancellationRequested && _reconAttempts < MeshNode.MaxReconnectAttempts)
+            {
+                await TeardownAsync().ConfigureAwait(false); // clean slate (no-op if already down — the previous attempt's failure path tears down itself)
+
+                bool ok = chainCfg is not null ? await ConnectChainAsync(chainCfg, reestablishing: true).ConfigureAwait(false) : await ConnectAsync(cfg!, reestablishing: true).ConfigureAwait(false);
+                if (ok) { _reconAttempts = 0; AppLog.Add("auto-reconnect: tunnel re-established"); return; } // success — a fresh budget for the next failure sequence
+
+                if (ct.IsCancellationRequested) return;   // user Stop/Connect landed mid-attempt: no further attempts, no notification spam
+                _reconAttempts++;
+                var label = chainCfg is not null ? "idnet chain" : "idnet";
+                PostNotification($"{label}: reconnecting… (attempt {_reconAttempts}/{MeshNode.MaxReconnectAttempts})");
+
+                // Backoff — cut short when a new default network appears (OnAvailable resets the counter and pokes us). A cancelled delay must abort, not loop once more.
+                var delay = Task.Delay(MeshNode.ReconnectBackoff(_reconAttempts), ct);
+                var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _pokeTcs = tcs;
+                try { await Task.WhenAny(delay, tcs.Task).ConfigureAwait(false); }
+                finally { if (ReferenceEquals(_pokeTcs, tcs)) _pokeTcs = null; }
+                if (ct.IsCancellationRequested)
+                {
+                    try { await delay.ConfigureAwait(false); } catch (OperationCanceledException) { /* user Stop/Connect — abort without looping once more */ }
+                    return;
+                }
+            }
+
+            if (ct.IsCancellationRequested) return; // user intent — silent exit
+            SetState(false);
+            PostNotification($"idnet: reconnect failed after {MeshNode.MaxReconnectAttempts} attempts — press Connect");
+        }
+        finally
+        {
+            lock (_reconLock) { if (ReferenceEquals(_reconCts, cts)) _reconCts = null; } // a superseding user connect already took the slot out from under us
+        }
+    }
+
+    /// <summary>Wires a one-shot continuation on one hop's TUN pump: when it exits without this attempt's cancellation token being requested, the tunnel died under us (system tore the VPN fd away / device gone) → arm re-establishment. Each session builds fresh nodes, so each node instance is watched exactly once. Null-safe for a racing teardown that nulls the fields between Establish() and this call.</summary>
+    private void WatchForTunnelDeath(Task? pump, CancellationTokenSource? attemptCts)
+    {
+        if (pump is null || attemptCts is null) return; // no tunnel to die — registration failed, or a teardown already took the session down
+        _ = Task.Run(async () =>
+        {
+            try { await pump.ConfigureAwait(false); } catch (OperationCanceledException) { /* intentional teardown raced us */ return; } catch { /* unexpected fault — a dead read loop is a dead tunnel either way */ }
+            if (!attemptCts.IsCancellationRequested && _reconCts is null) ArmReconnect("tun pump exited");
+        });
+    }
+
+    /// <summary>Watches for an overlay IP reassignment: the VpnService address is fixed at Establish() time, but a server restart resets its allocation counter and hands us a NEW ip on (re)register — until then the tunnel sits on a dead address. Polls every 5 s against the baked-in baseline; dies with this session's CTS, so it can never fire on a stale value after teardown.</summary>
+    private void StartIpReassignmentWatch(IPAddress ip0, IPAddress? ip1)
+    {
+        var cts = _cts; if (cts is null) return;
+        bool chain = _isChain; // captured: teardown flips the live field while we may still be polling
+        Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(5), cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+                var cur0 = _node?.OverlayIp; // null-safe: a racing teardown may have nulled the node — its cancellation ends us on the next tick anyway
+                if (cur0 is not null && !cur0.Equals(ip0)) { AppLog.Add($"overlay IP reassigned: was {ip0}, now {cur0} — re-establishing tunnel"); ArmReconnect("overlay IP reassigned"); return; }
+                if (!chain) continue;
+                var cur1 = _chainNode1?.OverlayIp;
+                if (cur1 is not null && ip1 is not null && !cur1.Equals(ip1)) { AppLog.Add($"chain hop 1 overlay IP reassigned: was {ip1}, now {cur1} — re-establishing chain"); ArmReconnect("overlay IP reassigned"); return; }
+            }
+        });
+    }
+
+    /// <summary>Plan auto-reconnect re-arm: a new default network while the loop is armed and the tunnel down resets the attempt budget (making outages longer than the ~3-minute retry window recoverable) and pokes an immediate retry instead of waiting out the backoff. Never fires for first-time connects — only mid-session failures.</summary>
+    private void ReconnectOnNewNetwork()
+    {
+        if (_reconCts is null || TunnelUp) return; // loop not armed, or tunnel already up: nothing to re-arm
+        _reconAttempts = 0;
+        AppLog.Add("new default network available — resetting reconnect attempts and retrying now");
+        _pokeTcs?.TrySetResult(true);   // no poke pending (loop between attempts) → the next iteration starts immediately anyway
+    }
+
+    /// <summary>Cancels an armed reconnect loop. Called on user Stop, a new user Connect (supersession), and service destruction — a user Disconnect at any point wins over the loop.</summary>
+    private void CancelReconnectLoop(string why)
+    {
+        CancellationTokenSource? cts;
+        lock (_reconLock) { if (_reconCts is null) return; cts = _reconCts; _reconCts = null; }
+        AppLog.Add($"auto-reconnect loop stopped ({why})");
+        try { cts.Cancel(); } catch (ObjectDisposedException) { /* already gone */ }
     }
 
     private readonly SemaphoreSlim _tdGate = new(1, 1);
@@ -451,6 +589,7 @@ public sealed class IdNetVpnService : VpnService
 
     public override void OnDestroy()
     {
+        CancelReconnectLoop("service destroyed"); // no reconnect loop may outlive the service
         TeardownAsync().GetAwaiter().GetResult();
         base.OnDestroy();
     }
@@ -483,9 +622,11 @@ public sealed record ChainConnectionConfig(string ChainName, ConnectionConfig Ho
 
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback
 {
-    private readonly Action<Network?> _onNetworkChanged;
-    public NetworkCallback(Action<Network?> onNetworkChanged) => _onNetworkChanged = onNetworkChanged;
+    private readonly Action<Network?> _onAvailable; // a new default network appeared — plan auto-reconnect re-arms the loop here (OnLost alone is not enough: it also fires on handovers where availability follows)
+    private readonly Action<Network?> _onLost;      // the previous default network went away — drop the control socket so the Core supervisor reconnects immediately
 
-    public override void OnAvailable(Network? network) => _onNetworkChanged(network);
-    public override void OnLost(Network? network) => _onNetworkChanged(network);
+    public NetworkCallback(Action<Network?> onAvailable, Action<Network?> onLost) { _onAvailable = onAvailable; _onLost = onLost; }
+
+    public override void OnAvailable(Network? network) => _onAvailable(network);
+    public override void OnLost(Network? network) => _onLost(network);
 }
