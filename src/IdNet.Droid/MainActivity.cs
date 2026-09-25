@@ -90,9 +90,10 @@ public sealed class MainActivity : Activity
                     if (sep > 0) nodeIdHex = item[..sep];
                 }
             }
-            ProfileStore.SaveConnectionSettings(this, settings with { PreferredExitNodeId = nodeIdHex });
+                        ProfileStore.SaveConnectionSettings(this, settings with { PreferredExitNodeId = nodeIdHex });
             _gatewayLabel.Text = nodeIdHex is null ? "Exit node: auto" : $"Exit node: {nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}";
             AppLog.Add(nodeIdHex is null ? "gateway: preference cleared (auto)" : $"gateway: selected {nodeIdHex}");
+            IdNetVpnService.ActiveNode?.SetPreferredGateway(nodeIdHex);
         };
         var gwLp = Lp(LinearLayout.LayoutParams.MatchParent); gwLp.TopMargin = 8;
         form.AddView(_gatewayRow, gwLp);
@@ -197,30 +198,46 @@ public sealed class MainActivity : Activity
         else if (_lastShown is true || WasConnecting) { _status.Text = "disconnected"; WasConnecting = false; }
         _lastShown = up;
 
-        var node = IdNetVpnService.ActiveNode;
+                var node = IdNetVpnService.ActiveNode;
         var gateways = node?.GetAvailableGateways() ?? [];
         if (up && gateways.Count > 0)
         {
             _gatewayRow.Visibility = ViewStates.Visible;
-            var items = new List<string> { "auto (first available)" };
-            foreach (var g in gateways)
-                items.Add($"{g.NodeIdHex} ({g.Name}{(g.OverlayIp is not null ? $", {g.OverlayIp}" : "")})");
-            var gwAdapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, items);
-            gwAdapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
-            _gatewaySwitching = true;
-            _gatewaySpinner.Adapter = gwAdapter;
-            var activeGw = node?.ActiveGatewayNodeId;
-            if (activeGw is not null)
+            if (!_gatewaySwitching)
             {
-                for (int i = 1; i < items.Count; i++)
-                    if (items[i].StartsWith(activeGw)) { _gatewaySpinner.SetSelection(i); break; }
+                var items = new List<string> { "auto (first available)" };
+                foreach (var g in gateways)
+                    items.Add($"{g.NodeIdHex} ({g.Name}{(g.OverlayIp is not null ? $", {g.OverlayIp}" : "")})");
+                var gwAdapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, items);
+                gwAdapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+                _gatewaySwitching = true;
+                _gatewaySpinner.Adapter = gwAdapter;
+                var settings = ProfileStore.LoadConnectionSettings(this);
+                var preferred = settings.PreferredExitNodeId;
+                if (preferred is not null)
+                {
+                    var matched = false;
+                    for (int i = 1; i < items.Count; i++)
+                        if (items[i].StartsWith(preferred)) { _gatewaySpinner.SetSelection(i); matched = true; break; }
+                    if (!matched) _gatewaySpinner.SetSelection(0);
+                }
+                else
+                {
+                    var activeGw = node?.ActiveGatewayNodeId;
+                    if (activeGw is not null)
+                    {
+                        var matched = false;
+                        for (int i = 1; i < items.Count; i++)
+                            if (items[i].StartsWith(activeGw)) { _gatewaySpinner.SetSelection(i); matched = true; break; }
+                        if (!matched) _gatewaySpinner.SetSelection(0);
+                    }
+                    else _gatewaySpinner.SetSelection(0);
+                }
+                _gatewaySwitching = false;
+                _gatewayLabel.Text = preferred is not null
+                    ? $"Exit node: {preferred[..Math.Min(8, preferred.Length)]}"
+                    : "Exit node: auto";
             }
-            else _gatewaySpinner.SetSelection(0);
-            _gatewaySwitching = false;
-            var settings = ProfileStore.LoadConnectionSettings(this);
-            _gatewayLabel.Text = settings.PreferredExitNodeId is not null
-                ? $"Exit node: {settings.PreferredExitNodeId[..Math.Min(8, settings.PreferredExitNodeId.Length)]}"
-                : "Exit node: auto";
         }
         else
         {
