@@ -53,7 +53,7 @@ class Member { string NodeIdHex, PubKeyHex, OverlayIp; TcpClient? ControlConn; I
 uint _nextIp;   // monotonic counter into 100.64.0.0/16
 ```
 
-`ObservedUdp` is each member's public UDP endpoint as seen by the server (from `WhoAmI`, or from the source of any frame it relays). It is what peers use to reach that member directly, and where relayed frames are forwarded. Because it is *observed*, it only works if the server sees the member's real egress address: a node whose traffic is source-rewritten before reaching the server (e.g. docker NAT for container→host-published-port traffic — see [containerization.md](./containerization.md)) gets a poisoned entry, and both direct path and relay fail for that node until it connects through an unrewritten path.
+`ObservedUdp` is each member's public UDP endpoint as seen by the server (from `WhoAmI`, or from the source of any frame it relays). It is what peers use to reach that member directly, and where relayed frames are forwarded. Because it is *observed*, it only works if the server sees the member's real egress address: a node whose traffic is source-rewritten before reaching the server (e.g. NAT or port-forwarding in front of its host) gets a poisoned entry, and both direct path and relay fail for that node until it connects through an unrewritten path.
 
 ## Overlay IP allocation
 
@@ -111,11 +111,10 @@ hours 1–8760 / retention 1–100 / optional target dir), **Create now**, and d
 - The `Completed` event (result + optional error) drives the web UI's SSE toast; the UI refetches
   `GET /api/backups` after.
 
-**Restore is a deploy-side operation, not a server API**: `scripts/deploy-container.sh <host> --restore FILE`
-uploads the archive over ssh stdin and runs `/opt/idnet/idnet-restore` — stop the unit, **safety-copy** the data
-dir to `/var/lib/idnet.pre-restore-<stamp>`, extract the archive, fix ownership, start. Restoring an *older*
-backup is supported (it is just a newer copy of an older state). See [deploy-run.md](./deploy-run.md) and
-[containerization.md](./containerization.md).
+**Restore is a deploy-side operation, not a server API**: `scripts/deploy-server.sh <host> --restore FILE`
+uploads the archive over ssh stdin — stop the unit, **safety-copy** the data dir to `/var/lib/idnet.pre-restore-<stamp>`,
+extract the archive into it, fix ownership (the service user from the installed unit), start. Restoring an *older*
+backup is supported (it is just a newer copy of an older state). See [deploy-run.md](./deploy-run.md).
 
 
 ## UDP loop: whoami + relay

@@ -101,7 +101,7 @@ public sealed class LinuxTun : ITun
     /// <summary>Translate common TUNSETIFF errno values into an actionable hint.</summary>
     private static string Describe(int err) => err switch
     {
-        1 => "EPERM — not permitted: need root or CAP_NET_ADMIN (a container must run with --cap-add=NET_ADMIN)",
+        1 => "EPERM — not permitted: need root or CAP_NET_ADMIN",
         2 => "ENOENT — /dev/net/tun missing",
         9 => "EBADF — bad device handle",
         13 => "EACCES — permission denied on the tun device node",

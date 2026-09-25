@@ -34,11 +34,11 @@ Written in C# / .NET 10 for Linux nodes (plus Android and desktop clients).
 | project | role |
 |---|---|
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
-| `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding) + exit node. Shipped as a container only (image `idnet-server`, `Dockerfile.server`). |
+| `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding) + exit node. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service.sh server`, or one-SSH via `scripts/deploy-server.sh`). |
 | `src/IdNet.Client`| **the Linux client** binary `idnet-desktop` — one process: profiles + embedded local web UI (token-guarded, 127.0.0.1) + optional tray icon; the same binary runs headless as a service from a single `--config FILE|URL` (the web-UI one-time join link or a config file); `idnet://` deep link + single instance. |
 | `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
 
-Two container images: `Dockerfile` (client `idnet`, contains `idnet-desktop`) and `Dockerfile.server` (server `idnet-server`, non-root, `/data` volume).
+Both are self-contained single-file binaries (`scripts/build.sh`) — no .NET install needed on the target.
 
 ## Build & test
 
@@ -51,23 +51,23 @@ The integration test boots a server and two agents entirely in-process (loopback
 
 ## Run — server (VPS with a public IP)
 
-The server is **container-only** — the `idnet-server` image (`Dockerfile.server`: non-root, data persisted in a
-`/data` volume, host-networked; the web UI binds the host's loopback — plus the gateway's overlay IP in the exit
-variant, mesh-only — and no public interface). It needs **no shared PSK up front** — clients are minted in
-its admin UI, and a private PSK is generated for the implicit `default` network if none is supplied (its clients and
-the built-in exit node use it). DNS is on by default — it is configured in the web UI (see [DNS](#dns-server-controlled)).
+The server is the standalone **`idnet-server`** binary, installed as a systemd service. The web UI binds the host's
+loopback only (plus the gateway's overlay IP in the exit variant, mesh-only) and never a public interface. It needs
+**no shared PSK up front** — clients are minted in its admin UI, and a private PSK is generated for the implicit
+`default` network if none is supplied (its clients and the built-in exit node use it). DNS is on by default — it is
+configured in the web UI (see [DNS](#dns-server-controlled)).
 
 ```bash
-./scripts/container.sh build --server   # -> idnet-server:latest
-./scripts/container.sh serve            # control+data :7443, web UI http://127.0.0.1:8787/
-# opens TCP :7443 (control) and UDP :7443 (data/relay). Open both in the firewall.
-# add --exit-node for the gateway variant (PSK via ./idnet-psk.hex or IDNET_PSK_HEX).
-# admin code: ./scripts/container.sh logs (printed once at startup) — then add clients in the web UI
+./scripts/build.sh                        # -> artifacts/idnet-server (+ idnet-desktop, + Android APK)
+sudo ./scripts/install-service.sh server  # systemd unit; control+data :7443, web UI http://127.0.0.1:8787/
+# opens TCP :7443 (control) and UDP :7443 (data). Open both in the firewall.
+# add --exit-node for the gateway variant (--psk-file PATH to supply the default network's PSK).
+# admin code: journalctl -u idnet-server | grep 'admin code' — then add clients in the web UI
 ```
 
-Raw compose works too: `docker compose --profile server up -d` (env: `IDNET_TCP_PORT` / `IDNET_UDP_PORT` /
-`IDNET_WEB_PORT` / `IDNET_WEB_TOKEN`). Full guide:
-[knowledge-base/containerization.md](./knowledge-base/containerization.md).
+Or from any dev machine, one SSH command does build → transfer → unit → firewall: `./scripts/deploy-server.sh vps`
+(see [Helper scripts](#helper-scripts-recommended)). Full guide:
+[knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
 
 ## Add a client (the web UI)
 
@@ -87,7 +87,7 @@ Get a device on:
   or copy the link into the app's **⚙ Settings → Paste**;
 - **a Linux desktop** — open the link in a browser and hit "Open in idnet app" (after `scripts/url-scheme.sh`, the
   running instance imports it live), or headless: `idnet-desktop --config <link>`;
-- **headless / Docker / a Mac** — `--config <link>` (the client fetches the config over HTTP and burns the link), or
+- **headless / a Mac** — `--config <link>` (the client fetches the config over HTTP and burns the link), or
   the join page's "Download config (.json)" as the file fallback.
 
 "Revoke" later disables that exact device (and any unspent join link of it). An expired/used link is gone — revoke the
@@ -168,12 +168,11 @@ Details: [knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
 
 ## Web management UI
 
-The server image ships the admin UI **on by default** (`IDNET_WEB=1`) — networks CRUD, a **clients table** (name,
-online/offline/revoked, overlay IP, version, last seen, created) with **Add device** / **Revoke**, and a live
-presence feed (SSE):
+The server runs the admin UI **on by default** — networks CRUD, a **clients table** (name, online/offline/revoked,
+overlay IP, version, last seen, created) with **Add device** / **Revoke**, and a live presence feed (SSE):
 
 ```bash
-./scripts/container.sh logs    # web ui : http://127.0.0.1:8787/   admin token: 3f…   (printed once at startup)
+journalctl -u idnet-server | grep 'web ui'    # web ui : http://127.0.0.1:8787/   admin token: 3f…   (printed once at startup)
 ```
 
 Bound to **127.0.0.1 by default**; the printed token guards the API (pin it with `--web-token` or env `IDNET_WEB_TOKEN`).
@@ -211,92 +210,46 @@ the gateway, so with the gateway offline names stop resolving until it is back.
 
 ## Helper scripts (recommended)
 
-`scripts/build.sh` and `container.sh` wrap the build + secret handling:
-
 ```bash
-# Build the standalone CLIENT binaries (self-contained single-file, no .NET needed on target):
-./scripts/build.sh                       # -> artifacts/idnet-desktop  (+ artifacts/idnet-android.apk if toolchain present)
+# Build the standalone binaries (self-contained single-file, no .NET needed on target):
+./scripts/build.sh                       # -> artifacts/idnet-server + artifacts/idnet-desktop  (+ idnet-android.apk if toolchain present)
 # pin the version with --version V or $BUILD_VERSION.
 
-# Server (container-only) on the VPS:
-./scripts/container.sh build --server    # -> idnet-server:latest
-./scripts/container.sh serve --tcp 7443 --udp 7443   # add --exit-node for the gateway variant
+# Server on the VPS — one SSH command: build here, rsync over, install the systemd unit there:
+./scripts/deploy-server.sh vps           # add --exit-node for the gateway variant; --firewall to open the ports
 ```
 
-To run the **desktop client** as a **systemd service** on Debian/Ubuntu instead of in the foreground,
-`install-service.sh` installs the binary and writes/enables a unit (add `-n/--dry-run` to preview; re-running updates
-in place):
+To run either role as a **systemd service** locally (Debian/Ubuntu) instead of in the foreground, `install-service.sh`
+installs the binary and writes/enables a unit (add `-n/--dry-run` to preview; re-running updates in place):
 
 ```bash
+sudo ./scripts/install-service.sh server                              # idnet-server.service (coordination + relay + web UI)
 sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json   # idnet-desktop.service (the mesh client, headless)
-# sudo ./scripts/install-service.sh desktop --remove                        # stop/disable/remove the unit
+# sudo ./scripts/install-service.sh <role> --remove                   # stop/disable/remove the unit
 ```
 
-The published client binaries need **no .NET install** on the target; run them directly, e.g.
+The published binaries need **no .NET install** on the target; run them directly, e.g.
 `artifacts/idnet-desktop --config FILE|URL`. A web-UI client carries its own key + PSK in the config, so nothing else
 is distributed. All scripts accept `-h`.
 
 For step-by-step deployment (build → server → web UI → join → verify), see
 [knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
 
-## Run in Docker / Podman
-
-Two images, driven by compose profiles and a wrapper that auto-detects the engine (`$CONTAINER_ENGINE`, else docker,
-else podman):
-
-```bash
-./scripts/container.sh build                # -> idnet-server:latest + idnet:latest  (--server/--client for one)
-./scripts/container.sh serve --tcp 7443 --udp 7443     # VPS server (web UI on host loopback); --exit-node for the gateway
-# mesh node in a container (TUN in the container's netns) — IDNET_NODE_CONFIG is a join link or a config file:
-IDNET_NODE_CONFIG='http://vps.example.com:8787/join/AbC…' docker compose --profile node up -d
-# (…or IDNET_NODE_CONFIG=./idnet-node.json for the file fallback)
-```
-
-| profile | image | what it does | privileges |
-|---|---|---|---|
-| `server` | `idnet-server` | coordination + relay + web UI; data in the `/data` volume | none — non-root, publishes TCP/UDP 7443 + web on 127.0.0.1 |
-| `exit`   | `idnet-server` | server **and** internet exit gateway | host network, `NET_ADMIN`, `/dev/net/tun`, `ip_forward=1` |
-| `node`   | `idnet`        | mesh node = `idnet-desktop` headless from the web-UI config, TUN in the container's netns | `NET_ADMIN`, `/dev/net/tun` |
-
-Every member is a **per-client record** added in the server's web UI — run `idnet-desktop --config FILE|URL` on the
-device (host or its own container, or the `node` profile). The web UI is published to the **host's loopback only** —
-reach it there or tunnel in.
-
-### Remote deploy — one SSH command (server and client)
-
-The compose profiles are the local flow; for a VPS (or a workstation) the deploy scripts do the whole trip over
-SSH — build the stamped image here, transfer it (`docker save | gzip | ssh docker load`, engine auto-installed),
-run it under a **systemd unit** with the state in a **host directory** (survives container removal/update):
-
-```bash
-./scripts/deploy-container.sh root@1.2.3.4 --exit-node        # server (unit idnet-server.service, state /var/lib/idnet)
-./scripts/deploy-client-container.sh my-laptop --config 'http://1.2.3.4:8787/join/AbC…' --full-tunnel
-                                                              # client (unit idnet-client.service, host network, whole host tunneled)
-```
-
-Re-running a deploy **is** the update (transfer only when the stamp changed; data + tokens survive);
-`--remove [--purge-data]` tears it down. Server extras: in-web-UI **backups** (schedule/retention/Create now/
-Download — the archive is a full credential dump; `deploy-container.sh host --restore FILE` puts it back),
-opt-in `--auto-update` (daily timer: registry or newer local image, rollback headroom kept), default-on firewall
-(web port never opened — `ssh -L`). Image details, the deployed-unit shape, restore/rollback and podman notes:
-[knowledge-base/containerization.md](./knowledge-base/containerization.md); step-by-step:
-[knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
-
 ## Exit node & full tunnel
 
-The simplest setup makes **the server itself** the internet exit — one container does coordination + egress:
+The simplest setup makes **the server itself** the internet exit — one process does coordination + egress:
 
 ```bash
-# VPS: coordination server that also advertises as the gateway (compose `exit` profile: host network, root,
-# /dev/net/tun, ip_forward=1; PSK via ./idnet-psk.hex or IDNET_PSK_HEX)
-./scripts/container.sh serve --exit-node
+# VPS: coordination server that also advertises as the gateway (runs root, /dev/net/tun, ip_forward=1;
+# PSK via ./idnet-psk.hex or --psk-file PATH)
+./scripts/deploy-server.sh vps --exit-node        # or locally: sudo scripts/install-service.sh server --exit-node
 
 # any member: send everything through it (needs root/CAP_NET_ADMIN) — from its one-time join link (or a config FILE):
 sudo idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' --full-tunnel
 ```
 
 How it works & caveats:
-- The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, an embedded gateway node (own identity + TUN) registers with its own server and reaches remote members through relay — forwarding + MASQUERADE are enabled automatically at startup (the compose `exit` profile sets `net.ipv4.ip_forward=1` for the container's lifetime).
+- The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, an embedded gateway node (own identity + TUN) registers with its own server and reaches remote members through relay — forwarding + MASQUERADE are enabled automatically at startup (`net.ipv4.ip_forward=1` is persisted in `/etc/sysctl.d/90-idnet.conf`).
 - Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet-desktop cleanup-routing`.
 - The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS rides the same model: the server serves the mesh's DNS on the gateway and delivers its endpoint to every member (see [DNS](#dns-server-controlled)), so a full-tunnel member's resolver queries — mesh zone and upstream forwarding — ride the tunnel to the exit node. No per-client DNS settings exist any more. Experimental: validated at the app layer, not against every NAT/firewall setup.
 

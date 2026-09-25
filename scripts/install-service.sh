@@ -1,56 +1,78 @@
 #!/usr/bin/env bash
-# Install the idnet desktop client (the Linux mesh client) as a systemd service on Debian/Ubuntu
-# (and other systemd distros).
-#
+# Install idnet as a systemd service on Debian/Ubuntu (and other systemd distros).
+# Pick the role with the first argument (each installs its own binary):
+#   scripts/install-service.sh server [options]     coordination + relay server (VPS)      -> idnet-server
 #   scripts/install-service.sh desktop --config FILE|URL [options]   the Linux mesh client as a headless
 #                                                                    service (web UI + tunnel; needs CAP_NET_ADMIN)
 #
 # It installs the binary, writes a unit under /etc/systemd/system/, enables and starts it.
 # Re-running updates the service in place. Use --dry-run to preview without touching the system.
-# The server role is gone — the server now ships as a container (scripts/container.sh, Dockerfile.server).
+# The 'desktop' role replaces a legacy container client install (idnet-client.service) in place.
 
 set -euo pipefail
 
 ROLE=""
-BIN="${IDNET_BIN:-}"                 # explicit binary override; default ./artifacts/idnet-desktop (built if missing)
+BIN="${IDNET_BIN:-}"                 # explicit binary override; default per role: ./artifacts/idnet-server | ./artifacts/idnet-desktop (built if missing)
 PREFIX="/usr/local/bin"              # where the binary is installed
-UNIT=""                              # unit name; default idnet-desktop
-RUN_AS=""                            # service user; desktop default 'root' (TUN + route edits need CAP_NET_ADMIN)
+UNIT=""                              # unit name; defaults per role: idnet-server | idnet-desktop
+RUN_AS=""                            # service user; server default 'idnet', desktop default 'root'
+
+# Server options
+TCP_PORT=7443
+UDP_PORT=7443
+PSK_FILE=""                          # optional: the default network's PSK file; absent = the server mints a private one
+DATA_DIR="/var/lib/idnet"            # server data dir for networks.json + clients.json
+WEB_PORT=""                          # web UI port; empty = enabled on the role default (server 8787, desktop 8788); "off" = disabled
+WEB_HOST=""                          # web UI bind address (default 127.0.0.1; honored by server + desktop roles)
+WEB_TOKEN=""                         # admin/UI code; empty = generated + printed to the journal on start
 
 # Desktop options
 CLIENT_CONFIG=""                     # web-UI-generated client config (carries the device key + network PSK)
-EXIT_NODE=false                      # the client also joins the mesh as the advertised internet exit gateway
+EXIT_NODE=false                      # the node also joins the mesh as the advertised internet exit gateway
 FULL_TUNNEL_CLIENT=false             # desktop routes ALL its own traffic through the mesh's advertised exit
-WEB_PORT=""                          # web UI port; empty = enabled on the default (8788); "off" = disabled
-WEB_HOST=""                          # web UI bind address (default 127.0.0.1)
-WEB_TOKEN=""                         # admin/UI code; empty = generated + printed to the journal on start
 
 DRY_RUN=false
 REMOVE=false
-PURGE_DATA=false                     # with --remove: also delete client state
+PURGE_DATA=false                     # with --remove: also delete /etc/idnet secret + client state
 
-usage() { sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; cat <<'USAGE'
+usage() { sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; cat <<'USAGE'
 
-Options:
-  --bin PATH        built idnet-desktop binary (default ./artifacts/idnet-desktop; runs scripts/build.sh if absent)
+Options (all roles):
+  --bin PATH        built idnet binary (default per role: ./artifacts/idnet-server | ./artifacts/idnet-desktop; runs scripts/build.sh if absent)
   --prefix DIR      install dir for the binary (default /usr/local/bin)
-  --unit NAME       systemd unit name (default: idnet-desktop)
-  --run-as USER     service account (default 'root' — TUN + route edits need CAP_NET_ADMIN)
+  --unit NAME       systemd unit name (default: idnet-server | idnet-desktop)
+  --run-as USER     service account (server default 'idnet', desktop default 'root')
   -n, --dry-run     print what would happen; make no changes and need no root
-      --remove      stop/disable/remove the unit (add --purge-data to also delete client state)
-      --purge-data  with --remove: delete /etc/idnet and client state under /var/lib/idnet too
-  --config FILE|URL REQUIRED: the web-UI's one-time join link (URL; fetched + burned at service start) or a
-                      client config FILE (carries the device key + network PSK)
-  --full-tunnel     route ALL of this host's traffic through the mesh's advertised exit node (needs one present)
-  --exit-node       this client also joins the mesh as the advertised internet exit gateway (embedded
-                    gateway node; enables IP forwarding + MASQUERADE)
-  --web [PORT]      embedded web UI (default: on, bound to 127.0.0.1, port 8788); --web off disables it
+      --remove      stop/disable/remove the unit (add --purge-data to also delete secrets/state)
+      --purge-data  with --remove: delete /etc/idnet and client state too
+  --web [PORT]      embedded web UI (server + desktop roles; default: on, bound to 127.0.0.1,
+                    port 8787 for the server / 8788 for the desktop); --web off disables it
   --web-host HOST   web UI bind address (default 127.0.0.1; reach it from elsewhere via SSH tunnel)
   --web-token CODE  admin/UI code (default: generated and printed to the journal on start)
+Server options:
+  --tcp PORT        control TCP port (default 7443)
+  --udp PORT        data UDP port (default 7443)
+  --psk-file PATH   the default network's PSK file (optional — a fresh server without one mints a
+                    private PSK and persists it in networks.json; an existing server keeps the PSK
+                    already in its networks.json; generated at PATH if the file is absent)
+  --exit-node       the server also joins its own mesh as the advertised internet exit gateway
+                    (embedded gateway node; enables IP forwarding + MASQUERADE; runs as root)
+Desktop options:
+  --config FILE|URL the web-UI's one-time join link (URL; fetched + burned at service start) or a
+                    client config FILE (carries the device key + network PSK). Without it the client
+                    starts config-less (web-UI driven); a legacy container client's /etc/idnet/client.json
+                    is picked up automatically
+  --full-tunnel     route ALL of this host's traffic through the mesh's advertised exit node (needs one present)
 
+PSK: 'server' takes no PSK by default — a fresh server mints a private one for the default network
+(persisted in networks.json) and clients join with configs minted in the web UI. Pass --psk-file to
+supply the default network's PSK explicitly (it authorizes that network + its built-in exit node).
 'desktop' needs no PSK file — its --config carries the node key + network PSK.
 
 Examples:
+  sudo scripts/install-service.sh server
+  sudo scripts/install-service.sh server --exit-node              # VPS: coordination + internet exit in one process
+  # headless desktop client (web UI + tray binary running as a service; join straight from the config):
   sudo scripts/install-service.sh desktop --config /etc/idnet/office.json
   # full-tunnel member:
   sudo scripts/install-service.sh desktop --config /etc/idnet/office.json --full-tunnel
@@ -60,10 +82,9 @@ USAGE
 # ---- argument parsing --------------------------------------------------------------
 [[ $# -gt 0 ]] || { usage; exit 2; }
 case "$1" in
-  desktop)  ROLE="$1"; shift ;;
-  server)   echo "error: the 'server' role is gone — the server now ships as a container (scripts/container.sh, Dockerfile.server)." >&2; exit 2 ;;
+  server|desktop) ROLE="$1"; shift ;;
   -h|--help)     usage; exit 0 ;;
-  *) echo "first argument must be 'desktop'" >&2; usage; exit 2 ;;
+  *) echo "first argument must be 'server' or 'desktop'" >&2; usage; exit 2 ;;
 esac
 
 while [[ $# -gt 0 ]]; do
@@ -75,6 +96,9 @@ while [[ $# -gt 0 ]]; do
     -n|--dry-run) DRY_RUN=true; shift ;;
     --remove)     REMOVE=true; shift ;;
     --purge-data) PURGE_DATA=true; shift ;;
+    --tcp)        TCP_PORT="$2"; shift 2 ;;
+    --udp)        UDP_PORT="$2"; shift 2 ;;
+    --psk-file)   PSK_FILE="$2"; shift 2 ;;
     --web)        if [[ "${2:-}" == off ]]; then WEB_PORT=off; shift 2; elif [[ "${2:-}" =~ ^[0-9]+$ ]]; then WEB_PORT="$2"; shift 2; else shift; fi ;;
     --web-host)   WEB_HOST="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
@@ -87,13 +111,23 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ---- role defaults -----------------------------------------------------------------
-UNIT="${UNIT:-idnet-desktop}"
-RUN_AS="${RUN_AS:-root}"
-BIN_NAME=idnet-desktop
+case "$ROLE" in
+  server)  UNIT="${UNIT:-idnet-server}";  RUN_AS="${RUN_AS:-idnet}"; BIN_NAME=idnet-server ;;
+  desktop) UNIT="${UNIT:-idnet-desktop}"; RUN_AS="${RUN_AS:-root}";  BIN_NAME=idnet-desktop ;;
+esac
+# The server's exit variant needs root (TUN + NAT) — switch the service account before any
+# user/ownership work below (the desktop exit variant already defaults to root).
+[[ "$ROLE" == server && "$EXIT_NODE" == true ]] && RUN_AS=root
 INSTALLED_BIN="$PREFIX/$BIN_NAME"
 UNIT_PATH="/etc/systemd/system/${UNIT}.service"
-# the desktop client creates TUN devices; make sure the kernel module loads at boot
-MODULES_LOAD=/etc/modules-load.d/idnet.conf
+# The desktop client always creates TUN devices; the server only in its exit variant — make sure the
+# kernel module loads at boot in both cases.
+if [[ "$ROLE" == desktop || ( "$ROLE" == server && "$EXIT_NODE" == true ) ]]; then
+  MODULES_LOAD=/etc/modules-load.d/idnet.conf
+else
+  MODULES_LOAD=""
+fi
+LEGACY_CLIENT_UNIT=/etc/systemd/system/idnet-client.service
 
 # ---- helpers -----------------------------------------------------------------------
 run() { if $DRY_RUN; then echo "+ $*"; else "$@"; fi; }   # guarded argv command (systemctl, cp, mkdir, ...)
@@ -122,6 +156,45 @@ ensure_user() { # create the dedicated service account if it does not exist and 
   id -u "$RUN_AS" >/dev/null 2>&1 || run useradd --system --no-create-home --shell /usr/sbin/nologin "$RUN_AS"
 }
 
+# Replace a legacy container client deploy (unit idnet-client.service driving a docker/podman
+# container) in place: stop + remove the unit and the container, drop its env file, migrate the
+# state dir to the binary client's <home>/.config/idnet (only when the target is empty) and reuse
+# the container's /etc/idnet/client.json as --config. (Symmetric to what the container client
+# deploy did for the binary unit.)
+migrate_container_client() {
+  [[ "$ROLE" == desktop ]] || return 0
+  [[ -f "$LEGACY_CLIENT_UNIT" ]] || return 0
+  grep -qsE '^ExecStart=.*(docker|podman)' "$LEGACY_CLIENT_UNIT" || return 0
+  echo "-- replacing the container client install (idnet-client.service) with the binary client"
+  run systemctl disable --now idnet-client.service || true
+  # The container is ephemeral (--rm) but may still be running; the engine is docker or podman.
+  if $DRY_RUN; then
+    echo "+ docker/podman rm -f idnet-client (whichever engine is present)"
+  else
+    command -v docker >/dev/null 2>&1 && docker rm -f idnet-client 2>/dev/null || true
+    command -v podman >/dev/null 2>&1 && podman rm -f idnet-client 2>/dev/null || true
+  fi
+  run rm -f "$LEGACY_CLIENT_UNIT" /etc/idnet/client.env
+  run systemctl daemon-reload
+  local state_home state_target
+  state_home="$(getent passwd "$RUN_AS" 2>/dev/null | cut -d: -f6)"
+  state_target="${state_home:-/root}/.config/idnet"
+  if [[ -d /var/lib/idnet-client ]]; then
+    if [[ -e "$state_target" && -n "$(ls -A "$state_target" 2>/dev/null)" ]]; then
+      echo "  note: $state_target is not empty — keeping /var/lib/idnet-client in place (migrate it manually)"
+    else
+      echo "  migrating state: /var/lib/idnet-client -> $state_target"
+      run mkdir -p "$(dirname "$state_target")"
+      run mv /var/lib/idnet-client "$state_target"
+      run chown -R "$RUN_AS":"$(id -gn "$RUN_AS" 2>/dev/null || echo root)" "$state_target"
+    fi
+  fi
+  if [[ -z "$CLIENT_CONFIG" && -f /etc/idnet/client.json ]]; then
+    CLIENT_CONFIG=/etc/idnet/client.json
+    echo "  reusing the container client's config as --config: $CLIENT_CONFIG"
+  fi
+}
+
 # ---- remove path -------------------------------------------------------------------
 if $REMOVE; then
   echo "== removing ${UNIT}.service =="
@@ -142,15 +215,34 @@ fi
 
 # ---- install path ------------------------------------------------------------------
 resolve_binary
-if [[ -z "$CLIENT_CONFIG" && "$WEB_PORT" == off ]]; then
+migrate_container_client
+if [[ "$ROLE" == desktop && -z "$CLIENT_CONFIG" && "$WEB_PORT" == off ]]; then
   echo "error: 'desktop' role requires --config FILE|URL (or enable web UI to import one later)." >&2; usage; exit 2
 fi
 
-echo "== installing idnet (desktop) =="
+echo "== installing idnet ($ROLE) =="
 run mkdir -p "$PREFIX"
 if ! $DRY_RUN; then install -m 0755 "$BIN" "$INSTALLED_BIN"; else echo "+ install -m 0755 '$BIN' '$INSTALLED_BIN'"; fi
 
 ensure_user
+
+# Server PSK file (optional): passed through as --psk-file when given. Without it a fresh server
+# mints a private PSK for the default network (persisted in networks.json); an existing server keeps
+# the PSK already in its networks.json — either way the clients' configs keep working.
+SERVER_PSK_FLAG=""
+if [[ "$ROLE" == server && -n "$PSK_FILE" ]]; then
+  if [[ ! -e "$PSK_FILE" ]]; then
+    echo "no PSK at $PSK_FILE — generating a new one (keep it secret; it authorizes the default network + its exit node)" >&2
+    run mkdir -p "$(dirname "$PSK_FILE")"
+    if $DRY_RUN; then echo "+ openssl rand -hex 32 > '$PSK_FILE'"; else umask 077; openssl rand -hex 32 > "$PSK_FILE"; fi
+  fi
+  SERVER_PSK_FLAG=" --psk-file ${PSK_FILE}"
+fi
+
+# Server data dir (networks.json + clients.json), owned by the service account.
+if [[ "$ROLE" == server ]]; then
+  run mkdir -p "$DATA_DIR"
+fi
 
 # Exit gateway duty: persist IP forwarding so it survives reboot even before the service starts.
 if $EXIT_NODE; then
@@ -158,28 +250,75 @@ if $EXIT_NODE; then
   if ! $DRY_RUN; then printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-idnet.conf && sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; else echo "+ write /etc/sysctl.d/90-idnet.conf -> net.ipv4.ip_forward=1"; fi
 fi
 
-# Ownership: the service account reads its config.
+# Ownership: the service account reads its secret and owns its data. The container deploys' data
+# dirs are uid-1654- (server image) or root-owned (client) — chowning an existing /var/lib/idnet to
+# the service user is also the data step of the container-server migration.
 if [[ "$(id -u)" == "0" && "$DRY_RUN" != true ]]; then
-  [[ -n "$CLIENT_CONFIG" && -f "$CLIENT_CONFIG" ]] && chown "$RUN_AS":"$(id -gn "$RUN_AS")" "$CLIENT_CONFIG" 2>/dev/null || true
+  if [[ -n "$PSK_FILE" && -f "$PSK_FILE" ]]; then
+    chown "$RUN_AS":"$(id -gn "$RUN_AS")" "$PSK_FILE" 2>/dev/null || chmod 644 "$PSK_FILE"
+    chmod 600 "$PSK_FILE"
+  fi
+  [[ "$ROLE" == server ]] && chown -R "$RUN_AS":"$(id -gn "$RUN_AS")" "$DATA_DIR" 2>/dev/null || true
+  [[ "$ROLE" == desktop && -n "$CLIENT_CONFIG" && -f "$CLIENT_CONFIG" ]] && chown "$RUN_AS":"$(id -gn "$RUN_AS")" "$CLIENT_CONFIG" 2>/dev/null || true
 fi
 
 # ---- unit file ---------------------------------------------------------------------
-# Desktop role flags: the config file is the whole setup (key + PSK inside), plus the local web UI.
-DESKTOP_FLAGS=""
-[[ -n "$CLIENT_CONFIG" ]] && DESKTOP_FLAGS="--config ${CLIENT_CONFIG}"
-$FULL_TUNNEL_CLIENT && DESKTOP_FLAGS+=" --full-tunnel"
-$EXIT_NODE && DESKTOP_FLAGS+=" --exit-node"
-if [[ "$WEB_PORT" != off ]]; then
-  DESKTOP_FLAGS+=" --web${WEB_PORT:+ ${WEB_PORT}}"
-  [[ -n "$WEB_HOST" ]] && DESKTOP_FLAGS+=" --web-host ${WEB_HOST}"
-  [[ -n "$WEB_TOKEN" ]] && DESKTOP_FLAGS+=" --web-token ${WEB_TOKEN}"
+# Server web UI (clients are added/revoked there): on by default on 127.0.0.1:8787.
+SERVER_WEB_FLAGS=""
+if [[ "$ROLE" == server && "$WEB_PORT" != off ]]; then
+  SERVER_WEB_FLAGS=" --web${WEB_PORT:+ ${WEB_PORT}}"
+  [[ -n "$WEB_HOST" ]] && SERVER_WEB_FLAGS+=" --web-host ${WEB_HOST}"
+  [[ -n "$WEB_TOKEN" ]] && SERVER_WEB_FLAGS+=" --web-token ${WEB_TOKEN}"
 fi
-DESKTOP_FLAGS="${DESKTOP_FLAGS# }"
+
+# Server-as-exit-node: `--exit-node` embeds the gateway (TUN + NAT) in the server process (RUN_AS
+# is already root — see the role defaults above).
+SERVER_EXTRA_FLAGS=""
+if [[ "$ROLE" == server && "$EXIT_NODE" == true ]]; then SERVER_EXTRA_FLAGS=" --exit-node"; fi
 
 FT_POST=""   # full tunnel: remove policy-routing rules on stop/crash (belt-and-suspenders with the client's own teardown)
 $FULL_TUNNEL_CLIENT && FT_POST="ExecStopPost=${INSTALLED_BIN} cleanup-routing"
 
-read -r -d '' UNIT_CONTENT <<EOF || true
+# Desktop role flags: the config file is the whole setup (key + PSK inside), plus the local web UI.
+DESKTOP_FLAGS=""
+if [[ "$ROLE" == desktop ]]; then
+  [[ -n "$CLIENT_CONFIG" ]] && DESKTOP_FLAGS="--config ${CLIENT_CONFIG}"
+  $FULL_TUNNEL_CLIENT && DESKTOP_FLAGS+=" --full-tunnel"
+  $EXIT_NODE && DESKTOP_FLAGS+=" --exit-node"
+  if [[ "$WEB_PORT" != off ]]; then
+    DESKTOP_FLAGS+=" --web${WEB_PORT:+ ${WEB_PORT}}"
+    [[ -n "$WEB_HOST" ]] && DESKTOP_FLAGS+=" --web-host ${WEB_HOST}"
+    [[ -n "$WEB_TOKEN" ]] && DESKTOP_FLAGS+=" --web-token ${WEB_TOKEN}"
+  fi
+  DESKTOP_FLAGS="${DESKTOP_FLAGS# }"
+fi
+
+if [[ "$ROLE" == server ]]; then
+  read -r -d '' UNIT_CONTENT <<EOF || true
+[Unit]
+Description=idnet coordination + relay server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${INSTALLED_BIN} --tcp ${TCP_PORT} --udp ${UDP_PORT}${SERVER_PSK_FLAG} --data ${DATA_DIR}${SERVER_WEB_FLAGS}${SERVER_EXTRA_FLAGS}
+Restart=always
+RestartSec=2
+User=${RUN_AS}
+Group=$(id -gn "$RUN_AS" 2>/dev/null || echo nobody)
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+# The server handles Ctrl+C (SIGINT); ask systemd to send SIGINT so shutdown is graceful.
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+else
+  read -r -d '' UNIT_CONTENT <<EOF || true
 [Unit]
 Description=idnet desktop client (local web UI + mesh tunnel)
 Wants=network-online.target
@@ -201,13 +340,16 @@ ${FT_POST}
 [Install]
 WantedBy=multi-user.target
 EOF
+fi
 
 echo "-- writing $UNIT_PATH"
 if $DRY_RUN; then printf '%s\n' "$UNIT_CONTENT" | sed 's/^/    /'; else printf '%s\n' "$UNIT_CONTENT" > "$UNIT_PATH"; fi
 
-# Load the tun module at boot.
-echo "-- ensuring $MODULES_LOAD loads the 'tun' module at boot"
-if ! $DRY_RUN; then printf 'tun\n' > "$MODULES_LOAD"; else echo "+ write '$MODULES_LOAD' -> tun"; fi
+# Load the tun module at boot (desktop always; the server in its exit variant).
+if [[ -n "$MODULES_LOAD" ]]; then
+  echo "-- ensuring $MODULES_LOAD loads the 'tun' module at boot"
+  if ! $DRY_RUN; then printf 'tun\n' > "$MODULES_LOAD"; else echo "+ write '$MODULES_LOAD' -> tun"; fi
+fi
 
 run systemctl daemon-reload
 run systemctl enable --now "$UNIT.service"
@@ -221,5 +363,7 @@ cat <<EOF
   logs   : journalctl -u ${UNIT}.service -f
   stop   : sudo systemctl stop ${UNIT}.service
   remove : sudo $0 ${ROLE} --remove
-$( [[ "$WEB_PORT" != off ]] && echo "  web ui : journalctl -u ${UNIT}.service | grep 'web ui' — the token is printed there (or pass --web-token)." )
+$( [[ "$ROLE" == server ]] && echo "  NOTE: open TCP/UDP ${TCP_PORT}/${UDP_PORT} in your firewall; add clients via the web ui" )
+$( [[ "$ROLE" == server && "$WEB_PORT" != off ]] && echo "        (admin code: journalctl -u ${UNIT}.service | grep 'admin code' — or pass --web-token)." )
+$( [[ "$ROLE" == desktop && "$WEB_PORT" != off ]] && echo "  web ui : journalctl -u ${UNIT}.service | grep 'web ui' — the token is printed there (or pass --web-token)." )
 EOF

@@ -31,8 +31,8 @@ const string Usage = """
         --exit-node            the server also joins its own mesh as an advertised gateway (needs root/CAP_NET_ADMIN)
        --verbose              per-connection + UDP counter diagnostics ([diag] lines)
 
-      Container form is env-driven (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT (7443), IDNET_DATA_DIR
-      (/data), IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
+      Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
+      (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
       IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
 
       DNS (zone 'idnet.', foreign-name DoH/upstream) is configured in the web ui — it persists to dns.json in the
@@ -44,7 +44,7 @@ const string Usage = """
      gateway in the mesh.
     """;
 
-// This is the SERVER binary: with no arguments it just serves (env-driven — the container form). The bare flags
+// This is the SERVER binary: with no arguments it just serves (service installs may be env-driven instead). The bare flags
 // form below is the normal invocation; "serve" stays as an alias. -h/--help and -v/--version are the other entries.
 if (args.Length == 0) return Serve(args);
 var serveArgs = args[0] == "serve" ? args[1..] : args;
@@ -75,14 +75,14 @@ switch (args[0])
 // ---- serve -------------------------------------------------------------------------
 int Serve(string[] a)
 {
-    // Flags win; the container form is env-driven (IDNET_* — see Dockerfile.server / compose.yaml).
+    // Flags win; service installs and manual runs can set IDNET_* env vars instead.
     int tcp = GetInt(a, "--tcp", EnvInt("IDNET_TCP_PORT", 7443));
     int udp = GetInt(a, "--udp", EnvInt("IDNET_UDP_PORT", 7443));
     bool exitNode = HasFlag(a, "--exit-node") || IsTruthyEnv("IDNET_EXIT_NODE");
     var gwKeyPath = GetVal(a, "--gateway-key") ?? Environment.GetEnvironmentVariable("IDNET_GATEWAY_KEY") ?? "/var/lib/idnet/server-gateway-key.json";
     // The shared PSK is the default network's authorization + stealth key: every client of that network proves
     // itself with it (the MAC), including the built-in exit node. Clients are admitted by their node key (minted in
-    // the web UI), so a fresh server (container) can run without a PSK — a private one is minted for the default network.
+    // the web UI), so a fresh server can run without a PSK — a private one is minted for the default network.
     byte[] psk;
     try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")) ?? MintPrivatePsk(); }
     catch (Exception ex) { Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; }
@@ -244,7 +244,7 @@ int Serve(string[] a)
         // interface.
         // The server itself is the live INetworkRegistry; the admin side is the data-dir stores (networks.json +
         // clients.json) — clients are added and revoked ONLY here (plan SPLIT).
-        // --web [PORT] wins; else the container env IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787).
+        // --web [PORT] wins; else the env var IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787).
         int? webPort = GetPortFlag(a, "--web");
         if (webPort is null && IsTruthyEnv("IDNET_WEB")) webPort = EnvInt("IDNET_WEB_PORT", 8787);
         if (webPort is int wp)
@@ -361,7 +361,7 @@ static byte[] MintPrivatePsk()
 
 static string? GetVal(string[] a, string flag) { for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) return a[i + 1]; return null; }
 static int GetInt(string[] a, string flag, int def) => int.TryParse(GetVal(a, flag), out var v) ? v : def;
-// Container env fallbacks (the container form is env-driven; flags always win over env).
+// Env fallbacks for service installs / manual runs (flags always win over env).
 static int EnvInt(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : def;
 static bool IsTruthyEnv(string name) => Environment.GetEnvironmentVariable(name) is string s && s is "1" or "true" or "yes" or "on";
 // Optional port flag: absent = null; bare `--web` (or a non-numeric value) = the 8787 default.
