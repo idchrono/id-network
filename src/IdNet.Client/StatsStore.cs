@@ -6,7 +6,7 @@ namespace IdNet.Client;
 
 /// <summary>Locally-observed loss: local drops by reason + decrypt failures + stale sessions. End-to-end UDP
 /// loss has no ACK in the protocol, so it is NOT measured — the UI says so instead of faking a rate.</summary>
-public sealed record StatsDrops(long NoPeer, long NoExit, long Unroutable, long QueueOverflow, long RxAuthFailed, long StaleSessions);
+public sealed record StatsDrops(long NoPeer, long NoExit, long Unroutable, long QueueOverflow, long RxAuthFailed, long StaleSessions, long AccessBlocked); // last: per-peer access rules (plan mesh-inter-device-access)
 
 /// <summary>The live session's counters (fresh node per session, so totals are since session start).</summary>
 public sealed record StatsSessionLive(
@@ -59,7 +59,7 @@ public sealed class StatsStore : IDisposable
 
     private sealed record StatsFile(int Version, StatsCumulative Cumulative, List<StatsSessionRecord> Sessions, List<StatsDrop> Drops);
 
-    private static readonly TrafficStats Zero = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static readonly TrafficStats Zero = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private readonly object _gate = new();
     private readonly string _path;
@@ -83,7 +83,7 @@ public sealed class StatsStore : IDisposable
     private TrafficStats _sessionBase = Zero; // counters at session start (0 for a fresh node)
 
     private long _cumTxBytes, _cumRxBytes, _cumTxPackets, _cumRxPackets, _cumUdpTxBytes, _cumUdpRxBytes;
-    private long _cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions;
+    private long _cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions, _cumAccessBlocked;
     private long _cumControlDrops, _cumSessions;
     private readonly List<StatsSessionRecord> _sessions = new();
     private readonly List<StatsDrop> _drops = new();
@@ -345,6 +345,7 @@ public sealed class StatsStore : IDisposable
         _cumQueueOverflow += cur.DropQueueOverflow - l.DropQueueOverflow;
         _cumRxAuthFailed += cur.RxAuthFailed - l.RxAuthFailed;
         _cumStaleSessions += cur.StaleSessions - l.StaleSessions;
+        _cumAccessBlocked += cur.DropAccessBlocked - l.DropAccessBlocked;
     }
 
     private StatsDrops DropsLocked(TrafficStats cur) => new(
@@ -353,13 +354,14 @@ public sealed class StatsStore : IDisposable
         cur.DropUnroutable - _sessionBase.DropUnroutable,
         cur.DropQueueOverflow - _sessionBase.DropQueueOverflow,
         cur.RxAuthFailed - _sessionBase.RxAuthFailed,
-        cur.StaleSessions - _sessionBase.StaleSessions);
+        cur.StaleSessions - _sessionBase.StaleSessions,
+        cur.DropAccessBlocked - _sessionBase.DropAccessBlocked);
 
     private StatsCumulative CumulativeLocked() => new(
         _cumTxBytes, _cumRxBytes, _cumTxPackets, _cumRxPackets,
         _cumUdpTxBytes, _cumUdpRxBytes,
         _cumControlDrops, _cumSessions,
-        new StatsDrops(_cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions));
+        new StatsDrops(_cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions, _cumAccessBlocked));
 
     private static void TrimLocked<T>(List<T> list)
     {

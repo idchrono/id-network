@@ -102,8 +102,11 @@ public sealed record PeerEntry
 /// <param name="Name">Device hostname if known, else empty — callers fall back to a short node id for display.</param>
 public sealed record MeshPresence(string NodeIdHex, string Name, string? OverlayIp, bool Joined, string Version = "", string NetworkId = "");
 
-/// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.</summary>
-public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "");
+/// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.
+/// The last three fields are display-only liveness/identity extras for the peer panels (plan mesh-inter-device-access):
+/// <see cref="LastSeenUtc"/> is when we last authenticated traffic from this peer, <see cref="Online"/> whether it has a live
+/// session or was seen recently, and <see cref="DnsName"/> the name it answers under (<c>&lt;device&gt;.&lt;network&gt;.idnet</c>).</summary>
+public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null);
 
 /// <summary>A control frame whose message type this build does not know (a NEWER peer). Produced by
 /// <see cref="ControlFraming.ReadAsync"/> instead of throwing — skipped by both ends, so protocol evolution

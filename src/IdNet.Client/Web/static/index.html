@@ -128,18 +128,31 @@
       </table>
       <p id="drops-empty" class="dim">no connection drops recorded.</p>
       <p class="dim hint">speed = 6-second average · sent/received = IP traffic at the tunnel (wire overhead shown in the log) ·
-      drop counters are locally observed only (no route / no exit / queue overflow / decrypt errors) — end-to-end UDP loss is not measured by the protocol.</p>
+       drop counters are locally observed only (no route / no exit / queue overflow / decrypt errors / blocked by access rules) — end-to-end UDP loss is not measured by the protocol.</p>
     </section>
 
     <section class="card-block">
       <h2>Devices</h2>
       <table id="peers">
         <thead>
-          <tr><th>name</th><th>overlay ip</th><th>role</th><th>version</th></tr>
+          <tr><th>name</th><th>overlay ip</th><th>dns name</th><th>status</th><th></th></tr>
         </thead>
         <tbody></tbody>
       </table>
       <p id="peers-empty" class="dim">no other devices connected yet.</p>
+
+      <h3 style="margin:16px 0 8px">Access rules</h3>
+      <div class="net-head">
+        <span class="dim">Per-peer allow/block for direct mesh traffic (default: allow all)</span>
+        <span class="spacer"></span>
+        <button id="add-access-rule" class="ghost">+ add rule</button>
+      </div>
+      <table id="access-rules">
+        <thead><tr><th>node</th><th>action</th><th>ports</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="access-rules-empty" class="dim">no access rules — all peers are allowed.</p>
+      <p class="dim hint">Rules apply to direct peer-to-peer traffic only (full-tunnel exit routing is unaffected). Blocked packets are dropped silently and counted in Statistics as lost. Rules live on this machine (<code>~/.config/idnet/access-rules.json</code>) — the CLI's <code>access-rules</code> command edits the same file.</p>
     </section>
 
     <section class="card-block">

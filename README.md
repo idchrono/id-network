@@ -267,14 +267,49 @@ All full-tunnel traffic goes through the **first advertised gateway** in the dir
 (`MeshNode.PickExitPeer`) — there is no per-destination policy and no failover between exits. Extra exits show up
 in the client UIs' device list (badged `exit`) but carry no traffic while another gateway is first.
 
+## Accessing mesh peers (SSH / RDP / any TCP or UDP)
+
+Members of a network reach each other directly — flat L3, no port forwarding, nothing to configure. Every member has
+an overlay IP and a DNS name `<name>.<network>.idnet` served by the server's gateway ([DNS](#dns-server-controlled)):
+
+```bash
+$ ssh user@office-pc.work.idnet        # from any connected member — split or full tunnel
+$ ping office-phone.work.idnet         # …or use the overlay IP directly: 100.65.1.4
+```
+
+Where to find a peer's addresses: the desktop web UI lists every peer under **Devices** (name, overlay IP, DNS name,
+online status) with copy buttons for the IP / DNS name / SSH command; `idnet-desktop peers` prints the same table in
+a terminal (`--web-token T` or `$IDNET_WEB_TOKEN`, default port 8788); on Android it is the **Peers…** button.
+
+### Per-peer access rules (optional safety layer)
+
+For multi-user meshes, each client can allow/block direct traffic to a peer — optionally restricted to destination
+ports:
+
+```bash
+idnet-desktop access-rules add <nodeId> block              # drop ALL direct traffic from this machine to that peer
+idnet-desktop access-rules add <nodeId> allow --ports 22   # …except SSH (a port rule beats the wildcard)
+idnet-desktop access-rules list                            # what is in effect right now
+```
+
+Rules live on the **sending** machine (`~/.config/idnet/access-rules.json`, mode 600), apply to direct peer-to-peer
+traffic only — full-tunnel exit routing is unaffected — and are enforced silently: a blocked packet simply never
+arrives (no ICMP back). A running instance hot-reloads the file within ~150 ms, so CLI edits take effect without a
+reconnect. The desktop web UI manages rules under **Devices → Access rules** with a per-peer block/unblock toggle; on
+Android each peer row in **Peers…** has one too (rules persist in app storage). Matching: most specific rule wins — an
+explicit port range beats a wildcard, and at equal specificity Block beats Allow. No matching rule = allowed, so a
+single-user mesh behaves exactly as before this feature. This is defense in depth, not a security boundary — it is the
+sender's own policy (details + troubleshooting: [knowledge-base/mesh-access.md](./knowledge-base/mesh-access.md)).
+
 ## Security notes & current limitations (MVP)
 
 - **Per-device identity + revocation (all clients).** Every device is bound to a server-minted node key; "Revoke"
   refuses that device's (re)registration and drops its live session. The **network PSK** remains the root
   authorization + stealth secret for its network, but it alone no longer admits a device — every join also needs an
-  unrevoked record (the removed legacy unrecorded flow is gone), and there are still no ACLs *between* members —
-  every member of a network can reach every other. Path forward: Ed25519 device certs signed by the network CA +
-  access rules.
+  unrevoked record (the removed legacy unrecorded flow is gone). There are still no server-enforced ACLs *between*
+  members — every member of a network can reach every other; per-peer allow/block exists as an optional, sender-side
+  safety layer on each client ([Accessing mesh peers](#accessing-mesh-peers-ssh--rdp--any-tcp-or-udp)). Path forward:
+  Ed25519 device certs signed by the network CA + server-enforced access rules.
 - A node's public endpoint comes from its observed UDP source address; an on-path attacker could try to poison it. Mitigations (not implemented): verify endpoints with a signed echo, or pin via control channel.
 - **IPv4 only**; hole-punching is best-effort (simultaneous open) and symmetric-NAT cases rely on relay — no full ICE yet.
 - The handshake was designed from first principles for this project; it has unit tests for mutual auth / tamper rejection but has not had an external security audit.

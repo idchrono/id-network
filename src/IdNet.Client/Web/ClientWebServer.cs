@@ -1,4 +1,5 @@
 using IdNet.Client;
+using IdNet.Core;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -52,6 +53,7 @@ public sealed class ClientWebServer : IAsyncDisposable
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, // contract: null properties are omitted
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase) }, // enums as "allow"/"block", "include"/"exclude" (lowercase, like every other string in this API — the UI compares them verbatim), not 0/1
     };
 
     private sealed record ConnectBody(string? ProfileId, bool? FullTunnel);
@@ -65,6 +67,17 @@ public sealed class ClientWebServer : IAsyncDisposable
         bool? Stealth, string[]? LocalSubnets);
     private sealed record AppRuleBody(string? Name, string? ExePath);
     private sealed record DomainRuleBody(string? Pattern, string? Type);
+
+    // Per-peer access control (plan mesh-inter-device-access): ports are inclusive ranges; null/absent = all ports.
+    private sealed record AccessRulePort(int Start, int End);
+    private sealed record AccessRuleBody(string? NodeId, string? Action, List<AccessRulePort>? Ports);
+    private sealed record AccessRuleActionBody(string? Action);
+
+    /// <summary>"allow"/"block" (case-insensitive) -> the enum; null for anything else.</summary>
+    private static PeerAccessAction? ParsePeerAction(string? s) =>
+        string.Equals(s, "allow", StringComparison.OrdinalIgnoreCase) ? PeerAccessAction.Allow
+        : string.Equals(s, "block", StringComparison.OrdinalIgnoreCase) ? PeerAccessAction.Block
+        : null;
 
     private static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -294,6 +307,46 @@ public sealed class ClientWebServer : IAsyncDisposable
         _app.MapGet("/api/dns-cache", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, new { entries = o.App.GetDnsCache() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
+        // ---- mesh peers + per-peer access control (plan mesh-inter-device-access) --------------
+        _app.MapGet("/api/peers", (HttpContext ctx) =>
+            Authorized(ctx, o.Token) ? Ok(ctx, o.App.GetPeers()) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
+        _app.MapGet("/api/access-rules", (HttpContext ctx) =>
+            Authorized(ctx, o.Token) ? Ok(ctx, new { rules = o.App.GetAccessRules() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
+        _app.MapPost("/api/access-rules", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var b = await ctx.Request.ReadFromJsonAsync<AccessRuleBody>(Json);
+            if (string.IsNullOrWhiteSpace(b?.NodeId)) return Err(ctx, "'nodeId' is required", StatusCodes.Status400BadRequest);
+            var action = ParsePeerAction(b!.Action);
+            if (action is null) return Err(ctx, "'action' must be 'allow' or 'block'", StatusCodes.Status400BadRequest);
+            try
+            {
+                var ports = b.Ports?.Select(p => new PortRange(Math.Clamp(p.Start, 0, 65535), Math.Clamp(p.End, 0, 65535))).ToList();
+                return o.App.AddAccessRule(b.NodeId!, action.Value, ports) is { } rule
+                    ? Ok(ctx, new { rule }, StatusCodes.Status201Created)
+                    : Err(ctx, "an identical rule already exists", StatusCodes.Status409Conflict);
+            }
+            catch (Exception e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+        });
+
+        _app.MapPut("/api/access-rules/{id}", async (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var b = await ctx.Request.ReadFromJsonAsync<AccessRuleActionBody>(Json);
+            var action = ParsePeerAction(b?.Action);
+            if (action is null) return Err(ctx, "'action' must be 'allow' or 'block'", StatusCodes.Status400BadRequest);
+            return o.App.SetAccessRuleAction(id, action.Value) is { } rule ? Ok(ctx, new { rule }) : Err(ctx, $"unknown rule '{id}'", StatusCodes.Status404NotFound);
+        });
+
+        _app.MapDelete("/api/access-rules/{id}", (HttpContext ctx, string id) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            // The id may be a rule id or a node id — the store removes every matching rule either way.
+            return o.App.RemoveAccessRule(id) ? Results.NoContent() : Err(ctx, $"unknown rule or node '{id}'", StatusCodes.Status404NotFound);
+        });
+
         // ---- SSE stream: state + presence + log lines ---------------------------------------
         _app.MapGet("/api/events", async (HttpContext ctx) =>
         {
@@ -304,7 +357,13 @@ public sealed class ClientWebServer : IAsyncDisposable
             var gate = new SemaphoreSlim(1, 1);
             Action<string, string> onFrame = (name, data) => _ = Push(ctx, gate, name, data);
             var onState = new Action(() => onFrame("state", StateJson(o.App)));
-            var onPresence = new Action<Core.MeshPresence>(p => onFrame("presence", JsonSerializer.SerializeToElement(p, Json).GetRawText()));
+            // Presence change -> push the fresh peer list itself (plan mesh-inter-device-access): subscribers render it
+            // directly instead of re-fetching /api/state. The "presence" frame stays for log/summary consumers.
+            var onPresence = new Action<Core.MeshPresence>(p =>
+            {
+                onFrame("peers", PeersJson(o.App));
+                onFrame("presence", JsonSerializer.SerializeToElement(p, Json).GetRawText());
+            });
             o.App.StateChanged += onState;
             o.App.PresenceChanged += onPresence;
             var onAppRules = new Action(() => onFrame("app-rules", JsonSerializer.SerializeToElement(new { rules = o.App.GetAppRules() }, Json).GetRawText()));
@@ -317,6 +376,7 @@ public sealed class ClientWebServer : IAsyncDisposable
             {
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so the stream opens visibly
                 await Raw(ctx, gate, $"event: state\ndata: {StateJson(o.App)}\n\n"); // initial snapshot
+                await Raw(ctx, gate, $"event: peers\ndata: {PeersJson(o.App)}\n\n");  // same list as a dedicated event (plan mesh-inter-device-access)
                 await Raw(ctx, gate, $"event: stats\ndata: {JsonSerializer.SerializeToElement(o.App.Stats.Snapshot(), Json).GetRawText()}\n\n");
                 while (!ctx.RequestAborted.IsCancellationRequested)
                 {
@@ -362,6 +422,8 @@ public sealed class ClientWebServer : IAsyncDisposable
         }
 
         static string StateJson(DesktopApp app) => JsonSerializer.SerializeToElement(app.GetState(), Json).GetRawText();
+
+        static string PeersJson(DesktopApp app) => JsonSerializer.SerializeToElement(app.GetPeers(), Json).GetRawText();
     }
 }
 

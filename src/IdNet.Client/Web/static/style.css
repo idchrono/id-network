@@ -109,6 +109,7 @@ td.name { font-weight: 600; }
 td .mono, .mono { font-family: var(--mono); font-size: 12.5px; }
 .badge { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--dim); }
 .badge.key { color: var(--accent); border-color: var(--accent-dim); }
+.badge.err-badge { color: var(--err); border-color: #6e3230; }
 .row-actions { text-align: right; }
 .row-actions button { font-size: 12px; }
 tr.active-prof td.name::after { content: " ●"; color: var(--accent); }

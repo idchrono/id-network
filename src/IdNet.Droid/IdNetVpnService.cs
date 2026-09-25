@@ -23,6 +23,13 @@ public sealed class IdNetVpnService : VpnService
     public static MeshNode? ActiveNode => _activeNodeRef;
     private static volatile MeshNode? _activeNodeRef;
 
+    // The node that owns the phone's tunnel — where direct peer hits (and thus access-rule enforcement) happen. In a
+    // chain both hops share one network directory, so hop 0 sees every reachable member too. Null while disconnected.
+    private static volatile MeshNode? _livePeerSource;
+
+    /// <summary>The currently connected mesh's peers for the peer panel — empty while no tunnel is up.</summary>
+    public static IReadOnlyList<MeshPeer> LivePeers => Volatile.Read(ref _livePeerSource)?.GetPeers() ?? [];
+
     private static void SetState(bool up, string? ip = null)
     {
         if (TunnelUp == up && (ip is null || ConnectedIp == ip)) return;
@@ -105,7 +112,7 @@ public sealed class IdNetVpnService : VpnService
             _cts = new CancellationTokenSource();
             _deferred = new DeferredTun("idnet");
 
-            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name, PreferredGatewayNodeId: cfg.PreferredExitNodeId);
+            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle; } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name, PreferredGatewayNodeId: cfg.PreferredExitNodeId, Access: PeerAccessRules.Policy);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
             _activeNodeRef = _node;
             _node.DnsPolicyChanged += OnDnsPolicyChanged;
@@ -144,6 +151,7 @@ public sealed class IdNetVpnService : VpnService
             StartIpReassignmentWatch(ip);
 
             WatchNetworkChanges();
+            _livePeerSource = _node; // peer panel source from here until teardown
             AppLog.Add("tunnel established — traffic flows");
             SetState(true, ip.ToString());
             PostNotification($"idnet: connected — {ip}");
@@ -397,6 +405,7 @@ public sealed class IdNetVpnService : VpnService
             _deferred?.Dispose();
 
             if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { }
+            _livePeerSource = null; // node is disposed by now — never read a torn-down node for the peer panel
             _cts?.Dispose();
             _cts = null; _node = null;
             _activeCfg = null;

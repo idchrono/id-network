@@ -23,7 +23,11 @@ public sealed class DesktopApp
     /// persisted to <c>~/.config/idnet/stats.json</c> (see <see cref="StatsStore"/>).</summary>
     public StatsStore Stats { get; }
 
-    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? appRulesPath = null, string? domainRulesPath = null)
+    /// <summary>The per-peer access rules (plan mesh-inter-device-access): file-backed + hot-reloaded, and shared with
+    /// every session the engine starts through its policy. Null path = <c>~/.config/idnet/access-rules.json</c>.</summary>
+    public AccessRuleStore AccessRules { get; }
+
+    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? appRulesPath = null, string? domainRulesPath = null, string? accessRulesPath = null)
     {
         Engine = new Engine();
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
@@ -32,6 +36,8 @@ public sealed class DesktopApp
         (_profiles, _activeId, _mode) = ProfileStore.Load(_profilesPath);
         _appRules = AppRuleStore.Load(_appRulesPath);
         _domainRules = DomainRuleStore.Load(_domainRulesPath);
+        AccessRules = new AccessRuleStore(accessRulesPath);
+        Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
 
@@ -73,14 +79,7 @@ public sealed class DesktopApp
             serverVersion = e.ServerVersion,
             nodeId = e.NodeIdHex.Length > 0 ? e.NodeIdHex : null,
             appVersion = AppVersion.Current,
-            peers = e.Peers.Select(p => new
-            {
-                nodeId = p.NodeIdHex,
-                name = p.Name,
-                overlayIp = p.OverlayIp,
-                p.Gateway,
-                p.Version,
-            }),
+            peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new
             {
                 nodeId = g.NodeIdHex,
@@ -91,6 +90,22 @@ public sealed class DesktopApp
             activeGateway = e.ActiveGatewayNodeId,
         };
     }
+
+    /// <summary>The /api/peers payload (plan mesh-inter-device-access): every connected mesh member with its DNS name
+    /// and liveness — the same projection embedded in /api/state.</summary>
+    public object GetPeers() => new { peers = Engine.Peers.Select(PeerView).ToList() };
+
+    private static object PeerView(MeshPeer p) => new
+    {
+        nodeId = p.NodeIdHex,
+        name = p.Name,
+        overlayIp = p.OverlayIp,
+        dnsName = p.DnsName,
+        online = p.Online,
+        lastSeenUtc = p.LastSeenUtc,
+        gateway = p.Gateway,
+        version = p.Version,
+    };
 
     public object GetProfiles()
     {
@@ -380,4 +395,21 @@ public sealed class DesktopApp
     /// <summary>The live extended-mode DNS cache — resolved include-domain IPs with their TTLs. Empty when no
     /// session is up or the interceptor never started (no policy / no enabled rules).</summary>
     public IReadOnlyList<DnsCacheEntry> GetDnsCache() => Engine.ExtendedDnsCache?.Values.ToList() ?? [];
+
+    // ---- Per-peer access control (plan mesh-inter-device-access) ---------------------------
+
+    /// <summary>The current per-peer access rules.</summary>
+    public IReadOnlyList<PeerAccessRule> GetAccessRules() => AccessRules.Rules;
+
+    /// <summary>Adds a rule. Returns the stored rule, or null when an identical one already exists (the API maps that to 409).</summary>
+    public PeerAccessRule? AddAccessRule(string nodeId, PeerAccessAction action, List<PortRange>? ports = null) => AccessRules.Add(nodeId, action, ports);
+
+    /// <summary>Removes a rule by its id — or every rule for that node when given a node id. True when anything was removed.</summary>
+    public bool RemoveAccessRule(string idOrNodeId) => AccessRules.Remove(idOrNodeId);
+
+    /// <summary>Sets the action of one rule (the peer panel's allow/block switch). Returns the updated rule or null when unknown.</summary>
+    public PeerAccessRule? SetAccessRuleAction(string id, PeerAccessAction to) => AccessRules.SetAction(id, to);
+
+    /// <summary>Stops the access-rules file watcher — everything else here is process-lifetime state.</summary>
+    public void Dispose() => AccessRules.Dispose();
 }

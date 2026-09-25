@@ -1,7 +1,8 @@
 ---
 type: feature
-status: draft
+status: in-progress
 created: 2026-09-24
+updated: 2026-09-25 (implementation complete — code + tests; real-device SSH/RDP ACs pending manual verification)
 ---
 
 # Mesh Inter-Device Access
@@ -40,18 +41,19 @@ Enable seamless SSH, RDP, and arbitrary TCP/UDP access between devices in an IdN
 
 ## Acceptance Criteria
 
-- [ ] From a Desktop client in split-tunnel mode, `ssh user@peer.network.idnet` connects successfully to another mesh peer running sshd.
-- [ ] From a Desktop client in full-tunnel mode, `ssh user@100.64.x.x` connects successfully.
-- [ ] From an Android client, an SSH app (e.g., Termius, JuiceSSH) can connect to `peer.network.idnet` or `100.64.x.x` when the SSH app is included in AllowedApps (or when no app filter is active).
-- [ ] RDP connection from Desktop to a Windows mesh peer via `xfreerdp /v:device.network.idnet` succeeds.
-- [ ] Arbitrary TCP/UDP traffic between mesh peers flows without manual route or firewall configuration.
-- [ ] Desktop "Mesh Peers" panel displays all connected peers with: device name, overlay IP, DNS name (`<name>.<network>.idnet`), online/offline status.
-- [ ] Android peer list displays the same information with copy-to-clipboard actions.
-- [ ] Desktop CLI `idnet peers` outputs a table of peers with name, IP, and DNS name.
-- [ ] When per-peer access control is enabled, blocked peers cannot receive any traffic from the local node (enforced in `OnTunPacketAsync`).
-- [ ] Access control rules persist across reconnects and restarts.
-- [ ] No regressions in existing single-profile, exit-node selection, full-tunnel, or split-tunnel functionality.
-- [ ] DNS resolution for `*.idnet` names returns correct overlay IPs within 5s TTL window.
+
+- [ ] From a Desktop client in split-tunnel mode, `ssh user@peer.network.idnet` connects successfully to another mesh peer running sshd. *(manual — real devices; the packet path it rides is covered by the integration tests below)*
+- [ ] From a Desktop client in full-tunnel mode, `ssh user@100.64.x.x` connects successfully. *(manual — same as above)*
+- [ ] From an Android client, an SSH app (e.g., Termius, JuiceSSH) can connect to `peer.network.idnet` or `100.64.x.x` when the SSH app is included in AllowedApps (or when no app filter is active). *(manual — real phone; the AllowedApps caveat is surfaced in knowledge-base/mesh-access.md)*
+- [ ] RDP connection from Desktop to a Windows mesh peer via `xfreerdp /v:device.network.idnet` succeeds. *(manual — same transport as SSH)*
+- [x] Arbitrary TCP/UDP traffic between mesh peers flows without manual route or firewall configuration. *(MeshConnectivityTests + MeshAccessControlTests: direct delivery of raw IP packets, incl. port-carrying TCP payloads, on a live two-node fixture; no rules = allow-all baseline asserted explicitly)*
+- [x] Desktop "Mesh Peers" panel displays all connected peers with: device name, overlay IP, DNS name (`<name>.<network>.idnet`), online/offline status. *(Devices section of the web UI + `GET /api/peers`; copy actions for IP/DNS/SSH command; per-peer block/unblock toggle)*
+- [x] Android peer list displays the same information with copy-to-clipboard actions. *(PeerListActivity, opened from MainActivity's "Peers…" button; polls LivePeers while visible)*
+- [x] Desktop CLI `idnet peers` outputs a table of peers with name, IP, and DNS name. *(`idnet-desktop peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]`; plus `access-rules list|add|remove` on the shared rule file)*
+- [x] When per-peer access control is enabled, blocked peers cannot receive any traffic from the local node (enforced in `OnTunPacketAsync`). *(silent drop + DropAccessBlocked counter; integration-tested: wildcard block drops everything incl. portless traffic, a port-range allow overrides it for its ports)*
+- [x] Access control rules persist across reconnects and restarts. *(`~/.config/idnet/access-rules.json` / SharedPreferences; reloaded at startup — round-trip tested; hot-reload of external edits also tested)*
+- [x] No regressions in existing single-profile, exit-node selection, full-tunnel, or split-tunnel functionality. *(full suite green incl. all pre-existing connectivity/exit-node/DNS/stats coverage)*
+- [x] DNS resolution for `*.idnet` names returns correct overlay IPs within 5s TTL window. *(pre-existing DnsServer behavior — covered by the DNS integration tests; peer panels now also display each peer's `<name>.<network>.idnet` label computed from the same normalization rules)*
 
 ## Approach
 

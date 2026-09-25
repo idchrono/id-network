@@ -27,8 +27,8 @@ public class StatsTests : IDisposable
 
     private static TrafficStats Ts(long txBytes = 0, long rxBytes = 0, long txPkts = 0, long rxPkts = 0,
         long udpTx = 0, long udpRx = 0, long noPeer = 0, long noExit = 0, long unroutable = 0,
-        long queueOverflow = 0, long authFailed = 0, long stale = 0) =>
-        new(txBytes, rxBytes, txPkts, rxPkts, udpTx, udpRx, noPeer, noExit, unroutable, queueOverflow, authFailed, stale);
+        long queueOverflow = 0, long authFailed = 0, long stale = 0, long accessBlocked = 0) =>
+        new(txBytes, rxBytes, txPkts, rxPkts, udpTx, udpRx, noPeer, noExit, unroutable, queueOverflow, authFailed, stale, accessBlocked);
 
     private static Engine.SessionInfo Session(DateTime at = default) =>
         new(at == default ? DateTime.UtcNow : at, "office", "192.0.2.10", "work", FullTunnel: true, Stealth: false);

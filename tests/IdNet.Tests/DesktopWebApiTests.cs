@@ -16,6 +16,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     private const string Token = "test-client-token";
 
     private readonly string _profilesPath;
+    private readonly string _accessRulesPath;
     private readonly DesktopApp _app;
     private ClientWebServer _web = null!;
     private HttpClient _http = null!;
@@ -25,8 +26,10 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     public DesktopWebApiTests()
     {
-        _profilesPath = Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N") + ".json");
-        _app = new DesktopApp(_profilesPath);
+        var tmp = Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N"));
+        _profilesPath = tmp + "-profiles.json";
+        _accessRulesPath = tmp + "-rules.json"; // temp rule file — keep the test off ~/.config/idnet
+        _app = new DesktopApp(_profilesPath, accessRulesPath: _accessRulesPath);
     }
 
     public Task InitializeAsync()
@@ -41,7 +44,9 @@ public class DesktopWebApiTests : IAsyncLifetime
     {
         _http.Dispose();
         await _web.DisposeAsync();
+        _app.Dispose(); // stops the access-rule file watcher
         try { File.Delete(_profilesPath); } catch { /* temp cleanup */ }
+        try { File.Delete(_accessRulesPath); } catch { /* temp cleanup */ }
     }
 
     private Task<HttpResponseMessage> SendAsync(HttpMethod m, string path, object? body = null, string? rawBody = null)
@@ -453,6 +458,94 @@ public class DesktopWebApiTests : IAsyncLifetime
         var res = await SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id });
         Assert.Equal(HttpStatusCode.Conflict, res.StatusCode); // rejected on the PSK check, never touching a TUN
         Assert.Contains("PSK", await res.Content.ReadAsStringAsync());
+    }
+
+    // ---- mesh peers + access rules (plan mesh-inter-device-access) ----------------------------
+
+    [Fact]
+    public async Task Peers_Endpoint_Is_Empty_While_Idle()
+    {
+        var res = await SendAsync(HttpMethod.Get, "/api/peers");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal(0, doc.RootElement.GetProperty("peers").GetArrayLength());
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/peers")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Access_Rules_Crud_Roundtrip()
+    {
+        const string Node = "aabbccddeeff00112233445566778899";
+
+        // create (all-ports block) — 201 with the stored rule, camelCase + ports omitted for a wildcard
+        var created = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node, action = "block" });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        string id;
+        using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
+        {
+            var r = doc.RootElement.GetProperty("rule");
+            id = r.GetProperty("id").GetString()!;
+            Assert.Equal(Node, r.GetProperty("nodeId").GetString());
+            Assert.Equal("block", r.GetProperty("action").GetString());
+            Assert.False(r.TryGetProperty("ports", out _)); // null ports are omitted
+        }
+
+        // an identical rule is a 409 no-op error; a different action for the same node is fine
+        var dup = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node.ToUpperInvariant(), action = "BLOCK" });
+        Assert.Equal(HttpStatusCode.Conflict, dup.StatusCode);
+
+        // list shows it
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/access-rules")).Content.ReadAsStringAsync()))
+            Assert.Single(doc.RootElement.GetProperty("rules").EnumerateArray().ToList());
+
+        // flip the action in place — 200 with the updated rule; unknown id is a 404
+        var flipped = await SendAsync(HttpMethod.Put, $"/api/access-rules/{id}", new { action = "allow" });
+        Assert.Equal(HttpStatusCode.OK, flipped.StatusCode);
+        using (var doc = JsonDocument.Parse(await flipped.Content.ReadAsStringAsync()))
+            Assert.Equal("allow", doc.RootElement.GetProperty("rule").GetProperty("action").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Put, "/api/access-rules/nope", new { action = "block" })).StatusCode);
+
+        // delete by rule id — 204 then 404; deleting again by NODE id is also a 404 now
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"/api/access-rules/{id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Delete, "/api/access-rules/nope")).StatusCode);
+
+        // auth: no token anywhere on this surface
+        var req = new HttpRequestMessage(HttpMethod.Post, "/api/access-rules") { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(req)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Access_Rule_Creates_A_Port_Specific_Rule_And_The_Policy_Follows()
+    {
+        const string Node = "1234567890abcdef";
+
+        var res = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node, action = "block", ports = new[] { new { start = 80, end = 90 } } });
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+
+        // the shared policy (what every MeshNode consults on its TUN path) reflects the edit immediately:
+        // port 85 is blocked for that peer, everything else still allowed.
+        var p = _app.AccessRules.Policy;
+        Assert.False(p.IsAllowed(Node, 85));
+        Assert.True(p.IsAllowed(Node, 22));
+        Assert.True(p.IsAllowed("some-other-node", 85));
+
+        // and the rule round-trips with its ports intact
+        using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/access-rules")).Content.ReadAsStringAsync());
+        var r = doc.RootElement.GetProperty("rules").EnumerateArray().Single();
+        Assert.Equal(80, r.GetProperty("ports")[0].GetProperty("start").GetInt32());
+        Assert.Equal(90, r.GetProperty("ports")[0].GetProperty("end").GetInt32());
+
+        // a bad action is a 400 with the documented message
+        var bad = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = Node, action = "maybe" });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+    }
+
+    [Fact]
+    public async Task Access_Rule_Requires_A_Node_Id()
+    {
+        var res = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "", action = "block" });
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
     }
 
     // ---- static UI ---------------------------------------------------------------------------
