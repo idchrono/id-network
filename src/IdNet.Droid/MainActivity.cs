@@ -30,6 +30,10 @@ public sealed class MainActivity : Activity
     private CheckBox _fullTunnelCb = null!;
     private TextView _appsLabel = null!;
     private List<string> _selectedApps = [];
+    private Spinner _gatewaySpinner = null!;
+    private TextView _gatewayLabel = null!;
+    private LinearLayout _gatewayRow = null!;
+    private bool _gatewaySwitching;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -66,6 +70,33 @@ public sealed class MainActivity : Activity
         appsRow.AddView(_appsLabel, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent));
         var appsLp = Lp(LinearLayout.LayoutParams.MatchParent); appsLp.TopMargin = 8;
         form.AddView(appsRow, appsLp);
+
+        _gatewayRow = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        _gatewayLabel = new TextView(this) { TextSize = 13f }; _gatewayLabel.Text = "Exit node: auto";
+        _gatewayRow.AddView(_gatewayLabel, Lp(LinearLayout.LayoutParams.MatchParent));
+        _gatewaySpinner = new Spinner(this);
+        _gatewayRow.AddView(_gatewaySpinner, Lp(LinearLayout.LayoutParams.MatchParent));
+        _gatewaySpinner.ItemSelected += (_, e) =>
+        {
+            if (_gatewaySwitching || e.Position < 0) return;
+            var settings = ProfileStore.LoadConnectionSettings(this);
+            string? nodeIdHex = null;
+            if (e.Position > 0)
+            {
+                var item = _gatewaySpinner.GetItemAtPosition(e.Position)?.ToString();
+                if (item is not null)
+                {
+                    var sep = item.LastIndexOf(" (");
+                    if (sep > 0) nodeIdHex = item[..sep];
+                }
+            }
+            ProfileStore.SaveConnectionSettings(this, settings with { PreferredExitNodeId = nodeIdHex });
+            _gatewayLabel.Text = nodeIdHex is null ? "Exit node: auto" : $"Exit node: {nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}";
+            AppLog.Add(nodeIdHex is null ? "gateway: preference cleared (auto)" : $"gateway: selected {nodeIdHex}");
+        };
+        var gwLp = Lp(LinearLayout.LayoutParams.MatchParent); gwLp.TopMargin = 8;
+        form.AddView(_gatewayRow, gwLp);
+        _gatewayRow.Visibility = ViewStates.Gone;
 
         _toggleBtn = new Button(this) { TextSize = 20f };
         var btnLp = Lp(LinearLayout.LayoutParams.MatchParent); btnLp.TopMargin = 48;
@@ -165,6 +196,36 @@ public sealed class MainActivity : Activity
         if (up) _status.Text = $"connected — {IdNetVpnService.ConnectedIp}";
         else if (_lastShown is true || WasConnecting) { _status.Text = "disconnected"; WasConnecting = false; }
         _lastShown = up;
+
+        var node = IdNetVpnService.ActiveNode;
+        var gateways = node?.GetAvailableGateways() ?? [];
+        if (up && gateways.Count > 0)
+        {
+            _gatewayRow.Visibility = ViewStates.Visible;
+            var items = new List<string> { "auto (first available)" };
+            foreach (var g in gateways)
+                items.Add($"{g.NodeIdHex} ({g.Name}{(g.OverlayIp is not null ? $", {g.OverlayIp}" : "")})");
+            var gwAdapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, items);
+            gwAdapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+            _gatewaySwitching = true;
+            _gatewaySpinner.Adapter = gwAdapter;
+            var activeGw = node?.ActiveGatewayNodeId;
+            if (activeGw is not null)
+            {
+                for (int i = 1; i < items.Count; i++)
+                    if (items[i].StartsWith(activeGw)) { _gatewaySpinner.SetSelection(i); break; }
+            }
+            else _gatewaySpinner.SetSelection(0);
+            _gatewaySwitching = false;
+            var settings = ProfileStore.LoadConnectionSettings(this);
+            _gatewayLabel.Text = settings.PreferredExitNodeId is not null
+                ? $"Exit node: {settings.PreferredExitNodeId[..Math.Min(8, settings.PreferredExitNodeId.Length)]}"
+                : "Exit node: auto";
+        }
+        else
+        {
+            _gatewayRow.Visibility = ViewStates.Gone;
+        }
     }
 
     private string? FindProfileName(string? profileId)
@@ -198,7 +259,7 @@ public sealed class MainActivity : Activity
         var gs = ProfileStore.LoadConnectionSettings(this);
         var cfg = new ConnectionConfig(
             new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, gs.FullTunnel, AllowedApps: [.. gs.AllowedApps], Stealth: p.Stealth,
-            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName);
+            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, PreferredExitNodeId: gs.PreferredExitNodeId);
 
         IdNetVpnService.PendingConfig = cfg;
         IdNetVpnService.PendingChainConfig = null;
@@ -243,7 +304,7 @@ public sealed class MainActivity : Activity
         var gs = ProfileStore.LoadConnectionSettings(this);
         return new ConnectionConfig(
             new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, gs.FullTunnel, AllowedApps: [.. gs.AllowedApps], Stealth: p.Stealth,
-            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName);
+            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, PreferredExitNodeId: gs.PreferredExitNodeId);
     }
 
     private Profile? FindProfileById(string id)

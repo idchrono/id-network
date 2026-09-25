@@ -82,6 +82,14 @@ public sealed class DesktopApp
                 p.Gateway,
                 p.Version,
             }),
+            gateways = e.AvailableGateways.Select(g => new
+            {
+                nodeId = g.NodeIdHex,
+                name = g.Name,
+                overlayIp = g.OverlayIp,
+                g.Version,
+            }),
+            activeGateway = e.ActiveGatewayNodeId,
         };
     }
 

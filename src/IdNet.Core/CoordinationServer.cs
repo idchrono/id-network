@@ -122,6 +122,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public TcpClient? ControlConn;
         public Stream? ControlStream; // the member's MODE-AWARE stream (crypto-wrapped when stealth) — never write raw to ControlConn.GetStream(): broadcasts leaked plaintext into sealed sessions
         public IPEndPoint? ObservedUdp;   // learned from WhoAmI or any relayed packet's source
+        public string? PreferredGatewayNodeId; // per-client preferred exit-node (set via SelectGateway message)
 
         /// <summary>Refreshed on every control frame received (incl. pings). The presence reaper evicts members
         /// silent for longer than the timeout — authoritative liveness even when a NAT blackholes the socket.</summary>
@@ -247,6 +248,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                         break;
                     case ControlPing when self is not null: // heartbeat reply keeps the node's own liveness clock fresh too
                         await SendOnGateAsync(self, stream, new ControlPong(), ct).ConfigureAwait(false);
+                        break;
+
+                    case SelectGateway sg when self is not null && selfNet is not null:
+                        OnSelectGateway(selfNet!, self!, sg);
                         break;
 
                     case ControlUnknown uk: // a newer client build sending a message type this server predates: skip, never fatal
@@ -424,6 +429,26 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         var eps = new List<string>();
         if (from.ObservedUdp is not null) eps.Add(FromEp(from.ObservedUdp));
         _ = SafeSendAsync(to, new PunchHint { FromNodeIdHex = fromNodeId, Endpoints = eps });
+    }
+
+    /// <summary>A client selected a preferred exit-node gateway. Store the preference and push a per-client DNS
+    /// policy update pointing at the chosen gateway's overlay IP (so DNS routes through the selected exit).</summary>
+    private void OnSelectGateway(Net net, Member member, SelectGateway sg)
+    {
+        lock (_gate) member.PreferredGatewayNodeId = sg.NodeIdHex;
+        _diag?.Invoke($"gateway: {member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)]} selected preferred exit-node: {sg.NodeIdHex ?? "(auto)"}");
+
+        DnsEndpoint? dnsEp = null;
+        if (sg.NodeIdHex is not null)
+        {
+            lock (_gate)
+            {
+                if (net.Members.TryGetValue(sg.NodeIdHex, out var gw) && gw.IsGateway)
+                    dnsEp = new DnsEndpoint(gw.OverlayIp, 53);
+            }
+        }
+        if (dnsEp is null) dnsEp = _dnsEndpoint?.Invoke(net.Id);
+        _ = SafeSendAsync(member, new DnsPolicy { Dns = dnsEp });
     }
 
     // ---- Data plane (UDP): whoami + relay -------------------------------------------

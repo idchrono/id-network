@@ -13,6 +13,8 @@ const state = {
   appRules: [],
   domainRules: [],
   dnsCache: [],
+  gateways: [],
+  activeGateway: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -60,13 +62,13 @@ function connectSse() {
   es = new EventSource("/api/events?token=" + encodeURIComponent(state.token));
   es.addEventListener("state", (e) => {
     state.st = JSON.parse(e.data);
-    renderConnection(); renderPeers(); renderHeader();
+    renderConnection(); renderPeers(); renderHeader(); renderGatewayPanel();
     api("/api/stats").then(renderStats).catch(() => {}); // transitions (connect/disconnect) re-baseline the stats card
     if (state.mode === "extended") refreshDnsCache(); // connect fills it, disconnect clears it — no waiting for the poll
   });
   es.addEventListener("stats", (e) => renderStats(JSON.parse(e.data))); // 1 Hz while a session is live
   es.addEventListener("presence", () => { // peers list changed — pull the fresh state
-    api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); }).catch(() => {});
+    api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); renderGatewayPanel(); }).catch(() => {});
   });
   es.addEventListener("log", (e) => appendLog(JSON.parse(e.data).line));
   es.addEventListener("app-rules", (e) => {
@@ -262,6 +264,43 @@ function renderPeers() {
       </tr>`
     )
     .join("");
+}
+
+function renderGatewayPanel() {
+  const panel = $("#gateway-panel");
+  if (!panel) return;
+  const gateways = state.st.gateways || [];
+  const active = state.st.activeGateway || null;
+  state.gateways = gateways;
+  state.activeGateway = active;
+
+  const isConnected = state.st.state === "connected";
+  panel.style.display = isConnected && gateways.length > 0 ? "" : "none";
+
+  const sel = $("#gateway-select");
+  const prev = sel.value;
+  let opts = '<option value="">auto (first available)</option>';
+  opts += gateways
+    .map((g) => {
+      const label = g.name || g.nodeId?.slice(0, 8) || g.nodeId;
+      const ip = g.overlayIp || "";
+      return `<option value="${esc(g.nodeId)}"${g.nodeId === active ? " selected" : ""}>${esc(label)} (${esc(ip)})</option>`;
+    })
+    .join("");
+  sel.innerHTML = opts;
+  if (active && gateways.some((g) => g.nodeId === active)) sel.value = active;
+  else if (!active) sel.value = "";
+
+  const status = $("#gateway-status");
+  if (active) {
+    const gw = gateways.find((g) => g.nodeId === active);
+    status.textContent = `routing via ${gw ? (gw.name || gw.nodeId.slice(0, 8)) : active} (${gw?.overlayIp || "?"})`;
+  } else if (gateways.length > 0) {
+    status.textContent = `auto-selecting from ${gateways.length} exit-node(s)`;
+  } else {
+    status.textContent = "";
+  }
+  $("#gateways-empty").style.display = gateways.length ? "none" : "";
 }
 
 // Statistics: live 6-second-average speed, the session's traffic, the on-disk lifetime totals,
@@ -484,7 +523,7 @@ async function enter(token) {
     await refreshProfiles();
     $("#gate").classList.add("hidden");
     $("#app").classList.remove("hidden");
-    renderConnection(); renderPeers(); renderHeader();
+    renderConnection(); renderPeers(); renderHeader(); renderGatewayPanel();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
     api("/api/stats").then(renderStats).catch(() => {});
     refreshAppRules();
@@ -526,6 +565,14 @@ $("#profile-select").onchange = (e) => {
   renderProfiles();
   renderConnection();
   pushSelection();
+};
+
+const gatewaySel = $("#gateway-select");
+if (gatewaySel) gatewaySel.onchange = (e) => {
+  const nodeIdHex = e.target.value || null;
+  api("/api/gateway/select", { method: "POST", body: JSON.stringify({ nodeIdHex }) })
+    .then(() => toast(nodeIdHex ? "exit-node selected" : "exit-node preference cleared"))
+    .catch((err) => toast(err.message, true));
 };
 // The mode is locked while the tunnel is active (the radios are disabled then); a change persists the selection.
 document.querySelectorAll('input[name="conn-mode"]').forEach((r) => {

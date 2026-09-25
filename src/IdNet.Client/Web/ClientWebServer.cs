@@ -58,6 +58,7 @@ public sealed class ClientWebServer : IAsyncDisposable
     private sealed record ImportLinkBody(string? Url);
     private sealed record ChainBody(string? Name, string[]? ProfileIds);
     private sealed record SelectionBody(string? ProfileId, string? Mode);
+    private sealed record SelectGatewayBody(string? NodeIdHex);
     // No dns/doh fields (plan server-controlled-dns): the server is the DNS authority. Old UIs that still send
     // them are ignored by the deserializer and dropped on the next save. No fullTunnel either — the mode is a
     // connection-time selection (POST /api/selection), not a profile field.
@@ -93,6 +94,20 @@ public sealed class ClientWebServer : IAsyncDisposable
         // ---- tunnel state ----------------------------------------------------------------
         _app.MapGet("/api/state", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, o.App.GetState()) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
+        // ---- exit-node gateway selection ---------------------------------------------------
+        _app.MapGet("/api/gateways", (HttpContext ctx) =>
+            Authorized(ctx, o.Token)
+                ? Ok(ctx, new { gateways = o.App.Engine.AvailableGateways.Select(g => new { g.NodeIdHex, g.Name, g.OverlayIp, g.Version }), activeGateway = o.App.Engine.ActiveGatewayNodeId })
+                : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+
+        _app.MapPost("/api/gateway/select", async (HttpContext ctx) =>
+        {
+            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            var body = await ctx.Request.ReadFromJsonAsync<SelectGatewayBody>(Json);
+            var err = o.App.Engine.SelectGateway(body?.NodeIdHex);
+            return err is null ? Ok(ctx, new { ok = true }) : Err(ctx, err, StatusCodes.Status400BadRequest);
+        });
 
         _app.MapPost("/api/connect", async (HttpContext ctx) =>
         {
