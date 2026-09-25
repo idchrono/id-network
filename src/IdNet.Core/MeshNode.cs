@@ -239,6 +239,21 @@ public sealed class MeshNode : IAsyncDisposable
         public bool SessionReady => Send is not null && Recv is not null;
     }
 
+    /// <summary>The TUN data-plane pump task, assigned by <see cref="StartAsync"/> once registration completes (null before).
+    /// Completes in any form when the tunnel's read loop exits — a completion while this node's cancellation token has NOT been
+    /// requested is the dead-tunnel signal hosts use to re-establish the session (plan auto-reconnect): on Android that is the
+    /// system tearing the VPN fd away, on desktop the TUN device going away. Cancellation-driven shutdowns complete it too, so a
+    /// host must check its own CTS before treating an exit as death.</summary>
+    public Task? TunPump { get; private set; }
+
+    /// <summary>Bounded session re-establishment budget shared by all clients (plan auto-reconnect): after this many failed
+    /// attempts in a row the loop stops and surfaces "reconnect failed — press Connect". With the backoff below that is ~3 minutes.</summary>
+    public const int MaxReconnectAttempts = 10;
+
+    /// <summary>Backoff before re-establishment attempt N (1-based): 1s, 2s, 4s, 8s, 16s, then capped at 30s. Lives here so the
+    /// Android and desktop supervisors retry on exactly the same schedule.</summary>
+    public static TimeSpan ReconnectBackoff(int attempt) => TimeSpan.FromSeconds(Math.Min(30d, Math.Pow(2, attempt - 1)));
+
     /// <summary>Connect to the server, register, and start all loops. Returns once registration completes.</summary>
     public async Task StartAsync(CancellationToken ct)
     {
@@ -255,7 +270,7 @@ public sealed class MeshNode : IAsyncDisposable
         // Drive the data plane in the background so StartAsync returns once we're registered.
         // A single bad packet (e.g. a queued ICMP-refused SocketException from a dead endpoint) must not
         // kill the reader loop — the control plane staying up would hide a silent data-plane death.
-        _ = Task.Run(() => _tun.RunAsync(async (pkt, len, c) =>
+        TunPump = Task.Run(() => _tun.RunAsync(async (pkt, len, c) =>
         {
             try { await OnTunPacketAsync(pkt, len, c).ConfigureAwait(false); }
             catch (OperationCanceledException) { throw; }

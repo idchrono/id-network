@@ -4,7 +4,7 @@ title: Android client (IdNet.Droid)
 description: .NET for Android client reusing IdNet.Core with platform-specific TUN, DNS-over-HTTPS, and join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T22:39:54Z }
+generated: { by: agent/qwen3.8, at: 2026-09-25T12:17:53Z }
 ---
 
 # Android client (IdNet.Droid) — architecture
@@ -53,6 +53,29 @@ traffic exits through the second server. Details:
 **Proxy mode is gone** — the no-VPN `IdNetProxyService` (LoopbackTun + `DrainTunAsync`, no VPN icon) was deleted
 with this work: `ProxyMode` is no longer a field of `Profile` or `ConnectionConfig` and there is no proxy UI;
 only split (apps allowlist) and full tunnel remain.
+
+## In-session auto-reconnect
+
+The tunnel can die while the service runs — most commonly when Android tears the VPN down itself (Wi-Fi↔LTE handover, airplane mode): `AndroidTun`'s read loop hits EOF and exits with no observer, leaving a node "running" on a dead fd. An overlay-IP reassignment after a server restart breaks it too: the VpnService address is fixed at `Establish()` time, so the phone keeps holding a stale one. `IdNetVpnService` now supervises both (single and chain):
+
+- **Pump-death detection** — Core exposes its TUN pump task as `MeshNode.TunPump`; right after connect,
+  `WatchForTunnelDeath` arms on it (chain: either hop) and fires when the task exits without cancellation.
+- **IP-reassignment watch** — a 5 s poll compares each live node's `OverlayIp` against the address baked into the
+  VpnService at Establish time; a mismatch tears down and re-establishes (the only way to change an Android VPN's
+  address in place).
+- **Re-establishment loop** (`ReestablishLoopAsync`, its own CTS) — teardown + full reconnect with the same
+  `_activeCfg`/`_activeChainCfg`: up to `MeshNode.MaxReconnectAttempts` (10) attempts at `MeshNode.ReconnectBackoff`
+  backoff (1 s → 30 s capped, ≈3 minutes). The notification shows "reconnecting…" then the usual connected line; on
+  exhaustion — state down + "idnet: reconnect failed after 10 attempts — press Connect". Loop-initiated failures do
+  not post user-facing "failed" notifications.
+- **Counter resets** — when a session reaches Connected, and while the loop is armed also when a new default network
+  becomes available (`NetworkCallback.OnAvailable` resets it and pokes the loop) — so outages longer than the ≈3-minute
+  budget can still recover. A first-time connect failure never arms the loop (in-session scope only).
+- **User intent wins** — Stop/Disconnect cancels the loop immediately; a new Connect supersedes it (the "connection
+  already active — restarting" path); `OnDestroy` also cancels.
+
+Control-link flaps are unchanged: Core's supervisor reconnects those (unbounded), and network handover still calls
+`ForceReconnect()` as before.
 
 ## DNS (plan server-controlled-dns)
 
