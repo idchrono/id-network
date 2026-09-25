@@ -91,15 +91,13 @@ public sealed class ProcessWatcher : IDisposable
         int added = 0, restored = 0, failed = 0;
         foreach (var pid in matched.Except(current))
         {
-            string origin;
             try
             {
-                // remember WHERE it lives BEFORE the move — after it, /proc/<pid>/cgroup shows our leaf.
                 lock (_origins) _origins[pid] = ReadOriginCgroup(pid);
                 WritePid(procs, pid);
                 added++;
             }
-            catch { failed++; } // ESRCH (exited), EPERM — the next cycle retries while it still matches
+            catch { failed++; }
         }
 
         foreach (var pid in current.Except(matched))

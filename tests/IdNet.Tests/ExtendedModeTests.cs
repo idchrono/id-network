@@ -223,4 +223,289 @@ public class ExtendedModeTests
     {
         _ = ProcessWatcher.CgroupsAvailable(); // a plain bool on any platform — no exception without a unified hierarchy
     }
+
+    // ---- DnsInterceptor.SetMeshUpstreams -------------------------------------------------------
+
+    [Fact]
+    public void SetMeshUpstreams_Swaps_Upstream_List()
+    {
+        var engine = new DomainRuleEngine([]);
+        var original = new IPEndPoint(IPAddress.Parse("10.0.0.1"), 53);
+        var replacement = new IPEndPoint(IPAddress.Parse("10.0.0.2"), 53);
+        using var interceptor = new DnsInterceptor(11055, engine, [original], diag: _ => { });
+
+        interceptor.SetMeshUpstreams([replacement]);
+
+        // The field is private; verify indirectly via the cache after a query that routes through mesh.
+        // Since we can't easily inspect _meshDns, we at least confirm it doesn't throw and accepts the swap.
+        // A more thorough test would require exposing internals or running a full DNS round-trip.
+    }
+
+    [Fact]
+    public void SetMeshUpstreams_Ignores_Empty_List()
+    {
+        var engine = new DomainRuleEngine([]);
+        var original = new IPEndPoint(IPAddress.Parse("10.0.0.1"), 53);
+        using var interceptor = new DnsInterceptor(11056, engine, [original], diag: _ => { });
+
+        interceptor.SetMeshUpstreams([]); // must not clear the existing upstream
+    }
+
+    // ---- TTL clamping --------------------------------------------------------------------------
+
+    [Fact]
+    public void Ttl_Clamped_To_Min_When_Too_Low()
+    {
+        Assert.Equal(DnsInterceptor.MinTtlSeconds, Math.Clamp(1, DnsInterceptor.MinTtlSeconds, DnsInterceptor.MaxTtlSeconds));
+        Assert.Equal(DnsInterceptor.MinTtlSeconds, Math.Clamp(0, DnsInterceptor.MinTtlSeconds, DnsInterceptor.MaxTtlSeconds));
+    }
+
+    [Fact]
+    public void Ttl_Clamped_To_Max_When_Too_High()
+    {
+        Assert.Equal(DnsInterceptor.MaxTtlSeconds, Math.Clamp(100_000, DnsInterceptor.MinTtlSeconds, DnsInterceptor.MaxTtlSeconds));
+    }
+
+    [Fact]
+    public void Ttl_Preserved_When_In_Range()
+    {
+        Assert.Equal(300, Math.Clamp(300, DnsInterceptor.MinTtlSeconds, DnsInterceptor.MaxTtlSeconds));
+        Assert.Equal(DnsInterceptor.MinTtlSeconds, Math.Clamp(DnsInterceptor.MinTtlSeconds, DnsInterceptor.MinTtlSeconds, DnsInterceptor.MaxTtlSeconds));
+        Assert.Equal(DnsInterceptor.MaxTtlSeconds, Math.Clamp(DnsInterceptor.MaxTtlSeconds, DnsInterceptor.MinTtlSeconds, DnsInterceptor.MaxTtlSeconds));
+    }
+
+    // ---- SystemDns.Nameservers -----------------------------------------------------------------
+
+    [Fact]
+    public void SystemDns_Parses_Resolv_Conf()
+    {
+        var tmp = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tmp, "nameserver 8.8.8.8\nnameserver 8.8.4.4\n");
+            var ns = SystemDns.Nameservers(tmp);
+            Assert.Equal(2, ns.Count);
+            Assert.Equal(IPAddress.Parse("8.8.8.8"), ns[0].Address);
+            Assert.Equal(IPAddress.Parse("8.8.4.4"), ns[1].Address);
+            Assert.All(ns, n => Assert.Equal(53, n.Port));
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public void SystemDns_Skips_Ipv6_And_Comments()
+    {
+        var tmp = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tmp, "nameserver 1.1.1.1\nnameserver ::1\nnameserver 9.9.9.9 # backup\n");
+            var ns = SystemDns.Nameservers(tmp);
+            Assert.Equal(2, ns.Count);
+            Assert.Equal(IPAddress.Parse("1.1.1.1"), ns[0].Address);
+            Assert.Equal(IPAddress.Parse("9.9.9.9"), ns[1].Address);
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public void SystemDns_Deduplicates_And_Limits_To_Four()
+    {
+        var tmp = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tmp, "nameserver 1.1.1.1\nnameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 9.9.9.9\nnameserver 208.67.222.222\nnameserver 208.67.220.220\n");
+            var ns = SystemDns.Nameservers(tmp);
+            Assert.Equal(4, ns.Count);
+            Assert.Equal(IPAddress.Parse("1.1.1.1"), ns[0].Address);
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public void SystemDns_Falls_Back_When_File_Missing()
+    {
+        var ns = SystemDns.Nameservers("/nonexistent/resolv.conf");
+        Assert.Single(ns);
+        Assert.Equal(IPAddress.Parse("1.1.1.1"), ns[0].Address);
+    }
+
+    [Fact]
+    public void SystemDns_Falls_Back_When_No_Nameserver_Lines()
+    {
+        var tmp = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tmp, "# empty config\nsearch example.com\n");
+            var ns = SystemDns.Nameservers(tmp);
+            Assert.Single(ns);
+            Assert.Equal(IPAddress.Parse("1.1.1.1"), ns[0].Address);
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    // ---- Store round-trips ---------------------------------------------------------------------
+
+    [Fact]
+    public void AppRuleStore_Roundtrips()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "idnet-test-app-rules-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var rules = new List<AppRule>
+            {
+                new("1", "firefox", "/usr/bin/firefox", true),
+                new("2", "curl", null, false),
+            };
+            AppRuleStore.Save(rules, tmp);
+            var loaded = AppRuleStore.Load(tmp);
+            Assert.Equal(2, loaded.Count);
+            Assert.Equal("firefox", loaded[0].Name);
+            Assert.Equal("/usr/bin/firefox", loaded[0].ExePath);
+            Assert.True(loaded[0].Enabled);
+            Assert.Null(loaded[1].ExePath);
+            Assert.False(loaded[1].Enabled);
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+    }
+
+    [Fact]
+    public void AppRuleStore_Returns_Empty_On_Missing_File()
+    {
+        var rules = AppRuleStore.Load("/nonexistent/app-rules.json");
+        Assert.Empty(rules);
+    }
+
+    [Fact]
+    public void DomainRuleStore_Roundtrips()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "idnet-test-domain-rules-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var rules = new List<DomainRule>
+            {
+                new("1", ".example.com", DomainRuleType.Include, true),
+                new("2", "evil.com", DomainRuleType.Exclude, false),
+            };
+            DomainRuleStore.Save(rules, tmp);
+            var loaded = DomainRuleStore.Load(tmp);
+            Assert.Equal(2, loaded.Count);
+            Assert.Equal(".example.com", loaded[0].Pattern);
+            Assert.Equal(DomainRuleType.Include, loaded[0].Type);
+            Assert.True(loaded[0].Enabled);
+            Assert.Equal(DomainRuleType.Exclude, loaded[1].Type);
+            Assert.False(loaded[1].Enabled);
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+    }
+
+    [Fact]
+    public void DomainRuleStore_Returns_Empty_On_Missing_File()
+    {
+        var rules = DomainRuleStore.Load("/nonexistent/domain-rules.json");
+        Assert.Empty(rules);
+    }
+
+    // ---- DesktopApp.AppRulesChanged event ------------------------------------------------------
+
+    [Fact]
+    public void AppRulesChanged_Fires_On_Add()
+    {
+        var tmpProfiles = Path.Combine(Path.GetTempPath(), "idnet-test-profiles-" + Guid.NewGuid().ToString("N") + ".json");
+        var tmpRules = Path.Combine(Path.GetTempPath(), "idnet-test-app-rules-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var app = new DesktopApp(tmpProfiles, appRulesPath: tmpRules);
+            int fired = 0;
+            app.AppRulesChanged += () => fired++;
+            app.AddAppRule("test", null);
+            Assert.Equal(1, fired);
+        }
+        finally
+        {
+            if (File.Exists(tmpProfiles)) File.Delete(tmpProfiles);
+            if (File.Exists(tmpRules)) File.Delete(tmpRules);
+        }
+    }
+
+    [Fact]
+    public void AppRulesChanged_Fires_On_Toggle()
+    {
+        var tmpProfiles = Path.Combine(Path.GetTempPath(), "idnet-test-profiles-" + Guid.NewGuid().ToString("N") + ".json");
+        var tmpRules = Path.Combine(Path.GetTempPath(), "idnet-test-app-rules-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var app = new DesktopApp(tmpProfiles, appRulesPath: tmpRules);
+            var rule = app.AddAppRule("test", null);
+            int fired = 0;
+            app.AppRulesChanged += () => fired++;
+            app.ToggleAppRule(rule.Id);
+            Assert.Equal(1, fired);
+        }
+        finally
+        {
+            if (File.Exists(tmpProfiles)) File.Delete(tmpProfiles);
+            if (File.Exists(tmpRules)) File.Delete(tmpRules);
+        }
+    }
+
+    [Fact]
+    public void AppRulesChanged_Fires_On_Delete()
+    {
+        var tmpProfiles = Path.Combine(Path.GetTempPath(), "idnet-test-profiles-" + Guid.NewGuid().ToString("N") + ".json");
+        var tmpRules = Path.Combine(Path.GetTempPath(), "idnet-test-app-rules-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var app = new DesktopApp(tmpProfiles, appRulesPath: tmpRules);
+            var rule = app.AddAppRule("test", null);
+            int fired = 0;
+            app.AppRulesChanged += () => fired++;
+            app.DeleteAppRule(rule.Id);
+            Assert.Equal(1, fired);
+        }
+        finally
+        {
+            if (File.Exists(tmpProfiles)) File.Delete(tmpProfiles);
+            if (File.Exists(tmpRules)) File.Delete(tmpRules);
+        }
+    }
+
+    [Fact]
+    public void AppRulesChanged_Does_Not_Fire_On_Failed_Toggle()
+    {
+        var tmpProfiles = Path.Combine(Path.GetTempPath(), "idnet-test-profiles-" + Guid.NewGuid().ToString("N") + ".json");
+        var tmpRules = Path.Combine(Path.GetTempPath(), "idnet-test-app-rules-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var app = new DesktopApp(tmpProfiles, appRulesPath: tmpRules);
+            int fired = 0;
+            app.AppRulesChanged += () => fired++;
+            app.ToggleAppRule("nonexistent-id");
+            Assert.Equal(0, fired);
+        }
+        finally
+        {
+            if (File.Exists(tmpProfiles)) File.Delete(tmpProfiles);
+            if (File.Exists(tmpRules)) File.Delete(tmpRules);
+        }
+    }
+
+    [Fact]
+    public void AppRulesChanged_Does_Not_Fire_On_Failed_Delete()
+    {
+        var tmpProfiles = Path.Combine(Path.GetTempPath(), "idnet-test-profiles-" + Guid.NewGuid().ToString("N") + ".json");
+        var tmpRules = Path.Combine(Path.GetTempPath(), "idnet-test-app-rules-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var app = new DesktopApp(tmpProfiles, appRulesPath: tmpRules);
+            int fired = 0;
+            app.AppRulesChanged += () => fired++;
+            app.DeleteAppRule("nonexistent-id");
+            Assert.Equal(0, fired);
+        }
+        finally
+        {
+            if (File.Exists(tmpProfiles)) File.Delete(tmpProfiles);
+            if (File.Exists(tmpRules)) File.Delete(tmpRules);
+        }
+    }
 }

@@ -9,6 +9,8 @@ public sealed class DesktopApp
 {
     private readonly object _gate = new();
     private readonly string _profilesPath;
+    private readonly string? _appRulesPath;
+    private readonly string? _domainRulesPath;
     private List<Profile> _profiles;
     private List<ChainProfile> _chains;
     private string? _activeId; // a profile id or a "chain:<id>" chain id — the last-selected connection target
@@ -22,13 +24,15 @@ public sealed class DesktopApp
     /// persisted to <c>~/.config/idnet/stats.json</c> (see <see cref="StatsStore"/>).</summary>
     public StatsStore Stats { get; }
 
-    public DesktopApp(string? profilesPath = null, string? statsPath = null)
+    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? appRulesPath = null, string? domainRulesPath = null)
     {
         Engine = new Engine();
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
+        _appRulesPath = appRulesPath;
+        _domainRulesPath = domainRulesPath;
         (_profiles, _activeId, _mode, _chains) = ProfileStore.Load(_profilesPath);
-        _appRules = AppRuleStore.Load();
-        _domainRules = DomainRuleStore.Load();
+        _appRules = AppRuleStore.Load(_appRulesPath);
+        _domainRules = DomainRuleStore.Load(_domainRulesPath);
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
 
@@ -49,6 +53,9 @@ public sealed class DesktopApp
 
     /// <summary>Peers joining/leaving the mesh.</summary>
     public event Action<MeshPresence>? PresenceChanged;
+
+    /// <summary>Raised when app rules are added, toggled, or deleted — the SSE stream pushes a fresh snapshot.</summary>
+    public event Action? AppRulesChanged;
 
     /// <summary>The /api/state payload: everything the UI shows on the main card.</summary>
     public object GetState()
@@ -374,38 +381,46 @@ public sealed class DesktopApp
 
     public AppRule AddAppRule(string name, string? exePath)
     {
+        AppRule rule;
         lock (_gate)
         {
-            var rule = new AppRule(Guid.NewGuid().ToString("N"), name, exePath, true);
+            rule = new AppRule(Guid.NewGuid().ToString("N"), name, exePath, true);
             _appRules.Add(rule);
-            AppRuleStore.Save(_appRules);
-            return rule;
+            AppRuleStore.Save(_appRules, _appRulesPath);
         }
+        AppRulesChanged?.Invoke();
+        return rule;
     }
 
     public bool ToggleAppRule(string id)
     {
+        bool changed;
         lock (_gate)
         {
             var idx = _appRules.FindIndex(r => r.Id == id);
             if (idx < 0) return false;
             var old = _appRules[idx];
             _appRules[idx] = old with { Enabled = !old.Enabled };
-            AppRuleStore.Save(_appRules);
-            return true;
+            AppRuleStore.Save(_appRules, _appRulesPath);
+            changed = true;
         }
+        if (changed) AppRulesChanged?.Invoke();
+        return changed;
     }
 
     public bool DeleteAppRule(string id)
     {
+        bool changed;
         lock (_gate)
         {
             var idx = _appRules.FindIndex(r => r.Id == id);
             if (idx < 0) return false;
             _appRules.RemoveAt(idx);
-            AppRuleStore.Save(_appRules);
-            return true;
+            AppRuleStore.Save(_appRules, _appRulesPath);
+            changed = true;
         }
+        if (changed) AppRulesChanged?.Invoke();
+        return changed;
     }
 
     // ---- Extended mode: domain rules -------------------------------------------------------
@@ -418,7 +433,7 @@ public sealed class DesktopApp
         {
             var rule = new DomainRule(Guid.NewGuid().ToString("N"), pattern, type, true);
             _domainRules.Add(rule);
-            DomainRuleStore.Save(_domainRules);
+            DomainRuleStore.Save(_domainRules, _domainRulesPath);
             return rule;
         }
     }
@@ -431,7 +446,7 @@ public sealed class DesktopApp
             if (idx < 0) return false;
             var old = _domainRules[idx];
             _domainRules[idx] = old with { Enabled = !old.Enabled };
-            DomainRuleStore.Save(_domainRules);
+            DomainRuleStore.Save(_domainRules, _domainRulesPath);
             return true;
         }
     }
@@ -443,7 +458,7 @@ public sealed class DesktopApp
             var idx = _domainRules.FindIndex(r => r.Id == id);
             if (idx < 0) return false;
             _domainRules.RemoveAt(idx);
-            DomainRuleStore.Save(_domainRules);
+            DomainRuleStore.Save(_domainRules, _domainRulesPath);
             return true;
         }
     }

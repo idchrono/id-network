@@ -344,6 +344,8 @@ public sealed class ClientWebServer : IAsyncDisposable
             var onPresence = new Action<Core.MeshPresence>(p => onFrame("presence", JsonSerializer.SerializeToElement(p, Json).GetRawText()));
             o.App.StateChanged += onState;
             o.App.PresenceChanged += onPresence;
+            var onAppRules = new Action(() => onFrame("app-rules", JsonSerializer.SerializeToElement(new { rules = o.App.GetAppRules() }, Json).GetRawText()));
+            o.App.AppRulesChanged += onAppRules;
             var onLog = new Action(() => onFrame("log", JsonSerializer.SerializeToElement(new { line = LastLine() }, Json).GetRawText()));
             AppLog.Changed += onLog;
             var onStats = new Action<StatsSnapshot>(s => onFrame("stats", JsonSerializer.SerializeToElement(s, Json).GetRawText()));
@@ -365,6 +367,7 @@ public sealed class ClientWebServer : IAsyncDisposable
             {
                 o.App.StateChanged -= onState;
                 o.App.PresenceChanged -= onPresence;
+                o.App.AppRulesChanged -= onAppRules;
                 AppLog.Changed -= onLog;
                 o.App.Stats.Updated -= onStats;
             }

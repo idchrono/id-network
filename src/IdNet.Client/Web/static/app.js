@@ -69,6 +69,10 @@ function connectSse() {
     api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); }).catch(() => {});
   });
   es.addEventListener("log", (e) => appendLog(JSON.parse(e.data).line));
+  es.addEventListener("app-rules", (e) => {
+    state.appRules = JSON.parse(e.data).rules || [];
+    renderAppRules();
+  });
   es.onopen = () => setConn(true);
   es.onerror = () => setConn(false);
 }
