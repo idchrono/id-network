@@ -52,23 +52,14 @@ public sealed record Profile
     public List<string> LocalSubnets { get; init; } = ["192.168.1.0/24"];
 }
 
-/// <summary>A chain of exactly 2 profiles that form a nested-tunnel connection: hop 0 connects to Server-A normally,
-/// hop 1 connects to Server-B with its sockets bound to hop 0's TUN device. All application traffic exits through
-/// the last link. Persisted alongside profiles in <c>profiles.json</c>.</summary>
-public sealed record ChainProfile(
-    string Id,
-    string Name,
-    List<string> ProfileIds
-);
-
 /// <summary>Named profiles persisted as one JSON file at <c>~/.config/idnet/profiles.json</c> (same shape the
 /// Android client keeps in SharedPreferences, flattened into one object), plus the last UI selection —
-/// the active profile (or a <c>chain:&lt;id&gt;</c> chain) and the connection mode. The web-UI one-time
+/// the active profile and the connection mode. The web-UI one-time
 /// config is credential material (it carries the device's private key) — the store file is created 0600 for
 /// the same reason.</summary>
 public static class ProfileStore
 {
-    private sealed record FileShape(List<Profile> Profiles, string? Active, string? Mode, List<ChainProfile>? Chains);
+    private sealed record FileShape(List<Profile> Profiles, string? Active, string? Mode);
 
     public static string DefaultPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "profiles.json");
@@ -82,9 +73,9 @@ public static class ProfileStore
         : string.Equals(mode, "extended", StringComparison.OrdinalIgnoreCase) ? ConnMode.Extended
         : ConnMode.Split;
 
-    /// <summary>Load the stored profiles, chains and selection; a missing/corrupt file yields a single empty profile (the Droid behaviour,
+    /// <summary>Load the stored profiles and selection; a missing/corrupt file yields a single empty profile (the Droid behaviour,
     /// so the UI always has something to select).</summary>
-    public static (List<Profile> Profiles, string? ActiveId, ConnMode Mode, List<ChainProfile> Chains) Load(string? path = null)
+    public static (List<Profile> Profiles, string? ActiveId, ConnMode Mode) Load(string? path = null)
     {
         path ??= DefaultPath;
         FileShape? shape = null;
@@ -94,19 +85,15 @@ public static class ProfileStore
 
         var list = (shape?.Profiles is { Count: > 0 } p ? p : []).ToList();
         if (list.Count == 0) list.Add(new Profile());
-        var chains = shape?.Chains?.Where(c => c.ProfileIds.Count == 2 && c.ProfileIds.All(id => list.Any(p => p.Id == id))).ToList() ?? [];
-        // The selection is a profile id or a "chain:<id>" chain id; a dangling one falls back to the first profile.
-        var active = shape?.Active is string a
-            && (a.StartsWith("chain:", StringComparison.Ordinal) ? chains.Any(c => "chain:" + c.Id == a) : list.Any(p => p.Id == a))
-            ? a : list[0].Id;
-        return (list, active, ParseMode(shape?.Mode), chains);
+        var active = shape?.Active is string a && list.Any(p => p.Id == a) ? a : list[0].Id;
+        return (list, active, ParseMode(shape?.Mode));
     }
 
-    public static void Save(List<Profile> profiles, string? activeId, ConnMode mode, List<ChainProfile>? chains = null, string? path = null)
+    public static void Save(List<Profile> profiles, string? activeId, ConnMode mode, string? path = null)
     {
         path ??= DefaultPath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(profiles, activeId, ModeName(mode), chains), new JsonSerializerOptions { WriteIndented = false }));
+        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(profiles, activeId, ModeName(mode)), new JsonSerializerOptions { WriteIndented = false }));
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid())
             try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
     }

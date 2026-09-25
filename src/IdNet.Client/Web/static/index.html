@@ -34,7 +34,6 @@
         <h2>Connection</h2>
         <span class="spacer"></span>
         <button id="import-cfg" class="ghost">import config</button>
-        <button id="new-chain" class="ghost">+ new chain</button>
         <button id="new-profile" class="primary">+ new profile</button>
       </div>
       <div class="conn-row">
@@ -55,15 +54,6 @@
         <tbody></tbody>
       </table>
       <p class="dim hint">"import config" takes the one-time JSON the server's web UI generates (Add device) — it carries the device key + network PSK, so nothing else to distribute.</p>
-
-      <h3 style="margin:16px 0 8px">Chains</h3>
-      <table id="chains">
-        <thead>
-          <tr><th>name</th><th>hops</th><th></th></tr>
-        </thead>
-        <tbody></tbody>
-      </table>
-      <p class="dim hint">A chain connects through two servers sequentially using nested TUN devices. Select a chain from the dropdown above and click Connect.</p>
     </section>
 
     <section class="card-block" id="gateway-panel" style="display:none">

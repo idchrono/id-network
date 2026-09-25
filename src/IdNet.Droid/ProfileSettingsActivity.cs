@@ -15,17 +15,15 @@ public sealed class ProfileSettingsActivity : Activity
     private const int EditProfileRequest = 3;
 
     private List<Profile> _profiles = [];
-    private List<ChainProfile> _chains = [];
     private ArrayAdapter<string> _adapter = null!;
     private ListView _list = null!;
     private TextView _hint = null!;
     private int _active;
-    private int _activeChain = -1;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
-        (_profiles, _active, _chains, _activeChain) = ProfileStore.Load(this);
+        (_profiles, _active) = ProfileStore.Load(this);
 
         var col = new LinearLayout(this) { Orientation = Orientation.Vertical };
         col.SetPadding(32, 96, 32, 16);
@@ -41,17 +39,6 @@ public sealed class ProfileSettingsActivity : Activity
         AddButton(row, "Paste", (_, _) => PasteLink());
         AddButton(row, "Edit", (_, _) => OpenEditor(_list.CheckedItemPosition >= 0 ? _list.CheckedItemPosition : _active));
         AddButton(row, "Delete", (_, _) => ConfirmDelete(_list.CheckedItemPosition >= 0 ? _list.CheckedItemPosition : _active));
-
-        var chainTitle = new TextView(this) { TextSize = 20f }; chainTitle.Text = "Chains";
-        var chainTopLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent);
-        chainTopLp.TopMargin = 24; col.AddView(chainTitle, chainTopLp);
-
-        var chainRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        var chainRowLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent);
-        chainRowLp.TopMargin = 8; col.AddView(chainRow, chainRowLp);
-        AddButton(chainRow, "New Chain", (_, _) => ShowChainDialog());
-        AddButton(chainRow, "Edit Chain", (_, _) => EditChain());
-        AddButton(chainRow, "Delete Chain", (_, _) => ConfirmDeleteChain());
 
         _hint = new TextView(this) { TextSize = 13f };
         col.AddView(_hint);
@@ -71,54 +58,24 @@ public sealed class ProfileSettingsActivity : Activity
     {
         var names = new List<string>();
         foreach (var p in _profiles) names.Add($"{p.Name}   ·   {p.Host}:{p.TcpPort}");
-        foreach (var c in _chains) names.Add($"⛓ {c.Name}");
         return [.. names];
     }
 
     private void Refresh()
     {
         _adapter.Clear(); foreach (var n in DisplayNames()) _adapter.Add(n);
-        var selIndex = _activeChain >= 0 ? _profiles.Count + _activeChain : _active;
-        if (selIndex >= 0 && selIndex < _adapter.Count) _list.SetItemChecked(selIndex, true);
+        if (_active >= 0 && _active < _adapter.Count) _list.SetItemChecked(_active, true);
 
-        if (_activeChain >= 0 && _activeChain < _chains.Count)
-        {
-            var c = _chains[_activeChain];
-            var hop0Name = FindProfileName(c.ProfileIds.ElementAtOrDefault(0)) ?? "?";
-            var hop1Name = FindProfileName(c.ProfileIds.ElementAtOrDefault(1)) ?? "?";
-            _hint.Text = $"chain active: {c.Name} ({hop0Name} → {hop1Name})";
-        }
-        else
-        {
-            var p = _active < _profiles.Count ? _profiles[_active] : null;
-            _hint.Text = p is null ? "no profiles yet — press New or Import" : $"tap a profile to connect with it · active: {p.Name}";
-        }
-    }
-
-    private string? FindProfileName(string? profileId)
-    {
-        if (profileId is null) return null;
-        for (int i = 0; i < _profiles.Count; i++)
-            if (_profiles[i].ClientId == profileId || _profiles[i].NodeKeyHex == profileId) return _profiles[i].Name;
-        return null;
+        var p = _active < _profiles.Count ? _profiles[_active] : null;
+        _hint.Text = p is null ? "no profiles yet — press New or Import" : $"tap a profile to connect with it · active: {p.Name}";
     }
 
     private void SetActive(int index)
     {
-        if (index < _profiles.Count)
-        {
-            _active = index;
-            _activeChain = -1;
-        }
-        else
-        {
-            _activeChain = index - _profiles.Count;
-        }
-        ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+        _active = index;
+        ProfileStore.Save(this, _profiles, _active);
         Refresh();
-        if (_activeChain >= 0 && _activeChain < _chains.Count)
-            Toast.MakeText(this, $"active chain: {_chains[_activeChain].Name}", ToastLength.Short)?.Show();
-        else if (_active < _profiles.Count)
+        if (_active < _profiles.Count)
             Toast.MakeText(this, $"active: {_profiles[_active].Name}", ToastLength.Short)?.Show();
     }
 
@@ -132,106 +89,10 @@ public sealed class ProfileSettingsActivity : Activity
                 if (input.Text?.Trim() is not ({ Length: > 0 } name)) return;
                 var unique = ProfileStore.UniqueName(_profiles, name);
                 _profiles.Add(new Profile { Name = unique });
-                ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+                ProfileStore.Save(this, _profiles, _active);
                 Refresh();
                 OpenEditor(_profiles.Count - 1);
             });
-        dlg.SetNegativeButton("Cancel", (_, _) => { });
-        dlg.Show();
-    }
-
-    private void ShowChainDialog(ChainProfile? existing = null)
-    {
-        if (_profiles.Count < 2) { Toast.MakeText(this, "need at least 2 profiles to create a chain", ToastLength.Long)?.Show(); return; }
-
-        var nameInput = new EditText(this) { Hint = "Chain name", InputType = InputTypes.ClassText };
-        var hop0Spinner = new Spinner(this);
-        var hop1Spinner = new Spinner(this);
-        var profileNames = _profiles.Select(p => $"{p.Name} ({p.Host})").ToList();
-        var adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, profileNames);
-        adapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
-        hop0Spinner.Adapter = adapter;
-        hop1Spinner.Adapter = adapter;
-
-        if (existing is not null)
-        {
-            nameInput.Text = existing.Name;
-            for (int i = 0; i < _profiles.Count; i++)
-            {
-                if (_profiles[i].NodeKeyHex == existing.ProfileIds.ElementAtOrDefault(0)) hop0Spinner.SetSelection(i);
-                if (_profiles[i].NodeKeyHex == existing.ProfileIds.ElementAtOrDefault(1)) hop1Spinner.SetSelection(i);
-            }
-        }
-        else if (_profiles.Count > 1) hop1Spinner.SetSelection(1);
-
-        var layout = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        layout.SetPadding(32, 16, 32, 0);
-        layout.AddView(new TextView(this) { Text = "Name:" });
-        layout.AddView(nameInput);
-        layout.AddView(new TextView(this) { Text = "Hop 0 (entry):" });
-        layout.AddView(hop0Spinner);
-        layout.AddView(new TextView(this) { Text = "Hop 1 (exit):" });
-        layout.AddView(hop1Spinner);
-
-        var dlg = new AlertDialog.Builder(this);
-        dlg.SetTitle(existing is not null ? "Edit chain" : "New chain"); dlg.SetView(layout);
-        dlg.SetPositiveButton(existing is not null ? "Save" : "Create", (_, _) =>
-        {
-            var name = nameInput.Text?.Trim();
-            if (string.IsNullOrWhiteSpace(name)) { Toast.MakeText(this, "name is required", ToastLength.Short)?.Show(); return; }
-            var hop0Idx = hop0Spinner.SelectedItemPosition;
-            var hop1Idx = hop1Spinner.SelectedItemPosition;
-            if (hop0Idx == hop1Idx) { Toast.MakeText(this, "hop 0 and hop 1 must be different profiles", ToastLength.Long)?.Show(); return; }
-
-            if (existing is not null)
-            {
-                var idx = _chains.IndexOf(existing);
-                if (idx >= 0)
-                {
-                    _chains[idx] = existing with { Name = name, ProfileIds = [_profiles[hop0Idx].NodeKeyHex, _profiles[hop1Idx].NodeKeyHex] };
-                    ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
-                    Refresh();
-                    Toast.MakeText(this, $"chain '{name}' updated", ToastLength.Short)?.Show();
-                }
-            }
-            else
-            {
-                var chain = new ChainProfile
-                {
-                    Name = name,
-                    ProfileIds = [_profiles[hop0Idx].NodeKeyHex, _profiles[hop1Idx].NodeKeyHex]
-                };
-                _chains.Add(chain);
-                _activeChain = _chains.Count - 1;
-                ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
-                Refresh();
-                Toast.MakeText(this, $"chain '{name}' created", ToastLength.Short)?.Show();
-            }
-        });
-        dlg.SetNegativeButton("Cancel", (_, _) => { });
-        dlg.Show();
-    }
-
-    private void EditChain()
-    {
-        if (_activeChain < 0 || _activeChain >= _chains.Count) { Toast.MakeText(this, "select a chain first", ToastLength.Short)?.Show(); return; }
-        ShowChainDialog(_chains[_activeChain]);
-    }
-
-    private void ConfirmDeleteChain()
-    {
-        if (_activeChain < 0 || _activeChain >= _chains.Count) { Toast.MakeText(this, "select a chain first", ToastLength.Short)?.Show(); return; }
-        var chain = _chains[_activeChain];
-        var dlg = new AlertDialog.Builder(this);
-        dlg.SetTitle($"Delete chain '{chain.Name}'?");
-        dlg.SetMessage("The chain configuration will be removed. Profiles are not affected.");
-        dlg.SetPositiveButton("Delete", (_, _) =>
-        {
-            _chains.RemoveAt(_activeChain);
-            _activeChain = -1;
-            ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
-            Refresh();
-        });
         dlg.SetNegativeButton("Cancel", (_, _) => { });
         dlg.Show();
     }
@@ -345,7 +206,7 @@ public sealed class ProfileSettingsActivity : Activity
     {
         _profiles.RemoveAt(index);
         if (_active >= _profiles.Count) _active = _profiles.Count - 1;
-        ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+        ProfileStore.Save(this, _profiles, _active);
         Refresh();
     }
 
@@ -373,7 +234,7 @@ public sealed class ProfileSettingsActivity : Activity
         var oldName = _profiles[idx].Name;
         if (updated.Name != oldName && _profiles.Any(p => p.Name == updated.Name)) updated = updated with { Name = ProfileStore.UniqueName(_profiles, updated.Name) };
         _profiles[idx] = updated;
-        ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+        ProfileStore.Save(this, _profiles, _active);
         Refresh();
     }
 

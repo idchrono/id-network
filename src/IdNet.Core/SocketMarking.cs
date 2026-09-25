@@ -54,8 +54,7 @@ public static class SocketMarking
         }
     }
 
-    /// <summary>Binds a socket to a specific network interface using SO_BINDTODEVICE (Linux). Used by chain
-    /// connections to route hop N+1's traffic through hop N's TUN device. Returns true on success.</summary>
+    /// <summary>Binds a socket to a specific network interface using SO_BINDTODEVICE (Linux). Returns true on success.</summary>
     public static bool TryBindToDevice(Socket socket, string deviceName, Action<string>? diag = null)
     {
         if (!OperatingSystem.IsLinux())

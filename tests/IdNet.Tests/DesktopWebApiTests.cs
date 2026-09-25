@@ -234,7 +234,6 @@ public class DesktopWebApiTests : IAsyncLifetime
     public async Task Selection_With_Unknown_Target_Is_400()
     {
         Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = "does-not-exist" })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = "chain:does-not-exist" })).StatusCode);
     }
 
     [Fact]

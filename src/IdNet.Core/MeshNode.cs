@@ -330,16 +330,6 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>True once at least one peer has advertised itself as an internet exit node (full-tunnel target).</summary>
     public bool HasGateway => !_gateways.IsEmpty;
 
-    /// <summary>Adds DNS server IPs that this node should route through its exit peer. Used in chain mode
-    /// where hop0 needs to know about hop1's DNS endpoint (learned after hop1 registers).</summary>
-    public void AddDnsServers(IEnumerable<IPAddress> dnsIps)
-    {
-        var list = _dnsServers?.ToList() ?? [];
-        foreach (var ip in dnsIps)
-            if (!list.Contains(ip)) list.Add(ip);
-        _dnsServers = list;
-    }
-
     // ---- TUN -> encrypted UDP --------------------------------------------------------
 
     private async ValueTask OnTunPacketAsync(byte[] pkt, int len, CancellationToken ct)
@@ -364,7 +354,7 @@ public sealed class MeshNode : IAsyncDisposable
             if (peer is null)
             {
                 if (isDns)
-                    Diag?.Invoke($"tun: drop DNS {ip} — no exit peer available (chain mode requires hop0 to have a gateway)");
+                    Diag?.Invoke($"tun: drop DNS {ip} — no exit peer available (full-tunnel mode requires a gateway)");
                 var b = ip.GetAddressBytes();
                 if (b[0] == 100 && (b[1] & 0xC0) == 64)
                 {
