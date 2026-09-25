@@ -126,7 +126,7 @@ The policy is applied on a worker thread (`Engine.EnsureLocalDns`, serialized wi
 removes the redirection and leaves the zone-only resolver. Everything DNS is **best effort** — a bind failure
 (port taken) or an iptables failure logs and continues; the tunnel never comes down over DNS.
 
-## Extended mode (per-app and per-domain routing)
+## Extended mode (per-app and per-domain routing) — done 2026-09-24
 
 A third connection mode — `ConnMode.Extended`, the web UI's "extended" radio (persisted with the selection,
 like split/full). Only *marked* traffic is routed into the mesh; everything else stays untouched. On connect,
@@ -166,7 +166,7 @@ remembering each PID's origin cgroup and restoring it when the process stops mat
 members from a crashed run are healed back to root). Rules are snapshotted at connect time; mid-session edits apply
 on the next connect. Everything is best effort: without root/cgroup v2 per-app rules log as inactive while domain
 routing keeps working, and if `127.0.0.1:1053` is taken no redirect is left pointing at a dead port (plan
-[`extended-mode`](../plans/features/extended-mode.md)).
+[`extended-mode`](../plans/archive/features/extended-mode.md)).
 
 ## Traffic and link statistics (`StatsStore`)
 

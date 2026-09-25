@@ -1,12 +1,13 @@
 ---
 type: feature
-status: in-progress
+status: done
 created: 2026-09-21
+completed: 2026-09-24
 ---
 
 # Extended Mode
 
-## Status: Implemented (runtime wiring complete, 2026-09-24)
+## Status: Done (runtime wiring complete, 2026-09-24; verified 2026-09-25)
 
 **Done**:
 - `ConnMode.Extended` — a third connection mode (`split`/`full`/`extended`) persisted with the selection; web UI radio + extended panel.

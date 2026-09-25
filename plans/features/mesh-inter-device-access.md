@@ -36,7 +36,7 @@ Enable seamless SSH, RDP, and arbitrary TCP/UDP access between devices in an IdN
 - OpenWrt client support (separate plan: `plans/features/openwrt-client.md`).
 - Port forwarding / NAT traversal for inbound connections from outside the mesh.
 - SOCKS5 or HTTP proxy for mesh access (users connect directly via overlay IP/DNS).
-- Per-app mesh routing (covered by Extended Mode: `plans/features/extended-mode.md`).
+- Per-app mesh routing (covered by Extended Mode: `plans/archive/features/extended-mode.md`).
 
 ## Acceptance Criteria
 
