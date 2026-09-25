@@ -23,7 +23,7 @@ public static class NetConfig
     /// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from
     /// the server's Registered reply (per-network CIDR); the legacy default is 100.64.0.0/16. TUN is layer-3, so one
     /// route for the whole subnet — no ARP. Dispatches to <see cref="MacNetConfig"/> on macOS (ifconfig/route).
-    /// <paramref name="mtu"/> defaults to 1400; chain connections pass a reduced value.</summary>
+    /// <paramref name="mtu"/> defaults to 1400.</summary>
     public static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16", int mtu = 1400)
     {
         if (OperatingSystem.IsMacOS()) { MacNetConfig.ConfigureInterface(iface, ip, subnet); return; }

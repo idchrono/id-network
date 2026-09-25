@@ -36,14 +36,6 @@ public sealed record Profile
     public string DeviceName { get; init; } = "";
 }
 
-/// <summary>An ordered pair of profile IDs forming a 2-hop chain connection. Hop 0 uses VpnService; hop 1 tunnels through it.</summary>
-public sealed record ChainProfile
-{
-    public string Id { get; init; } = Guid.NewGuid().ToString("N");
-    public string Name { get; init; } = "";
-    public List<string> ProfileIds { get; init; } = [];
-}
-
 public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps, string? PreferredExitNodeId = null);
 
 /// <summary>Named profiles persisted as one JSON array in the "idnet" SharedPreferences file. A config saved by a
@@ -53,10 +45,9 @@ public static class ProfileStore
     public const string PrefsFile = "idnet";
 
     private const string ProfilesKey = "profiles_json", ActiveKey = "active_profile";
-    private const string ChainsKey = "chains_json", ActiveChainKey = "active_chain";
     private const string ConnectionSettingsKey = "connection_settings_json";
 
-    public static (List<Profile> Profiles, int Active, List<ChainProfile> Chains, int ActiveChain) Load(Context ctx)
+    public static (List<Profile> Profiles, int Active) Load(Context ctx)
     {
         var sp = ctx.GetSharedPreferences(PrefsFile, FileCreationMode.Private)!;
         List<Profile>? list = null;
@@ -98,27 +89,15 @@ public static class ProfileStore
             editor.Apply();
         }
 
-        List<ChainProfile>? chains = null;
-        if (sp.GetString(ChainsKey, null) is string chainsJson)
-            try { chains = JsonSerializer.Deserialize<List<ChainProfile>>(chainsJson); } catch (JsonException) { }
-        chains ??= [];
-
-        var activeChain = Math.Clamp(sp.GetInt(ActiveChainKey, -1), -1, chains.Count - 1);
-
-        return (list, Math.Clamp(sp.GetInt(ActiveKey, 0), 0, list.Count - 1), chains, activeChain);
+        return (list, Math.Clamp(sp.GetInt(ActiveKey, 0), 0, list.Count - 1));
     }
 
-    public static void Save(Context ctx, List<Profile> profiles, int active, List<ChainProfile>? chains = null, int activeChain = -1)
+    public static void Save(Context ctx, List<Profile> profiles, int active)
     {
         var editor = ctx.GetSharedPreferences(PrefsFile, FileCreationMode.Private)?.Edit();
         if (editor is null) return;
         editor.PutString(ProfilesKey, JsonSerializer.Serialize(profiles));
         editor.PutInt(ActiveKey, Math.Clamp(active, 0, profiles.Count - 1));
-        if (chains is not null)
-        {
-            editor.PutString(ChainsKey, JsonSerializer.Serialize(chains));
-            editor.PutInt(ActiveChainKey, Math.Clamp(activeChain, -1, chains.Count - 1));
-        }
         editor.Apply();
     }
 

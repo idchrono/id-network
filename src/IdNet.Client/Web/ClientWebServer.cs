@@ -56,7 +56,6 @@ public sealed class ClientWebServer : IAsyncDisposable
 
     private sealed record ConnectBody(string? ProfileId, bool? FullTunnel);
     private sealed record ImportLinkBody(string? Url);
-    private sealed record ChainBody(string? Name, string[]? ProfileIds);
     private sealed record SelectionBody(string? ProfileId, string? Mode);
     private sealed record SelectGatewayBody(string? NodeIdHex);
     // No dns/doh fields (plan server-controlled-dns): the server is the DNS authority. Old UIs that still send
@@ -128,9 +127,9 @@ public sealed class ClientWebServer : IAsyncDisposable
         _app.MapGet("/api/profiles", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, o.App.GetProfiles()) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
-        // The UI's selection: which target to connect with next (a profile id or a "chain:<id>" chain id) and
-        // in which mode. Persisted so a reopened window restores both. The mode cannot change while the
-        // tunnel is active (409 — disconnect first); an unknown target is a 400.
+        // The UI's selection: which profile to connect with next and in which mode. Persisted so a reopened window
+        // restores both. The mode cannot change while the tunnel is active (409 — disconnect first); an unknown
+        // target is a 400.
         _app.MapPost("/api/selection", async (HttpContext ctx) =>
         {
             if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
@@ -231,57 +230,6 @@ public sealed class ClientWebServer : IAsyncDisposable
         // ---- statistics (traffic, speed, drops — persisted by the StatsStore) ---------------
         _app.MapGet("/api/stats", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, o.App.Stats.Snapshot()) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
-
-        // ---- chains (nested TUN connections through 2 profiles) --------------------------------
-        _app.MapPost("/api/chains", async (HttpContext ctx) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            var b = await ctx.Request.ReadFromJsonAsync<ChainBody>(Json);
-            if (b is null || string.IsNullOrWhiteSpace(b.Name))
-                return Err(ctx, "'name' is required", StatusCodes.Status400BadRequest);
-            if (b.ProfileIds is null || b.ProfileIds.Length != 2)
-                return Err(ctx, "'profileIds' must contain exactly 2 profile IDs", StatusCodes.Status400BadRequest);
-            try
-            {
-                var chain = new ChainProfile(Guid.NewGuid().ToString("N"), b.Name.Trim(), [.. b.ProfileIds]);
-                var saved = o.App.UpsertChain(chain);
-                return Ok(ctx, new { chain = saved }, StatusCodes.Status201Created);
-            }
-            catch (Exception e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
-        });
-
-        _app.MapPut("/api/chains/{id}", async (HttpContext ctx, string id) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            var b = await ctx.Request.ReadFromJsonAsync<ChainBody>(Json);
-            if (b is null || string.IsNullOrWhiteSpace(b.Name))
-                return Err(ctx, "'name' is required", StatusCodes.Status400BadRequest);
-            if (b.ProfileIds is null || b.ProfileIds.Length != 2)
-                return Err(ctx, "'profileIds' must contain exactly 2 profile IDs", StatusCodes.Status400BadRequest);
-            try
-            {
-                var chain = new ChainProfile(id, b.Name.Trim(), [.. b.ProfileIds]);
-                var saved = o.App.UpsertChain(chain);
-                return Ok(ctx, new { chain = saved });
-            }
-            catch (Exception e) { return Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
-        });
-
-        _app.MapDelete("/api/chains/{id}", (HttpContext ctx, string id) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            return o.App.DeleteChain(id) ? Results.NoContent() : Err(ctx, $"unknown chain '{id}'", StatusCodes.Status404NotFound);
-        });
-
-        _app.MapPost("/api/chain-connect", async (HttpContext ctx) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            var body = await ctx.Request.ReadFromJsonAsync<ConnectBody>(Json);
-            if (string.IsNullOrWhiteSpace(body?.ProfileId))
-                return Err(ctx, "'profileId' (chain ID) is required", StatusCodes.Status400BadRequest);
-            var err = o.App.RequestChainConnect(body!.ProfileId!, body?.FullTunnel);
-            return err is null ? Ok(ctx, new { ok = true }, StatusCodes.Status202Accepted) : Err(ctx, err, StatusCodes.Status409Conflict);
-        });
 
         // ---- log tail ----------------------------------------------------------------------
         _app.MapGet("/api/logs", (HttpContext ctx) =>

@@ -5,7 +5,6 @@
 const state = {
   token: new URLSearchParams(location.search).get("token") || localStorage.getItem("idnet.client.token") || null,
   profiles: [],
-  chains: [],
   activeId: null,
   mode: "split",
   st: { state: "idle", status: "idle", peers: [] },
@@ -100,19 +99,6 @@ function renderProfiles() {
   let opts = state.profiles
     .map((p) => `<option value="${p.id}"${p.id === prev ? " selected" : ""}>${esc(p.name)}</option>`)
     .join("");
-  if (state.chains.length > 0) {
-    opts += '<optgroup label="Chains">';
-    opts += state.chains
-      .map((c) => {
-        const names = c.profileIds.map((pid) => {
-          const p = state.profiles.find((x) => x.id === pid);
-          return p ? p.name : pid.slice(0, 8);
-        }).join(" → ");
-        return `<option value="chain:${c.id}"${("chain:" + c.id) === prev ? " selected" : ""}>⛓ ${esc(c.name)} (${esc(names)})</option>`;
-      })
-      .join("");
-    opts += '</optgroup>';
-  }
   sel.innerHTML = opts;
   state.activeId = prev;
 
@@ -130,26 +116,6 @@ function renderProfiles() {
       </tr>`
     )
     .join("");
-
-  const chainsBody = $("#chains tbody");
-  if (chainsBody) {
-    chainsBody.innerHTML = state.chains
-      .map((c) => {
-        const names = c.profileIds.map((pid) => {
-          const p = state.profiles.find((x) => x.id === pid);
-          return p ? esc(p.name) : esc(pid.slice(0, 8));
-        }).join(" → ");
-        return `<tr>
-          <td class="name">${esc(c.name)}</td>
-          <td class="mono">${names}</td>
-          <td class="row-actions">
-            <button data-chain-edit="${c.id}">edit</button>
-            <button data-chain-del="${c.id}" class="danger">delete</button>
-          </td>
-        </tr>`;
-      })
-      .join("");
-  }
 
   renderModeRadios();
 }
@@ -370,11 +336,9 @@ $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") clos
 async function refreshProfiles() {
   const data = await api("/api/profiles");
   state.profiles = data.profiles || [];
-  state.chains = data.chains || [];
   state.mode = data.mode === "full" ? "full" : data.mode === "extended" ? "extended" : "split";
   const valid = state.activeId
-    && (data.profiles.some((p) => p.id === state.activeId)
-        || data.chains.some((c) => "chain:" + c.id === state.activeId));
+    && data.profiles.some((p) => p.id === state.activeId);
   if (!valid) state.activeId = data.activeId;
   renderProfiles();
   renderConnection();
@@ -497,12 +461,7 @@ async function doConnect() {
   if (!active) return;
   try {
     const full = state.mode === "full";
-    if (active.startsWith("chain:")) {
-      const chainId = active.slice(6);
-      await api("/api/chain-connect", { method: "POST", body: JSON.stringify({ profileId: chainId, fullTunnel: full }) });
-    } else {
-      await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active, fullTunnel: full }) });
-    }
+    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active, fullTunnel: full }) });
   } catch (e) { toast(e.message, true); }
 }
 
@@ -598,65 +557,6 @@ $("#profiles").addEventListener("click", (e) => {
 
 $("#new-profile").onclick = () => openProfileModal(null);
 $("#import-cfg").onclick = () => openImportModal();
-
-function openChainModal(existing) {
-  const c = existing || { name: "", profileIds: [] };
-  const profileOpts = state.profiles
-    .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
-    .join("");
-  showModal(`
-    <h2>${existing ? "Edit chain" : "New chain"}</h2>
-    <p class="dim">A chain connects through two servers sequentially. Traffic exits through the second server.</p>
-    <div class="field"><label>name</label><input id="c-name" value="${esc(c.name)}"></div>
-    <div class="field"><label>hop 1 (entry server)</label><select id="c-hop0">${profileOpts}</select></div>
-    <div class="field"><label>hop 2 (exit server)</label><select id="c-hop1">${profileOpts}</select></div>
-    <div class="btns">
-      <button id="c-save" class="primary">save</button>
-      <button id="c-cancel" class="ghost">cancel</button>
-      <p id="c-error" class="error"></p>
-    </div>`);
-  if (c.profileIds.length >= 2) {
-    $("#c-hop0").value = c.profileIds[0];
-    $("#c-hop1").value = c.profileIds[1];
-  } else if (state.profiles.length >= 2) {
-    $("#c-hop1").selectedIndex = 1;
-  }
-  $("#c-cancel").onclick = closeModal;
-  $("#c-save").onclick = async () => {
-    const body = {
-      name: $("#c-name").value.trim(),
-      profileIds: [$("#c-hop0").value, $("#c-hop1").value],
-    };
-    if (!body.name) { $("#c-error").textContent = "name is required"; return; }
-    if (body.profileIds[0] === body.profileIds[1]) { $("#c-error").textContent = "both hops must be different profiles"; return; }
-    try {
-      if (existing) {
-        await api("/api/chains/" + existing.id, { method: "PUT", body: JSON.stringify(body) });
-      } else {
-        await api("/api/chains", { method: "POST", body: JSON.stringify(body) });
-      }
-      closeModal();
-      await refreshProfiles();
-      toast("chain saved");
-    } catch (e) { $("#c-error").textContent = e.message; }
-  };
-}
-
-const newChainBtn = $("#new-chain");
-if (newChainBtn) newChainBtn.onclick = () => openChainModal(null);
-
-$("#chains").addEventListener("click", (e) => {
-  const editId = e.target.dataset.chainEdit;
-  const delId = e.target.dataset.chainDel;
-  if (editId) {
-    const c = state.chains.find((x) => x.id === editId);
-    if (c) openChainModal(c);
-  } else if (delId && confirm("delete this chain?")) {
-    api("/api/chains/" + delId, { method: "DELETE" })
-      .then(() => { toast("chain deleted"); return refreshProfiles(); })
-      .catch((err) => toast(err.message, true));
-  }
-});
 
 // ---- extended mode: app rules ---------------------------------------------------------------
 const addAppRuleBtn = $("#add-app-rule");

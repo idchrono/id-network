@@ -35,7 +35,6 @@ public sealed class Engine
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
-        public int HopIndex; // position in the chain (0 = first hop)
         public ProcessWatcher? Watcher; // extended mode: per-app PID watcher
         public DnsInterceptor? Interceptor; // extended mode: DNS interceptor for domain rules
     }
@@ -43,7 +42,6 @@ public sealed class Engine
     private readonly object _gate = new();
     private readonly object _dnsGate = new(); // serializes local-resolver (re)builds: pump thread vs DnsPolicyChanged hot-swaps
     private Session? _session;
-    private List<Session>? _chain; // non-null when a chain connection is active
 
     // In-session auto-reconnect (plan auto-reconnect): the TUN device can die mid-session (fd read error, interface reset) while the node keeps "running" — this loop re-establishes the session with its captured params. Bounded by MeshNode.MaxReconnectAttempts; user Connect/Disconnect/Shutdown cancels it via _reconCts.
     private CancellationTokenSource? _reconCts; // non-null while ReconnectAsync runs (under _gate) — doubles as the idempotent "loop armed" flag
@@ -74,31 +72,13 @@ public sealed class Engine
 
     public event Action<ControlLinkRestored>? LinkRestored;
 
-    /// <summary>The active session's live traffic/loss counters (null when idle) — the stats sampler's tick source.
-    /// For chain connections, aggregates traffic across all hops.</summary>
+    /// <summary>The active session's live traffic/loss counters (null when idle) — the stats sampler's tick source.</summary>
     public TrafficStats? Traffic
     {
         get
         {
-            List<Session>? chain;
             Session? single;
-            lock (_gate) { chain = _chain; single = _session; }
-            if (chain is not null)
-            {
-                long tunTx = 0, tunRx = 0, tunTxP = 0, tunRxP = 0, udpTx = 0, udpRx = 0;
-                long dropNp = 0, dropNe = 0, dropUr = 0, dropQo = 0, rxAf = 0, stale = 0;
-                foreach (var s in chain)
-                {
-                    var t = s.Node.GetTrafficStats();
-                    tunTx += t.TunTxBytes; tunRx += t.TunRxBytes;
-                    tunTxP += t.TunTxPackets; tunRxP += t.TunRxPackets;
-                    udpTx += t.UdpTxBytes; udpRx += t.UdpRxBytes;
-                    dropNp += t.DropNoPeer; dropNe += t.DropNoExit;
-                    dropUr += t.DropUnroutable; dropQo += t.DropQueueOverflow;
-                    rxAf += t.RxAuthFailed; stale += t.StaleSessions;
-                }
-                return new TrafficStats(tunTx, tunRx, tunTxP, tunRxP, udpTx, udpRx, dropNp, dropNe, dropUr, dropQo, rxAf, stale);
-            }
+            lock (_gate) { single = _session; }
             return single is null ? null : single.Node.GetTrafficStats();
         }
     }
@@ -119,17 +99,14 @@ public sealed class Engine
     /// active. Null while no session is up or the bind failed.</summary>
     public const int LocalDnsPort = 5353;
 
-    /// <summary>The live session's local resolver port (null when the resolver is not running) — shown in the UI.
-    /// For chains the resolver rides on the last hop.</summary>
+    /// <summary>The live session's local resolver port (null when the resolver is not running) — shown in the UI.</summary>
     public int? LocalResolverPort
     {
         get
         {
-            List<Session>? chain;
             Session? single;
-            lock (_gate) { chain = _chain; single = _session; }
-            var s = chain is not null ? chain[^1] : single;
-            return s?.Dns?.Port;
+            lock (_gate) { single = _session; }
+            return single?.Dns?.Port;
         }
     }
 
@@ -256,21 +233,12 @@ public sealed class Engine
     }
 
     /// <summary>Leave the mesh (graceful: cancels the session, tears down full-tunnel routing, closes TUN/node).
-    /// Resolves once teardown completes; safe to call when idle. For chain connections, tears down all hops
-    /// in reverse order.</summary>
+    /// Resolves once teardown completes; safe to call when idle.</summary>
     public async Task DisconnectAsync()
     {
         DisarmReconnectLoop("user disconnect"); // no reconnect loop survives an intentional disconnect — silent, no further attempts
-        List<Session>? chain;
         Session? session;
-        lock (_gate) { chain = _chain; session = _session; }
-        if (chain is not null)
-        {
-            Status = "disconnecting…";
-            FireStateChanged();
-            await TeardownChainAsync(chain, "disconnected");
-            return;
-        }
+        lock (_gate) { session = _session; }
         if (session is null) return;
         Status = "disconnecting…";
         FireStateChanged();
@@ -282,15 +250,8 @@ public sealed class Engine
     public void Shutdown()
     {
         DisarmReconnectLoop("shutdown"); // no reconnect loop may outlive the process
-        List<Session>? chain;
         Session? session;
-        lock (_gate) { chain = _chain; session = _session; }
-        if (chain is not null)
-        {
-            foreach (var s in chain) s.Cts.Cancel();
-            _ = Task.Run(async () => await TeardownChainAsync(chain, "stopped", logFinal: false));
-            return;
-        }
+        lock (_gate) { session = _session; }
         if (session is null) return;
         session.Cts.Cancel();
         _ = Task.Run(async () => await TeardownAsync(session, "stopped", logFinal: false));
@@ -324,10 +285,6 @@ public sealed class Engine
         if (s is null || !ReferenceEquals(s.Node, node)) return;
         ApplyDnsPolicy(s, endpoint);
     }
-
-    /// <summary>Chain variant: the resolver rides on the LAST hop's session (its mesh is the egress), so the
-    /// handler captures that session directly instead of resolving it through <c>_session</c>.</summary>
-    private void OnChainDnsPolicyChanged(Session s, DnsEndpoint? endpoint) => ApplyDnsPolicy(s, endpoint);
 
     private void ApplyDnsPolicy(Session s, DnsEndpoint? endpoint)
     {
@@ -600,28 +557,28 @@ public sealed class Engine
     }
 
     /// <summary>True when this session is still THE active one — a stale pump exit from an already-superseded session must not re-arm with its old params.</summary>
-    private bool IsCurrentSession(Session s) { lock (_gate) return ReferenceEquals(_session, s) || (_chain is not null && _chain.Contains(s)); }
+    private bool IsCurrentSession(Session s) { lock (_gate) return ReferenceEquals(_session, s); }
 
-    /// <summary>Arms the bounded re-establishment loop — idempotent (two chain hops can die at once). Captures the dying session's immutable ConnectParams under _gate before any teardown; each attempt tears down what remains and reconnects from scratch.</summary>
+    /// <summary>Arms the bounded re-establishment loop. Captures the dying session's immutable ConnectParams under _gate before any teardown; each attempt tears down what remains and reconnects from scratch.</summary>
     private void ArmReconnect(string reason)
     {
-        ConnectParams? single = null; IReadOnlyList<ConnectParams>? hops = null; CancellationTokenSource cts;
+        ConnectParams? single = null; CancellationTokenSource cts;
         lock (_gate)
         {
             if (_reconCts is not null) return; // already armed — idempotent
-            var cur = _session; var chain = _chain;
-            single = cur?.Params; hops = chain is null ? null : chain.Select(x => x.Params).ToList();
-            if (single is null && hops is null) { AppLog.Add($"reconnect: tunnel died ({reason}) but no active session to re-establish — not arming"); return; }
+            var cur = _session;
+            single = cur?.Params;
+            if (single is null) { AppLog.Add($"reconnect: tunnel died ({reason}) but no active session to re-establish — not arming"); return; }
             cts = new CancellationTokenSource(); _reconCts = cts;
         }
         _reconAttempts = 0; // one budget per failure sequence (reset only by a Connected state that held, or on arm for the next sequence)
         AppLog.Add($"tunnel lost mid-session ({reason}) — auto-reconnecting (up to {MeshNode.MaxReconnectAttempts} attempts)");
         State = TunnelState.Connecting; Status = "reconnecting…"; FireStateChanged();
-        _ = Task.Run(() => ReconnectAsync(cts, single, hops));
+        _ = Task.Run(() => ReconnectAsync(cts, single));
     }
 
     /// <summary>The bounded re-establishment loop: tear down what remains of the dead session (stats end reason "tunnel lost" keeps stats.json honest), reconnect with the captured params, and wait for it to actually reach Connected — Connect() returns as soon as the pump exists, so a registration failure only surfaces 15 s later inside PumpAsync. Exhaustion → Idle + visible error; cancellation (user intent) → silent exit.</summary>
-    private async Task ReconnectAsync(CancellationTokenSource cts, ConnectParams? single, IReadOnlyList<ConnectParams>? hops)
+    private async Task ReconnectAsync(CancellationTokenSource cts, ConnectParams single)
     {
         var ct = cts.Token;
         try
@@ -634,7 +591,7 @@ public sealed class Engine
                 Status = $"reconnecting… (attempt {_reconAttempts + 1}/{MeshNode.MaxReconnectAttempts})";
                 FireStateChanged();
 
-                string? err = hops is not null ? ConnectChainCore(hops) : ConnectCore(single!);
+                string? err = ConnectCore(single);
                 if (err is not null) { AppLog.Add($"reconnect attempt {_reconAttempts + 1} failed: {err}"); _reconAttempts++; }
                 else if (!await AwaitSessionSettledAsync(ct).ConfigureAwait(false)) { AppLog.Add($"reconnect attempt {_reconAttempts + 1} did not reach a connected session (registration failure or teardown)"); _reconAttempts++; }
                 else return; // live and Connected — its own pump watch re-arms on the next death, budget already reset there
@@ -661,20 +618,19 @@ public sealed class Engine
         while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
         {
             if (State == TunnelState.Connected) return true;   // live session — its own pump watch re-arms on the next death
-            bool gone = false; lock (_gate) gone = _session is null && _chain is null;  // teardown ran before Connected: registration failure, or a user disconnect racing us (which also cancels ct)
+            bool gone = false; lock (_gate) gone = _session is null;  // teardown ran before Connected: registration failure, or a user disconnect racing us (which also cancels ct)
             if (gone || State == TunnelState.Idle) return false;
             try { await Task.Delay(250, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return false; }
         }
         return State == TunnelState.Connected; // timeout: judge by current state — a session stuck in Connecting past the deadline is not one we can count on
     }
 
-    /// <summary>Tears down whatever session/chain is currently active, with an end reason that keeps stats.json honest (plan auto-reconnect risk note). No-op when idle.</summary>
+    /// <summary>Tears down whatever session is currently active, with an end reason that keeps stats.json honest (plan auto-reconnect risk note). No-op when idle.</summary>
     private async Task TeardownCurrentAsync(string reason)
     {
-        List<Session>? chain; Session? session;
-        lock (_gate) { chain = _chain; session = _session; }
-        if (chain is not null) await TeardownChainAsync(chain, reason).ConfigureAwait(false);
-        else if (session is not null && !session.TornDown) await TeardownAsync(session, reason).ConfigureAwait(false);
+        Session? session;
+        lock (_gate) { session = _session; }
+        if (session is not null && !session.TornDown) await TeardownAsync(session, reason).ConfigureAwait(false);
     }
 
     /// <summary>Cancels an armed reconnect loop. Called on user Connect/Disconnect and Shutdown — no reconnect loop survives intentional teardown.</summary>
@@ -731,235 +687,4 @@ public sealed class Engine
     }
 
     private void FireStateChanged() => StateChanged?.Invoke();
-
-    /// <summary>Connect a chain of hops sequentially: each hop's MeshNode sockets are bound to the previous hop's
-    /// TUN device via ProtectSocket (SO_BINDTODEVICE). Returns an error message or null when the chain is running. A user Connect supersedes an armed auto-reconnect loop.</summary>
-    public string? ConnectChain(IReadOnlyList<ConnectParams> hops) { DisarmReconnectLoop("user connect"); return ConnectChainCore(hops); }
-
-    private string? ConnectChainCore(IReadOnlyList<ConnectParams> hops)
-    {
-        if (hops.Count < 2) return "chain requires at least 2 hops";
-        lock (_gate)
-        {
-            if (_session is not null || _chain is not null)
-                return "already connected or connecting — disconnect first";
-        }
-
-        var sessions = new List<Session>();
-        try
-        {
-            for (int i = 0; i < hops.Count; i++)
-            {
-                var p = hops[i];
-                IPEndPoint tcpEp, udpEp;
-                try { tcpEp = NetConfig.ResolveEp(p.Host, p.TcpPort); udpEp = NetConfig.ResolveEp(p.Host, p.UdpPort); }
-                catch (Exception ex) { CleanupSessions(sessions); return $"hop {i}: cannot reach '{p.Host}': {ex.Message}"; }
-
-                KeyPair kp;
-                try
-                {
-                    var priv = Convert.FromHexString(p.NodeKeyHex);
-                    if (priv.Length != 32) throw new FormatException("node key is not a 32-byte X25519 private key");
-                    kp = KeyPair.FromPrivate(priv);
-                }
-                catch (Exception ex) { CleanupSessions(sessions); return $"hop {i}: bad key material: {ex.Message}"; }
-
-                LinuxTun tun;
-                try { tun = new LinuxTun("idnet%d"); }
-                catch (Exception ex) { CleanupSessions(sessions); return $"hop {i}: cannot create TUN device: {ex.Message}"; }
-
-                var cts = new CancellationTokenSource();
-                string? prevTunName = i > 0 ? sessions[i - 1].Tun.Name : null;
-                Func<System.Net.Sockets.Socket, bool>? protect = prevTunName is not null
-                    ? sock => SocketMarking.TryBindToDevice(sock, prevTunName, m => AppLog.Add($"[chain] {m}"))
-                    : null;
-
-                // No DnsServers: the server is the DNS authority (plan server-controlled-dns).
-                var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
-                    tcpEp, udpEp,
-                    AdvertiseGateway: p.ExitNode,
-                    FullTunnel: p.FullTunnel, Stealth: p.Stealth,
-                    ProtectSocket: protect,
-                    Diag: m => AppLog.Add($"[diag][hop{i}] {m}"),
-                    NetworkId: p.NetworkId, Name: p.DeviceName));
-                node.PeerPresenceChanged += ForwardPresence;
-                node.LinkLost += ForwardLinkLost;
-                node.LinkRestored += ForwardLinkRestored;
-
-                var session = new Session
-                {
-                    Tun = tun, Node = node, Cts = cts, Params = p,
-                    StartedUtc = DateTime.UtcNow, HopIndex = i
-                };
-                if (i == hops.Count - 1)
-                {
-                    // The local resolver + system DNS redirect ride on the last hop only (its mesh is the egress).
-                    session.DnsPolicyHandler = ep => OnChainDnsPolicyChanged(session, ep);
-                    node.DnsPolicyChanged += session.DnsPolicyHandler;
-                }
-                sessions.Add(session);
-            }
-
-            lock (_gate)
-            {
-                if (_session is not null || _chain is not null)
-                {
-                    CleanupSessions(sessions);
-                    return "already connected or connecting — disconnect first";
-                }
-                _chain = sessions;
-            }
-
-            State = TunnelState.Connecting;
-            Status = $"connecting chain ({hops.Count} hops)…";
-            AppLog.Add($"chain connect: {hops.Count} hops starting");
-            FireStateChanged();
-
-            foreach (var s in sessions)
-                SessionStarted?.Invoke(new SessionInfo(s.StartedUtc, s.Params.ProfileLabel, s.Params.Host, s.Params.NetworkId, s.Params.FullTunnel, s.Params.Stealth));
-
-            _ = Task.Run(() => PumpChainAsync(sessions));
-            return null;
-        }
-        catch (Exception ex)
-        {
-            CleanupSessions(sessions);
-            return $"chain connect failed: {ex.Message}";
-        }
-    }
-
-    private static void CleanupSessions(List<Session> sessions)
-    {
-        foreach (var s in sessions)
-        {
-            try { s.Cts.Cancel(); } catch { }
-            try { s.Node.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
-            try { s.Tun.Dispose(); } catch { }
-        }
-    }
-
-    private async Task PumpChainAsync(List<Session> sessions)
-    {
-        var ct = sessions[0].Cts.Token;
-        try
-        {
-            for (int i = 0; i < sessions.Count; i++)
-            {
-                var s = sessions[i];
-                Status = $"connecting chain: hop {i + 1}/{sessions.Count} ({s.Params.ProfileLabel})…";
-                FireStateChanged();
-
-                _ = Task.Run(() => s.Node.StartAsync(ct), ct);
-                WatchForTunnelDeath(s, ct); // plan auto-reconnect: death of ANY hop's pump re-establishes the whole chain
-
-                var ip = await NetConfig.WaitForOverlayIpAsync(s.Node, TimeSpan.FromSeconds(15));
-                if (ct.IsCancellationRequested) return;
-                if (ip is null)
-                {
-                    await FailChainAsync(sessions, $"hop {i}: timed out waiting for overlay IP");
-                    return;
-                }
-
-                int mtu = ComputeChainMtu(i);
-                NetConfig.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet, mtu);
-                s.ConfiguredIp = ip;
-                AppLog.Add($"chain hop {i}: {s.Tun.Name} = {ip}/{NetConfig.Prefix(s.Node.OverlaySubnet)} (mtu {mtu})");
-            }
-
-            var lastHop = sessions[^1];
-            if (lastHop.Params.FullTunnel)
-            {
-                try
-                {
-                    NetConfig.SetupFullTunnel(lastHop.Tun.Name, localSubnets: lastHop.Params.LocalSubnets);
-                    AppLog.Add("chain full-tunnel ON: default route via last hop's exit gateway");
-                }
-                catch (Exception ex)
-                {
-                    NetConfig.TeardownFullTunnel();
-                    AppLog.Add($"chain: could not enable full tunnel: {ex.Message} (chain kept up in split mode)");
-                }
-            }
-
-            EnsureLocalDns(lastHop, lastHop.Node.Dns); // the registration already seeded the policy (null = zone-only resolver)
-
-            _reconAttempts = 0; // plan auto-reconnect: only a chain that reached Connected resets the re-establishment budget
-            State = TunnelState.Connected;
-            Status = $"chain connected ({sessions.Count} hops) — {lastHop.ConfiguredIp}";
-            FireStateChanged();
-
-            await Task.Delay(Timeout.Infinite, ct);
-        }
-        catch (OperationCanceledException) { /* graceful disconnect/shutdown */ }
-        catch (Exception ex)
-        {
-            if (!ct.IsCancellationRequested)
-            {
-                AppLog.Add($"chain ERROR: {ex}");
-                await FailChainAsync(sessions, ex.Message);
-                return;
-            }
-        }
-        finally
-        {
-            if (ct.IsCancellationRequested)
-                await TeardownChainAsync(sessions, "disconnected", logFinal: false);
-        }
-    }
-
-    private async Task FailChainAsync(List<Session> sessions, string message)
-    {
-        AppLog.Add($"chain connect failed: {message}");
-        foreach (var s in sessions) s.Cts.Cancel();
-        await TeardownChainAsync(sessions, $"error: {message}");
-    }
-
-    private async Task TeardownChainAsync(List<Session> sessions, string finalStatus, bool logFinal = true)
-    {
-        lock (_gate) { if (ReferenceEquals(_chain, sessions)) _chain = null; }
-
-        for (int i = sessions.Count - 1; i >= 0; i--)
-        {
-            var s = sessions[i];
-            if (s.TornDown) continue;
-            s.TornDown = true;
-            SessionEnded?.Invoke(new SessionEndInfo(finalStatus, s.Node.GetTrafficStats()));
-            try
-            {
-                s.Cts.Cancel();
-                // Synchronously, under _dnsGate: an in-flight policy hot-swap must not rebuild the resolver
-                // after teardown, and this dispose must not race its rebuild.
-                lock (_dnsGate)
-                {
-                    if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { } s.Dns = null; }
-                }
-                if (i == sessions.Count - 1 && s.Params.FullTunnel)
-                    NetConfig.TeardownFullTunnel(localSubnets: s.Params.LocalSubnets);
-                try
-                {
-                    s.Node.LinkLost -= ForwardLinkLost;
-                    s.Node.LinkRestored -= ForwardLinkRestored;
-                    if (s.DnsPolicyHandler is { } h) s.Node.DnsPolicyChanged -= h;
-                }
-                catch { }
-                await s.Node.DisposeAsync();
-            }
-            catch (Exception e) { AppLog.Add($"chain teardown hop {i}: {e.Message}"); }
-            try { s.Tun.Dispose(); } catch { }
-        }
-        DnsRedirect.Remove(); // the chain is gone: the host's DNS goes back to whatever it had before (idempotent)
-
-        State = TunnelState.Idle;
-        Status = finalStatus;
-        if (logFinal) AppLog.Add(finalStatus);
-        FireStateChanged();
-    }
-
-    private static int ComputeChainMtu(int hopIndex)
-    {
-        const int baseMtu = 1400;
-        const int overheadPerHop = 60;
-        const int minMtu = 1280;
-        return Math.Max(minMtu, baseMtu - (hopIndex * overheadPerHop));
-    }
 }

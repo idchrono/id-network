@@ -18,12 +18,10 @@ public sealed class MainActivity : Activity
     private const int PickAppsRequest = 2;
 
     private List<Profile> _profiles = [];
-    private List<ChainProfile> _chains = [];
     private Spinner _spinner = null!;
     private ArrayAdapter<string> _names = null!;
     private bool _switching;
     private int _active;
-    private int _activeChain = -1;
 
     private Button _toggleBtn = null!, _settingsBtn = null!;
     private TextView _summary = null!, _status = null!;
@@ -140,35 +138,24 @@ public sealed class MainActivity : Activity
 
     private void ReloadItems()
     {
-        (_profiles, var active, _chains, var activeChain) = ProfileStore.Load(this);
+        (_profiles, var active) = ProfileStore.Load(this);
         _active = Math.Min(active, _profiles.Count - 1);
-        _activeChain = Math.Clamp(activeChain, -1, _chains.Count - 1);
 
         var displayNames = new List<string>();
         foreach (var p in _profiles) displayNames.Add(p.Name);
-        foreach (var c in _chains) displayNames.Add($"⛓ {c.Name}");
 
         _names = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, displayNames);
         _names.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
         _switching = true;
         _spinner.Adapter = _names;
-        var selIndex = _activeChain >= 0 ? _profiles.Count + _activeChain : _active;
-        _spinner.SetSelection(Math.Clamp(selIndex, 0, displayNames.Count - 1));
+        _spinner.SetSelection(Math.Clamp(_active, 0, displayNames.Count - 1));
         _switching = false;
     }
 
     private void SelectItem(int position)
     {
-        if (position < _profiles.Count)
-        {
-            _active = position;
-            _activeChain = -1;
-        }
-        else
-        {
-            _activeChain = position - _profiles.Count;
-        }
-        ProfileStore.Save(this, _profiles, _active, _chains, _activeChain);
+        _active = position;
+        ProfileStore.Save(this, _profiles, _active);
         UpdateUi();
     }
 
@@ -180,14 +167,7 @@ public sealed class MainActivity : Activity
         _toggleBtn.Text = up ? "Disconnect" : "Connect";
         _toggleBtn.SetBackgroundColor(up ? Color.ParseColor("#D9534F") : Color.ParseColor("#5CB85C"));
 
-        if (_activeChain >= 0 && _activeChain < _chains.Count)
-        {
-            var chain = _chains[_activeChain];
-            var hop0Name = FindProfileName(chain.ProfileIds.ElementAtOrDefault(0)) ?? "?";
-            var hop1Name = FindProfileName(chain.ProfileIds.ElementAtOrDefault(1)) ?? "?";
-            _summary.Text = $"chain: {hop0Name} → {hop1Name}";
-        }
-        else if (_active < _profiles.Count)
+        if (_active < _profiles.Count)
         {
             var p = _profiles[_active];
             _summary.Text = $"{p.Host}:{p.TcpPort} · udp {p.UdpPort}";
@@ -228,25 +208,11 @@ public sealed class MainActivity : Activity
         }
     }
 
-    private string? FindProfileName(string? profileId)
-    {
-        if (profileId is null) return null;
-        for (int i = 0; i < _profiles.Count; i++)
-            if (_profiles[i].ClientId == profileId || _profiles[i].NodeKeyHex == profileId) return _profiles[i].Name;
-        return null;
-    }
-
     private bool? _lastShown;
     private bool WasConnecting;
 
     private void Connect()
     {
-        if (_activeChain >= 0 && _activeChain < _chains.Count)
-        {
-            ConnectChain(_chains[_activeChain]);
-            return;
-        }
-
         if (_active >= _profiles.Count) return;
         AppLog.Add("connect pressed");
         var p = _profiles[_active];
@@ -262,56 +228,11 @@ public sealed class MainActivity : Activity
             NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, PreferredExitNodeId: gs.PreferredExitNodeId);
 
         IdNetVpnService.PendingConfig = cfg;
-        IdNetVpnService.PendingChainConfig = null;
 
         var prep = VpnService.Prepare(this);
         AppLog.Add(prep is null ? "vpn already approved — starting service" : "requesting vpn consent from system");
         if (prep is not null) { StartActivityForResult(prep, VpnConsentRequest); return; }
         StartVpn();
-    }
-
-    private void ConnectChain(ChainProfile chain)
-    {
-        if (chain.ProfileIds.Count != 2) { Fail($"chain '{chain.Name}' must have exactly 2 profiles"); return; }
-
-        var hop0Profile = FindProfileById(chain.ProfileIds[0]);
-        var hop1Profile = FindProfileById(chain.ProfileIds[1]);
-        if (hop0Profile is null) { Fail($"chain '{chain.Name}': hop 0 profile not found"); return; }
-        if (hop1Profile is null) { Fail($"chain '{chain.Name}': hop 1 profile not found"); return; }
-
-        AppLog.Add($"chain connect pressed: {chain.Name}");
-
-        var hop0Cfg = BuildConnectionConfig(hop0Profile);
-        if (hop0Cfg is null) { Fail($"chain '{chain.Name}': hop 0 profile '{hop0Profile.Name}' is invalid"); return; }
-        var hop1Cfg = BuildConnectionConfig(hop1Profile);
-        if (hop1Cfg is null) { Fail($"chain '{chain.Name}': hop 1 profile '{hop1Profile.Name}' is invalid"); return; }
-
-        IdNetVpnService.PendingChainConfig = new ChainConnectionConfig(chain.Name, hop0Cfg, hop1Cfg);
-        IdNetVpnService.PendingConfig = null;
-
-        var prep = VpnService.Prepare(this);
-        AppLog.Add(prep is null ? "vpn already approved — starting chain service" : "requesting vpn consent for chain");
-        if (prep is not null) { StartActivityForResult(prep, VpnConsentRequest); return; }
-        StartVpn();
-    }
-
-    private ConnectionConfig? BuildConnectionConfig(Profile p)
-    {
-        if (!IPAddress.TryParse(p.Host, out var ip)) return null;
-        byte[] psk;
-        try { psk = Convert.FromHexString(p.PskHex); } catch { return null; }
-        if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network)) return null;
-        var gs = ProfileStore.LoadConnectionSettings(this);
-        return new ConnectionConfig(
-            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, gs.FullTunnel, AllowedApps: [.. gs.AllowedApps], Stealth: p.Stealth,
-            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, PreferredExitNodeId: gs.PreferredExitNodeId);
-    }
-
-    private Profile? FindProfileById(string id)
-    {
-        foreach (var p in _profiles)
-            if (p.ClientId == id || p.NodeKeyHex == id) return p;
-        return null;
     }
 
     private void Disconnect()
