@@ -74,7 +74,6 @@ function connectSse() {
   es.addEventListener("presence", () => { // kept for log/summary consumers; also re-baselines connection + gateway panels
     api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); renderGatewayPanel(); }).catch(() => {});
   });
-  });
   es.addEventListener("log", (e) => appendLog(JSON.parse(e.data).line));
   es.addEventListener("app-rules", (e) => {
     state.appRules = JSON.parse(e.data).rules || [];
