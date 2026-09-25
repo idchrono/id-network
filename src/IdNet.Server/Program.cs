@@ -234,7 +234,7 @@ int Serve(string[] a)
             gwNode = new MeshNode(gwKp, psk, gwTun!, opt);
             _ = Task.Run(() => gwNode.StartAsync(cts.Token), cts.Token);
 
-            var ip = WaitForOverlayIpAsync(gwNode, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            var ip = NetConfig.WaitForOverlayIpAsync(() => gwNode.OverlayIp, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
             if (ip is null) { Console.Error.WriteLine($"--exit-node: gateway failed to register with the server"); return 3; }
             overlayIp = ip;
             ConfigureInterface(gwTun!.Name, ip, gwNode.OverlaySubnet); // mesh route back into the TUN so return traffic gets encrypted again
@@ -297,17 +297,6 @@ static string Short(string nodeIdHex) => nodeIdHex.Length >= 8 ? nodeIdHex[..8] 
 // Display label: prefer the device hostname, fall back to a short node id when unknown.
 static string Name(string? hostname, string nodeIdHex) => !string.IsNullOrEmpty(hostname) ? hostname : Short(nodeIdHex);
 static string Lbl(MeshPresence p) => Name(p.Name, p.NodeIdHex);
-
-static async Task<IPAddress?> WaitForOverlayIpAsync(MeshNode node, TimeSpan timeout)
-{
-    var deadline = DateTime.UtcNow + timeout;
-    while (DateTime.UtcNow < deadline)
-    {
-        if (node.OverlayIp is not null) return node.OverlayIp;
-        await Task.Delay(100);
-    }
-    return null;
-}
 
 /// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from the
 /// server's Registered reply (per-network CIDR); the default network is 100.64.0.0/16. TUN is layer-3, so one route

@@ -427,7 +427,7 @@ public sealed class Engine
             _ = Task.Run(() => s.Node.StartAsync(ct), ct);
             WatchForTunnelDeath(s, ct); // plan auto-reconnect: a pump exit that is not our own teardown re-establishes the session
 
-            var ip = await NetConfig.WaitForOverlayIpAsync(s.Node, TimeSpan.FromSeconds(15));
+            var ip = await NetConfig.WaitForOverlayIpAsync(() => s.Node.OverlayIp, TimeSpan.FromSeconds(15));
             if (ct.IsCancellationRequested) return;
             if (ip is null)
             {

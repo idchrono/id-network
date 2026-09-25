@@ -5,17 +5,6 @@ using System.Security.Cryptography;
 
 namespace IdNet.Core;
 
-/// <summary>Monotonic traffic + locally-observed-loss counters since a MeshNode started (a fresh node per
-/// session, so these ARE the session totals). Read with Interlocked — the hot paths add, the host app samples.
-/// TUN boundary = IP traffic the user actually moved; UDP wire = bytes on the socket (encryption/relay/keepalive
-/// overhead). Loss is only what the client can OBSERVE: end-to-end UDP loss has no ACK in the protocol, so it is
-/// not measured here — the counters are the local drops by reason plus the decrypt failures.</summary>
-public sealed record TrafficStats(
-    long TunTxBytes, long TunRxBytes, long TunTxPackets, long TunRxPackets,
-    long UdpTxBytes, long UdpRxBytes,
-    long DropNoPeer, long DropNoExit, long DropUnroutable, long DropQueueOverflow, long RxAuthFailed, long StaleSessions,
-    long DropAccessBlocked); // per-peer access rules dropped it (plan mesh-inter-device-access) — silent by design: no ICMP back
-
 /// <summary>The control link to the coordination server dropped. <see cref="Reason"/> is a stable code
 /// (link-dead / no-reply / read-error / server-closed), <see cref="Detail"/> the human text. The supervisor
 /// ALWAYS follows with a reconnect; <see cref="ControlLinkRestored"/> reports how long it took. Control thread — marshal.</summary>
@@ -62,26 +51,14 @@ public sealed class MeshNode : IAsyncDisposable
     // per-packet lines: on a busy mesh they flood the log and load the system. Traffic volume stays visible via
     // the stats heartbeat's tx/rx counters.
     private Action<string>? Diag => _opt.Diag;
-    private long _udpTx, _udpRx;                       // tun-facing UDP frames sent/received (since start)
-    private long _udpTxBytes, _udpRxBytes;             // wire datagram bytes incl. envelope/stealth padding (overhead visible)
-    private long _tunTxBytes, _tunRxBytes;             // IP packets at the TUN boundary — the user-visible traffic
-    private long _tunTxPackets, _tunRxPackets;
-    private long _dropNoPeer, _dropNoExit;             // packets with nowhere to go (stale overlay IP / no exit node)
-    private long _dropUnroutable, _dropQueueOverflow;  // split-mode foreign destination / OutQueue full (drop-oldest)
-    private long _rxAuthFailed, _staleSessions;        // received but failed AEAD/replay / session torn down as stale
-    private long _dropAccessBlocked;                   // per-peer access rules said no (plan mesh-inter-device-access)
+
+    // Traffic accounting lives in its own type (TrafficCounters) — the hot paths increment, hosts sample a snapshot.
+    private readonly TrafficCounters _stats = new();
     private int _reconnects;                           // supervisor reconnect count for log lines
     private DateTime _linkUpAtUtc = DateTime.UtcNow;   // last (re)registration — the clock for link-uptime on drop
     private DateTime? _linkLostAtUtc;                  // pending downtime for the next LinkRestored
 
-    public TrafficStats GetTrafficStats() => new(
-        Interlocked.Read(ref _tunTxBytes), Interlocked.Read(ref _tunRxBytes),
-        Interlocked.Read(ref _tunTxPackets), Interlocked.Read(ref _tunRxPackets),
-        Interlocked.Read(ref _udpTxBytes), Interlocked.Read(ref _udpRxBytes),
-        Interlocked.Read(ref _dropNoPeer), Interlocked.Read(ref _dropNoExit),
-        Interlocked.Read(ref _dropUnroutable), Interlocked.Read(ref _dropQueueOverflow),
-        Interlocked.Read(ref _rxAuthFailed), Interlocked.Read(ref _staleSessions),
-        Interlocked.Read(ref _dropAccessBlocked));
+    public TrafficStats GetTrafficStats() => _stats.Snapshot();
 
     /// <summary>Raised from the control thread when the control link drops — the host surfaces it as a drop stat.</summary>
     public event Action<ControlLinkLost>? LinkLost;
@@ -356,10 +333,9 @@ public sealed class MeshNode : IAsyncDisposable
 
     private async ValueTask OnTunPacketAsync(byte[] pkt, int len, CancellationToken ct)
     {
-        Interlocked.Add(ref _tunTxBytes, len);
-        Interlocked.Increment(ref _tunTxPackets);
+        _stats.TunPacketSent(len);
         var span = pkt.AsSpan(0, len);
-        var ip = ExtractDestination(span);
+        var ip = IpV4.Destination(span);
         if (ip is null) return;
 
         // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode (or for a configured resolver),
@@ -381,15 +357,14 @@ public sealed class MeshNode : IAsyncDisposable
             {
                 if (isDns)
                     Diag?.Invoke($"tun: drop DNS {ip} — no exit peer available (full-tunnel mode requires a gateway)");
-                var b = ip.GetAddressBytes();
-                if (b[0] == 100 && (b[1] & 0xC0) == 64)
+                if (IpV4.IsOverlaySpace(ip))
                 {
-                    Interlocked.Increment(ref _dropNoPeer);
+                    _stats.DropNoPeer();
                     Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)");
                 }
                 else
                 {
-                    Interlocked.Increment(ref _dropNoExit);
+                    _stats.DropNoExit();
                     Diag?.Invoke($"tun: drop {ip} — no exit nodes in the mesh (internet stays down until one joins)");
                 }
                 return;
@@ -397,22 +372,21 @@ public sealed class MeshNode : IAsyncDisposable
         }
         else
         {
-            var b = ip.GetAddressBytes();
-            if (b[0] == 100 && (b[1] & 0xC0) == 64)
+            if (IpV4.IsOverlaySpace(ip))
             {
-                Interlocked.Increment(ref _dropNoPeer);
+                _stats.DropNoPeer();
                 Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)");
             }
-            else Interlocked.Increment(ref _dropUnroutable); // split mode, foreign destination — not tunneled by design
+            else _stats.DropUnroutable(); // split mode, foreign destination — not tunneled by design
             return; // 100.64.0.0/16
         }
 
         // Per-peer access control (plan mesh-inter-device-access): only traffic addressed to a specific member is
         // rule-checked — exit-gateway routing (full tunnel / DNS) is not peer-addressed and stays untouched. The drop
         // is SILENT by design: no ICMP unreachable back, so a blocked peer learns nothing about our rules or topology.
-        if (directPeerHit && _opt.Access is { } access && !access.IsAllowed(peer.NodeIdHex, ExtractDstPort(span)))
+        if (directPeerHit && _opt.Access is { } access && !access.IsAllowed(peer.NodeIdHex, IpV4.DstPort(span)))
         {
-            Interlocked.Increment(ref _dropAccessBlocked); // visible in /api/stats; no per-packet log line (a retrying client would flood it)
+            _stats.DropAccessBlocked(); // visible in /api/stats; no per-packet log line (a retrying client would flood it)
             return;
         }
 
@@ -483,7 +457,7 @@ public sealed class MeshNode : IAsyncDisposable
                 if (peer.OutQueue.Count >= MaxQueuedPackets)
                 {
                     peer.OutQueue.Dequeue();
-                    Interlocked.Increment(ref _dropQueueOverflow); // the oldest queued packet is what actually dies
+                    _stats.DropQueueOverflow(); // the oldest queued packet is what actually dies
                 }
                 peer.OutQueue.Enqueue(ipPacket);
             }
@@ -547,8 +521,7 @@ public sealed class MeshNode : IAsyncDisposable
         {
             await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false); // relay through the server
         }
-        Interlocked.Increment(ref _udpTx);
-        Interlocked.Add(ref _udpTxBytes, datagram.Length); // post-seal length: the bytes that actually went out
+        _stats.UdpFrameSent(datagram.Length); // post-seal length: the bytes that actually went out
     }
 
     /// <summary>Candidate endpoint for a direct send: the MOST RECENTLY learned non-loopback address. Endpoints are only
@@ -573,8 +546,7 @@ public sealed class MeshNode : IAsyncDisposable
             catch (ObjectDisposedException) { break; }
 
             if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol / foreign traffic
-            Interlocked.Increment(ref _udpRx);
-            Interlocked.Add(ref _udpRxBytes, r.Buffer.Length);
+            _stats.UdpFrameReceived(r.Buffer.Length);
             // Reply-path hint: remember how this peer reached us (relay vs direct) so our next frame to it follows
             // the same path until a direct one is confirmed — see SendFrameAsync.
             if (env.SrcId.Length == 16 && _peers.TryGetValue(Identity.Display(env.SrcId), out var known))
@@ -651,7 +623,7 @@ public sealed class MeshNode : IAsyncDisposable
         lock (peer) ipPacket = peer.Recv?.Open(frame); // null on auth failure / replay -> drop
         if (ipPacket is null)
         {
-            Interlocked.Increment(ref _rxAuthFailed);
+            _stats.RxAuthFailed();
             Diag?.Invoke($"udp: data from {nodeIdHex} failed auth/replay (recv={(peer.Recv is null ? "null" : "set")}) — dropped");
             return;
         }
@@ -678,8 +650,7 @@ public sealed class MeshNode : IAsyncDisposable
 
         if (_opt.AdvertiseGateway && TryCompleteDnsReply(ipPacket.AsSpan())) return;
 
-        Interlocked.Add(ref _tunRxBytes, ipPacket.Length);
-        Interlocked.Increment(ref _tunRxPackets);
+        _stats.TunPacketReceived(ipPacket.Length);
         _tun.Write(ipPacket);
     }
 
@@ -719,7 +690,7 @@ public sealed class MeshNode : IAsyncDisposable
                     // a restarted peer usually re-appears there with a fresh address, and relay covers us meanwhile.
                     lock (peer) { peer.Send = null; peer.Recv = null; peer.Pending = null; }
                     peer.DirectEp = null;
-                    Interlocked.Increment(ref _staleSessions); // keepalives went unanswered — a coarse link-quality signal
+                    _stats.NoteStaleSession();
                     Diag?.Invoke($"udp: session to {peer.NodeIdHex} went stale (no authenticated reply for {(int)_staleSessionAfter.TotalSeconds}s) — torn down, re-handshaking on next packet");
                     continue; // let the directory repopulate endpoints before probing
                 }
@@ -936,7 +907,7 @@ public sealed class MeshNode : IAsyncDisposable
         {
             try { await _udp.SendAsync(probe, _opt.ServerUdp, ct).ConfigureAwait(false); } catch { /* transient */ }
             if (_opt.Diag is not null && tick % 6 == 5) // ~every minute: a heartbeat of the data plane so "connected but silent" is visible in logs
-                Diag?.Invoke($"stats: udp tx={Interlocked.Read(ref _udpTx)} rx={Interlocked.Read(ref _udpRx)}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}");
+                Diag?.Invoke($"stats: udp tx={_stats.UdpFramesSent} rx={_stats.UdpFramesReceived}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}");
             try { await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
         }
     }
@@ -956,27 +927,6 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Reachable UDP endpoints learned for a peer (empty until the server broadcasts them). Test hook.</summary>
     public IReadOnlyList<IPEndPoint> GetEndpointsFor(string nodeIdHex) => _peers.TryGetValue(nodeIdHex, out var p) ? p.Endpoints : [];
     private Peer GetOrCreatePeer(byte[] srcId, byte[] pubKey) => _peers.GetOrAdd(Identity.Display(srcId), id => new Peer(pubKey) { NodeIdHex = id });
-
-    /// <summary>The destination transport port of an IPv4 TCP/UDP packet (for per-peer access rules, plan
-    /// mesh-inter-device-access). Null for everything else — ICMP and raw IP carry no ports, so only wildcard-port
-    /// rules can ever match them.</summary>
-    private static int? ExtractDstPort(ReadOnlySpan<byte> pkt)
-    {
-        if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return null; // IPv4 only, same gate as ExtractDestination
-        var ihl = ((int)(pkt[0] & 0x0F)) * 4;
-        if (ihl < 20 || pkt.Length < ihl + 4) return null;      // no room for the transport header's port fields
-        if (pkt[9] is not (6 or 17)) return null;              // TCP / UDP only
-        return (pkt[ihl + 2] << 8) | pkt[ihl + 3];             // dstPort sits at bytes 2-3 of the transport header
-    }
-
-    /// <summary>Destination IPv4 from a raw IP packet. The dst address sits at fixed offset 16 of the base header
-    /// (options follow it), but IHL must still be sane — below 5 is a malformed packet we must not route.</summary>
-    private static IPAddress? ExtractDestination(ReadOnlySpan<byte> pkt)
-    {
-        if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return null; // IPv4 only in this MVP
-        if ((pkt[0] & 0x0F) < 5) return null;                    // IHL below the minimum header size -> garbage, drop
-        return new IPAddress(pkt.Slice(16, 4));
-    }
 
     /// <summary>Stamps SO_MARK on a socket so an ip rule can route idnet's own traffic around the TUN (full-tunnel
     /// loop avoidance). Needs CAP_NET_ADMIN — best-effort, ignored otherwise (see <see cref="SocketMarking"/>).</summary>
@@ -1003,7 +953,7 @@ public sealed class MeshNode : IAsyncDisposable
 
         try
         {
-            var pkt = BuildUdpOverIpv4(OverlayIp, upstreamIp, srcPort, 53, dnsQuery);
+            var pkt = UdpOverIpv4.Build(OverlayIp, upstreamIp, srcPort, 53, dnsQuery);
             _tun.Write(pkt);
             Diag?.Invoke($"dns-tunnel: sent {dnsQuery.Length}B query to {upstreamIp}:53 via gateway");
 
@@ -1021,22 +971,10 @@ public sealed class MeshNode : IAsyncDisposable
     /// query. If so, complete the awaiting TCS and return true (the packet should NOT be written to the OS stack).</summary>
     private bool TryCompleteDnsReply(ReadOnlySpan<byte> ipPacket)
     {
-        if (ipPacket.Length < 28) return false;
-        if ((ipPacket[0] >> 4) != 4) return false;
-        var ihl = (ipPacket[0] & 0x0F) * 4;
-        if (ihl < 20 || ipPacket.Length < ihl + 8) return false;
-        if (ipPacket[9] != 17) return false; // UDP only
-
-        var srcIp = new IPAddress(ipPacket.Slice(12, 4));
-        var udpOff = ihl;
-        var srcPort = (ipPacket[udpOff] << 8) | ipPacket[udpOff + 1];
-        var dstPort = (ipPacket[udpOff + 2] << 8) | ipPacket[udpOff + 3];
-        var udpLen = (ipPacket[udpOff + 4] << 8) | ipPacket[udpOff + 5];
-
-        if (dstPort < 1024 || udpLen < 12) return false;
-        var payloadOff = udpOff + 8;
-        if (payloadOff > ipPacket.Length) return false;
-        var payload = ipPacket.Slice(payloadOff, Math.Min(udpLen - 8, ipPacket.Length - payloadOff));
+        if (!UdpOverIpv4.TryParse(ipPacket, out var srcIp, out var srcPort, out var dstPort, out var payload)) return false;
+        // A reply to our tunnel query comes back addressed at the ephemeral source port we picked (>= 1024), and a DNS
+        // message is at least its 12-byte header — anything else is not one of ours.
+        if (dstPort < 1024 || payload.Length < UdpOverIpv4.MinDnsMessageBytes) return false;
 
         var key = new DnsQueryKey(srcIp, dstPort);
         if (_pendingDnsQueries.TryRemove(key, out var tcs))
@@ -1046,42 +984,6 @@ public sealed class MeshNode : IAsyncDisposable
             return true;
         }
         return false;
-    }
-
-    /// <summary>Build a minimal IPv4/UDP packet carrying the given payload. No options, DF set, TTL 64.</summary>
-    private static byte[] BuildUdpOverIpv4(IPAddress src, IPAddress dst, int srcPort, int dstPort, byte[] payload)
-    {
-        const int IpHdrLen = 20, UdpHdrLen = 8;
-        var totalLen = IpHdrLen + UdpHdrLen + payload.Length;
-        var pkt = new byte[totalLen];
-
-        pkt[0] = 0x45; // version=4, IHL=5
-        pkt[1] = 0x00; // DSCP/ECN
-        pkt[2] = (byte)(totalLen >> 8); pkt[3] = (byte)(totalLen & 0xFF); // total length
-        pkt[4] = 0x00; pkt[5] = 0x01; // identification
-        pkt[6] = 0x40; pkt[7] = 0x00; // flags=DF, fragment offset=0
-        pkt[8] = 64;   // TTL
-        pkt[9] = 17;   // protocol=UDP
-        // header checksum at [10..11] — computed below
-        src.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4));
-        dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
-
-        // IP header checksum
-        uint sum = 0;
-        for (int i = 0; i < IpHdrLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
-        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
-        var cksum = (ushort)~sum;
-        pkt[10] = (byte)(cksum >> 8); pkt[11] = (byte)(cksum & 0xFF);
-
-        // UDP header
-        pkt[IpHdrLen] = (byte)(srcPort >> 8); pkt[IpHdrLen + 1] = (byte)(srcPort & 0xFF);
-        pkt[IpHdrLen + 2] = (byte)(dstPort >> 8); pkt[IpHdrLen + 3] = (byte)(dstPort & 0xFF);
-        var udpLen = UdpHdrLen + payload.Length;
-        pkt[IpHdrLen + 4] = (byte)(udpLen >> 8); pkt[IpHdrLen + 5] = (byte)(udpLen & 0xFF);
-        pkt[IpHdrLen + 6] = 0x00; pkt[IpHdrLen + 7] = 0x00; // UDP checksum = 0 (optional for IPv4)
-
-        payload.CopyTo(pkt.AsSpan(IpHdrLen + UdpHdrLen));
-        return pkt;
     }
 
     public async ValueTask DisposeAsync()

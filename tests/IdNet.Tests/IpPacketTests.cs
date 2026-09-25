@@ -1,0 +1,187 @@
+using System.Net;
+using IdNet.Core;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>The raw IPv4/UDP codec (IpV4 + UdpOverIpv4) extracted from MeshNode for the DNS tunnel path — pure
+/// packet logic, verified without any node or socket.</summary>
+public class IpPacketTests
+{
+    // v4 header (IHL=5): DF set, TTL 64, proto UDP(17); then the 8-byte UDP header; payload last. Addresses are 10.0.0.x.
+    private static byte[] UdpPacket(byte srcIpLast, byte dstIpLast, int srcPort, int dstPort, byte udpLen, byte[] payload)
+    {
+        var pkt = new byte[28 + payload.Length]; // IP header (20) + UDP header (8) + payload
+        pkt[0] = 0x45;
+        pkt[2] = (byte)((20 + payload.Length) >> 8); pkt[3] = (byte)(20 + payload.Length); // total length
+        pkt[6] = 0x40; // DF
+        pkt[8] = 64;   // TTL
+        pkt[9] = 17;   // UDP
+        pkt[12] = 10; pkt[13] = 0; pkt[14] = 0; pkt[15] = srcIpLast;
+        pkt[16] = 10; pkt[17] = 0; pkt[18] = 0; pkt[19] = dstIpLast;
+        pkt[20] = (byte)(srcPort >> 8); pkt[21] = (byte)srcPort;
+        pkt[22] = (byte)(dstPort >> 8); pkt[23] = (byte)dstPort;
+        pkt[24] = (byte)(udpLen >> 8); pkt[25] = (byte)udpLen; // length field under test control
+        payload.CopyTo(pkt.AsSpan(28));
+        return pkt;
+    }
+
+    private static byte[] TcpPacket(int dstPort, int proto = 6) =>
+    [0x45, 0, 0, 32, 0, 0, 0, 0, 64, (byte)proto, 0, 0, 192, 0, 2, 1, 198, 51, 100, 1, 0x13, 88, (byte)(dstPort >> 8), (byte)dstPort];
+
+    // ---- IpV4.Destination ---------------------------------------------------------------
+
+    [Fact]
+    public void Destination_Reads_The_Dst_Address_Of_A_V4_Packet()
+        => Assert.Equal(IPAddress.Parse("10.0.0.9"), IpV4.Destination(UdpPacket(1, 9, 53, 40000, 28, new byte[8])));
+
+    [Theory]
+    [InlineData(6)] // IPv6 version nibble
+    public void Destination_Rejects_Non_V4_Packets(int versionNibble)
+    {
+        var pkt = UdpPacket(1, 2, 53, 40000, 28, new byte[8]);
+        pkt[0] = (byte)((versionNibble << 4) | 5); // keep IHL=5 so only the version gate trips
+        Assert.Null(IpV4.Destination(pkt));
+    }
+
+    [Fact]
+    public void Destination_Rejects_A_Short_Packet() => Assert.Null(IpV4.Destination(new byte[19]));
+
+    [Fact]
+    public void Destination_Rejects_An_Ihl_Below_The_Minimum_Header()
+    {
+        var pkt = UdpPacket(1, 2, 53, 40000, 28, new byte[8]);
+        pkt[0] = 0x41; // IHL=1 -> garbage header size
+        Assert.Null(IpV4.Destination(pkt));
+    }
+
+    // ---- IpV4.DstPort --------------------------------------------------------------------
+
+    [Fact]
+    public void DstPort_Reads_The_Udp_Dest_Port() => Assert.Equal(53, IpV4.DstPort(UdpPacket(1, 2, 40000, 53, 28, new byte[8])));
+
+    [Fact]
+    public void DstPort_Reads_The_Tcp_Dest_Port() => Assert.Equal(443, IpV4.DstPort(TcpPacket(443)));
+
+    [Theory]
+    [InlineData(1)]  // ICMP — no transport port
+    [InlineData(2)]  // IGMP
+    public void DstPort_Is_Null_For_Non_Tcp_Udp_Protocols(int proto) => Assert.Null(IpV4.DstPort(TcpPacket(80, proto)));
+
+    [Fact]
+    public void DstPort_Is_Null_When_There_Is_No_Room_For_A_Transport_Header() => Assert.Null(IpV4.DstPort(new byte[20]));
+
+    // ---- IpV4.IsOverlaySpace ---------------------------------------------------------------
+
+    [Theory]
+    [InlineData("100.64.0.5", true)]     // the default network's range
+    [InlineData("100.127.255.255", true)]// top of the /10 block (second octet 127)
+    [InlineData("100.63.0.1", false)]    // just below the block
+    [InlineData("100.128.0.1", false)]   // just above it
+    [InlineData("9.64.0.5", false)]      // first octet must be 100
+    public void IsOverlaySpace_Matches_The_Cgnat_Block(string ip, bool expected) => Assert.Equal(expected, IpV4.IsOverlaySpace(IPAddress.Parse(ip)));
+
+    // ---- UdpOverIpv4.Build -------------------------------------------------------------------
+
+    [Fact]
+    public void Build_Writes_A_Valid_V4_Udp_Header()
+    {
+        var payload = new byte[] { 1, 2, 3, 4 };
+        var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.0.7"), IPAddress.Parse("93.184.216.34"), 51000, 53, payload);
+
+        Assert.Equal(0x45, pkt[0]);                       // version=4, IHL=5
+        Assert.Equal(pkt.Length, (pkt[2] << 8) | pkt[3]); // total length covers header + UDP + payload
+        Assert.Equal(0x40, pkt[6]);                       // DF set
+        Assert.Equal(64, pkt[8]);                         // TTL
+        Assert.Equal(17, pkt[9]);                         // protocol=UDP
+        Assert.Equal(IPAddress.Parse("10.64.0.7"), new IPAddress(pkt.AsSpan(12, 4)));
+        Assert.Equal(IPAddress.Parse("93.184.216.34"), new IPAddress(pkt.AsSpan(16, 4)));
+
+        var srcPort = (pkt[20] << 8) | pkt[21];
+        var dstPort = (pkt[22] << 8) | pkt[23];
+        Assert.Equal(51000, srcPort);
+        Assert.Equal(53, dstPort);
+
+        var udpLen = (pkt[24] << 8) | pkt[25];
+        Assert.Equal(UdpOverIpv4.UdpHeaderLen + payload.Length, udpLen);
+        Assert.True(pkt[26] == 0 && pkt[27] == 0); // UDP checksum left zero (optional for IPv4)
+
+        var actual = pkt.Skip(28).ToArray();
+        Assert.Equal(payload, actual);
+    }
+
+    [Fact]
+    public void Build_Produces_A_Header_Whose_Checksum_Verifies()
+    {
+        var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.0.7"), IPAddress.Parse("93.184.216.34"), 51000, 53, [9, 9]);
+
+        // One's-complement sum over the whole IP header (checksum field included) is all ones when valid.
+        uint sum = 0;
+        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        Assert.Equal(0xFFFF, (ushort)(sum & 0xFFFF));
+    }
+
+    [Fact]
+    public void Build_Produces_A_Header_That_Fails_Verification_When_Tampered()
+    {
+        var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.0.7"), IPAddress.Parse("93.184.216.34"), 51000, 53, [9, 9]);
+        pkt[15] ^= 0xFF; // flip the dst address — a receiver's checksum check must now fail
+
+        uint sum = 0;
+        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        Assert.NotEqual(0xFFFF, (ushort)(sum & 0xFFFF));
+    }
+
+    [Fact]
+    public void Build_Then_TryParse_Roundtrips_Addresses_Ports_And_Payload()
+    {
+        var payload = new byte[] { 12, 34, 56 };
+        var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.9.9"), IPAddress.Parse("8.8.8.8"), 40000, 53, payload);
+
+        Assert.True(UdpOverIpv4.TryParse(pkt, out var srcIp, out var srcPort, out var dstPort, out var parsed));
+        Assert.Equal(IPAddress.Parse("10.64.9.9"), srcIp);
+        Assert.Equal(40000, srcPort);
+        Assert.Equal(53, dstPort);
+        Assert.Equal(payload, parsed.ToArray());
+    }
+
+    // ---- UdpOverIpv4.TryParse ------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(6)]  // TCP — not UDP
+    public void TryParse_Rejects_Non_Udp_Protocols(int proto) => Assert.False(UdpOverIpv4.TryParse(TcpPacket(53, proto), out _, out _, out _, out _));
+
+    [Fact]
+    public void TryParse_Rejects_A_Short_Packet() => Assert.False(UdpOverIpv4.TryParse(new byte[27], out _, out _, out _, out _));
+
+    [Fact]
+    public void TryParse_Rejects_An_Ihl_Below_The_Minimum_Header()
+    {
+        var pkt = UdpPacket(1, 2, 53, 40000, 28, new byte[8]);
+        pkt[0] = 0x41; // IHL=1
+        Assert.False(UdpOverIpv4.TryParse(pkt, out _, out _, out _, out _));
+    }
+
+    [Fact]
+    public void TryParse_A_Udp_Length_Shorter_Than_Its_Header_Yields_An_Empty_Payload_Rather_Than_Throwing()
+    {
+        // A lying/truncated length field must surface as an empty payload: MeshNode's reply matcher relies on this
+        // never throwing (it runs per TUN packet), and it then rejects the frame via MinDnsMessageBytes.
+        var pkt = UdpPacket(1, 2, 40000, 53, udpLen: 4, payload: new byte[8]);
+
+        Assert.True(UdpOverIpv4.TryParse(pkt, out _, out _, out _, out var parsed));
+        Assert.True(parsed.IsEmpty);
+    }
+
+    [Fact]
+    public void TryParse_Clamps_A_Lying_Length_Field_To_What_Is_Present()
+    {
+        // The length field claims 100 bytes but only 8 are actually there — take what is present, never read past.
+        var pkt = UdpPacket(1, 2, 40000, 53, udpLen: 100, payload: new byte[8]);
+
+        Assert.True(UdpOverIpv4.TryParse(pkt, out _, out _, out _, out var parsed));
+        Assert.Equal(8, parsed.Length);
+    }
+}

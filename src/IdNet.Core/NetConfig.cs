@@ -145,13 +145,15 @@ public static class NetConfig
         DnsRedirect.Remove(); // Linux-only, best effort (no-op elsewhere)
     }
 
-    /// <summary>Wait for the server to hand out an overlay IP (registration success); null on timeout.</summary>
-    public static async Task<IPAddress?> WaitForOverlayIpAsync(MeshNode node, TimeSpan timeout)
+    /// <summary>Wait for an overlay IP to appear — the server hands one out at registration (success), so this polls
+    /// a value provider until it is set or the timeout expires. Depends on the VALUE, not on MeshNode: any holder of
+    /// an assigned-IP source can use it.</summary>
+    public static async Task<IPAddress?> WaitForOverlayIpAsync(Func<IPAddress?> overlayIp, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            if (node.OverlayIp is not null) return node.OverlayIp;
+            if (overlayIp() is { } ip) return ip;
             await Task.Delay(100);
         }
         return null;
