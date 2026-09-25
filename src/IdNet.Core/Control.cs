@@ -18,6 +18,7 @@ namespace IdNet.Core;
 [JsonDerivedType(typeof(ControlPong), "pong")]
 [JsonDerivedType(typeof(RegisterRejected), "rejected")]
 [JsonDerivedType(typeof(DnsPolicy), "dns-policy")]
+[JsonDerivedType(typeof(SelectGateway), "select-gateway")]
 public abstract record ControlMessage;
 
 /// <summary>One DNS endpoint the server tells clients to point their DNS at (plan server-controlled-dns): the
@@ -75,6 +76,14 @@ public sealed record Registered : ControlMessage
 public sealed record DnsPolicy : ControlMessage
 {
     public DnsEndpoint? Dns { get; init; }
+}
+
+/// <summary>Client -> server: the client selected a preferred exit-node gateway. The server uses this to push
+/// per-client DNS policy updates pointing at the chosen gateway's overlay IP. Null nodeIdHex clears the preference.</summary>
+public sealed record SelectGateway : ControlMessage
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NodeIdHex { get; init; }
 }
 
 /// <summary>A single mesh member as seen in the directory (server broadcasts these on join/leave/update).</summary>
@@ -165,7 +174,7 @@ public static class ControlFraming
     private static readonly HashSet<string> KnownTypes = new()
     {
         "register", "registered", "peer-joined", "peer-left", "punch-req", "punch-hint",
-        "ping", "pong", "rejected", "dns-policy",
+        "ping", "pong", "rejected", "dns-policy", "select-gateway",
     };
 
     private static bool TryGetKnownType(ReadOnlySpan<byte> json, out string type)

@@ -15,7 +15,8 @@ public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool FullTunnel, bool Stealth, bool ExitNode = false,
-    IReadOnlyList<string>? LocalSubnets = null, bool ExtendedMode = false);
+    IReadOnlyList<string>? LocalSubnets = null, bool ExtendedMode = false,
+    string? PreferredExitNodeId = null);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
@@ -137,6 +138,33 @@ public sealed class Engine
         get { var s = _session; return s is null ? [] : s.Node.GetPeers(); }
     }
 
+    /// <summary>The available exit-node gateways in the current session (empty when idle or no gateways).</summary>
+    public IReadOnlyList<MeshPeer> AvailableGateways
+    {
+        get { var s = _session; return s is null ? [] : s.Node.GetAvailableGateways(); }
+    }
+
+    /// <summary>The node id of the currently active exit-node gateway (null when none).</summary>
+    public string? ActiveGatewayNodeId
+    {
+        get { var s = _session; return s?.Node.ActiveGatewayNodeId; }
+    }
+
+    /// <summary>Select a preferred exit-node at runtime without reconnecting. Pass null to clear preference (auto-pick).
+    /// Returns an error message or null on success.</summary>
+    public string? SelectGateway(string? nodeIdHex)
+    {
+        Session? s;
+        lock (_gate) s = _session;
+        if (s is null) return "no active session — connect first";
+        if (nodeIdHex is not null && !s.Node.GetAvailableGateways().Any(g => g.NodeIdHex == nodeIdHex))
+            return $"unknown gateway '{nodeIdHex}'";
+        s.Node.SetPreferredGateway(nodeIdHex);
+        AppLog.Add(nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: selected exit-node {nodeIdHex}");
+        FireStateChanged();
+        return null;
+    }
+
     /// <summary>The extended-mode DNS interceptor's TTL-tracked cache of resolved include-domain IPs (null when no
     /// session or the interceptor is not running) — the /api/dns-cache debug surface.</summary>
     public IReadOnlyDictionary<string, DnsCacheEntry>? ExtendedDnsCache => _session?.Interceptor?.GetCache();
@@ -176,7 +204,8 @@ public sealed class Engine
                 AdvertiseGateway: p.ExitNode,
                 FullTunnel: p.FullTunnel, Stealth: p.Stealth,
                 Diag: m => AppLog.Add($"[diag] {m}"),
-                NetworkId: p.NetworkId, Name: p.DeviceName));
+                NetworkId: p.NetworkId, Name: p.DeviceName,
+                PreferredGatewayNodeId: p.PreferredExitNodeId));
             // One handler instance, kept on the session: the DnsPolicyChanged event must be unsubscribed with the
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
             Action<DnsEndpoint?> dnsPolicyHandler = ep => OnDnsPolicyChanged(node, ep);

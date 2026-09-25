@@ -21,6 +21,8 @@ public sealed class IdNetVpnService : VpnService
     public static volatile bool TunnelUp;
     public static volatile string? ConnectedIp;
     public static event Action? StateChanged;
+    public static MeshNode? ActiveNode => _activeNodeRef;
+    private static volatile MeshNode? _activeNodeRef;
 
     private static void SetState(bool up, string? ip = null)
     {
@@ -120,8 +122,9 @@ public sealed class IdNetVpnService : VpnService
             _cts = new CancellationTokenSource();
             _deferred = new DeferredTun("idnet");
 
-            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name);
+            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name, PreferredGatewayNodeId: cfg.PreferredExitNodeId);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
+            _activeNodeRef = _node;
             _node.DnsPolicyChanged += OnDnsPolicyChanged;
 
             AppLog.Add("registering with coordination server…");
@@ -582,6 +585,7 @@ public sealed class IdNetVpnService : VpnService
             _cts?.Dispose();
             _cts = null; _node = null; _isChain = false;
             _activeCfg = null; _activeChainCfg = null;
+            _activeNodeRef = null;
             AppLog.Add($"teardown complete in {swTd.ElapsedMilliseconds} ms");
         }
         finally { _tdGate.Release(); }
@@ -616,7 +620,7 @@ public sealed class IdNetVpnService : VpnService
     }
 }
 
-public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "");
+public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", string? PreferredExitNodeId = null);
 
 public sealed record ChainConnectionConfig(string ChainName, ConnectionConfig Hop0, ConnectionConfig Hop1);
 

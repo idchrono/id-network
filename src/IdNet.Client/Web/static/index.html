@@ -66,6 +66,19 @@
       <p class="dim hint">A chain connects through two servers sequentially using nested TUN devices. Select a chain from the dropdown above and click Connect.</p>
     </section>
 
+    <section class="card-block" id="gateway-panel" style="display:none">
+      <h2>Exit Node</h2>
+      <div class="net-head">
+        <span class="dim">Select which exit-node to route traffic through</span>
+        <span class="spacer"></span>
+      </div>
+      <div class="conn-row">
+        <select id="gateway-select" title="exit node"><option value="">auto (first available)</option></select>
+      </div>
+      <p id="gateway-status" class="dim mono"></p>
+      <p id="gateways-empty" class="dim">no exit-nodes available in the mesh.</p>
+    </section>
+
     <section class="card-block" id="extended-panel" style="display:none">
       <h2>Extended Mode</h2>
       <h3 style="margin:12px 0 8px">App Rules</h3>

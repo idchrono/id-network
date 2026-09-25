@@ -36,7 +36,8 @@ public sealed class MeshNode : IAsyncDisposable
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so here this can stay null.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
-        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null);
+        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
+        string? PreferredGatewayNodeId = null);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -149,6 +150,11 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly ConcurrentDictionary<IPAddress, string> _ipToNode = new();  // overlay IP -> nodeIdHex
     private volatile string? _gatewayNodeId;   // first advertised exit node (legacy default-route anchor)
     private readonly ConcurrentDictionary<string, Peer> _gateways = new();       // nodeIdHex -> peer for every peer currently advertising exit
+    private volatile string? _preferredGatewayNodeId; // user-selected preferred gateway (null = auto-pick)
+
+    /// <summary>Raised when the set of available gateways changes or the active gateway switches. Carries the current
+    /// list of gateway peers and the node id of the one currently selected for routing (null when none available).</summary>
+    public event Action<IReadOnlyList<MeshPeer>, string?>? GatewaySelectionChanged;
 
     private readonly ConcurrentDictionary<string, ExitTraffic> _exitTraffic = new();
 
@@ -176,6 +182,7 @@ public sealed class MeshNode : IAsyncDisposable
             throw new ArgumentException("Options.NetworkId is required: import a per-client config from the server's web ui (legacy default-network joins without a record are no longer supported)");
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
         _dnsServers = opt.DnsServers;
+        _preferredGatewayNodeId = opt.PreferredGatewayNodeId;
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         NodeIdHex = Identity.Display(kp.Id);
         _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1")); // parse always; sealing is gated by Options.Stealth
@@ -401,12 +408,45 @@ public sealed class MeshNode : IAsyncDisposable
         _exitTraffic[peer.NodeIdHex] = t with { RxBytes = t.RxBytes + bytes };
     }
 
-    /// <summary>Pick the exit peer for internet-bound traffic: the first advertised gateway.</summary>
+    /// <summary>Pick the exit peer for internet-bound traffic: preferred gateway (if set and alive) → anchored
+    /// gateway → first available → null. The preferred gateway is set via <see cref="SetPreferredGateway"/> or
+    /// <see cref="Options.PreferredGatewayNodeId"/>.</summary>
     private Peer? PickExitPeer()
     {
+        var preferred = _preferredGatewayNodeId;
+        if (preferred is not null && _peers.TryGetValue(preferred, out var pref) && pref.IsGateway) return pref;
         if (_gatewayNodeId is not null && _peers.TryGetValue(_gatewayNodeId, out var anchor) && anchor.IsGateway) return anchor;
         foreach (var p in _gateways.Values) return p;
         return null;
+    }
+
+    /// <summary>Sets the preferred exit-node at runtime without reconnecting. Pass null to clear the preference
+    /// (auto-pick). Triggers immediate re-evaluation of routing and fires <see cref="GatewaySelectionChanged"/>.
+    /// Also sends a <see cref="SelectGateway"/> control message to the server so it can update per-client DNS.</summary>
+    public void SetPreferredGateway(string? nodeIdHex)
+    {
+        _preferredGatewayNodeId = nodeIdHex;
+        Diag?.Invoke(nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: preferred set to {nodeIdHex}");
+        FireGatewaySelectionChanged();
+        _ = Task.Run(async () =>
+        {
+            try { await ControlWriteAsync(new SelectGateway { NodeIdHex = nodeIdHex }, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception e) { Diag?.Invoke($"gateway: failed to send select-gateway to server: {e.Message}"); }
+        });
+    }
+
+    /// <summary>Snapshot of currently-known gateways for UI consumption.</summary>
+    public IReadOnlyList<MeshPeer> GetAvailableGateways() =>
+        _gateways.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), true, p.ClientVersion ?? "")).ToList();
+
+    /// <summary>The node id of the currently selected gateway (preferred if set and alive, else auto-picked), or null when none.</summary>
+    public string? ActiveGatewayNodeId => PickExitPeer()?.NodeIdHex;
+
+    private void FireGatewaySelectionChanged()
+    {
+        var gateways = GetAvailableGateways();
+        var active = ActiveGatewayNodeId;
+        GatewaySelectionChanged?.Invoke(gateways, active);
     }
 
     private async Task SendIpPacketAsync(Peer peer, byte[] ipPacket, CancellationToken ct)
@@ -794,12 +834,24 @@ public sealed class MeshNode : IAsyncDisposable
                             bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
                             UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion);
                             if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
+                            if (j.Peer.Gateway) FireGatewaySelectionChanged();
                             break;
 
                         case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
                             if (gone.OverlayIp is not null) _ipToNode.TryRemove(gone.OverlayIp, out _);
                             _gateways.TryRemove(left.NodeIdHex, out _);
+                            if (_gatewayNodeId == left.NodeIdHex)
+                            {
+                                _gatewayNodeId = null;
+                                foreach (var gw in _gateways.Values) { _gatewayNodeId = gw.NodeIdHex; break; }
+                            }
+                            if (_preferredGatewayNodeId == left.NodeIdHex)
+                            {
+                                _preferredGatewayNodeId = null;
+                                Diag?.Invoke($"gateway: preferred exit-node {left.NodeIdHex} left — preference cleared");
+                            }
                             PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
+                            if (gone.IsGateway) FireGatewaySelectionChanged();
                             break;
 
                         case DnsPolicy dp:

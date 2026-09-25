@@ -44,7 +44,7 @@ public sealed record ChainProfile
     public List<string> ProfileIds { get; init; } = [];
 }
 
-public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps);
+public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps, string? PreferredExitNodeId = null);
 
 /// <summary>Named profiles persisted as one JSON array in the "idnet" SharedPreferences file. A config saved by a
 /// pre-profiles build (flat keys) is imported once under its host name.</summary>
