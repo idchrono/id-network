@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-desktop)
 description: Linux desktop client with profiles, embedded web UI, tray, service mode, local DNS resolver, and per-app/per-domain extended routing.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-25T05:30:32Z }
+generated: { by: agent/qwen3.8, at: 2026-09-25T06:56:26Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -92,7 +92,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | `GET /api/processes` | `{processes:[{pid,name,exePath,cmdline}]}` — the running process list for the extended-mode app picker (static scan, no auth beyond the token like the rest) |
 | `GET/POST/PUT/DELETE /api/app-rules` | extended-mode app rules: `GET` `{rules:[{id,name,exePath,enabled}]}`; `POST` `{name, exePath?}` → 201; `PUT /{id}` toggles `enabled`; `DELETE /{id}` → 204 (404 unknown) |
 | `GET/POST/PUT/DELETE /api/domain-rules` | extended-mode domain rules: `GET` `{rules:[{id,pattern,type,enabled}]}`; `POST` `{pattern, type: include\|exclude}` → 201; `PUT /{id}` toggles `enabled`; `DELETE /{id}` → 204 (404 unknown) |
-| `GET /api/dns-cache` | `{cache}` — the `DnsInterceptor`'s resolved-IP cache (domain → IP + expiry); empty until the interceptor runs (see Extended mode) |
+| `GET /api/dns-cache` | `{entries:[{ip,domain,expiresUtc}]}` — the `DnsInterceptor`'s resolved-IP cache; empty until the interceptor runs (see Extended mode); shown in the web UI's extended panel as a live table with remaining TTL |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
 Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
@@ -155,9 +155,10 @@ which runs first inside setup — idempotent) in place of the plain split routin
 - **Rule management is tunnel-independent** — it works while disconnected: `AppRule` (`name`/`exePath?`,
   persisted at `~/.config/idnet/app-rules.json`) and `DomainRule` (`pattern` `example.com` exact /
   `.example.com` zone, `include`/`exclude`, persisted at `~/.config/idnet/domain-rules.json`), CRUD through
-  `DesktopApp` → the API above → the web UI's extended panel (searchable process picker from `/api/processes`,
-  rule tables with enable/disable/delete, include/exclude domain lists). `DomainRuleEngine` orders matching
-  exclude-first, then include by specificity.
+   `DesktopApp` → the API above → the web UI's extended panel (searchable process picker from `/api/processes`,
+   rule tables with enable/disable/delete, include/exclude domain lists, and a live DNS cache viewer — resolved
+   IPs + remaining TTL from `/api/dns-cache`, polled every 5 s while connected in extended mode and refreshed on
+   connect/disconnect state events). `DomainRuleEngine` orders matching exclude-first, then include by specificity.
 
 **Runtime wiring**: on connect the Engine starts a `ProcessWatcher` that every 2 s converges the cgroup leaf's
 membership onto "PIDs matching any enabled rule" — moving matched PIDs into `/sys/fs/cgroup/idnet/apps`,
