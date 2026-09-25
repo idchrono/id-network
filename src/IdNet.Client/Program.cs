@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.Json;
 using IdNet.Core;
 using IdNet.Client;
 using IdNet.Client.Web;
@@ -20,8 +21,15 @@ const string Usage = """
       idnet-desktop idnet://join?url=…       URL-scheme form (the join page's "Open in idnet app" button) —
                                              same as --config <url>; if an instance is already running the import
                                              is handed to it over ~/.config/idnet/ctl.sock and this process exits
-       idnet-desktop cleanup-routing          remove full-tunnel / proxy-mode ip rules and the DNS-redirection
-                                              iptables chain left behind (crash recovery)
+        idnet-desktop cleanup-routing          remove full-tunnel / proxy-mode ip rules and the DNS-redirection
+                                               iptables chain left behind (crash recovery)
+       idnet-desktop peers [--web-port N]      list connected mesh peers with overlay IP + DNS name, from the
+    [--web-token T | $IDNET_WEB_TOKEN]         running instance's web ui (default port 8788; token printed at start)
+        idnet-desktop access-rules …           manage per-peer allow/block rules (~/.config/idnet/access-rules.json):
+          list                                 show the current rules
+          add <nodeId> allow|block [--ports]   e.g. --ports 22,80-90 (default: all ports); a running instance
+                                               hot-reloads this file automatically
+          remove <ruleId|nodeId>               drop one rule by id — or every rule for that node
 
     Options:
       --config FILE|URL  a one-time join link (http://…/join/…) from the server's web UI, or a saved config
@@ -55,6 +63,106 @@ switch (args[0])
         NetConfig.CleanupRouting();
         Console.WriteLine("full-tunnel / proxy-mode routing rules and the DNS-redirection chain removed.");
         return 0;
+
+    // ---- mesh peers + per-peer access control (plan mesh-inter-device-access) -----------------
+    // One-shot commands: `peers` reads the RUNNING instance's web API, `access-rules` edits the shared rule file
+    // directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms.
+
+    case "peers": {
+        var port = 8788;
+        string? token = Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN");
+        for (var i = 1; i < args.Length; i++)
+        {
+            if (args[i] == "--web-port" && ++i < args.Length) { if (!int.TryParse(args[i], out port)) { Console.Error.WriteLine($"error: bad --web-port '{args[i]}'"); return 2; } }
+            else if (args[i] == "--web-token" && ++i < args.Length) token = args[i];
+        }
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        if (!string.IsNullOrEmpty(token)) http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        HttpResponseMessage? res = null;
+        try { res = await http.GetAsync($"http://127.0.0.1:{port}/api/peers"); }
+        catch (Exception ex) { Console.Error.WriteLine($"error: cannot reach the running idnet-desktop web ui at 127.0.0.1:{port}: {ex.Message}"); return 1; }
+
+        using var response = res!;
+        var body = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+        {
+            Console.Error.WriteLine(response.StatusCode == System.Net.HttpStatusCode.Unauthorized
+                ? "error: unauthorized — pass --web-token TOKEN (printed when idnet-desktop started, also in the tray's 'Open web UI' link) or set IDNET_WEB_TOKEN"
+                : $"error: /api/peers returned {(int)response.StatusCode}");
+            return 1;
+        }
+
+        using var resDoc = JsonDocument.Parse(body);
+        var peersArr = resDoc.RootElement.GetProperty("peers").EnumerateArray().ToArray();
+        if (peersArr.Length == 0) { Console.WriteLine("no other devices connected."); return 0; }
+
+        PrintTable(new[] { "NAME", "OVERLAY IP", "DNS NAME", "STATUS" }, peersArr.Select(p => new[] {
+            PeerName(p),
+            p.TryGetProperty("overlayIp", out var ip) ? ip.ToString() : "—",
+            p.TryGetProperty("dnsName", out var dn) ? dn.ToString() : "—",
+            p.TryGetProperty("online", out var on) && !on.GetBoolean() ? "offline" : "online",
+        }).ToArray());
+        return 0;
+
+        // The display name: the device hostname, falling back to a short node id.
+        static string PeerName(JsonElement p)
+        {
+            if (p.TryGetProperty("name", out var n))
+            {
+                var s = n.GetString();
+                if (!string.IsNullOrEmpty(s)) return s;
+            }
+            var id = p.GetProperty("nodeId").GetString() ?? "";
+            return id.Length > 8 ? id[..8] : (id.Length == 0 ? "?" : id);
+        }
+    }
+
+    case "access-rules": {
+        if (args.Length < 2) { Console.Error.WriteLine("usage: idnet-desktop access-rules list | add <nodeId> allow|block [--ports 22,80-90] | remove <ruleId|nodeId>"); return 2; }
+        using var store = new AccessRuleStore(); // default path — a running instance watches this file and hot-reloads
+
+        switch (args[1])
+        {
+            case "list": {
+                var rules = store.Rules;
+                if (rules.Count == 0) { Console.WriteLine("no access rules (default policy: allow all)."); return 0; }
+                PrintTable(new[] { "ID", "NODE ID", "ACTION", "PORTS" },
+                    rules.Select(r => new[] { r.Id[..8], r.NodeId, r.Action.ToString().ToLowerInvariant(), FormatPorts(r.Ports) }).ToArray());
+                return 0;
+            }
+
+            case "add": {
+                if (args.Length < 4) { Console.Error.WriteLine("usage: idnet-desktop access-rules add <nodeId> allow|block [--ports 22,80-90]"); return 2; }
+                var action = string.Equals(args[3], "allow", StringComparison.OrdinalIgnoreCase) ? PeerAccessAction.Allow
+                    : string.Equals(args[3], "block", StringComparison.OrdinalIgnoreCase) ? PeerAccessAction.Block
+                    : (PeerAccessAction?)null;
+                if (action is null) { Console.Error.WriteLine($"error: '{args[3]}' must be 'allow' or 'block'"); return 2; }
+
+                List<PortRange>? ports = null;
+                for (var i = 4; i < args.Length; i++)
+                    if (args[i] == "--ports" && ++i < args.Length)
+                        try { ports = ParsePorts(args[i]); } catch (FormatException ex) { Console.Error.WriteLine($"error: bad --ports '{args[i]}': {ex.Message}"); return 2; }
+
+                var rule = store.Add(args[2], action.Value, ports);
+                if (rule is null) { Console.Error.WriteLine("an identical rule already exists."); return 1; }
+                Console.WriteLine($"added: {(rule.Action == PeerAccessAction.Block ? "block" : "allow")} {rule.NodeId} ({FormatPorts(rule.Ports)}) — a running instance picks this up automatically");
+                return 0;
+            }
+
+            case "remove": {
+                if (args.Length < 3) { Console.Error.WriteLine("usage: idnet-desktop access-rules remove <ruleId|nodeId>"); return 2; }
+                var removed = store.Remove(args[2]);
+                Console.WriteLine(removed ? $"removed rule(s) matching '{args[2]}'" : $"no rule or node matches '{args[2]}'");
+                return removed ? 0 : 1;
+            }
+
+            default:
+                Console.Error.WriteLine("usage: idnet-desktop access-rules list | add <nodeId> allow|block [--ports …] | remove <ruleId|nodeId>");
+                return 2;
+        }
+    }
+
     case "-h":
     case "--help":
         Console.WriteLine(Usage);
@@ -64,6 +172,32 @@ switch (args[0])
         Console.WriteLine($"idnet-desktop v{AppVersion.Current}");
         return 0;
 }
+
+// ---- one-shot command helpers (peers / access-rules) ------------------------------------
+
+// A fixed-width column table for the CLI's list commands.
+static void PrintTable(string[] headers, string[][] rows)
+{
+    var widths = headers.Select((h, i) => Math.Max(h.Length, rows.Max(r => r[i].Length))).ToArray();
+    Console.WriteLine(string.Join("  ", headers.Select((h, i) => h.PadRight(widths[i]))));
+    foreach (var row in rows)
+        Console.WriteLine(string.Join("  ", row.Select((c, i) => c.PadRight(widths[i]))).TrimEnd());
+}
+
+// "22", "80-90" — or "all ports" for a wildcard rule.
+static string FormatPorts(IReadOnlyList<PortRange>? ports) =>
+    ports is null || ports.Count == 0 ? "all ports" : string.Join(", ", ports.OrderBy(p => p.Start).Select(p => p.Start == p.End ? $"{p.Start}" : $"{p.Start}-{p.End}"));
+
+// Parses the CLI's --ports value: comma-separated single ports ("22") and inclusive ranges ("80-90").
+static List<PortRange> ParsePorts(string s) =>
+    [.. s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(part =>
+    {
+        var dash = part.IndexOf('-');
+        if (dash < 0) return new PortRange(int.Parse(part), int.Parse(part));
+        var a = int.Parse(part[..dash]); var b = int.Parse(part[(dash + 1)..]);
+        if (a is < 0 or > 65535 || b is < 0 or > 65535) throw new FormatException("ports must be in 0-65535");
+        return new PortRange(Math.Min(a, b), Math.Max(a, b));
+    })];
 
 // ---- argument parsing -----------------------------------------------------------------
 string? configPath = null;
@@ -221,6 +355,7 @@ void Shutdown()
     AppLog.Add("shutting down…");
     app.Engine.Shutdown();
     app.Stats.FinalFlush(); // the session-end flush races the async teardown; the force-write is the backstop
+    app.Dispose();         // stop the access-rules file watcher (plan mesh-inter-device-access)
     instance.Dispose(); // stop the control listener + unlink the socket (the next start re-probes either way)
     done.TrySetResult();
 }

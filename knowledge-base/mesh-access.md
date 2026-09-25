@@ -1,0 +1,98 @@
+---
+type: Usage
+title: Accessing mesh peers (SSH/RDP) and per-peer access rules
+description: How members reach each other directly — DNS names, overlay IPs, split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
+tags: [usage, ssh, dns, access-control]
+status: stable
+generated: { by: agent/qwen3.8, at: 2026-09-25T14:00:00Z }
+---
+
+# Accessing mesh peers & per-peer access rules (plan `mesh-inter-device-access`)
+
+## The capability in one paragraph
+
+Every member of a network gets an overlay IP (`100.64.x.y` / `100.65.x.y`) and answers under the DNS name
+**`<name>.<network>.idnet`**, where `<name>` is its sanitized device label (the "Add device" name on the server) and
+`<network>` is the network id, lowercased. From any connected member you can therefore `ssh user@office-pc.work.idnet`,
+run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — direct P2P with relay fallback underneath (see
+[node-agent.md](node-agent.md)). No port forwarding, no firewall holes: the encrypted mesh session carries it.
+
+## Split vs full tunnel
+
+| Mode | What reaches peers directly | Notes |
+| --- | --- | --- |
+| **Split** (default) | Traffic to `100.64/16` + `100.65/16` overlay ranges only | Everything else goes out the normal network interface. SSH/RDP apps on Android must be in the VPN's allowed-apps list, or they bypass the tunnel entirely (see below). |
+| **Full tunnel** | All traffic; non-mesh destinations ride an exit gateway | Peer-to-peer traffic behaves identically to split mode — it is still addressed straight at the peer. Only *internet* egress changes. |
+
+DNS works in both modes: the client points its resolver at the mesh's served endpoint (desktop via a local
+`IDNETDNS` redirect, Android via the VPN builder), so `*.idnet` names resolve wherever you are — as long as the
+**gateway is registered**; without it members keep their normal DNS and mesh names simply don't resolve.
+
+## Finding peers' addresses
+
+- **Desktop web UI** → *Devices*: name, overlay IP, DNS name, online/offline (a peer counts as online while its session
+  is live or has had authenticated traffic within the stale-session window), plus copy buttons for the overlay IP, the
+  SSH command (`ssh user@<dns>` — replace `user`), and a per-peer **block/unblock** toggle. *Access rules* table below it:
+  add (node id + allow/block + optional ports) / delete.
+- **CLI**: `idnet-desktop peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` — reads the running instance's web API
+  (default port 8788; the token is printed at startup and in the tray link).
+- **Android** → *Peers…* button: same info, copy actions for IP / DNS name / SSH command, block/unblock per row.
+
+## Per-peer access rules — semantics
+
+A rule says what traffic **from this machine to one peer** (identified by its node id hex) may do, optionally restricted
+to destination port ranges. Rules are enforced on the sending side only, in `MeshNode.OnTunPacketAsync`, and only for
+traffic addressed to a specific member (`directPeerHit`) — exit-gateway routing (full tunnel / DNS via exit) is never
+rule-checked.
+
+Matching (`PeerAccessPolicy.Evaluate`):
+
+1. Only rules whose node id matches (case-insensitive) participate.
+2. A wildcard rule (no ports) applies to every protocol/port; a range rule only when the packet carries a TCP/UDP port
+   inside one of its ranges — **portless traffic (ICMP, raw IP) can never match a range rule**.
+3. Most specific wins: an explicit range hit beats any wildcard. At equal specificity **Block beats Allow** (deny on
+   ambiguity). No matching rule = allowed.
+
+Consequences worth knowing:
+
+- `block` alone for a peer drops everything to it, including ping — the drop is **silent by design** (no ICMP
+  unreachable back), so a blocked peer learns nothing about your rules or topology. Dropped packets are counted in the
+  client's stats (`DropAccessBlocked`, visible as "lost (local)" in the web UI) but not logged per packet.
+- The classic "allow one service" shape is two rules: `block` (wildcard) + `allow --ports 22`. Adding only an allow rule
+  changes nothing — absence of a block already means allowed.
+- Rules take effect on the **very next packet** (`PeerAccessPolicy.SetRules` swaps an immutable snapshot under a volatile
+  write; no tunnel restart, no reconnect).
+
+### Storage & hot-reload per platform
+
+| Platform | Where rules live | Hot reload |
+| --- | --- | --- |
+| Desktop (web UI / CLI) | `~/.config/idnet/access-rules.json` (mode 600 on POSIX; atomic tmp+move writes) | A `FileSystemWatcher` re-reads the file ~150 ms after any external change — so `idnet-desktop access-rules add …` from a second terminal applies to the running instance immediately. Memory is authoritative: a corrupt/partial read keeps the last good list. |
+| Android | The app's SharedPreferences (`access_rules_json`) via `PeerAccessRules`; one process-wide `PeerAccessPolicy` shared by every hop of a chain | Immediate — the toggle writes prefs and swaps the policy in place; no reconnect. |
+
+The CLI's `peers` command talks to the running instance over HTTP (it needs its web token); `access-rules list|add|remove`
+edits the JSON file directly, which is why it works even when you want a rule applied *before* starting the client.
+
+## Troubleshooting "I can't reach my peer"
+
+1. **Is the tunnel up at all?** Desktop: web UI status / `idnet-desktop peers`; Android: main screen shows connected + IP.
+2. **Is the peer online?** The Devices/Peers panel marks it offline when its session is gone and no authenticated traffic
+   arrived within the stale window (default 60 s). An offline peer's overlay IP may already be re-allocated — wait for it
+   to reconnect before debugging further.
+3. **Did you block it?** `idnet-desktop access-rules list` / Devices → Access rules; on Android, Peers… shows the toggle
+   state. Remember portless traffic (ping) is dropped by a wildcard *block* even when some ports are allowed — test with
+   an in-range TCP service first (`nc -vz peer 22`).
+4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.65.x.y`
+   works but the name doesn't, check that a gateway is registered (mesh DNS only exists while one is) and that your
+   client's resolver redirect is active (`iptables -t nat -nL IDNETDNS` on desktop).
+5. **Android split-tunnel app filtering**: with an allowed-apps list set, the SSH/RDP *app itself* must be in it —
+   otherwise its traffic never enters the VPN and "can't connect" means "never tunneled". Use ALL apps or add the app
+   (main screen → Apps…). Full tunnel has no such filter.
+6. **Desktop firewall/iptables**: idnet installs `ip rule` policy routing for full tunnel; a broken state can blackhole
+   overlay traffic — run `idnet-desktop cleanup-routing`, disconnect, reconnect.
+
+## What this is NOT
+
+- Not a security boundary: enforcement lives on the sender's own machine (defense in depth). A compromised or careless
+  member bypasses it trivially; server-enforced ACLs are future work (see [security-and-limitations.md](security-and-limitations.md)).
+- Not per-receiver policy: rules describe "what *I* send to peer X", not what peer X may receive from anyone.

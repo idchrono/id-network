@@ -13,7 +13,8 @@ namespace IdNet.Core;
 public sealed record TrafficStats(
     long TunTxBytes, long TunRxBytes, long TunTxPackets, long TunRxPackets,
     long UdpTxBytes, long UdpRxBytes,
-    long DropNoPeer, long DropNoExit, long DropUnroutable, long DropQueueOverflow, long RxAuthFailed, long StaleSessions);
+    long DropNoPeer, long DropNoExit, long DropUnroutable, long DropQueueOverflow, long RxAuthFailed, long StaleSessions,
+    long DropAccessBlocked); // per-peer access rules dropped it (plan mesh-inter-device-access) — silent by design: no ICMP back
 
 /// <summary>The control link to the coordination server dropped. <see cref="Reason"/> is a stable code
 /// (link-dead / no-reply / read-error / server-closed), <see cref="Detail"/> the human text. The supervisor
@@ -34,9 +35,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="ProtectSocket">Platform hook to exempt our own sockets from the TUN (called on both the UDP data-plane
     /// and TCP control sockets before use). Android passes VpnService.Protect — without it a full-tunnel VPN loops its own
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so here this can stay null.</param>
+    /// <param name="Access">Optional per-peer access rules (plan mesh-inter-device-access): consulted for every packet whose
+    /// destination resolves to a known peer; blocked packets are dropped silently and counted in DropAccessBlocked. Null = allow all.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
-        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null);
+        Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null, PeerAccessPolicy? Access = null);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -65,6 +68,7 @@ public sealed class MeshNode : IAsyncDisposable
     private long _dropNoPeer, _dropNoExit;             // packets with nowhere to go (stale overlay IP / no exit node)
     private long _dropUnroutable, _dropQueueOverflow;  // split-mode foreign destination / OutQueue full (drop-oldest)
     private long _rxAuthFailed, _staleSessions;        // received but failed AEAD/replay / session torn down as stale
+    private long _dropAccessBlocked;                   // per-peer access rules said no (plan mesh-inter-device-access)
     private int _reconnects;                           // supervisor reconnect count for log lines
     private DateTime _linkUpAtUtc = DateTime.UtcNow;   // last (re)registration — the clock for link-uptime on drop
     private DateTime? _linkLostAtUtc;                  // pending downtime for the next LinkRestored
@@ -75,7 +79,8 @@ public sealed class MeshNode : IAsyncDisposable
         Interlocked.Read(ref _udpTxBytes), Interlocked.Read(ref _udpRxBytes),
         Interlocked.Read(ref _dropNoPeer), Interlocked.Read(ref _dropNoExit),
         Interlocked.Read(ref _dropUnroutable), Interlocked.Read(ref _dropQueueOverflow),
-        Interlocked.Read(ref _rxAuthFailed), Interlocked.Read(ref _staleSessions));
+        Interlocked.Read(ref _rxAuthFailed), Interlocked.Read(ref _staleSessions),
+        Interlocked.Read(ref _dropAccessBlocked));
 
     /// <summary>Raised from the control thread when the control link drops — the host surfaces it as a drop stat.</summary>
     public event Action<ControlLinkLost>? LinkLost;
@@ -302,8 +307,25 @@ public sealed class MeshNode : IAsyncDisposable
         foreach (var e in endpoints) peer.AddEndpoint(ParseEp(e)); // dedup + snapshot swap inside AddEndpoint
     }
 
-    /// <summary>Snapshot of currently-known peers for display: device name + overlay IP (+ gateway flag).</summary>
-    public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway, p.ClientVersion ?? "")).ToList();
+    /// <summary>Snapshot of currently-known peers for display: device name + overlay IP (+ gateway flag), plus the
+    /// peer-panel extras (plan mesh-inter-device-access): last-seen time, liveness, and the DNS name it answers under.</summary>
+    public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(
+        p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway, p.ClientVersion ?? "",
+        LastSeenUtc: p.LastEncryptedRxUtc, Online: PeerOnline(p), DnsName: DnsNameFor(p))).ToList();
+
+    /// <summary>Display liveness for the peer panels: a live session, or authenticated traffic within the stale-session
+    /// window. A directory entry alone is not proof of life (the server may not have noticed a dead member yet).</summary>
+    private bool PeerOnline(Peer p) => p.SessionReady || DateTime.UtcNow - p.LastEncryptedRxUtc < _staleSessionAfter;
+
+    /// <summary>The DNS name this peer answers under — <c>&lt;device&gt;.&lt;network&gt;.idnet</c>, exactly what the local
+    /// resolver (DnsServer + MeshDeviceDirectory) matches: normalized device label, lowercased network id. Null until
+    /// both are known or the name normalizes to nothing.</summary>
+    private string? DnsNameFor(Peer p)
+    {
+        if (string.IsNullOrEmpty(p.Hostname) || _opt.NetworkId is not { Length: > 0 } net) return null;
+        var label = DnsServer.NormalizeName(p.Hostname);
+        return label.Length == 0 ? null : $"{label}.{net.ToLowerInvariant()}.idnet";
+    }
 
     /// <summary>True once at least one peer has advertised itself as an internet exit node (full-tunnel target).</summary>
     public bool HasGateway => !_gateways.IsEmpty;
@@ -331,11 +353,15 @@ public sealed class MeshNode : IAsyncDisposable
         // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode (or for a configured resolver),
         // route it through an exit node — the policy's rule for the destination's domain when one is set.
         Peer? peer;
+        var directPeerHit = false; // addressed to a specific mesh member (vs routed via an exit gateway)
         var isDns = _dnsServers?.Contains(ip) == true;
         if (isDns && _ipToNode.ContainsKey(ip))
             Diag?.Invoke($"tun: DNS {ip} found in both _ipToNode and _dnsServers — routing via exit peer");
         if (!isDns && _ipToNode.TryGetValue(ip, out var nodeIdHex))
+        {
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
+            directPeerHit = true;
+        }
         else if (_opt.FullTunnel || isDns)
         {
             peer = PickExitPeer();
@@ -367,6 +393,15 @@ public sealed class MeshNode : IAsyncDisposable
             }
             else Interlocked.Increment(ref _dropUnroutable); // split mode, foreign destination — not tunneled by design
             return; // 100.64.0.0/16
+        }
+
+        // Per-peer access control (plan mesh-inter-device-access): only traffic addressed to a specific member is
+        // rule-checked — exit-gateway routing (full tunnel / DNS) is not peer-addressed and stays untouched. The drop
+        // is SILENT by design: no ICMP unreachable back, so a blocked peer learns nothing about our rules or topology.
+        if (directPeerHit && _opt.Access is { } access && !access.IsAllowed(peer.NodeIdHex, ExtractDstPort(span)))
+        {
+            Interlocked.Increment(ref _dropAccessBlocked); // visible in /api/stats; no per-packet log line (a retrying client would flood it)
+            return;
         }
 
         await SendIpPacketAsync(peer, span.ToArray(), ct).ConfigureAwait(false);
@@ -864,6 +899,18 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Reachable UDP endpoints learned for a peer (empty until the server broadcasts them). Test hook.</summary>
     public IReadOnlyList<IPEndPoint> GetEndpointsFor(string nodeIdHex) => _peers.TryGetValue(nodeIdHex, out var p) ? p.Endpoints : [];
     private Peer GetOrCreatePeer(byte[] srcId, byte[] pubKey) => _peers.GetOrAdd(Identity.Display(srcId), id => new Peer(pubKey) { NodeIdHex = id });
+
+    /// <summary>The destination transport port of an IPv4 TCP/UDP packet (for per-peer access rules, plan
+    /// mesh-inter-device-access). Null for everything else — ICMP and raw IP carry no ports, so only wildcard-port
+    /// rules can ever match them.</summary>
+    private static int? ExtractDstPort(ReadOnlySpan<byte> pkt)
+    {
+        if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return null; // IPv4 only, same gate as ExtractDestination
+        var ihl = ((int)(pkt[0] & 0x0F)) * 4;
+        if (ihl < 20 || pkt.Length < ihl + 4) return null;      // no room for the transport header's port fields
+        if (pkt[9] is not (6 or 17)) return null;              // TCP / UDP only
+        return (pkt[ihl + 2] << 8) | pkt[ihl + 3];             // dstPort sits at bytes 2-3 of the transport header
+    }
 
     /// <summary>Destination IPv4 from a raw IP packet. The dst address sits at fixed offset 16 of the base header
     /// (options follow it), but IHL must still be sane — below 5 is a malformed packet we must not route.</summary>

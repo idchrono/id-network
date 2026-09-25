@@ -12,6 +12,7 @@ const state = {
   stStats: null,
   appRules: [],
   domainRules: [],
+  accessRules: [],
   dnsCache: [],
 };
 
@@ -65,8 +66,12 @@ function connectSse() {
     if (state.mode === "extended") refreshDnsCache(); // connect fills it, disconnect clears it — no waiting for the poll
   });
   es.addEventListener("stats", (e) => renderStats(JSON.parse(e.data))); // 1 Hz while a session is live
-  es.addEventListener("presence", () => { // peers list changed — pull the fresh state
-    api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); }).catch(() => {});
+  es.addEventListener("peers", (e) => { // peers list changed — the frame carries the fresh list directly
+    state.st.peers = JSON.parse(e.data).peers || [];
+    renderPeers();
+  });
+  es.addEventListener("presence", () => { // kept for log/summary consumers; also re-baselines connection state
+    api("/api/state").then((s) => { state.st = s; renderConnection(); }).catch(() => {});
   });
   es.addEventListener("log", (e) => appendLog(JSON.parse(e.data).line));
   es.onopen = () => setConn(true);
@@ -245,20 +250,175 @@ function renderConnection() {
 
 // Self-update row removed.
 
+// The peer's default (all-ports) access state, mirroring the server matcher: wildcard rules only apply here,
+// Block wins ties at equal specificity, no rule = allowed. Port-specific rules are managed in the table below.
+function peerDefaultAction(nodeId) {
+  let blocked = false;
+  for (const r of state.accessRules) {
+    if ((r.nodeId || "").toLowerCase() !== nodeId.toLowerCase()) continue;
+    if (r.ports && r.ports.length) continue;
+    if (r.action === "block") blocked = true;
+  }
+  return blocked ? "block" : "allow";
+}
+
+async function copyText(text, label) {
+  try { await navigator.clipboard.writeText(text); toast("copied: " + text); }
+  catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch {}
+    ta.remove();
+    toast(ok ? "copied: " + text : "cannot copy to clipboard", !ok);
+  }
+}
+
 function renderPeers() {
   const peers = state.st.peers || [];
   $("#peers-empty").style.display = peers.length ? "none" : "";
   $("#peers tbody").innerHTML = peers
-    .map(
-      (p) => `<tr>
-        <td class="name">${esc(p.name || p.nodeId?.slice(0, 8))}</td>
+    .map((p) => {
+      const name = p.name || (p.nodeId ? p.nodeId.slice(0, 8) + "…" : "?");
+      const eff = peerDefaultAction(p.nodeId);
+      const sshTarget = p.dnsName || p.overlayIp;
+      return `<tr>
+        <td class="name">${esc(name)}${p.gateway ? ' <span class="badge key">exit</span>' : ""}${p.version ? ` <span class="dim mono" style="font-weight:400">v${esc(p.version)}</span>` : ""}</td>
         <td class="mono">${esc(p.overlayIp || "—")}</td>
-        <td>${p.gateway ? '<span class="badge key">exit</span>' : ""}</td>
-        <td class="dim mono">${p.version ? "v" + esc(p.version) : ""}</td>
-      </tr>`
-    )
+        <td class="mono dim">${esc(p.dnsName || "—")}</td>
+        <td>${p.online ? '<span class="badge key">online</span>' : `<span class="badge" title="${esc(p.lastSeenUtc || "")}">offline</span>`}</td>
+        <td class="row-actions">
+          <button data-peer-toggle="${esc(p.nodeId)}" class="${eff === "block" ? "" : "danger"}">${eff === "block" ? "unblock" : "block"}</button>
+          ${p.overlayIp ? `<button data-copy-ip="${esc(p.overlayIp)}" title="copy overlay IP">ip</button>` : ""}
+          ${sshTarget ? `<button data-ssh-cmd="${esc("ssh user@" + sshTarget)}" title="copy SSH command (replace 'user')">${p.dnsName ? "dns+ssh" : "ssh"}</button>` : ""}
+        </td>
+      </tr>`;
+    })
     .join("");
 }
+
+// ---- access rules ---------------------------------------------------------------------------
+function fmtPorts(ports) {
+  if (!ports || !ports.length) return "all";
+  return ports.map((r) => (r.start === r.end ? String(r.start) : r.start + "-" + r.end)).join(", ");
+}
+
+async function refreshAccessRules() {
+  try {
+    const data = await api("/api/access-rules");
+    state.accessRules = data.rules || [];
+    renderAccessRules();
+    renderPeers(); // the per-peer block/unblock buttons depend on the rule set
+  } catch {}
+}
+
+function peerNameFor(nodeId) {
+  const p = (state.st.peers || []).find((x) => x.nodeId === nodeId);
+  return p && p.name ? p.name : null;
+}
+
+function renderAccessRules() {
+  $("#access-rules-empty").style.display = state.accessRules.length ? "none" : "";
+  $("#access-rules tbody").innerHTML = state.accessRules
+    .map((r) => `<tr>
+      <td class="mono">${esc(peerNameFor(r.nodeId) || r.nodeId.slice(0, 12) + "…")}<span class="dim"> ${esc(r.nodeId.slice(0, 8))}</span></td>
+      <td><span class="badge ${r.action === "block" ? "err-badge" : "key"}">${esc(r.action)}</span></td>
+      <td class="mono dim">${fmtPorts(r.ports)}</td>
+      <td class="row-actions"><button data-rule-del="${esc(r.id)}" class="danger">delete</button></td>
+    </tr>`)
+    .join("");
+}
+
+function openAccessRuleModal() {
+  const peerOpts = (state.st.peers || [])
+    .map((p) => `<option value="${esc(p.nodeId)}">${esc(p.name || p.nodeId.slice(0, 8))}</option>`)
+    .join("");
+  showModal(`
+    <h2>Add access rule</h2>
+    <div class="field"><label>peer node id <span class="dim">(pick a connected device or paste its full hex id)</span></label>
+      <input id="ar-node" list="ar-peers" placeholder="${esc((state.st.peers || [])[0]?.nodeId || "")}" spellcheck="false">
+      <datalist id="ar-peers">${peerOpts}</datalist></div>
+    <div class="field"><label>action</label><select id="ar-action"><option value="block">block</option><option value="allow">allow</option></select></div>
+    <div class="field"><label>ports <span class="dim">(optional — comma-separated ports and ranges, e.g. 22, 80-90; empty = all)</span></label>
+      <input id="ar-ports" placeholder="all"></div>
+    <p class="dim hint">Applies to direct traffic from this machine to that peer only — full-tunnel exit routing is unaffected.</p>
+    <div class="btns">
+      <button id="ar-save" class="primary">add</button>
+      <button id="ar-cancel" class="ghost">cancel</button>
+      <p id="ar-error" class="error"></p>
+    </div>`);
+  $("#ar-cancel").onclick = closeModal;
+  $("#ar-save").onclick = async () => {
+    const nodeId = $("#ar-node").value.trim();
+    if (!nodeId) { $("#ar-error").textContent = "pick or paste the peer's node id"; return; }
+    let ports = null;
+    const raw = $("#ar-ports").value.trim();
+    if (raw) {
+      try {
+        ports = raw.split(",").map((s) => s.trim()).filter(Boolean).map((part) => {
+          const m = part.match(/^(\d+)(?:-(\d+))?$/);
+          if (!m) throw new Error("bad port spec: " + part);
+          let a = parseInt(m[1], 10), b = m[2] ? parseInt(m[2], 10) : a;
+          if (a > 65535 || b > 65535) throw new Error("port out of range: " + part);
+          return { start: Math.min(a, b), end: Math.max(a, b) };
+        });
+      } catch (e) { $("#ar-error").textContent = e.message; return; }
+    }
+    try {
+      await api("/api/access-rules", { method: "POST", body: JSON.stringify({ nodeId, action: $("#ar-action").value, ports }) });
+      closeModal();
+      await refreshAccessRules();
+      toast("access rule added");
+    } catch (e) { $("#ar-error").textContent = e.message; }
+  };
+}
+
+// The per-peer quick toggle keeps exactly one all-ports rule for the node: flip it in place, or normalize a
+// messy state (none / several wildcard rules) down to a single fresh rule.
+async function togglePeerAccess(nodeId) {
+  const eff = peerDefaultAction(nodeId);
+  const want = eff === "block" ? "allow" : "block";
+  try {
+    const wildcards = state.accessRules.filter((r) => r.nodeId.toLowerCase() === nodeId.toLowerCase() && !(r.ports && r.ports.length));
+    if (wildcards.length === 1) {
+      await api("/api/access-rules/" + encodeURIComponent(wildcards[0].id), { method: "PUT", body: JSON.stringify({ action: want }) });
+    } else {
+      for (const r of wildcards) await api("/api/access-rules/" + encodeURIComponent(r.id), { method: "DELETE" }).catch(() => {});
+      if (want === "block") // allow is the default — only materialize a rule when blocking
+        await api("/api/access-rules", { method: "POST", body: JSON.stringify({ nodeId, action: want }) });
+    }
+    await refreshAccessRules();
+    toast(want === "block" ? "peer blocked (direct traffic)" : "peer unblocked");
+  } catch (e) { toast(e.message, true); }
+}
+
+let accessRulesTimer = null;
+function startAccessRulesPolling() { // rules can change out-of-band (the CLI edits the same file) — keep the view fresh
+  if (accessRulesTimer) clearInterval(accessRulesTimer);
+  accessRulesTimer = setInterval(refreshAccessRules, 10000);
+}
+
+$("#peers").addEventListener("click", (e) => {
+  const t = e.target;
+  if (t.dataset.peerToggle) togglePeerAccess(t.dataset.peerToggle);
+  else if (t.dataset.copyIp) copyText(t.dataset.copyIp, "overlay IP");
+  else if (t.dataset.sshCmd) copyText(t.dataset.sshCmd, "SSH command");
+});
+
+$("#access-rules").addEventListener("click", async (e) => {
+  const delId = e.target.dataset.ruleDel;
+  if (!delId || !confirm("delete this access rule?")) return;
+  try {
+    await api("/api/access-rules/" + encodeURIComponent(delId), { method: "DELETE" });
+    toast("rule deleted");
+    await refreshAccessRules();
+  } catch (err) { toast(err.message, true); }
+});
+
+const addAccessRuleBtn = $("#add-access-rule");
+if (addAccessRuleBtn) addAccessRuleBtn.onclick = () => openAccessRuleModal();
 
 // Statistics: live 6-second-average speed, the session's traffic, the on-disk lifetime totals,
 // and the control-link drop history (reason + how long it was up before / down after).
@@ -275,7 +435,7 @@ function renderStats(s) {
 
   const c = s.cumulative;
   const d = c.drops || {};
-  const loss = [d.noPeer, d.noExit, d.unroutable, d.queueOverflow, d.rxAuthFailed, d.staleSessions].reduce((a, b) => a + (b || 0), 0);
+  const loss = [d.noPeer, d.noExit, d.unroutable, d.queueOverflow, d.rxAuthFailed, d.staleSessions, d.accessBlocked].reduce((a, b) => a + (b || 0), 0);
   $("#cum-line").textContent =
     `all time: ↓ ${fmtBytes(c.rxBytes)} · ↑ ${fmtBytes(c.txBytes)} · ${((c.rxPackets || 0) + (c.txPackets || 0)).toLocaleString()} pkts` +
     ` · ${c.sessions || 0} session(s) · ${c.controlDrops || 0} control drop(s) · ${loss.toLocaleString()} lost (local)` +
@@ -485,8 +645,10 @@ async function enter(token) {
     api("/api/stats").then(renderStats).catch(() => {});
     refreshAppRules();
     refreshDomainRules();
+    refreshAccessRules();
     if (state.mode === "extended") refreshDnsCache();
     startDnsCachePolling();
+    startAccessRulesPolling();
     connectSse();
   } catch (e) {
     localStorage.removeItem("idnet.client.token");
@@ -508,6 +670,7 @@ $("#logout").onclick = () => {
   localStorage.removeItem("idnet.client.token");
   state.token = null;
   if (dnsCacheTimer) { clearInterval(dnsCacheTimer); dnsCacheTimer = null; }
+  if (accessRulesTimer) { clearInterval(accessRulesTimer); accessRulesTimer = null; }
   if (es) { es.close(); es = null; }
   showGate();
 };

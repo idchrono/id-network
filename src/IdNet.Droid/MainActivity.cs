@@ -74,6 +74,7 @@ public sealed class MainActivity : Activity
 
         var row = Row(form);
         _settingsBtn = AddButton(row, "⚙ Settings", (_, _) => StartActivity(typeof(ProfileSettingsActivity)));
+        AddButton(row, "Peers…", (_, _) => StartActivity(typeof(PeerListActivity))); // mesh peer panel (plan mesh-inter-device-access)
         AddButton(row, "Show log", (_, _) => StartActivity(typeof(LogActivity)));
 
         _status = new TextView(this) { TextSize = 16f };

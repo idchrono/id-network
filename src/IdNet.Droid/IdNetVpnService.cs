@@ -22,6 +22,13 @@ public sealed class IdNetVpnService : VpnService
     public static volatile string? ConnectedIp;
     public static event Action? StateChanged;
 
+    // The node that owns the phone's tunnel — where direct peer hits (and thus access-rule enforcement) happen. In a
+    // chain both hops share one network directory, so hop 0 sees every reachable member too. Null while disconnected.
+    private static volatile MeshNode? _livePeerSource;
+
+    /// <summary>The currently connected mesh's peers for the peer panel — empty while no tunnel is up.</summary>
+    public static IReadOnlyList<MeshPeer> LivePeers => Volatile.Read(ref _livePeerSource)?.GetPeers() ?? [];
+
     private static void SetState(bool up, string? ip = null)
     {
         if (TunnelUp == up && (ip is null || ConnectedIp == ip)) return;
@@ -109,7 +116,7 @@ public sealed class IdNetVpnService : VpnService
             _cts = new CancellationTokenSource();
             _deferred = new DeferredTun("idnet");
 
-            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name);
+            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name, Access: PeerAccessRules.Policy);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
             _node.DnsPolicyChanged += OnDnsPolicyChanged;
 
@@ -143,6 +150,7 @@ public sealed class IdNetVpnService : VpnService
             _deferred.Attach(new AndroidTun(pfd, "idnet"));
 
             WatchNetworkChanges();
+            _livePeerSource = _node; // peer panel source from here until teardown
             AppLog.Add("tunnel established — traffic flows");
             SetState(true, ip.ToString());
             PostNotification($"idnet: connected — {ip}");
@@ -174,7 +182,7 @@ public sealed class IdNetVpnService : VpnService
 
             _deferred = new DeferredTun("idnet0");
 
-            var opt0 = new MeshNode.Options(hop0.ServerEp, hop0.UdpEp, FullTunnel: false, Stealth: hop0.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: m => AppLog.Add($"[hop0] {m}"), NetworkId: hop0.NetworkId, Name: hop0.Name);
+            var opt0 = new MeshNode.Options(hop0.ServerEp, hop0.UdpEp, FullTunnel: false, Stealth: hop0.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: m => AppLog.Add($"[hop0] {m}"), NetworkId: hop0.NetworkId, Name: hop0.Name, Access: PeerAccessRules.Policy);
             KeyPair kp0;
             var priv0 = Convert.FromHexString(hop0.NodeKeyHex);
             if (priv0.Length != 32) throw new FormatException("hop 0 node key is not a 32-byte X25519 private key");
@@ -200,7 +208,7 @@ public sealed class IdNetVpnService : VpnService
             if (priv1.Length != 32) throw new FormatException("hop 1 node key is not a 32-byte X25519 private key");
             kp1 = KeyPair.FromPrivate(priv1);
 
-            var opt1 = new MeshNode.Options(hop1.ServerEp, hop1.UdpEp, FullTunnel: hop1.FullTunnel, Stealth: hop1.Stealth, ProtectSocket: _ => true, Diag: m => AppLog.Add($"[hop1] {m}"), NetworkId: hop1.NetworkId, Name: hop1.Name);
+            var opt1 = new MeshNode.Options(hop1.ServerEp, hop1.UdpEp, FullTunnel: hop1.FullTunnel, Stealth: hop1.Stealth, ProtectSocket: _ => true, Diag: m => AppLog.Add($"[hop1] {m}"), NetworkId: hop1.NetworkId, Name: hop1.Name, Access: PeerAccessRules.Policy);
             _chainNode1 = new MeshNode(kp1, hop1.Psk, tunA, opt1);
 
             AppLog.Add("chain: registering hop 1…");
@@ -240,6 +248,7 @@ public sealed class IdNetVpnService : VpnService
             _chainNode1.DnsPolicyChanged += OnDnsPolicyChanged;
 
             WatchNetworkChanges();
+            _livePeerSource = _node; // hop 0 owns the phone's tunnel and sees every reachable member (peer panel source)
             AppLog.Add($"chain established — traffic flows through {chainCfg.ChainName}");
             SetState(true, ip1.ToString());
             PostNotification($"idnet chain: connected — {ip1}");
@@ -441,6 +450,7 @@ public sealed class IdNetVpnService : VpnService
             _deferred?.Dispose();
 
             if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { }
+            _livePeerSource = null; // both nodes are disposed by now — never read a torn-down node for the peer panel
             _cts?.Dispose();
             _cts = null; _node = null; _isChain = false;
             _activeCfg = null; _activeChainCfg = null;

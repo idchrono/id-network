@@ -81,7 +81,7 @@ public sealed class Engine
             if (chain is not null)
             {
                 long tunTx = 0, tunRx = 0, tunTxP = 0, tunRxP = 0, udpTx = 0, udpRx = 0;
-                long dropNp = 0, dropNe = 0, dropUr = 0, dropQo = 0, rxAf = 0, stale = 0;
+                long dropNp = 0, dropNe = 0, dropUr = 0, dropQo = 0, rxAf = 0, stale = 0, dropAb = 0;
                 foreach (var s in chain)
                 {
                     var t = s.Node.GetTrafficStats();
@@ -91,12 +91,18 @@ public sealed class Engine
                     dropNp += t.DropNoPeer; dropNe += t.DropNoExit;
                     dropUr += t.DropUnroutable; dropQo += t.DropQueueOverflow;
                     rxAf += t.RxAuthFailed; stale += t.StaleSessions;
+                    dropAb += t.DropAccessBlocked;
                 }
-                return new TrafficStats(tunTx, tunRx, tunTxP, tunRxP, udpTx, udpRx, dropNp, dropNe, dropUr, dropQo, rxAf, stale);
+                return new TrafficStats(tunTx, tunRx, tunTxP, tunRxP, udpTx, udpRx, dropNp, dropNe, dropUr, dropQo, rxAf, stale, dropAb);
             }
             return single is null ? null : single.Node.GetTrafficStats();
         }
     }
+
+    /// <summary>The per-peer access rules applied to every session this engine starts (plan mesh-inter-device-access).
+    /// Set once by the host app before connecting; null = allow all. The policy OBJECT is shared with live nodes, so a
+    /// rule edit mid-session takes effect on their very next packet — only replacing the object itself waits for reconnect.</summary>
+    public PeerAccessPolicy? Access { get; set; }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
     public string Status { get; private set; } = "idle";
@@ -170,7 +176,8 @@ public sealed class Engine
                 AdvertiseGateway: p.ExitNode,
                 FullTunnel: p.FullTunnel, Stealth: p.Stealth,
                 Diag: m => AppLog.Add($"[diag] {m}"),
-                NetworkId: p.NetworkId, Name: p.DeviceName));
+                NetworkId: p.NetworkId, Name: p.DeviceName,
+                Access: Access)); // per-peer access rules (plan mesh-inter-device-access); null = allow all
             // One handler instance, kept on the session: the DnsPolicyChanged event must be unsubscribed with the
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
             Action<DnsEndpoint?> dnsPolicyHandler = ep => OnDnsPolicyChanged(node, ep);
@@ -635,7 +642,8 @@ public sealed class Engine
                     FullTunnel: p.FullTunnel, Stealth: p.Stealth,
                     ProtectSocket: protect,
                     Diag: m => AppLog.Add($"[diag][hop{i}] {m}"),
-                    NetworkId: p.NetworkId, Name: p.DeviceName));
+                    NetworkId: p.NetworkId, Name: p.DeviceName,
+                    Access: Access)); // per-peer access rules (plan mesh-inter-device-access); null = allow all
                 node.PeerPresenceChanged += ForwardPresence;
                 node.LinkLost += ForwardLinkLost;
                 node.LinkRestored += ForwardLinkRestored;

@@ -21,6 +21,10 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * ~~[macOS client](macos-client.md)~~ — **removed 2026-09-23** (`src/IdNet.Mac` deleted; `MacTun`/`MacNetConfig` remain in `IdNet.Core`) — architecture record kept
 * [Android client](android-client.md) — .NET for Android client with platform-specific TUN, 2-hop chain connection, DNS-over-HTTPS, join-link flow
 
+## Usage
+
+* [Accessing mesh peers & per-peer access rules](mesh-access.md) — SSH/RDP between members: DNS names vs overlay IPs, split vs full-tunnel behavior, allow/block rule semantics + storage/hot-reload per platform, troubleshooting
+
 ## API & Contracts
 
 * [Web management API contract](web-api-contract.md) — REST/SSE JSON shapes for the server web UI, client CRUD, join links, DNS-by-name
