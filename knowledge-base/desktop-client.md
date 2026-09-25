@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-desktop)
 description: Linux desktop client with profiles, embedded web UI, tray, service mode, local DNS resolver, and per-app/per-domain extended routing.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-25T05:30:32Z }
+generated: { by: agent/qwen3.8, at: 2026-09-25T12:17:53Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -196,6 +196,27 @@ Counted (`TrafficStats`, raised by `MeshNode`):
   (downtime = restore − loss). `controlDrops` counts them. A failed reconnect (server still down) is backoff
   retrying with **no** extra drop rows — the read phase only runs on a live channel, so a disposed stream can't
   fabricate `read-error` events.
+
+## In-session auto-reconnect
+
+A TUN device can die mid-session (fd read error, interface reset): the pump task exits and — before this was added — nobody observed it, so the engine kept reporting Connected over a dead tunnel. `Engine` now supervises that in single **and** chain mode:
+
+- **Detection** — each session's TUN pump is exposed as `MeshNode.TunPump`; per hop (any hop of a chain)
+  `WatchForTunnelDeath` arms on the task and fires when it exits without cancellation.
+- **Re-establishment** (`ReconnectAsync`) — captures the dying session's immutable params first, tears it down
+  (stats record end reason "tunnel lost"), then reconnects with the same profile/chain: status
+  `reconnecting… (attempt N/10)`, up to `MeshNode.MaxReconnectAttempts` attempts at `MeshNode.ReconnectBackoff`
+  backoff (1 s → 30 s capped, ≈3 minutes). Because `Connect()` returns before registration settles, each attempt is
+  judged by waiting for the new session to actually reach Connected (`AwaitSessionSettledAsync`).
+- **Exhaustion** — state Idle + status "error: reconnect failed after 10 attempts — press Connect". The shared
+  counter resets only when a re-established session reaches Connected, so a session that dies immediately cannot
+  mint fresh 10-attempt windows forever.
+- **User intent wins** — `DisconnectAsync`, `Shutdown` and any new user-initiated `Connect`/`ConnectChain` cancel
+  the loop first; no reconnect attempt survives an intentional disconnect.
+
+Unchanged: control-link flaps still ride Core's supervisor (`LinkLost`/`LinkRestored` in stats), single-mode overlay-IP
+reassignment still uses the interface-reconfigure path, and a desktop **chain** has no reassignment watch — it recovers
+from pump death only (pre-existing limit).
 
 ## Service mode (headless)
 
