@@ -92,6 +92,14 @@
       </table>
       <p id="domain-rules-empty" class="dim">no domain rules configured.</p>
       <p class="dim hint">Use <code>.example.com</code> for all subdomains, or <code>example.com</code> for exact match only. Exclude rules take priority over include.</p>
+
+      <h3 style="margin:16px 0 8px">DNS Cache</h3>
+      <table id="dns-cache">
+        <thead><tr><th>domain</th><th>ip</th><th>ttl left</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="dns-cache-empty" class="dim">no resolved domains yet.</p>
+      <p class="dim hint">Resolved include-domain IPs with their remaining DNS TTL — entries drop out when the record expires. Refreshes every 5 s while connected in extended mode.</p>
     </section>
 
     <section class="card-block">

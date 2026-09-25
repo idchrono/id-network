@@ -12,6 +12,7 @@ const state = {
   stStats: null,
   appRules: [],
   domainRules: [],
+  dnsCache: [],
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -61,6 +62,7 @@ function connectSse() {
     state.st = JSON.parse(e.data);
     renderConnection(); renderPeers(); renderHeader();
     api("/api/stats").then(renderStats).catch(() => {}); // transitions (connect/disconnect) re-baseline the stats card
+    if (state.mode === "extended") refreshDnsCache(); // connect fills it, disconnect clears it — no waiting for the poll
   });
   es.addEventListener("stats", (e) => renderStats(JSON.parse(e.data))); // 1 Hz while a session is live
   es.addEventListener("presence", () => { // peers list changed — pull the fresh state
@@ -160,6 +162,7 @@ function renderExtendedPanel() {
   if (panel) panel.style.display = state.mode === "extended" ? "" : "none";
   renderAppRules();
   renderDomainRules();
+  renderDnsCache();
 }
 
 function renderAppRules() {
@@ -191,6 +194,26 @@ function renderDomainRules() {
         <button data-domain-del="${r.id}" class="danger">delete</button>
       </td>
     </tr>`)
+    .join("");
+}
+
+// The live DNS cache of the extended-mode interceptor: resolved include-domain IPs with their remaining TTL.
+// Sorted for a stable view (the server-side dictionary has no enumeration order).
+function renderDnsCache() {
+  const tbody = $("#dns-cache tbody");
+  if (!tbody) return;
+  const entries = [...state.dnsCache].sort((a, b) => a.domain.localeCompare(b.domain) || a.ip.localeCompare(b.ip));
+  $("#dns-cache-empty").style.display = entries.length ? "none" : "";
+  const now = Date.now();
+  tbody.innerHTML = entries
+    .map((e) => {
+      const leftSec = Math.round((new Date(e.expiresUtc).getTime() - now) / 1000);
+      return `<tr>
+        <td class="name mono">${esc(e.domain)}</td>
+        <td class="mono">${esc(e.ip)}</td>
+        <td class="mono dim">${leftSec > 0 ? fmtDur(leftSec) : "expired"}</td>
+      </tr>`;
+    })
     .join("");
 }
 
@@ -462,6 +485,8 @@ async function enter(token) {
     api("/api/stats").then(renderStats).catch(() => {});
     refreshAppRules();
     refreshDomainRules();
+    if (state.mode === "extended") refreshDnsCache();
+    startDnsCachePolling();
     connectSse();
   } catch (e) {
     localStorage.removeItem("idnet.client.token");
@@ -482,6 +507,7 @@ $("#gate-form").addEventListener("submit", (e) => {
 $("#logout").onclick = () => {
   localStorage.removeItem("idnet.client.token");
   state.token = null;
+  if (dnsCacheTimer) { clearInterval(dnsCacheTimer); dnsCacheTimer = null; }
   if (es) { es.close(); es = null; }
   showGate();
 };
@@ -659,6 +685,23 @@ $("#domain-rules").addEventListener("click", (e) => {
     api("/api/domain-rules/" + delId, { method: "DELETE" }).then(() => { toast("rule deleted"); return refreshDomainRules(); }).catch((err) => toast(err.message, true));
   }
 });
+
+// ---- extended mode: dns cache ---------------------------------------------------------------
+let dnsCacheTimer = null;
+async function refreshDnsCache() {
+  try {
+    const data = await api("/api/dns-cache");
+    state.dnsCache = data.entries || [];
+    renderDnsCache();
+  } catch {}
+}
+// Polls only while extended mode is selected and a session is live — the cache exists nowhere else.
+function startDnsCachePolling() {
+  if (dnsCacheTimer) clearInterval(dnsCacheTimer);
+  dnsCacheTimer = setInterval(() => {
+    if (state.mode === "extended" && state.st.state !== "idle") refreshDnsCache();
+  }, 5000);
+}
 
 if (state.token) enter(state.token);
 else showGate();
