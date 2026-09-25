@@ -47,4 +47,4 @@
 | [Static IP Lease](archive/features/static-ip-lease.md) | feature | 2026-09-24 (b6be180) |
 | [Android Connection Settings Refactor](archive/features/android-connection-settings-refactor.md) | feature | 2026-09-24 (d6c86b8) |
 | [Android Chain Connection](archive/features/android-chain-connection.md) | feature | 2026-09-24 (2315fe5, d6c86b8) |
-| [Remove Containerization](archive/tasks/remove-containerization.md) | task | 2026-09-25 (commit pending) |
+| [Remove Containerization](archive/tasks/remove-containerization.md) | task | 2026-09-25 (cf5cc8b) |

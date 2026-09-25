@@ -1,10 +1,12 @@
 ---
 type: task
-status: draft
+status: completed
 created: 2026-09-24
 ---
 
 # Remove containerization — server and client deploy as standalone binaries again
+
+## Status: Completed (2026-09-25 — cf5cc8b)
 
 ## Summary
 
