@@ -104,6 +104,10 @@ int Serve(string[] a)
         var networksPath = GetVal(a, "--networks") ?? Path.Combine(dataDir, "networks.json");
         store = new NetworkStore(networksPath, psk, tcp, udp);
         networks = store.Snapshot();
+        // The exit node must use the SAME PSK the server uses for stealth crypto. When networks.json already
+        // exists (a restart), its persisted default-network PSK wins over a freshly minted one — otherwise the
+        // gateway seals with a key the server cannot open and the registration silently drops.
+        psk = networks.First(n => n.Id == NetworkInfo.DefaultNetworkId).Psk;
     }
     catch (Exception ex) { Console.Error.WriteLine($"networks store: {ex.Message}\n" + Usage); return 2; }
 
