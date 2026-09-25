@@ -14,7 +14,7 @@ When the coordination server is unreachable, IdNet.Droid hangs on "connecting…
 
 - **Current connect flow (Droid):** `IdNetVpnService.ConnectAsync` calls `_node.StartAsync(ct)` (line 117), which internally dials TCP via `ConnectAndRegisterAsync` (MeshNode.cs:689). The TCP dial has NO explicit timeout — it relies on the OS/.NET default (~100s for SYN blackhole). Only after successful registration does `builder.Establish()` activate the VPN (line 140). So the VPN itself doesn't break networking during a failed connect, but the user stares at "connecting…" for a very long time with no feedback.
 - **Current connect flow (Desktop):** `Engine.PumpAsync` fires `StartAsync` fire-and-forget (line 351), then waits up to 15s for an overlay IP via `WaitForOverlayIpAsync`. If registration never completes, the 15s timeout fires and the session fails. Better than Droid, but still no explicit TCP dial timeout.
-- **DNS on Droid:** The server-provided DNS endpoint is baked into `VpnService.Builder.AddDnsServer(dnsEp.Ip)` at connect time (line 129) and hot-swapped via `RebuildSingleTunnelForDnsAsync`/`RebuildChainTunnelForDnsAsync` on `DnsPolicyChanged`. There is zero reachability checking — if the gateway's DNS listener is down, Android's resolver sends queries into the void. No fallback to system DNS exists.
+- **DNS on Droid:** The server-provided DNS endpoint is baked into `VpnService.Builder.AddDnsServer(dnsEp.Ip)` at connect time (line 129) and hot-swapped via `RebuildSingleTunnelForDnsAsync` on `DnsPolicyChanged`. There is zero reachability checking — if the gateway's DNS listener is down, Android's resolver sends queries into the void. No fallback to system DNS exists.
 - **DNS on Desktop:** `EnsureLocalDns` (Engine.cs:299) builds a local `DnsServer` on 127.0.0.1:5353 that forwards foreign names to the mesh gateway per the server's DNS policy. The `DnsServer` itself has upstream retry/backoff (DnsServer.cs:444, 5s forward timeout), but there is no health-check loop and no fallback to system resolv.conf when the tunnel upstream is persistently dead.
 - **Existing related plans:** `auto-reconnect.md` covers in-session TUN-pump death and IP reassignment recovery (orthogonal — this plan covers pre-connect timeout and DNS health). `server-controlled-dns` (archived) established the server-as-DNS-authority model. `dns-improvements` (archived) added DoH fallback on the server side.
 - **Key constraint (Droid):** Android's `VpnService.Builder.AddDnsServer` accepts only an IP, not a port. Non-53 ports already don't work (logged as NOTE at line 132). The health-check must use raw UDP to port 53 through a protected socket.
@@ -26,14 +26,13 @@ When the coordination server is unreachable, IdNet.Droid hangs on "connecting…
 - Core (`MeshNode`): add a `ProbeDnsAsync(DnsEndpoint ep, TimeSpan timeout, CancellationToken ct)` method that sends a minimal DNS query (A record for `.`) to the endpoint via a protected UDP socket and returns success/failure. Reuses the existing `ProtectSocket` callback.
 - Core (`MeshNode.Options`): add optional `TimeSpan? ConnectTimeout` (default null = OS default). Applied in `ConnectAndRegisterAsync` as a linked CTS wrapping the TCP dial + register read.
 - Droid (`IdNetVpnService`):
-  - Pass `ConnectTimeout = 10s` in `MeshNode.Options` for both single and chain connections.
-  - On connect timeout: immediate teardown + user-friendly notification ("server did not respond within 10s").
-  - After successful connect: start a background `DnsHealthCheckLoop` (60s interval) that probes `_node.Dns` via `MeshNode.ProbeDnsAsync`. When probe fails → rebuild tunnel WITHOUT `AddDnsServer` + log "dns: tunnel resolver unreachable, using system DNS". When probe succeeds after previous failure → rebuild tunnel WITH `AddDnsServer` + log "dns: tunnel resolver restored".
-  - Same logic for chain mode (probe hop0 DNS, then hop1 as fallback).
-  - Track DNS health state (`_dnsHealthy: bool`) to avoid redundant rebuilds.
+ - Pass `ConnectTimeout = 10s` in `MeshNode.Options`.
+   - On connect timeout: immediate teardown + user-friendly notification ("server did not respond within 10s").
+   - After successful connect: start a background `DnsHealthCheckLoop` (60s interval) that probes `_node.Dns` via `MeshNode.ProbeDnsAsync`. When probe fails → rebuild tunnel WITHOUT `AddDnsServer` + log "dns: tunnel resolver unreachable, using system DNS". When probe succeeds after previous failure → rebuild tunnel WITH `AddDnsServer` + log "dns: tunnel resolver restored".
+   - Track DNS health state (`_dnsHealthy: bool`) to avoid redundant rebuilds. A runtime exit-node switch pushes a new per-client `DnsPolicy`, which resets the health state and re-probes the selected gateway's endpoint (existing `OnDnsPolicyChanged` path).
 - Desktop (`Engine`):
   - Pass `ConnectTimeout = 10s` in `MeshNode.Options`.
-  - After successful connect: start a background DNS health-check loop (60s interval) inside `PumpAsync`/`PumpChainAsync`. Probe via `MeshNode.ProbeDnsAsync`. When probe fails → stop `DnsRedirect` (system DNS takes over) + log. When probe succeeds after failure → restart `DnsRedirect` + log.
+   - After successful connect: start a background DNS health-check loop (60s interval) inside `PumpAsync`. Probe via `MeshNode.ProbeDnsAsync`. When probe fails → stop `DnsRedirect` (system DNS takes over) + log. When probe succeeds after failure → restart `DnsRedirect` + log.
   - Track DNS health state on the `Session`.
 - Logging: all DNS state transitions logged via existing `AppLog.Add` / `Diag` channels.
 
@@ -50,7 +49,7 @@ When the coordination server is unreachable, IdNet.Droid hangs on "connecting…
 - [ ] Droid: connecting to an unreachable server fails within 10 seconds with a clear notification ("server did not respond within 10s"), not after ~100s of silence.
 - [ ] Droid: after a successful connect, if the tunnel DNS becomes unreachable, the app detects it within 60s, logs "dns: tunnel resolver unreachable, using system DNS", rebuilds the tunnel without `AddDnsServer`, and apps can resolve names via system DNS.
 - [ ] Droid: when the tunnel DNS recovers, the app detects it within 60s, logs "dns: tunnel resolver restored", rebuilds the tunnel with `AddDnsServer`, and DNS flows through the tunnel again.
-- [ ] Droid chain: same DNS health-check behavior applies (probes hop0 DNS; if hop0 DNS is down, tries hop1 DNS before falling back to system).
+- [ ] Exit-node switch at runtime re-targets the health check: after `SetPreferredGateway`, the loop probes the newly selected gateway's DNS endpoint (via the pushed per-client `DnsPolicy`) and falls back/restores against it.
 - [ ] Desktop: connecting to an unreachable server fails within 10 seconds (the existing 15s `WaitForOverlayIpAsync` timeout is reduced to align, or the TCP-level timeout fires first).
 - [ ] Desktop: after a successful connect, if the tunnel DNS upstream becomes unreachable, the app detects it within 60s, stops `DnsRedirect` (system DNS takes over), and logs the transition.
 - [ ] Desktop: when the tunnel DNS upstream recovers, the app restores `DnsRedirect` and logs the transition.
@@ -114,7 +113,7 @@ This replaces the current 10s response-only timeout (line 708) with a unified di
 
 ### 3. Droid: connect timeout wiring
 
-In `ConnectAsync` (IdNetVpnService.cs:112) and `ConnectChainAsync` (line 177/203), pass `ConnectTimeout: TimeSpan.FromSeconds(10)` in the `MeshNode.Options` constructor.
+In `ConnectAsync` (IdNetVpnService.cs), pass `ConnectTimeout: TimeSpan.FromSeconds(10)` in the `MeshNode.Options` constructor.
 
 The existing catch block (line 151) already handles exceptions → `TeardownAsync` + notification. The `TimeoutException` from step 2 will flow through `FriendlyError` (line 349) — add a case for it:
 
@@ -171,15 +170,15 @@ private async Task DnsHealthCheckLoopAsync(CancellationToken ct)
 }
 ```
 
-Chain mode: probe `_node.Dns` first; if null or failed, probe `_chainNode1.Dns`. Both must fail before falling back.
+Exit-node selection: the loop always probes whatever endpoint `DnsPolicyChanged` last set on `_node.Dns`, so a runtime gateway switch is picked up without extra wiring.
 
 On teardown (`TeardownAsync`), cancel `_dnsHealthCts` (it's linked to `_cts`, so cancellation propagates automatically).
 
 ### 5. Desktop: connect timeout wiring
 
-In `Engine.Connect` (line 164) and `ConnectChain` (line 540-area), pass `ConnectTimeout: TimeSpan.FromSeconds(10)` in `MeshNode.Options`.
+In `Engine.Connect`, pass `ConnectTimeout: TimeSpan.FromSeconds(10)` in `MeshNode.Options`.
 
-Reduce `WaitForOverlayIpAsync` timeout from 15s to 10s (lines 353, 626) to align — the TCP timeout will fire first in most cases, but this is the backstop.
+Reduce `WaitForOverlayIpAsync` timeout from 15s to 10s (called inside `PumpAsync`) to align — the TCP timeout will fire first in most cases, but this is the backstop.
 
 ### 6. Desktop: DNS health-check loop
 
@@ -191,7 +190,7 @@ _ = Task.Run(() => DnsHealthCheckLoopAsync(s, ct), ct);
 
 The loop probes `s.Node.Dns` every 60s. On failure when healthy → call `DnsRedirect.Remove()` + log. On success when unhealthy → call `EnsureLocalDns(s, s.Node.Dns)` to rebuild + reinstall redirect + log.
 
-Same pattern in `PumpChainAsync` for the chain's active DNS endpoint.
+The loop probes whatever upstream `EnsureLocalDns` last installed, so a runtime exit-node switch (new per-client `DnsPolicy`) is picked up automatically — no separate wiring needed.
 
 ### 7. Avoiding redundant rebuilds
 
@@ -207,4 +206,4 @@ On `DnsPolicyChanged` (server pushes a new endpoint), reset `_dnsHealthy = true`
 - **Desktop DnsRedirect removal/restoration:** `DnsRedirect.Remove()` is idempotent (iptables chain deletion). `DnsRedirect.Install()` may fail if the chain already exists partially. The existing `EnsureLocalDns` already handles this via try/catch. No new risk.
 - **Full-tunnel + DNS fallback interaction:** when DNS falls back to system DNS on a full-tunnel Droid config, the system DNS servers are outside the tunnel. Android's VpnService should route DNS queries outside the tunnel when no `AddDnsServer` is set, even in full-tunnel mode. Verify this behavior on target Android versions. If not, add explicit routes for the system DNS IPs.
 - **Test coverage for ProbeDnsAsync:** needs a mock UDP server. Use `UdpClient` on localhost with a random port. Test both success (valid response) and timeout (no response) paths.
-- **Interaction with auto-reconnect plan:** the auto-reconnect plan (draft) adds a `ReestablishLoopAsync` that tears down and reconnects. The DNS health-check loop must be cancelled during re-establishment (it's linked to `_cts`, which is cancelled in `TeardownAsync`). After re-establishment, a fresh health-check loop starts. No conflict.
+- **Interaction with auto-reconnect:** the completed in-session auto-reconnect feature (`ReestablishLoopAsync` on Droid / `Engine.ReconnectAsync` on desktop) tears down and reconnects. The DNS health-check loop must be cancelled during re-establishment (it's linked to `_cts`, which is cancelled in `TeardownAsync`). After re-establishment, a fresh health-check loop starts. No conflict.

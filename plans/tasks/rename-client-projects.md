@@ -48,7 +48,7 @@ Touch points for the rename (from a repo-wide search):
 - [ ] `scripts/build.sh` builds the Android APK from `src/IdNet.DroidClient` with unchanged package id and APK name
 - [ ] `tests/IdNet.Tests` pass (references updated to `IdNet.Client.Core` / `IdNet.LinuxClient`)
 - [ ] `IdNet.Client.Core` has no Linux-specific dependencies (no `/proc`, `nftables`, Unix sockets, `SO_MARK` in its own code — only behind the platform abstractions)
-- [ ] `IdNet.LinuxClient` behaves exactly as before: profiles, web UI, deep link, single instance, extended mode, chain connections
+- [ ] `IdNet.LinuxClient` behaves exactly as before: profiles, web UI, deep link, single instance, extended mode, exit-node selection
 - [ ] README + knowledge-base docs reflect the new project layout
 
 ## Approach
