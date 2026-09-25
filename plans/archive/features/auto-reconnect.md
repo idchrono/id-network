@@ -1,10 +1,12 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-09-24
 ---
 
 # In-Session Auto-Reconnect After Network Disruption
+
+## Status: Completed (2026-09-25 — 923bde4)
 
 ## Summary
 
