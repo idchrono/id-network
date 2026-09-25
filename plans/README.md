@@ -18,6 +18,7 @@
 | [Mesh Inter-Device Access](features/mesh-inter-device-access.md) | Enable seamless SSH/RDP/arbitrary TCP access between mesh peers via overlay IP and `*.idnet` DNS on Desktop and Android. Includes peer list UI, CLI, and optional per-peer access control. No protocol changes — leverages existing P2P transport. | None |
 | [Hybrid Tunnel Gate + DNS Fallback](features/hybrid-tunnel-gate-dns-fallback.md) | 10s connect timeout so the network only switches to the tunnel when it works; runtime DNS health-check (60s) with automatic fallback to system DNS and auto-restore on both Droid and Desktop. | None |
 | [Windows Client](features/windows-client.md) | Headless `IdNet.WinClient` (`idnet-win.exe`) with the Linux client's base logic — profiles, join links, connect/disconnect, chains, embedded web UI, single instance, deep links — on a Wintun adapter with `netsh`/P-Invoke routing. No GUI, no extended mode. Built on the shared `IdNet.Client.Core`. | Depends on the `rename-client-projects` task; exit-node NAT on Windows may be refused initially |
+| [Client Exit-Node Selection](features/client-exit-node-selection.md) | Let any client advertise as exit-node and let full-tunnel clients choose & runtime-switch between available exit-nodes, with DNS routed through the selected one. | None |
 
 ## Tasks
 
