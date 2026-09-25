@@ -447,4 +447,8 @@ public sealed class DesktopApp
             return true;
         }
     }
+
+    /// <summary>The live extended-mode DNS cache — resolved include-domain IPs with their TTLs. Empty when no
+    /// session is up or the interceptor never started (no policy / no enabled rules).</summary>
+    public IReadOnlyList<DnsCacheEntry> GetDnsCache() => Engine.ExtendedDnsCache?.Values.ToList() ?? [];
 }

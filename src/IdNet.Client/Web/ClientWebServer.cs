@@ -327,8 +327,9 @@ public sealed class ClientWebServer : IAsyncDisposable
             return o.App.DeleteDomainRule(id) ? Results.NoContent() : Err(ctx, $"unknown rule '{id}'", StatusCodes.Status404NotFound);
         });
 
+        // The live extended-mode DNS cache: resolved include-domain IPs with their TTLs (empty when the interceptor is not running).
         _app.MapGet("/api/dns-cache", (HttpContext ctx) =>
-            Authorized(ctx, o.Token) ? Ok(ctx, new { entries = Array.Empty<object>() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+            Authorized(ctx, o.Token) ? Ok(ctx, new { entries = o.App.GetDnsCache() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
         // ---- SSE stream: state + presence + log lines ---------------------------------------
         _app.MapGet("/api/events", async (HttpContext ctx) =>

@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-desktop)
 description: Linux desktop client with profiles, embedded web UI, tray, service mode, local DNS resolver, and per-app/per-domain extended routing.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T22:39:54Z }
+generated: { by: agent/qwen3.8, at: 2026-09-25T05:30:32Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -135,10 +135,23 @@ which runs first inside setup — idempotent) in place of the plain split routin
 
 - **table 200** gets `100.64.0.0/16` + `default`, the per-profile local-subnet bypasses (`to <cidr> lookup main`),
   the mesh's own fwmark rule, and a **`fwmark 0x4950` → table 200** rule for marked packets.
-- **nftables `inet idnet`** (Core's `AppRouting`): dynamic set `idnet_app_pids` (type `pid`) marked by chain
-  `idnet_app_mark` (hook output, prio 98), and interval set `idnet_domain_ips` (type `ipv4_addr`) marked by chain
-  `idnet_domain_mark` (prio 97) with per-element `timeout <ttl>s` eviction. Both chains set mark `0x4950`
-  (`AppRouting.Mark`), distinct from the data-plane fwmark 99.
+- **nftables `inet idnet`** (Core's `AppRouting`) — two marking chains set mark `0x4950` (`AppRouting.Mark`,
+  distinct from the data-plane fwmark 99):
+  - *per-app* — nftables has no PID matching, so app traffic is marked by **cgroup v2 membership**: matched
+    processes are moved into `/sys/fs/cgroup/idnet/apps` and one static rule marks every socket whose first cgroup
+    path component is `idnet`: chain `idnet_app_mark` (hook output, prio 98) with
+    `socket cgroupv2 level 1 "idnet" meta mark set 0x4950`.
+  - *per-domain* — interval set `idnet_domain_ips` (`ipv4_addr`) marked by chain `idnet_domain_mark` (prio 97),
+    per-element `timeout <ttl>s` eviction: the kernel expires an entry when its DNS record does.
+- **DNS interception** — with enabled domain rules and a server DNS policy, connect also starts a `DnsInterceptor`
+  on `127.0.0.1:1053` plus the `IDNET_EXT_DNS` nat chain that REDIRECTs *marked* port-53 traffic to it (installed
+  **before** the local resolver's own redirect, so marked queries reach the interceptor first). Include-matches
+  resolve through mesh-DNS; excludes and no-match go through the real system resolver (`/etc/resolv.conf`, Core's
+  `SystemDns`). Resolved include-domain IPs enter `idnet_domain_ips` with their actual answer TTL (clamped
+  30 s–86400 s); a background loop evicts expired cache entries. The interceptor's own upstream sockets carry mark
+  **`0x4951`** (`AppRouting.InternalMark`) and are exempted from the system-DNS redirect chain, so excluded domains
+  resolve off-mesh. A late-arriving or updated DNS policy activates/re-points domain rules mid-session (via
+  `EnsureLocalDns`, under `_dnsGate`).
 - **Rule management is tunnel-independent** — it works while disconnected: `AppRule` (`name`/`exePath?`,
   persisted at `~/.config/idnet/app-rules.json`) and `DomainRule` (`pattern` `example.com` exact /
   `.example.com` zone, `include`/`exclude`, persisted at `~/.config/idnet/domain-rules.json`), CRUD through
@@ -146,15 +159,13 @@ which runs first inside setup — idempotent) in place of the plain split routin
   rule tables with enable/disable/delete, include/exclude domain lists). `DomainRuleEngine` orders matching
   exclude-first, then include by specificity.
 
-**Current state — the two runtime wires are not connected yet** (plan
-[`extended-mode`](../plans/features/extended-mode.md), partial since 4720a7a): `ProcessWatcher` (scans
-`/proc/*/comm`/`exe`, diff-detects PIDs, feeds `AppRouting.UpdateAppPids`) and `DnsInterceptor` (local UDP/TCP
-proxy on `127.0.0.1:1053` that resolves include-matches through the mesh DNS and everything else through system
-DNS, then populates `idnet_domain_ips` with the answer's TTL) are implemented but **never started** —
-`AppRouting.InstallDnsRedirect` (the `IDNET_EXT_DNS` nat chain that REDIRECTs marked port-53 traffic to the
-interceptor) likewise. `Engine` already carries the `Session.Watcher`/`Session.Interceptor` slots and disposes
-them in teardown; until they are instantiated on connect, both nftables sets stay empty and extended mode
-delivers exactly the split-tunnel overlay routing — no app or domain is actually marked.
+**Runtime wiring**: on connect the Engine starts a `ProcessWatcher` that every 2 s converges the cgroup leaf's
+membership onto "PIDs matching any enabled rule" — moving matched PIDs into `/sys/fs/cgroup/idnet/apps`,
+remembering each PID's origin cgroup and restoring it when the process stops matching or on disconnect (stale
+members from a crashed run are healed back to root). Rules are snapshotted at connect time; mid-session edits apply
+on the next connect. Everything is best effort: without root/cgroup v2 per-app rules log as inactive while domain
+routing keeps working, and if `127.0.0.1:1053` is taken no redirect is left pointing at a dead port (plan
+[`extended-mode`](../plans/features/extended-mode.md)).
 
 ## Traffic and link statistics (`StatsStore`)
 
@@ -231,8 +242,10 @@ the `tun` module load at boot. The UI token is printed to the journal:
 ## MVP limits
 
 - One tunnel at a time (one `Engine`); multiple networks = multiple profiles, not concurrent sessions.
-- Extended mode is scaffolding only for now: the mode, routing, nftables marking and rule management exist, but
-  `ProcessWatcher`/`DnsInterceptor` are not started on connect, so nothing is actually marked yet (see above).
+- Extended mode's per-app side needs root (cgroup writes) + cgroup v2; sockets already open in long-running apps
+  keep their old cgroup until they make new connections; app/domain rule edits mid-session apply on the next
+  connect (rules are snapshotted at connect time). The nft level match assumes `/sys/fs/cgroup/idnet/...` sits at
+  hierarchy depth 1.
 - Tray via `libappindicator3` only (GNOME/KDE ship it as `libayatana-appindicator3`); no DBus menu, no system-tray
   fallback. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
 - The `IDNETDNS` redirection (see above) needs root/CAP_NET_ADMIN like the rest of the client; without it the local

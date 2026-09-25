@@ -37,11 +37,15 @@ public static class DnsRedirect
     }
 
     /// <summary>The ordered iptables argument strings that fill <see cref="Chain"/> (exposed for tests; no execution).
-    /// The chain is flushed first, so re-installing over a stale/crashed run converges on the same rules.</summary>
+    /// The chain is flushed first, so re-installing over a stale/crashed run converges on the same rules. The two
+    /// mark-RETURNs exempt the extended-mode DNS interceptor's OWN upstream queries (<see cref="AppRouting.InternalMark"/>) —
+    /// excluded domains must resolve via the real system resolver, off-mesh; nothing else ever carries that mark.</summary>
     internal static IReadOnlyList<string> InstallCommands(int localPort) =>
     [
         $"-t nat -F {Chain}",
         $"-t nat -A {Chain} -d {ExitNode.OverlaySpace} -j RETURN", // loop avoidance (see class docs)
+        $"-t nat -A {Chain} -p udp --dport 53 -m mark --mark {AppRouting.InternalMark} -j RETURN",
+        $"-t nat -A {Chain} -p tcp --dport 53 -m mark --mark {AppRouting.InternalMark} -j RETURN",
         $"-t nat -A {Chain} -p udp --dport 53 -j REDIRECT --to-ports {localPort}",
         $"-t nat -A {Chain} -p tcp --dport 53 -j REDIRECT --to-ports {localPort}",
     ];
