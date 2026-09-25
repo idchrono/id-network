@@ -25,12 +25,10 @@ src/IdNet.Client/  DesktopApp.cs Engine.cs ProfileStore.cs Tray.cs AppLog.cs
 src/IdNet.Client/Web/  ClientWebServer.cs static/   # local token-gated web UI (Kestrel) + static SPA
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegrationTests.cs RegistryContractTests.cs
                       NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
-                       DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
-                       LiveRegistryTests.cs DesktopWebApiTests.cs DesktopProfileTests.cs
-                       MacTunFramingTests.cs MacNetConfigTests.cs ControlClient.cs (shared test helper)
-Dockerfile              # -> idnet (client) image
-Dockerfile.server       # -> idnet-server image (non-root, /data, healthcheck)
-compose.yaml scripts/container.sh   # container profiles (server|exit|node), docker or podman. Linux only.
+                        DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
+                        LiveRegistryTests.cs DesktopWebApiTests.cs DesktopProfileTests.cs
+                        MacTunFramingTests.cs MacNetConfigTests.cs ControlClient.cs (shared test helper)
+scripts/              build.sh deploy-server.sh install-service.sh deploy-desktop.sh deploy-client-exit.sh url-scheme.sh
 ```
 
 ## Quick start
@@ -38,8 +36,8 @@ compose.yaml scripts/container.sh   # container profiles (server|exit|node), doc
 ```bash
 dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-end tests
 
-# server on a VPS (container-only; no PSK needed — clients are added in the web UI):
-./scripts/container.sh build --server && ./scripts/container.sh serve
+# server on a VPS (standalone binary under systemd; no PSK needed — clients are added in the web UI):
+./scripts/build.sh && ./scripts/deploy-server.sh vps     # or locally: sudo scripts/install-service.sh server
 # add a device in http://127.0.0.1:8787/  ->  open/scan the one-time join link on the device
 
 # node (Linux, needs CAP_NET_ADMIN):

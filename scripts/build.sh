@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Build the standalone idnet CLIENT binaries: idnet-desktop (the Linux client: web-UI/tray desktop
-# app, also a headless service). The server is container-only —
-# build its image with scripts/container.sh build --server (Dockerfile.server).
+# Build the standalone idnet binaries for Linux: idnet-server (coordination + relay + web UI)
+# and idnet-desktop (the Linux client: web-UI/tray desktop app, also a headless service).
 # Output is self-contained single-file — no .NET install needed on target.
 # The build version (YYYY.MM.DD.HHMMSS) is stamped inside each binary via InformationalVersion,
 # not in the file name. Additionally builds the Android client APK when its toolchain is
@@ -11,6 +10,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-$(command -v dotnet || true)}"
+SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"   # -> idnet-server (coordination + relay + web UI)
 DESKTOP_PROJ="src/IdNet.Client/IdNet.Client.csproj"   # -> idnet-desktop (the Linux client: web UI + tray; also a headless service)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
 CONFIG="Release"
@@ -24,7 +24,8 @@ ANDROID=auto               # auto | on | off
 
 usage() {
   cat <<'USAGE'
-Build self-contained idnet CLIENT binaries into ./artifacts/:
+Build self-contained idnet binaries into ./artifacts/:
+  idnet-server        — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
   idnet-desktop       — the Linux mesh client: local web UI + tray, or a headless service (`idnet-desktop --help`)
 Also builds the Android APK (artifacts/idnet-android.apk) when an android toolchain is detected;
 use --android to make it mandatory, --no-android to skip even if available.
@@ -39,11 +40,9 @@ Usage: scripts/build.sh [options]
   --no-android            Skip the Android APK even when a toolchain exists.
   --out DIR               Output directory (default ./artifacts).
   --version V             Pin the version string instead of using the current date.
-  -h, --help              Show this help.
+   -h, --help              Show this help.
 
-The server is not built here — it ships as a container (scripts/container.sh build --server).
-
-Output files: ./artifacts/idnet-desktop  (version is stamped inside via
+Output files: ./artifacts/idnet-server, ./artifacts/idnet-desktop  (version is stamped inside via
 InformationalVersion; precedence --version > $BUILD_VERSION env > $(date +%Y.%m.%d.%H%M%S))
 USAGE
 }
@@ -77,8 +76,8 @@ if [[ -z "$RID" ]]; then
   esac
 fi
 
-# Artifacts are named by each project's AssemblyName (idnet-desktop). The build version is still
-# stamped inside the binary via InformationalVersion; it just isn't part of the file name.
+# Artifacts are named by each project's AssemblyName (idnet-server, idnet-desktop). The build version is
+# still stamped inside the binary via InformationalVersion; it just isn't part of the file name.
 
 extra=()
 if [[ "$SELF_CONTAINED" == true ]]; then
@@ -101,10 +100,12 @@ publish_one() { # $1 = project, $2 = expected output name
     "${extra[@]}"
 }
 
+publish_one "$SERVER_PROJ" idnet-server
 publish_one "$DESKTOP_PROJ" idnet-desktop
 
 echo "done."
 if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binaries (no .NET required on target):"; else echo "portable binaries (.NET runtime required on target):"; fi
+echo "  $OUT/idnet-server"
 echo "  $OUT/idnet-desktop"
 
 # ---- Android APK ---------------------------------------------------------------------

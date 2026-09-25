@@ -4,7 +4,7 @@
   </Folder>
   <Folder Name="/SolutionItems/Scripts/">
     <File Path="scripts\build.sh" />
-    <File Path="scripts\container.sh" />
+    <File Path="scripts\deploy-server.sh" />
     <File Path="scripts\install-service.sh" />
   </Folder>
   <Folder Name="/src/">
