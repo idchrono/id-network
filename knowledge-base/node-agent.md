@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T22:39:54Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
 ---
 
 # Node agent (`MeshNode`)
@@ -36,7 +36,7 @@ The UDP socket is bound to an ephemeral local port in the constructor (so receiv
 flowchart TD
     P[packet from TUN] --> D{dst maps to a peer?}
     D -- yes --> S{session ready?}
-    D -- "no, full tunnel / configured resolver" --> X[PickExitPeer:<br/>first advertised gateway]
+    D -- "no, full tunnel / configured resolver" --> X[PickExitPeer:<br/>preferred → anchor → first gateway]
     D -- "no, not tunneled" --> DROP[ignore, not our mesh]
     X --> S
     S -- no --> Q[buffer packet; start handshake HsInit]
@@ -123,11 +123,7 @@ Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext — and, si
 overlay IP as the mesh's DNS endpoint (plan server-controlled-dns), members' DNS queries ride the tunnel to it too.
 Experimental — validated in-process, not against every NAT/firewall combination.
 
-## Chain connection (nested TUN)
-
-The desktop client supports connecting through a chain of two servers using nested TUN devices (`ChainProfile` in `ProfileStore`). The first tunnel (`idnet0`) connects to Server-A normally; the second tunnel's sockets are bound to `idnet0` via `ProtectSocket`, so all application traffic exits through Server-B. Per-hop fwmarks (`0x4944` + hop index) and routing tables keep each layer's traffic on the correct interface. MTU is computed dynamically (base 1400 minus per-layer overhead). On any link failure the entire chain tears down and reconnects from scratch. Proxy mode was removed as part of this feature — `Socks5Proxy.cs` is deleted, `ProxyMode`/`ProxyPort` fields are gone from Desktop `Profile` and `ConnectParams`, and fwmark `0x4950` is freed (extended mode later reuses `0x4950` as its app/domain mark, see [desktop-client.md](desktop-client.md#extended-mode-per-app-and-per-domain-routing)). Android got the same chain connection (VpnService hop 0 + `LoopbackTun` hop 1, see [android-client.md](android-client.md)) and its proxy mode was removed too.
-
-## Multiple exit nodes
+## Multiple exit nodes & selection
 
 A network may have SEVERAL exit nodes — each a device (or the server) running with the gateway role. A second one is
 just another VPS:
@@ -142,8 +138,13 @@ sudo idnet-desktop --config gw-eu.json --exit-node        # on VPS "gw-eu"
 MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so multi-network clients are covered too). The server's
 `--exit-node` path uses the same helper.
 
-Full-tunnel clients route all internet traffic through the first advertised gateway (`MeshNode.PickExitPeer` returns
-the first gateway in the directory).
+Full-tunnel clients choose which one to use: `PickExitPeer()` resolves *preferred* (set at connect time via
+`Options.PreferredGatewayNodeId`, or live via `SetPreferredGateway(nodeIdHex?)`) → anchored gateway (`_gatewayNodeId`,
+the first seen) → any available → none. A runtime switch needs no reconnect — the preference is re-evaluated for every
+outbound packet, and a `SelectGateway` control message tells the server to push this client a per-client DNS policy
+pointing at the chosen gateway (so DNS follows the exit-node). When the preferred gateway leaves (`PeerLeft`) its
+preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit Node" dropdown
+(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](./desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](./android-client.md)); with no preference set, behavior is exactly as before. The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
 
 ## Heartbeat & reconnect (control channel)
 

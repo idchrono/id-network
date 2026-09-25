@@ -28,7 +28,7 @@ tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegration
                         DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
                         LiveRegistryTests.cs DesktopWebApiTests.cs DesktopProfileTests.cs
                         MacTunFramingTests.cs MacNetConfigTests.cs ControlClient.cs (shared test helper)
-scripts/              build.sh deploy-server.sh install-service.sh deploy-desktop.sh deploy-client-exit.sh url-scheme.sh
+scripts/              build.sh deploy-server.sh install-service.sh deploy-desktop.sh deploy-client-exit.sh deploy-client-node.sh url-scheme.sh
 ```
 
 ## Quick start

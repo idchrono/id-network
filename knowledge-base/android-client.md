@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Android client (IdNet.Droid)
-description: .NET for Android client reusing IdNet.Core with platform-specific TUN, DNS-over-HTTPS, and join-link flow.
+description: .NET for Android client reusing IdNet.Core with platform-specific TUN, server-controlled DNS via in-place VpnService rebuilds, exit-node selection, and the one-time join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-25T12:17:53Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
 ---
 
 # Android client (IdNet.Droid) — architecture
@@ -26,45 +26,41 @@ generated: { by: agent/qwen3.8, at: 2026-09-25T12:17:53Z }
 - Manifest: service exported under `BIND_VPN_SERVICE` + intent filter `android.net.VpnService`, which also surfaces it in the system's *Always-on VPN* picker; settings persist in SharedPreferences so unattended restarts work.
 - Consent flow: first launch goes through `VpnService.Prepare()` → system dialog (`OnActivityResult`) before `StartForegroundService`.
 
-## Chain connection (2 hops)
+## Exit-node selection
 
-A `ChainProfile` (a name + exactly 2 existing profile ids, persisted by `ProfileStore` alongside the profiles,
-active-chain index included) connects the phone through two servers. Android allows only **one** `VpnService`
-tunnel, so `ConnectChainAsync` runs hop 0 the normal way (real `VpnService` fd via the DeferredTun flow) and hop 1
-over a **`LoopbackTun` pair**: a drain task forwards `tunB`'s packets and hop 1's `MeshNode` gets
-`ProtectSocket: _ => true` (no-op — its traffic is captured by hop 0's VPN and enters hop 0's mesh), so all app
-traffic exits through the second server. Details:
+The phone **consumes** exit-nodes advertised by other mesh members (`--exit-node` on a Linux client / the server's
+embedded gateway — see [node-agent.md](./node-agent.md)); it cannot advertise one itself (NAT from a phone is not
+supported). The chain-connection feature that preceded this was removed in its place: there are no more
+multi-hop profiles, and only split (apps allowlist) and full tunnel remain.
 
-- Hop 1 registers after hop 0 has its overlay IP; the phone's resolver is pointed at **hop 1's mesh DNS**
-  (falling back to hop 0's) via `Builder.AddDnsServer`, plus a `/32` route for it in split mode. That endpoint is
-  also registered on hop 0's `MeshNode` (`AddDnsServers`, a74e6df) — otherwise hop 0 would drop the phone's DNS
-  packets for it as unroutable — and hop 0's `DnsPolicyChanged` is subscribed so a policy change rebuilds the VPN
-  and re-propagates it.
-- Full-tunnel and the apps allowlist come from the **global connection settings** (see below) — the chain's
-  `Builder` applies `hop1.FullTunnel` for the default route and `hop0.AllowedApps` for `AddAllowedApplication`.
-- Teardown is cascading and idempotent (hop 1 first, then hop 0); a default-network change force-reconnects the
-  chain exactly like a single connection (`ForceReconnect`); any hop failure tears the whole chain down.
-- UI: `ProfileSettingsActivity` has **New Chain / Edit Chain** (name + hop pickers dialog) and Delete;
-  `MainActivity`'s spinner lists profiles and chains together (`⛓ Name` prefix) and the summary line shows
-  `chain: {hop0} → {hop1}`. Notifications: "idnet chain: connecting hop 1/2…" / "hop 2/2" / "connected — {ip1}".
-- There is **no MTU adjustment** for the inner hop (no `Builder.SetMtu` call) — the nesting overhead is absorbed
-  by the default MTUs.
+- **Discovery** — gateways arrive with peer updates (`Register.Gateway` flag); `MeshNode.GetAvailableGateways()`
+  is the live snapshot. While connected and at least one gateway exists, `MainActivity` shows an **"Exit node"**
+  row: a label ("auto" or the first 8 hex of the chosen id) plus a spinner — "auto (first available)" followed by
+  one entry per gateway (`<nodeIdHex> (<name>, <overlayIp>)`). The list is rebuilt on every state refresh and the
+  persisted choice re-selected when it still exists.
+- **Selection** — picking an item persists `PreferredExitNodeId` in the global connection settings (see below)
+  and applies it immediately via `MeshNode.SetPreferredGateway(nodeIdHex)` — no reconnect: Core re-picks the exit
+  peer for internet-bound traffic (`preferred → anchor → first available`) and sends a `SelectGateway` control
+  message, so the server pushes this client a per-client `DnsPolicy` pointing at the chosen gateway's overlay IP.
+  The phone resolver follows it through the existing in-place VPN rebuild on `DnsPolicyChanged`.
+- **At connect time** — the persisted choice rides into `ConnectionConfig.PreferredExitNodeId` →
+  `MeshNode.Options.PreferredGatewayNodeId`, so an always-on restart resumes with the same exit-node. If that
+  gateway is gone, Core falls back to auto-pick (the preference clears on its `PeerLeft`).
 
-**Proxy mode is gone** — the no-VPN `IdNetProxyService` (LoopbackTun + `DrainTunAsync`, no VPN icon) was deleted
-with this work: `ProxyMode` is no longer a field of `Profile` or `ConnectionConfig` and there is no proxy UI;
-only split (apps allowlist) and full tunnel remain.
+**Proxy mode is long gone** — the no-VPN `IdNetProxyService` was deleted earlier: `ProxyMode` is not a field of
+`Profile` or `ConnectionConfig` and there is no proxy UI.
 
 ## In-session auto-reconnect
 
-The tunnel can die while the service runs — most commonly when Android tears the VPN down itself (Wi-Fi↔LTE handover, airplane mode): `AndroidTun`'s read loop hits EOF and exits with no observer, leaving a node "running" on a dead fd. An overlay-IP reassignment after a server restart breaks it too: the VpnService address is fixed at `Establish()` time, so the phone keeps holding a stale one. `IdNetVpnService` now supervises both (single and chain):
+The tunnel can die while the service runs — most commonly when Android tears the VPN down itself (Wi-Fi↔LTE handover, airplane mode): `AndroidTun`'s read loop hits EOF and exits with no observer, leaving a node "running" on a dead fd. An overlay-IP reassignment after a server restart breaks it too: the VpnService address is fixed at `Establish()` time, so the phone keeps holding a stale one. `IdNetVpnService` now supervises every session:
 
 - **Pump-death detection** — Core exposes its TUN pump task as `MeshNode.TunPump`; right after connect,
-  `WatchForTunnelDeath` arms on it (chain: either hop) and fires when the task exits without cancellation.
+  `WatchForTunnelDeath` arms on it and fires when the task exits without cancellation.
 - **IP-reassignment watch** — a 5 s poll compares each live node's `OverlayIp` against the address baked into the
   VpnService at Establish time; a mismatch tears down and re-establishes (the only way to change an Android VPN's
   address in place).
 - **Re-establishment loop** (`ReestablishLoopAsync`, its own CTS) — teardown + full reconnect with the same
-  `_activeCfg`/`_activeChainCfg`: up to `MeshNode.MaxReconnectAttempts` (10) attempts at `MeshNode.ReconnectBackoff`
+  `_activeCfg`: up to `MeshNode.MaxReconnectAttempts` (10) attempts at `MeshNode.ReconnectBackoff`
   backoff (1 s → 30 s capped, ≈3 minutes). The notification shows "reconnecting…" then the usual connected line; on
   exhaustion — state down + "idnet: reconnect failed after 10 attempts — press Connect". Loop-initiated failures do
   not post user-facing "failed" notifications.
@@ -133,12 +129,12 @@ imported config (no node key / network) cannot connect — Connect refuses it wi
 
 ## Connection settings (global, not per-profile)
 
-Full-tunnel mode and per-app selection are **global connection settings** on `MainActivity`, not per-profile fields.
-The main screen shows a **Full tunnel** checkbox and an **Apps** label/button that opens the app picker; both apply to
-whichever profile **or chain** is currently selected. `ProfileEditActivity` no longer carries these fields — it edits only
-connection identity (name, host, ports, stealth). `ProfileSettingsActivity` handles chain editing for the
-chain-connection feature. The `ProfileStore` persists `fullTunnel` and `selectedApps` as top-level keys in
-SharedPreferences alongside the active profile index, so they survive restarts independently of any single profile.
+Full-tunnel mode, per-app selection and the preferred exit-node are **global connection settings** on `MainActivity`, not per-profile fields.
+The main screen shows a **Full tunnel** checkbox, an **Apps** label/button that opens the app picker, and (while connected)
+the **Exit node** spinner — all apply to whichever profile is currently selected. `ProfileEditActivity` no longer carries these
+fields — it edits only connection identity (name, host, ports, stealth); `ProfileSettingsActivity` manages the profile list itself.
+The `ProfileStore` persists `fullTunnel`, `selectedApps` and `preferredExitNodeId` as top-level keys in SharedPreferences
+alongside the active profile index, so they survive restarts independently of any single profile.
 
 ## Build & usage
 

@@ -1,10 +1,12 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-09-25
 ---
 
 # Client Exit-Node Selection
+
+## Status: Completed (2026-09-25 — f639c64, 83338ba)
 
 ## Summary
 
@@ -44,14 +46,14 @@ The infrastructure for client-as-exit-node is ~90% complete:
 
 ## Acceptance Criteria
 
-- [ ] A client started with `--exit-node` registers as a gateway and appears in other clients' peer lists with `Gateway=true`
-- [ ] A full-tunnel client can specify a preferred exit-node by nodeIdHex at connect time
-- [ ] A full-tunnel client can switch exit-node at runtime without reconnecting
-- [ ] When a preferred exit-node is selected, all internet-bound traffic (including DNS) routes through it
-- [ ] When the selected exit-node goes offline, traffic falls back to another available gateway (or drops if none)
-- [ ] The client web UI shows a list of available exit-nodes and allows selecting one
-- [ ] The `_gatewayNodeId` stale anchor bug is fixed: when a gateway leaves, the anchor updates to a surviving gateway or clears
-- [ ] Existing single-gateway behavior is preserved when no preference is set
+- [x] A client started with `--exit-node` registers as a gateway and appears in other clients' peer lists with `Gateway=true`
+- [x] A full-tunnel client can specify a preferred exit-node by nodeIdHex at connect time
+- [x] A full-tunnel client can switch exit-node at runtime without reconnecting
+- [x] When a preferred exit-node is selected, all internet-bound traffic (including DNS) routes through it
+- [x] When the selected exit-node goes offline, traffic falls back to another available gateway (or drops if none)
+- [x] The client web UI shows a list of available exit-nodes and allows selecting one
+- [x] The `_gatewayNodeId` stale anchor bug is fixed: when a gateway leaves, the anchor updates to a surviving gateway or clears
+- [x] Existing single-gateway behavior is preserved when no preference is set
 
 ## Approach
 

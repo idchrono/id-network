@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS, and data-dir backups.
 tags: [server, coordination, registry, backups]
 status: stable
-generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-24T00:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -38,6 +38,20 @@ The `dnsEndpoint` resolver stamps `Registered.Dns` at (re)registration — the e
 exists only while a gateway is registered in the `default` network; `GatewayPresenceChanged` fires when that state
 flips so the binary can push a `DnsPolicy`. Details: [web-api-contract.md](./web-api-contract.md) (`/api/dns`) and
 [deploy-run.md](./deploy-run.md) (DNS section).
+
+**Per-client exit-node preference.** A client may send a `select-gateway` control message with its preferred
+exit-node's node id (or null to clear); the server stores it on that member (`Member.PreferredGatewayNodeId`) and
+answers **that one client** with a fresh `DnsPolicy` pointing at the chosen gateway's overlay IP — so each full-tunnel
+client can route traffic *and* DNS through whichever exit-node it picked, while every other member keeps the
+network-wide endpoint. The server stays stateless beyond that single field: no per-client routing happens here (the
+server never sees data-plane packets), and an unknown/cleared preference falls back to `dnsEndpoint`. See
+[node-agent.md](./node-agent.md) for the client side of the switch.
+
+**Embedded gateway PSK on restart.** When `--exit-node` runs without an explicit `--psk-file`/`--psk-hex`, a fresh
+random PSK is minted at startup — but after loading `NetworkStore`, the binary re-syncs it to the **persisted**
+default-network PSK from `networks.json`. Without that, on every restart the embedded gateway would seal its stealth
+registration with a key the server can't open: the register drops silently and the node times out waiting for an
+overlay IP (exit 3). Gateway and server must always share the same stealth key.
 
 - **TCP** (control): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`.
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.

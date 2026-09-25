@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Linux desktop client (idnet-desktop)
-description: Linux desktop client with profiles, embedded web UI, tray, service mode, local DNS resolver, and per-app/per-domain extended routing.
+description: Linux desktop client with profiles, embedded web UI, tray, service mode, runtime exit-node selection, local DNS resolver, and per-app/per-domain extended routing.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-25T12:17:53Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -34,14 +34,15 @@ removed, TUN closed). The TUN/routing helpers were factored out of the CLI into 
 ## Configuration storage (`ProfileStore`)
 
 Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`**
-(`{"profiles":[…],"active":"<id>","mode":"split|full","chains":[…]}`) created **0600** — a profile is credential
+(`{"profiles":[…],"active":"<id>","mode":"split|full"}`) created **0600** — a profile is credential
 material (it carries the device's private key + network PSK). Missing or corrupt file → reseeded with one empty
 profile, so the UI always has something to select (the Droid behaviour).
 
-The store also keeps the **last UI selection**: `active` is the target to connect with next — a profile id or a
-`chain:<id>` chain id — and `mode` is the connection mode. A reopened web UI (or the tray's connect) restores both,
-so the user picks nothing twice. A dangling selection (its profile/chain deleted) falls back to the first profile
-on load.
+The store also keeps the **last UI selection**: `active` is the profile id to connect with next and `mode` is the
+connection mode. A reopened web UI (or the tray's connect) restores both, so the user picks nothing twice. A
+dangling selection (its profile deleted) falls back to the first profile on load. The selected exit-node gateway
+is **not** persisted — it resets to auto-pick on every start (Android does persist its choice; see
+[android-client.md](./android-client.md)).
 
 A `Profile` is field-for-field the Android client's (minus the Android-only per-app allowlist, which has no Linux
 equivalent) plus a stable `Id` the API addresses it by:
@@ -78,14 +79,15 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 
 | endpoint | what it does |
 |---|---|
-| `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
+ | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
 | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
-| `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; `profileId` may be a profile or a `chain:<id>` id (routed to the chain connect); `fullTunnel` is the mode for THIS connection, absent = the persisted mode; the persisted `extended` mode also applies (single-profile connects only); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
+ | `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; `fullTunnel` is the mode for THIS connection, absent = the persisted mode; the persisted `extended` mode also applies (single-profile connects only); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
-| `GET /api/profiles` | `{profiles:[…], activeId, mode, chains:[…]}` — `activeId`/`mode` are the persisted selection (see above; `mode` = `split`/`full`/`extended`) |
-| `POST /api/selection` | `{profileId?, mode?}` — persist the selection (target = profile id or `chain:<id>`, mode = `split`/`full`/`extended`); the UI calls it on every dropdown/radio change so a reopened window restores both → 200 `{ok}`; **400** unknown target; **409** mode change while the tunnel is active (disconnect first — the mode radios are disabled in the UI then) |
+ | `GET /api/profiles` | `{profiles:[…], activeId, mode}` — `activeId`/`mode` are the persisted selection (see above; `mode` = `split`/`full`/`extended`) |
+ | `POST /api/selection` | `{profileId?, mode?}` — persist the selection (target = profile id, mode = `split`/`full`/`extended`); the UI calls it on every dropdown/radio change so a reopened window restores both → 200 `{ok}`; **400** unknown target; **409** mode change while the tunnel is active (disconnect first — the mode radios are disabled in the UI then) |
 | `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it). Profiles carry no mode — a body `fullTunnel` is ignored |
-| `POST /api/chains` / `PUT /api/chains/{id}` / `DELETE /api/chains/{id}` | chain CRUD (exactly 2 hops, both profiles must exist) → 201/200/204; 400 unknown hop; `POST /api/chain-connect` `{profileId (chain id), fullTunnel?}` → 202/409 like `/api/connect` |
+ | `GET /api/gateways` | `{gateways:[{nodeIdHex,name,overlayIp,version}], activeGateway}` — the exit-nodes currently advertised in the mesh (live snapshot; empty when disconnected or none present) and which one is routing traffic now |
+ | `POST /api/gateway/select` | `{nodeIdHex?}` → 200 `{ok}` — switch the preferred exit-node **at runtime, no reconnect**: null/absent clears it back to auto-pick; the node id must be in the current gateway list (**400** otherwise). Triggers immediate re-routing of traffic + a per-client DNS policy update from the server (see [Exit-node selection](#exit-node-selection)) |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
 | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
@@ -125,6 +127,28 @@ The policy is applied on a worker thread (`Engine.EnsureLocalDns`, serialized wi
 `_dnsGate`) and **hot-swaps mid-session**: a new endpoint rebinds the resolver's upstream, a cleared policy
 removes the redirection and leaves the zone-only resolver. Everything DNS is **best effort** — a bind failure
 (port taken) or an iptables failure logs and continues; the tunnel never comes down over DNS.
+
+## Exit-node selection
+
+Any mesh member can advertise itself as an exit-node (`--exit-node` on this client, see [node-agent.md](./node-agent.md));
+full-tunnel clients then choose which one to route through — and **switch at runtime without reconnecting**. The
+server stays a pure relay; the selection is per-client state:
+
+- **Discovery** — gateways arrive with `PeerJoined`/peer refreshes (`Register.Gateway` flag); Core keeps them in
+  `_gateways`, exposed as `MeshNode.GetAvailableGateways()` (node id, hostname, overlay IP, client version) and
+  surfaced by the Engine to `/api/state` + `/api/gateways`. The web UI shows an "Exit Node" panel while connected:
+  a dropdown ("auto (first available)" or one entry per gateway) plus a status line; picking one POSTs
+  `/api/gateway/select`.
+- **Routing** — `MeshNode.PickExitPeer()` resolves internet-bound traffic as *preferred* (if set and still alive)
+  → anchored gateway → first available → none. `SetPreferredGateway(nodeIdHex?)` changes the preference live, fires
+  `GatewaySelectionChanged`, and sends a `SelectGateway` control message to the server — no tunnel teardown.
+- **DNS follows the selection** — on `SelectGateway` the server stores the per-client preference (`Member.PreferredGatewayNodeId`)
+  and pushes that client a fresh `DnsPolicy` pointing at the chosen gateway's overlay IP (falling back to the
+  network-wide endpoint when cleared/unknown), so foreign-name forwarding goes through the selected exit-node. The
+  local resolver hot-swaps as usual via `EnsureLocalDns`.
+- **Fallback** — if the preferred gateway leaves, `_preferredGatewayNodeId` is cleared on its `PeerLeft`, traffic
+  re-picks (anchor → first available) and the UI's status line reflects it; a single-gateway mesh behaves exactly
+  as before when no preference is set. The choice is session-local: not persisted in `profiles.json`.
 
 ## Extended mode (per-app and per-domain routing) — done 2026-09-24
 
@@ -200,24 +224,23 @@ Counted (`TrafficStats`, raised by `MeshNode`):
 
 ## In-session auto-reconnect
 
-A TUN device can die mid-session (fd read error, interface reset): the pump task exits and — before this was added — nobody observed it, so the engine kept reporting Connected over a dead tunnel. `Engine` now supervises that in single **and** chain mode:
+A TUN device can die mid-session (fd read error, interface reset): the pump task exits and — before this was added — nobody observed it, so the engine kept reporting Connected over a dead tunnel. `Engine` now supervises every session:
 
-- **Detection** — each session's TUN pump is exposed as `MeshNode.TunPump`; per hop (any hop of a chain)
+- **Detection** — each session's TUN pump is exposed as `MeshNode.TunPump`;
   `WatchForTunnelDeath` arms on the task and fires when it exits without cancellation.
 - **Re-establishment** (`ReconnectAsync`) — captures the dying session's immutable params first, tears it down
-  (stats record end reason "tunnel lost"), then reconnects with the same profile/chain: status
+  (stats record end reason "tunnel lost"), then reconnects with the same profile: status
   `reconnecting… (attempt N/10)`, up to `MeshNode.MaxReconnectAttempts` attempts at `MeshNode.ReconnectBackoff`
   backoff (1 s → 30 s capped, ≈3 minutes). Because `Connect()` returns before registration settles, each attempt is
   judged by waiting for the new session to actually reach Connected (`AwaitSessionSettledAsync`).
 - **Exhaustion** — state Idle + status "error: reconnect failed after 10 attempts — press Connect". The shared
   counter resets only when a re-established session reaches Connected, so a session that dies immediately cannot
   mint fresh 10-attempt windows forever.
-- **User intent wins** — `DisconnectAsync`, `Shutdown` and any new user-initiated `Connect`/`ConnectChain` cancel
-  the loop first; no reconnect attempt survives an intentional disconnect.
+- **User intent wins** — `DisconnectAsync`, `Shutdown` and any new user-initiated `Connect` cancel the loop first;
+  no reconnect attempt survives an intentional disconnect.
 
-Unchanged: control-link flaps still ride Core's supervisor (`LinkLost`/`LinkRestored` in stats), single-mode overlay-IP
-reassignment still uses the interface-reconfigure path, and a desktop **chain** has no reassignment watch — it recovers
-from pump death only (pre-existing limit).
+Unchanged: control-link flaps still ride Core's supervisor (`LinkLost`/`LinkRestored` in stats), and overlay-IP
+reassignment (a server restart resets its allocator) still uses the interface-reconfigure path inside `PumpAsync`.
 
 ## Service mode (headless)
 

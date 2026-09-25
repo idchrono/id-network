@@ -4,7 +4,7 @@ title: Wire protocol
 description: UDP data-plane envelope and TCP control-plane framing with all message types, fields, and membership MAC.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
 ---
 
 # Wire protocol
@@ -76,18 +76,15 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
-| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?`, `ClientVersion?`, `Platform?` (`"android"` \| `"darwin"` \| `"linux"` \| `"windows"` — client build platform, for update offers), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below) |
-| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `LatestUpdate?` (`UpdateOffer` — a newer client build for this node's platform is on the server), `Dns?` (`DnsEndpoint` — the network's DNS endpoint; absent on old servers / while no gateway is registered) |
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `ClientVersion?` (app build stamp for server-side diagnostics; old clients omit it), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below) |
+| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `Dns?` (`DnsEndpoint` — the network's DNS endpoint; absent on old servers / while no gateway is registered) |
 | `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
 | `punch-req` | `PunchRequest` | node → server | `ToNodeIdHex` — "I want to reach this peer" |
 | `punch-hint` | `PunchHint` | server → target node | `FromNodeIdHex`, `Endpoints[]` (requester's observed addresses) |
-| `upd-req` | `UpdateRequest` | node → server | `UpdateId` — "stream me this artifact"; the channel is already authenticated by registration, no extra credential |
-| `upd-data` | `UpdateData` | server → node | `UpdateId`, `Offset` (contiguous from 0), `Data` (base64; 128 KiB of bytes → ~175 KiB of JSON, under the 1 MiB frame cap) |
-| `upd-end` | `UpdateEnd` | server → node | `UpdateId`, `Size`, `Sha256` (lowercase hex over the whole artifact) — the node verifies both over the reassembled bytes before trusting the file |
-| `upd-err` | `UpdateError` | server → node | `UpdateId`, `Reason` — unknown id (deleted between offer and request, or never existed); no data/end follows |
-| `dns-policy` | `DnsPolicy` | server → node | `Dns?` (`DnsEndpoint`) — pushed to a network's members when the served DNS endpoint changes (gateway (re)registration, leave, or a web-UI change); `null` = the server no longer serves DNS for that network (clients fall back to their normal DNS) |
+| `dns-policy` | `DnsPolicy` | server → node | `Dns?` (`DnsEndpoint`) — pushed to a network's members when the served DNS endpoint changes (gateway (re)registration, leave, or a web-UI change); also sent **per client** in reply to `select-gateway`, pointing at that client's chosen exit-node; `null` = the server no longer serves DNS for that network (clients fall back to their normal DNS) |
+| `select-gateway` | `SelectGateway` | node → server | `NodeIdHex?` — this client's preferred exit-node gateway (`null`/absent = clear, auto-pick). The server stores it on the member and answers with a per-client `DnsPolicy` for that gateway's overlay IP (falling back to the network-wide endpoint when cleared or unknown) so DNS follows the selected exit |
 
 ### Unknown discriminators (protocol evolution)
 
@@ -96,17 +93,6 @@ unknown type (a newer peer broadcasting a message this build predates) is skippe
 `ControlUnknown(type)` — **never an exception**: an unknown type must not kill the control link, or a mixed-version
 mesh would loop into reconnect storms every time the newer side sends something new. `ControlUnknown` is never
 serialized (it has no wire discriminator).
-
-### `UpdateOffer` (in `Registered.LatestUpdate`)
-```jsonc
-{ "updateId": "u-1a2b3c", "platform": "android", "version": "2026.09.18.120000",
-  "size": 48230412, "sha256": "…", "uploadedAtUtc": "2026-09-18T11:00:00Z" }
-```
-Metadata only — the bytes travel on demand via `upd-req`. Present only when the node reported **both** `Platform`
-and `ClientVersion` in `register` AND the server's `UpdateStore` holds a build for that platform that is strictly
-newer (`AppVersion.Compare`) than the client's version — so old clients (either field absent) and up-to-date clients
-never see the field, and a server holding an older build never offers a downgrade. The client re-checks the same
-comparison locally before surfacing an update button (defense against a mis-stamped upload).
 
 ### `PeerEntry` (directory record)
 ```jsonc

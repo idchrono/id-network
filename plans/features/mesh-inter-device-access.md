@@ -50,7 +50,7 @@ Enable seamless SSH, RDP, and arbitrary TCP/UDP access between devices in an IdN
 - [ ] Desktop CLI `idnet peers` outputs a table of peers with name, IP, and DNS name.
 - [ ] When per-peer access control is enabled, blocked peers cannot receive any traffic from the local node (enforced in `OnTunPacketAsync`).
 - [ ] Access control rules persist across reconnects and restarts.
-- [ ] No regressions in existing single-profile, chain, full-tunnel, or split-tunnel functionality.
+- [ ] No regressions in existing single-profile, exit-node selection, full-tunnel, or split-tunnel functionality.
 - [ ] DNS resolution for `*.idnet` names returns correct overlay IPs within 5s TTL window.
 
 ## Approach

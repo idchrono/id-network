@@ -8,7 +8,7 @@ created: 2026-09-24
 
 ## Summary
 
-A headless Windows client `idnet-win.exe` (project `src/IdNet.WinClient`) with the same base logic as the Linux desktop client: profiles, one-time config/join-link import, connect/disconnect lifecycle, chain connections, embedded token-guarded web UI, single-instance control channel, `idnet://` deep link, stats, exit-node mode, full-tunnel and split modes. Built on the shared `IdNet.Client.Core` library (plan `rename-client-projects.md`); the Windows-specific layer replaces `LinuxTun` with a **Wintun** virtual adapter (pre-signed driver from the WireGuard project — no kernel driver development) and `NetConfig`'s nftables/ip-rule routing with `netsh`/WFP-user-mode equivalents. No native GUI, no tray icon, no extended mode (per-app/per-domain routing).
+A headless Windows client `idnet-win.exe` (project `src/IdNet.WinClient`) with the same base logic as the Linux desktop client: profiles, one-time config/join-link import, connect/disconnect lifecycle, embedded token-guarded web UI, single-instance control channel, `idnet://` deep link, stats, exit-node mode and runtime exit-node selection (consumes gateways advertised by other nodes), full-tunnel and split modes. Built on the shared `IdNet.Client.Core` library (plan `rename-client-projects.md`); the Windows-specific layer replaces `LinuxTun` with a **Wintun** virtual adapter (pre-signed driver from the WireGuard project — no kernel driver development) and `NetConfig`'s nftables/ip-rule routing with `netsh`/WFP-user-mode equivalents. No native GUI, no tray icon, no extended mode (per-app/per-domain routing).
 
 ## Context
 
@@ -43,7 +43,7 @@ A headless Windows client `idnet-win.exe` (project `src/IdNet.WinClient`) with t
 - [ ] Split mode: only `100.64.0.0/16` goes through the adapter; general internet untouched
 - [ ] Full tunnel: all traffic exits via the mesh gateway; the client's own control/data-plane sockets to the server stay on the physical interface (no routing loop); teardown restores the original routing/DNS
 - [ ] Local DNS resolver on 127.0.0.1:5353 answers `*.idnet` from mesh peers, forwards per the server DNS policy, and the adapter's DNS points at it while connected
-- [ ] Chain connections (2 hops) work: hop sockets bound to the previous hop's adapter via interface-index binding
+- [ ] Exit-node selection works at runtime without reconnecting: `GET /api/gateways` lists advertised gateways, selecting one routes traffic + DNS through it (`SetPreferredGateway`, inherited from Core)
 - [ ] Single instance: a second `idnet-win` with a deep-link URL hands it to the running instance over the named pipe and exits 0; without a URL it exits with the "already running" error
 - [ ] `idnet-win cleanup-routing` removes leftover routes/DNS overrides after a crash
 - [ ] Web UI (`--web`) serves the same pages/API as the Linux client from the embedded assets; token guard works
@@ -57,9 +57,9 @@ A headless Windows client `idnet-win.exe` (project `src/IdNet.WinClient`) with t
 1. **Wait for / co-develop with `rename-client-projects.md`** — the TUN/NetConfig/Instance seams must exist in `IdNet.Client.Core` first. If that plan slips, a stopgap is a direct `LinuxTun`-shaped `WinTun` inside `IdNet.WinClient` against a copied `Engine`, but the shared-library route is strongly preferred (MacClient is next).
 2. **WinTun**: P/Invoke `wintun.dll` (CreateAdapter, StartSession, AllocateSendPacket/SendPacket, ReceivePacket, EndSession, CloseAdapter, GetAdapterLUID). Wrap as the `ITun` the Core seam expects. `GetAdapterLUID` → `ConvertInterfaceLuidToIndex` gives the interface index for route/socket binding.
 3. **Routing**: prefer P/Invoke (`CreateUnicastIpAddressEntry`, `CreateIpForwardEntry2`) over shelling `netsh` — atomic, no console parsing, easy teardown by tag/metric. Full-tunnel escape: host routes (/32) to the server TCP/UDP endpoints via the physical gateway installed before the default-route flip, mirroring the Linux fwmark escape.
-4. **Chain socket binding**: replace `SO_BINDTODEVICE` with `IP_UNICAST_IF`/`SetSocketOption` on the previous hop's adapter index inside the `ProtectSocket` callback `MeshNode.Options` already supports.
-5. **Config dir**: `ProfileStore.DefaultPath` etc. move behind the platform seam or use `Environment.SpecialFolder.LocalApplicationData` on Windows.
-6. **Tests**: add `WinTun`/`WinNetConfig` unit tests where possible (route computation pure functions); integration smoke on a Windows runner or documented manual test matrix.
+ 4. **Exit-node selection** needs no platform work: gateway discovery, runtime switching (`SetPreferredGateway`) and the web UI endpoints live in `IdNet.Core`/shared client code — verify they surface through the Wintun adapter as-is (chain connections were removed from the codebase; exit-node selection replaced them).
+ 5. **Config dir**: `ProfileStore.DefaultPath` etc. move behind the platform seam or use `Environment.SpecialFolder.LocalApplicationData` on Windows.
+ 6. **Tests**: add `WinTun`/`WinNetConfig` unit tests where possible (route computation pure functions); integration smoke on a Windows runner or documented manual test matrix.
 
 ## Risks & Open Questions
 

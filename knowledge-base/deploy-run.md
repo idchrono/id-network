@@ -4,7 +4,7 @@ title: Deploy and run
 description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service.sh), client join, verification, revocation, DNS, backups/restore, update/rollback, migrating the legacy container deploys in place.
 tags: [deployment, operations, guide, systemd]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-24T00:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
 ---
 
 # Deploy and run
@@ -237,6 +237,14 @@ sudo ./scripts/install-service.sh desktop --config /etc/idnet/gw.json --exit-nod
 # a member that sends ALL its traffic through that exit; unit adds ExecStopPost=idnet-desktop cleanup-routing
 sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json --full-tunnel
 ```
+
+The same two roles have one-SSH deploy scripts (build here → rsync → `install-service.sh` on the target, no .NET
+needed there; config travels over ssh stdin): [`scripts/deploy-client-exit.sh`](../scripts/deploy-client-exit.sh)
+installs an **exit-node** host (`--exit-node`, forwarding/NAT enabled), and
+[`scripts/deploy-client-node.sh`](../scripts/deploy-client-node.sh) installs a **consumer full-tunnel node** — all of
+its traffic routes through the mesh's exit-nodes, with runtime exit-node selection available in its web UI
+(`GET /api/gateways`, `POST /api/gateway/select`). Both take `<user@host>`, require `--config FILE` (the server-web-UI
+device config), and support `--firewall`, `--web-port/--web-token`, `-n/--dry-run`, `--remove [--purge-data]`.
 
 `--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself
 installs idempotent MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext
