@@ -188,7 +188,7 @@ public sealed class MainActivity : Activity
             {
                 var items = new List<string> { "auto (first available)" };
                 foreach (var g in gateways)
-                    items.Add($"{g.NodeIdHex} ({g.Name}{(g.OverlayIp is not null ? $", {g.OverlayIp}" : "")})");
+                    items.Add($"{g.Name}{(g.OverlayIp is not null ? $", {g.OverlayIp}" : "")} ({g.NodeIdHex})");
                 var gwAdapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, items);
                 gwAdapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
                 _gatewaySwitching = true;
