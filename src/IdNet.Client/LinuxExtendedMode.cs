@@ -1,5 +1,6 @@
 using System.Net;
-using IdNet.Core;
+using IdNet.Core.Net;
+using IdNet.Core.Protocol;
 
 namespace IdNet.Client;
 

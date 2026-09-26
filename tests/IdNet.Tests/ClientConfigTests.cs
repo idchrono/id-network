@@ -1,7 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
+using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
 using System.Text;
-using IdNet.Core;
 using Xunit;
 
 namespace IdNet.Tests;

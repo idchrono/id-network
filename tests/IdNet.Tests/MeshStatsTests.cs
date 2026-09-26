@@ -1,7 +1,9 @@
 using System.Collections.Generic;
 using System.Net;
+using IdNet.Core.Coordination;
+using IdNet.Core.Mesh;
+using IdNet.Core.Tun;
 using System.Net.Sockets;
-using IdNet.Core;
 using Xunit;
 
 namespace IdNet.Tests;

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
-using IdNet.Core;
+using IdNet.Core.Dns;
+using IdNet.Core.Protocol;
+using IdNet.Core.Tun;
 using Xunit;
 
 namespace IdNet.Tests;

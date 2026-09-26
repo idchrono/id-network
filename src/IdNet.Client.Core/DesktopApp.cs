@@ -1,5 +1,10 @@
-using IdNet.Core;
 
+
+using IdNet.Core;
+using IdNet.Core.Coordination;
+using IdNet.Core.Mesh;
+using IdNet.Core.Net;
+using IdNet.Core.Protocol;
 namespace IdNet.Client;
 
 /// <summary>The desktop client's orchestrator: owns the profile store and the tunnel <see cref="Engine"/>, and is the

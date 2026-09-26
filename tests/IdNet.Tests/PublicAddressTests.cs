@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using IdNet.Core.Coordination;
 using System.Text;
-using IdNet.Core;
 using IdNet.Server;
 using Xunit;
 

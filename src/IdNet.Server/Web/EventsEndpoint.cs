@@ -1,6 +1,6 @@
 using System.Text.Json;
-using IdNet.Core;
 using Microsoft.AspNetCore.Builder;
+using IdNet.Core.Coordination;
 using Microsoft.AspNetCore.Http;
 
 namespace IdNet.Server.Web;

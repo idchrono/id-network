@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using IdNet.Core.Coordination;
 using Android.Content;
-using IdNet.Core;
 
 namespace IdNet.Droid;
 

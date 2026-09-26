@@ -1,7 +1,8 @@
 using System.Net;
 using System.Text;
+using IdNet.Core.Crypto;
+using IdNet.Core.Protocol;
 using System.Text.Json;
-using IdNet.Core;
 using Xunit;
 
 namespace IdNet.Tests;

@@ -1,7 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
+using IdNet.Core.Mesh;
+using IdNet.Core.Net;
 using IdNet.Client;
-using IdNet.Core;
 using Xunit;
 
 namespace IdNet.Tests;

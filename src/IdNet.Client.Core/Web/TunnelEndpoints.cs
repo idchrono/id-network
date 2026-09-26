@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using IdNet.Core.Protocol;
 
 namespace IdNet.Client.Web;
 

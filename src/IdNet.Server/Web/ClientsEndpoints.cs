@@ -1,6 +1,6 @@
-using IdNet.Core;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using IdNet.Core.Coordination;
 
 namespace IdNet.Server.Web;
 

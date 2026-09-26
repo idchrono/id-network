@@ -1,7 +1,8 @@
 using System.Collections.Concurrent;
 using System.Net;
+using IdNet.Core.Dns;
+using IdNet.Core.Tun;
 using System.Text;
-using IdNet.Core;
 using Xunit;
 
 namespace IdNet.Tests;

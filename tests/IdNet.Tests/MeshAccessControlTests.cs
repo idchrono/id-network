@@ -1,7 +1,8 @@
 using System.Collections.Concurrent;
 using System.Net;
+using IdNet.Core.Mesh;
+using IdNet.Core.Tun;
 using IdNet.Client;
-using IdNet.Core;
 using Xunit;
 
 namespace IdNet.Tests;

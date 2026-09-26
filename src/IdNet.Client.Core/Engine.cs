@@ -1,7 +1,12 @@
 using System.Diagnostics;
 using System.IO;
+using IdNet.Core.Crypto;
+using IdNet.Core.Dns;
+using IdNet.Core.Mesh;
+using IdNet.Core.Net;
+using IdNet.Core.Protocol;
+using IdNet.Core.Tun;
 using System.Net;
-using IdNet.Core;
 
 namespace IdNet.Client;
 
@@ -405,7 +410,7 @@ public sealed class Engine
                 try
                 {
                     _platform.SetupExitNodeNat();
-                    AppLog.Add($"exit-node ON: this device advertises internet exit; forwarding + NAT for {IdNet.Core.ExitNode.OverlaySpace} enabled");
+                    AppLog.Add($"exit-node ON: this device advertises internet exit; forwarding + NAT for {IdNet.Core.Net.ExitNode.OverlaySpace} enabled");
                 }
                 catch (Exception ex)
                 {
