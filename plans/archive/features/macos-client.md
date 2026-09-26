@@ -6,7 +6,7 @@ created: 2026-09-26
 
 # macOS Client (IdNet.Mac)
 
-## Status: Completed (2026-09-26 — pending commit on `t3code/f25cdeac`)
+## Status: Completed (2026-09-26 — 817b6c5)
 
 ## Summary
 
@@ -79,7 +79,7 @@ seam, `IClientPlatform`; `src/IdNet.Client` became its Linux implementation and 
 - [x] `*.idnet` resolves through the client's local resolver on macOS (`/etc/resolver/idnet`), removed on
       disconnect and by `cleanup-routing`
 - [x] `scripts/install-service-macos.sh --config FILE|URL` installs/removes the `network.idnet.mac` LaunchDaemon
-- [x] Solution builds clean; full test suite green (452 tests)
+- [x] Solution builds clean; full test suite green (456 tests, of which `MacPlatformTests` adds 9)
 - [x] README + knowledge base reflect the three-project client layout
 
 ## Notes
