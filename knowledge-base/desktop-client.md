@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-desktop)
 description: Linux desktop client with profiles, embedded web UI, tray, service mode, runtime exit-node selection, local DNS resolver, and per-app/per-domain extended routing.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-26T07:29:04Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -90,16 +90,18 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
  | `POST /api/gateway/select` | `{nodeIdHex?}` → 200 `{ok}` — switch the preferred exit-node **at runtime, no reconnect**: null/absent clears it back to auto-pick; the node id must be in the current gateway list (**400** otherwise). Triggers immediate re-routing of traffic + a per-client DNS policy update from the server (see [Exit-node selection](#exit-node-selection)) |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
-| `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
-| `GET /api/processes` | `{processes:[{pid,name,exePath,cmdline}]}` — the running process list for the extended-mode app picker (static scan, no auth beyond the token like the rest) |
-| `GET/POST/PUT/DELETE /api/app-rules` | extended-mode app rules: `GET` `{rules:[{id,name,exePath,enabled}]}`; `POST` `{name, exePath?}` → 201; `PUT /{id}` toggles `enabled`; `DELETE /{id}` → 204 (404 unknown) |
+ | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
 | `GET/POST/PUT/DELETE /api/domain-rules` | extended-mode domain rules: `GET` `{rules:[{id,pattern,type,enabled}]}`; `POST` `{pattern, type: include\|exclude}` → 201; `PUT /{id}` toggles `enabled`; `DELETE /{id}` → 204 (404 unknown) |
-| `GET /api/dns-cache` | `{entries:[{ip,domain,expiresUtc}]}` — the `DnsInterceptor`'s resolved-IP cache; empty until the interceptor runs (see Extended mode); shown in the web UI's extended panel as a live table with remaining TTL |
+| `GET /api/dns-cache` | `{entries:[{ip,domain,expiresUtc}]}` — the `DnsInterceptor`'s resolved-IP cache; empty until the interceptor runs (see Extended mode); shown on the web UI's Routing page as a live table with remaining TTL |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
 Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
 route (no traversal) so the single-file publish stays intact; the UI auto-consumes `?token=` from the tray's
-`xdg-open` link.
+`xdg-open` link. The page splits into four views behind a nav bar — **Connection** (the connection card with
+profiles + mode radios, the Exit Node panel while connected, and Statistics), **Routing** (domain rules + the live
+DNS cache — what used to be the "Extended Mode" section minus app rules), **Firewall** (mesh devices + per-peer
+access rules) and **Logs**; Connection is the default on load and after every token entry. All views share one SSE
+stream, so log lines, stats and peer updates keep flowing while another page is shown.
 
 ## DNS (plan server-controlled-dns)
 
@@ -176,13 +178,16 @@ which runs first inside setup — idempotent) in place of the plain split routin
   **`0x4951`** (`AppRouting.InternalMark`) and are exempted from the system-DNS redirect chain, so excluded domains
   resolve off-mesh. A late-arriving or updated DNS policy activates/re-points domain rules mid-session (via
   `EnsureLocalDns`, under `_dnsGate`).
-- **Rule management is tunnel-independent** — it works while disconnected: `AppRule` (`name`/`exePath?`,
-  persisted at `~/.config/idnet/app-rules.json`) and `DomainRule` (`pattern` `example.com` exact /
-  `.example.com` zone, `include`/`exclude`, persisted at `~/.config/idnet/domain-rules.json`), CRUD through
-   `DesktopApp` → the API above → the web UI's extended panel (searchable process picker from `/api/processes`,
-   rule tables with enable/disable/delete, include/exclude domain lists, and a live DNS cache viewer — resolved
-   IPs + remaining TTL from `/api/dns-cache`, polled every 5 s while connected in extended mode and refreshed on
-   connect/disconnect state events). `DomainRuleEngine` orders matching exclude-first, then include by specificity.
+- **Rule management** — `AppRule` (`name`/`exePath?`, persisted at `~/.config/idnet/app-rules.json`) and
+  `DomainRule` (`pattern` `example.com` exact / `.example.com` zone, `include`/`exclude`, persisted at
+  `~/.config/idnet/domain-rules.json`). Domain rules keep full CRUD — the API above plus the web UI's Routing page
+  (rule table with enable/disable/delete and a live DNS cache viewer: resolved IPs + remaining TTL from
+  `/api/dns-cache`, polled every 5 s while connected in extended mode, refreshed on connect/disconnect state
+  events). **App-rule management left the web surface** (d8cce2a): no UI block, no `/api/app-rules` or
+  `/api/processes` endpoints, and `DesktopApp`'s app-rule CRUD/`AppRulesChanged` are gone — rules in
+  `app-rules.json` are now managed by hand-editing the file (there is no CLI subcommand for them), while the runtime
+  below applies whatever enabled rules it finds on disk at connect time. `DomainRuleEngine` orders matching
+  exclude-first, then include by specificity.
 
 **Runtime wiring**: on connect the Engine starts a `ProcessWatcher` that every 2 s converges the cgroup leaf's
 membership onto "PIDs matching any enabled rule" — moving matched PIDs into `/sys/fs/cgroup/idnet/apps`,

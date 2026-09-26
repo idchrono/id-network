@@ -1,10 +1,15 @@
 ---
 type: feature
-status: draft
+status: done
 created: 2026-09-26
+completed: 2026-09-26
 ---
 
 # Client Web UI: NavBar + Page Split (Connection / Routing / Firewall / Logs)
+
+## Status: Completed (2026-09-26 — d8cce2a; full suite 424/424 green, code review clean on both axes)
+
+**Done**: nav bar with the four pages exactly as scoped (default Connection on load and after token entry); App Rules removed from the web surface incl. `/api/processes`, SSE frame and `DesktopApp` CRUD/event; domain/access rule paths byte-for-byte untouched; extended-mode runtime + on-disk store kept (`Engine.cs:372` loads rules straight from disk). One deliberate deviation from Approach step 4: `ProcessWatcher.ListRunningProcesses()` (and its test) was kept as a tested helper even though the `/api/processes` route that consumed it is gone.
 
 ## Summary
 
