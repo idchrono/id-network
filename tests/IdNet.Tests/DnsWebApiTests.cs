@@ -30,7 +30,7 @@ public class DnsWebApiTests : IAsyncLifetime
     {
         _registry.AddNetwork(new NetworkInfo(NetworkInfo.DefaultNetworkId, "Default", "100.64.0.0/16"));
         _store = new DnsStore(null);
-        _ctl = new DnsController(_registry);
+        _ctl = new DnsController(_registry, _registry); // the in-memory registry is both capabilities (INetworkRegistry + IDeviceDirectory)
         _web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients,
             null, null, null, DnsStore: _store, DnsCtl: _ctl));
         _web.Start();

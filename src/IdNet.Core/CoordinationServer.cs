@@ -11,7 +11,7 @@ namespace IdNet.Core;
 /// (<see cref="Net"/>). Directory broadcasts, punch hints and cross-member relay never cross that boundary — a frame
 /// between two networks is dropped, not forwarded, because the node ids of the two meshes are unrelated to each
 /// other's peers.</summary>
-public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDeviceDirectory, ITrafficRegistry
+public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDeviceDirectory, ITrafficRegistry, IDnsPolicyBroadcaster
 {
     // One hosted network: PSK + members + allocator + leases. All multi-network isolation hangs on this partitioning.
     private sealed class Net(HostedNetwork info)
@@ -657,6 +657,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         if (net is null) return;
         Broadcast(net, msg, except);
     }
+
+    /// <summary>IDnsPolicyBroadcaster: the web layer's seam for pushing a DNS policy change to members without
+    /// depending on this concrete class.</summary>
+    public void SendDnsPolicy(string networkId, DnsEndpoint? endpoint) => SendToNetwork(networkId, new DnsPolicy { Dns = endpoint });
 
     /// <summary>Force-remove a live member (client revocation, plan SPLIT T2): the normal departure path (lease,
     /// PeerLeft, presence events) plus an immediate close of the control connection, so the evicted device observes

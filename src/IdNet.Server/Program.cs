@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Core;
@@ -166,7 +165,8 @@ int Serve(string[] a)
         assignedIps: clients.GetAssignedIps,
         endpointObserved: publicAddress.Observe,
         dnsEndpoint: EndpointFor);
-    dnsCtl = new DnsController(server, verbose ? m => Console.WriteLine($"[diag] {m}") : null);
+    // The coordination server is both capabilities: the live gateway lookup (INetworkRegistry) and the *.idnet directory.
+    dnsCtl = new DnsController(server, server, verbose ? m => Console.WriteLine($"[diag] {m}") : null);
     server.GatewayPresenceChanged += netId =>
     {
         // The endpoint IS the gateway's overlay IP — a (re)registration or departure may have moved/dropped it.
@@ -237,7 +237,7 @@ int Serve(string[] a)
             var ip = NetConfig.WaitForOverlayIpAsync(() => gwNode.OverlayIp, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
             if (ip is null) { Console.Error.WriteLine($"--exit-node: gateway failed to register with the server"); return 3; }
             overlayIp = ip;
-            ConfigureInterface(gwTun!.Name, ip, gwNode.OverlaySubnet); // mesh route back into the TUN so return traffic gets encrypted again
+            GatewayIface.Configure(gwTun!.Name, ip, gwNode.OverlaySubnet); // mesh route back into the TUN so return traffic gets encrypted again
 
             try { ExitNode.SetupNat(); } catch (Exception ex) { Console.Error.WriteLine($"warning: NAT/forwarding setup incomplete: {ex.Message}"); }
             Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}, subnet {gwNode.OverlaySubnet}), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for {ExitNode.OverlaySpace} enabled.");
@@ -265,7 +265,7 @@ int Serve(string[] a)
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, DnsStore: dnsStore, DnsCtl: dnsCtl, Backups: backups));
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, DnsStore: dnsStore, DnsCtl: dnsCtl, Backups: backups, DnsBroadcast: server));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
                 Console.WriteLine("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -297,34 +297,6 @@ static string Short(string nodeIdHex) => nodeIdHex.Length >= 8 ? nodeIdHex[..8] 
 // Display label: prefer the device hostname, fall back to a short node id when unknown.
 static string Name(string? hostname, string nodeIdHex) => !string.IsNullOrEmpty(hostname) ? hostname : Short(nodeIdHex);
 static string Lbl(MeshPresence p) => Name(p.Name, p.NodeIdHex);
-
-/// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from the
-/// server's Registered reply (per-network CIDR); the default network is 100.64.0.0/16. TUN is layer-3, so one route
-/// for the whole subnet — no ARP.</summary>
-static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16")
-{
-    Run("ip", $"addr add {ip}/{Prefix(subnet)} dev {iface}");
-    Run("ip", $"link set {iface} up mtu 1400");
-    Run("ip", $"route replace {subnet} dev {iface}");
-}
-
-/// <summary>Prefix length of a CIDR ("100.64.0.0/16" → 16); tolerant of a bare address (defaults to 16, the default network).</summary>
-static int Prefix(string subnetCidr)
-{
-    var slash = subnetCidr.IndexOf('/');
-    if (slash >= 0 && slash + 1 < subnetCidr.Length && int.TryParse(subnetCidr[(slash + 1)..], out var p))
-        return p;
-    return 16;
-}
-
-static void Run(string file, string arguments)
-{
-    var psi = new ProcessStartInfo(file, arguments) { RedirectStandardError = true, UseShellExecute = false };
-    using var p = Process.Start(psi)!;
-    string err = p.StandardError.ReadToEnd();
-    p.WaitForExit();
-    if (p.ExitCode != 0) throw new Exception($"`{file} {arguments}` failed: {err.Trim()}");
-}
 
 /// <summary>The default network's shared PSK (authorization + stealth key for that network's clients). Returns null
 /// when none is supplied — the caller then mints a private one (a fresh server whose clients all come from the web UI

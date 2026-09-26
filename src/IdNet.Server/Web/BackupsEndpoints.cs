@@ -1,0 +1,67 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+
+namespace IdNet.Server.Web;
+
+/// <summary>The /api/backups area (plan container-deploy): the whole management surface of the in-server backup
+/// service — configure (enabled / interval / retention), create now, list, download, delete. A backup is a FULL
+/// CREDENTIAL DUMP (every network's PSK + all client records): every response here is Bearer-gated and downloads
+/// are no-store.</summary>
+internal static class BackupsEndpoints
+{
+    // Partial backup config: nulls keep the current values; the service throws ArgumentException out of range,
+    // which the endpoint maps to 400.
+    private sealed record BackupConfigBody(bool? Enabled, int? IntervalHours, int? Keep, string? Directory);
+
+    public static void Map(WebApplication app, WebOptions o)
+    {
+        app.MapGet("/api/backups", (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Backups is not { } b) return ApiResults.Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            return ApiResults.Ok(ctx, new { config = b.Config, running = b.Running, backups = b.List() });
+        });
+
+        app.MapPatch("/api/backups/config", async (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Backups is not { } b) return ApiResults.Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            var body = await ctx.Request.ReadFromJsonAsync<BackupConfigBody>(ApiResults.Json);
+            if (body is null) return ApiResults.Err(ctx, "a JSON body with the backup settings is required", StatusCodes.Status400BadRequest);
+            try { return ApiResults.Ok(ctx, new { config = b.UpdateConfig(body.Enabled, body.IntervalHours, body.Keep, body.Directory) }); }
+            catch (ArgumentException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+        });
+
+        // Create now: blocks until the snapshot is done (201 with the row) or 409 while one is already running
+        // (the single-flight gate). Large data dirs take a while — the UI keeps its button disabled for the round trip.
+        app.MapPost("/api/backups", async (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Backups is not { } b) return ApiResults.Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            if (b.Running) return ApiResults.Err(ctx, "a backup is already running", StatusCodes.Status409Conflict);
+            try { return ApiResults.Ok(ctx, new { backup = await b.CreateAsync(ctx.RequestAborted) }, StatusCodes.Status201Created); }
+            catch (InvalidOperationException) { return ApiResults.Err(ctx, "a backup is already running", StatusCodes.Status409Conflict); }
+            catch (OperationCanceledException) { throw; } // client went away — ASP.NET handles the abort
+        });
+
+        app.MapGet("/api/backups/{fileName}", (HttpContext ctx, string fileName) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Backups is not { } b) return ApiResults.Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            if (b.Find(fileName) is not { } info) return ApiResults.Err(ctx, $"unknown backup '{fileName}'", StatusCodes.Status404NotFound);
+            ctx.Response.Headers.CacheControl = "no-store"; // a credential dump must never sit in a cache
+            // The fileName is server-generated (idnet-backup-<digits>.tar.gz) — safe to quote verbatim.
+            ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"{info.FileName}\"";
+            return Results.File(
+                new FileStream(Path.Combine(b.BackupDirectory, info.FileName), FileMode.Open, FileAccess.Read, FileShare.Read),
+                "application/gzip");
+        });
+
+        app.MapDelete("/api/backups/{fileName}", (HttpContext ctx, string fileName) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (o.Backups is not { } b) return ApiResults.Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            return b.Delete(fileName) ? Results.NoContent() : ApiResults.Err(ctx, $"unknown backup '{fileName}'", StatusCodes.Status404NotFound);
+        });
+    }
+}
