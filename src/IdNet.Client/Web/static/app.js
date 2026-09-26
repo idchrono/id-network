@@ -9,7 +9,6 @@ const state = {
   mode: "split",
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
-  appRules: [],
   domainRules: [],
   accessRules: [],
   dnsCache: [],
@@ -19,6 +18,22 @@ const state = {
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ---- navigation ---------------------------------------------------------------------------
+const pages = {
+  connection: $("#page-connection"),
+  routing: $("#page-routing"),
+  firewall: $("#page-firewall"),
+  logs: $("#page-logs"),
+};
+function showPage(name) {
+  for (const [key, el] of Object.entries(pages)) el.classList.toggle("hidden", key !== name);
+  document.querySelectorAll("#navbar button").forEach((b) => b.classList.toggle("active", b.dataset.page === name));
+}
+$("#navbar").addEventListener("click", (e) => {
+  const page = e.target.closest("button")?.dataset.page;
+  if (page && pages[page]) showPage(page);
+});
 
 // ---- formatting ---------------------------------------------------------------------------
 function fmtBytes(n) {
@@ -75,10 +90,6 @@ function connectSse() {
     api("/api/state").then((s) => { state.st = s; renderConnection(); renderPeers(); renderGatewayPanel(); }).catch(() => {});
   });
   es.addEventListener("log", (e) => appendLog(JSON.parse(e.data).line));
-  es.addEventListener("app-rules", (e) => {
-    state.appRules = JSON.parse(e.data).rules || [];
-    renderAppRules();
-  });
   es.onopen = () => setConn(true);
   es.onerror = () => setConn(false);
 }
@@ -134,28 +145,11 @@ function renderModeRadios() {
   document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.disabled = locked; });
 }
 
-function renderExtendedPanel() {
-  const panel = $("#extended-panel");
-  if (panel) panel.style.display = state.mode === "extended" ? "" : "none";
-  renderAppRules();
+// The Routing page is always visible; domain rules are persisted settings and the DNS cache renders empty
+// until a session in extended mode fills it (polling self-guards on mode + connection state).
+function renderRoutingPage() {
   renderDomainRules();
   renderDnsCache();
-}
-
-function renderAppRules() {
-  const tbody = $("#app-rules tbody");
-  if (!tbody) return;
-  $("#app-rules-empty").style.display = state.appRules.length ? "none" : "";
-  tbody.innerHTML = state.appRules
-    .map((r) => `<tr class="${r.enabled ? '' : 'dim'}">
-      <td class="name">${esc(r.name)}</td>
-      <td class="mono dim">${esc(r.exePath || "—")}</td>
-      <td class="row-actions">
-        <button data-app-toggle="${r.id}">${r.enabled ? "disable" : "enable"}</button>
-        <button data-app-del="${r.id}" class="danger">delete</button>
-      </td>
-    </tr>`)
-    .join("");
 }
 
 function renderDomainRules() {
@@ -502,15 +496,7 @@ async function refreshProfiles() {
   if (!valid) state.activeId = data.activeId;
   renderProfiles();
   renderConnection();
-  renderExtendedPanel();
-}
-
-async function refreshAppRules() {
-  try {
-    const data = await api("/api/app-rules");
-    state.appRules = data.rules || [];
-    renderAppRules();
-  } catch {}
+  renderRoutingPage();
 }
 
 async function refreshDomainRules() {
@@ -642,10 +628,10 @@ async function enter(token) {
     await refreshProfiles();
     $("#gate").classList.add("hidden");
     $("#app").classList.remove("hidden");
+    showPage("connection"); // every (re)entry lands on the connection page
     renderConnection(); renderPeers(); renderHeader(); renderGatewayPanel();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
     api("/api/stats").then(renderStats).catch(() => {});
-    refreshAppRules();
     refreshDomainRules();
     refreshAccessRules();
     if (state.mode === "extended") refreshDnsCache();
@@ -702,7 +688,6 @@ document.querySelectorAll('input[name="conn-mode"]').forEach((r) => {
     if (state.st.state !== "idle") { renderModeRadios(); return; }
     state.mode = r.value;
     renderConnection();
-    renderExtendedPanel();
     pushSelection();
   };
 });
@@ -720,50 +705,6 @@ $("#profiles").addEventListener("click", (e) => {
 
 $("#new-profile").onclick = () => openProfileModal(null);
 $("#import-cfg").onclick = () => openImportModal();
-
-// ---- extended mode: app rules ---------------------------------------------------------------
-const addAppRuleBtn = $("#add-app-rule");
-if (addAppRuleBtn) addAppRuleBtn.onclick = async () => {
-  let processes = [];
-  try { const d = await api("/api/processes"); processes = d.processes || []; } catch {}
-  const rows = processes.slice(0, 200).map((p) =>
-    `<label class="checkline"><input type="checkbox" class="proc-check" data-name="${esc(p.name)}" data-exe="${esc(p.exePath)}"> ${esc(p.name)} <span class="dim mono">${esc(p.exePath || "")}</span></label>`
-  ).join("");
-  showModal(`
-    <h2>Select application</h2>
-    <div class="field"><input id="proc-search" placeholder="search…"></div>
-    <div id="proc-list" style="max-height:300px;overflow:auto;margin:10px 0">${rows || '<p class="dim">no processes found</p>'}</div>
-    <div class="btns">
-      <button id="proc-add" class="primary">add selected</button>
-      <button id="proc-cancel" class="ghost">cancel</button>
-    </div>`);
-  $("#proc-cancel").onclick = closeModal;
-  $("#proc-search").oninput = (e) => {
-    const q = e.target.value.toLowerCase();
-    document.querySelectorAll("#proc-list label").forEach((l) => {
-      l.style.display = l.textContent.toLowerCase().includes(q) ? "" : "none";
-    });
-  };
-  $("#proc-add").onclick = async () => {
-    const checks = document.querySelectorAll(".proc-check:checked");
-    for (const c of checks) {
-      await api("/api/app-rules", { method: "POST", body: JSON.stringify({ name: c.dataset.name, exePath: c.dataset.exe }) }).catch(() => {});
-    }
-    closeModal();
-    await refreshAppRules();
-    toast("app rule(s) added");
-  };
-};
-
-$("#app-rules").addEventListener("click", (e) => {
-  const toggleId = e.target.dataset.appToggle;
-  const delId = e.target.dataset.appDel;
-  if (toggleId) {
-    api("/api/app-rules/" + toggleId, { method: "PUT" }).then(refreshAppRules).catch((err) => toast(err.message, true));
-  } else if (delId && confirm("delete this app rule?")) {
-    api("/api/app-rules/" + delId, { method: "DELETE" }).then(() => { toast("rule deleted"); return refreshAppRules(); }).catch((err) => toast(err.message, true));
-  }
-});
 
 // ---- extended mode: domain rules ------------------------------------------------------------
 const addDomainRuleBtn = $("#add-domain-rule");
