@@ -24,8 +24,8 @@ run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — direct P2P with re
 | **Split** (default) | Traffic to `100.64/16` + `100.65/16` overlay ranges only | Everything else goes out the normal network interface. SSH/RDP apps on Android must be in the VPN's allowed-apps list, or they bypass the tunnel entirely (see below). |
 | **Full tunnel** | All traffic; non-mesh destinations ride an exit gateway | Peer-to-peer traffic behaves identically to split mode — it is still addressed straight at the peer. Only *internet* egress changes. |
 
-DNS works in both modes: the client points its resolver at the mesh's served endpoint (desktop via a local
-`IDNETDNS` redirect, Android via the VPN builder), so `*.idnet` names resolve wherever you are — as long as the
+DNS works in both modes: the client points its resolver at the mesh's served endpoint (Linux desktop via a local
+`IDNETDNS` redirect, macOS via `/etc/resolver/idnet`, Android via the VPN builder), so `*.idnet` names resolve wherever you are — as long as the
 **gateway is registered**; without it members keep their normal DNS and mesh names simply don't resolve.
 
 ## Finding peers' addresses
@@ -34,7 +34,8 @@ DNS works in both modes: the client points its resolver at the mesh's served end
   is live or has had authenticated traffic within the stale-session window), plus copy buttons for the overlay IP, the
   SSH command (`ssh user@<dns>` — replace `user`), and a per-peer **block/unblock** toggle. *Access rules* table below it:
   add (node id + allow/block + optional ports) / delete.
-- **CLI**: `idnet-desktop peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` — reads the running instance's web API
+- **CLI**: `idnet-desktop peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-mac peers` on macOS — same
+  command, shared code) — reads the running instance's web API
   (default port 8788; the token is printed at startup and in the tray link).
 - **Android** → *Peers…* button: same info, copy actions for IP / DNS name / SSH command, block/unblock per row.
 
@@ -67,7 +68,7 @@ Consequences worth knowing:
 
 | Platform | Where rules live | Hot reload |
 | --- | --- | --- |
-| Desktop (web UI / CLI) | `~/.config/idnet/access-rules.json` (mode 600 on POSIX; atomic tmp+move writes) | A `FileSystemWatcher` re-reads the file ~150 ms after any external change — so `idnet-desktop access-rules add …` from a second terminal applies to the running instance immediately. Memory is authoritative: a corrupt/partial read keeps the last good list. |
+| Desktop, Linux + macOS (web UI / CLI) | `~/.config/idnet/access-rules.json` (mode 600 on POSIX; atomic tmp+move writes) | A `FileSystemWatcher` re-reads the file ~150 ms after any external change — so `idnet-desktop access-rules add …` (or `idnet-mac access-rules add …`) from a second terminal applies to the running instance immediately. Memory is authoritative: a corrupt/partial read keeps the last good list. |
 | Android | The app's SharedPreferences (`access_rules_json`) via `PeerAccessRules`; one process-wide `PeerAccessPolicy` shared by every hop of a chain | Immediate — the toggle writes prefs and swaps the policy in place; no reconnect. |
 
 The CLI's `peers` command talks to the running instance over HTTP (it needs its web token); `access-rules list|add|remove`
@@ -84,7 +85,7 @@ edits the JSON file directly, which is why it works even when you want a rule ap
    an in-range TCP service first (`nc -vz peer 22`).
 4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.65.x.y`
    works but the name doesn't, check that a gateway is registered (mesh DNS only exists while one is) and that your
-   client's resolver redirect is active (`iptables -t nat -nL IDNETDNS` on desktop).
+   client's resolver redirect is active (`iptables -t nat -nL IDNETDNS` on Linux, `cat /etc/resolver/idnet` on macOS).
 5. **Android split-tunnel app filtering**: with an allowed-apps list set, the SSH/RDP *app itself* must be in it —
    otherwise its traffic never enters the VPN and "can't connect" means "never tunneled". Use ALL apps or add the app
    (main screen → Apps…). Full tunnel has no such filter.

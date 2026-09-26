@@ -6,7 +6,7 @@ namespace IdNet.Client.Cli;
 /// overlay IP + DNS name, read from the RUNNING instance's web ui.</summary>
 internal static class PeersCommand
 {
-    public static async Task<int> RunAsync(string[] args)
+    public static async Task<int> RunAsync(string[] args, string binary)
     {
         var port = CliOptions.DefaultWebPort;
         string? token = Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN");
@@ -20,14 +20,14 @@ internal static class PeersCommand
         if (!string.IsNullOrEmpty(token)) http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         HttpResponseMessage? res = null;
         try { res = await http.GetAsync($"http://127.0.0.1:{port}/api/peers"); }
-        catch (Exception ex) { Console.Error.WriteLine($"error: cannot reach the running idnet-desktop web ui at 127.0.0.1:{port}: {ex.Message}"); return 1; }
+        catch (Exception ex) { Console.Error.WriteLine($"error: cannot reach the running {binary} web ui at 127.0.0.1:{port}: {ex.Message}"); return 1; }
 
         using var response = res!;
         var body = await response.Content.ReadAsStringAsync();
         if (!response.IsSuccessStatusCode)
         {
             Console.Error.WriteLine(response.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                ? "error: unauthorized — pass --web-token TOKEN (printed when idnet-desktop started, also in the tray's 'Open web UI' link) or set IDNET_WEB_TOKEN"
+                ? $"error: unauthorized — pass --web-token TOKEN (printed when {binary} started) or set IDNET_WEB_TOKEN"
                 : $"error: /api/peers returned {(int)response.StatusCode}");
             return 1;
         }

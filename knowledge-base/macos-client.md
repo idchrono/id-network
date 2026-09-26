@@ -1,42 +1,58 @@
 ---
 type: Component
 title: macOS client (idnet-mac)
-description: macOS client with utun TUN driver, ifconfig/route routing, launchd service mode, and shared SPA with desktop client.
+description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, /etc/resolver mesh DNS, launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
-status: deprecated
-generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
+status: current
+generated: { by: agent/claude-opus-5, at: 2026-09-26T00:00:00Z }
 ---
 
 # macOS client (`idnet-mac`) — architecture
 
-> **DEPRECATED (2026-09-23):** the `src/IdNet.Mac` app project (the `idnet-mac` binary), its web UI, its tests
-> and `scripts/install-service-macos.sh` were removed. What survives in the codebase is the macOS platform glue
-> in **`IdNet.Core`** — `MacTun` (utun), `MacTun`'s 4-byte framing, `MacNetConfig` (ifconfig/route) — which
-> `NetConfig` still dispatches to on macOS, plus their off-macOS unit tests (`MacTunFramingTests`,
-> `MacNetConfigTests`). This document is kept as the architecture record of the removed client.
-
 The `IdNet.Client` / `IdNet.Droid` analogue for macOS: one self-contained binary (**`idnet-mac`**,
 `src/IdNet.Mac`) that reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `ClientConfig`)
-and swaps only the platform glue for Darwin. It had the same front doors as the Linux desktop client:
+**and** the whole client application — profiles, tunnel engine, CLI, web UI — from
+[`src/IdNet.Client.Core`](desktop-client.md). What this project contains is the Darwin platform layer and a
+`Program.cs`: ~120 lines. That is the point of the split — the Linux and macOS clients cannot drift in anything
+but the operating system.
 
-1. **Profiles + embedded local web UI** (Kestrel, the same token-gated pattern as the server's admin UI) — the
-   primary way to manage the client: import a web-UI one-time join link or config file, switch profiles,
-   connect/disconnect, watch devices and logs. (No menu-bar tray — the web UI is the management surface, per the
-   client's scope.)
-2. **Service mode** — `idnet-mac --config FILE|URL` imports the config (a `http://`/`https://` join link is fetched
-   over HTTP and burned on the server) and connects immediately; the same binary then runs unattended as a **launchd
-   LaunchDaemon** with nothing else to configure.
+> History: an earlier standalone `src/IdNet.Mac` (a full copy of the client) existed until **2026-09-23**, when it
+> was removed because the duplication was diverging from the Linux client. The client returned on **2026-09-26**
+> on the shared-core design described here; the macOS glue in `IdNet.Core` (`MacTun`, `UtunFraming`,
+> `MacNetConfig`) survived the removal and is reused as-is.
 
-The `idnet://` URL scheme is **not** wired on macOS: it needs a `.app` bundle (Info.plist `CFBundleURLTypes`), and
-`idnet-mac` is a plain binary + launchd. Mac users use the join page's "Download config (.json)" fallback or
-`--config URL`.
+## Where the code lives
 
-No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
-exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →
-address the interface → optional full-tunnel routing → overlay-IP reassignment watch (a server restart resets the
-allocator; the interface is reconfigured when the IP changes) → teardown on stop. The TUN/routing helpers live in
-**`IdNet.Core`** (`MacTun.cs`, `MacNetConfig.cs`) and `NetConfig` dispatches to them on macOS, so the shared
-`NetConfig` surface is OS-aware without touching the Linux path.
+| concern | lives in | notes |
+|---|---|---|
+| protocol, crypto, `MeshNode`, `DnsServer`, `ClientConfig` | `IdNet.Core` | identical on every client |
+| utun device, ifconfig/route commands, `/etc/resolver` file | `IdNet.Core` (`MacTun`, `MacNetConfig`) | pure Darwin glue, unit-tested off-macOS through its command/content builders |
+| profiles, `Engine` state machine, stats, access rules, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-desktop` |
+| the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
+| `MacPlatform` + `Program.cs` (usage text, binary name) | `src/IdNet.Mac` | the entire macOS-specific surface |
+
+`ClientHost.RunAsync(args, new ClientHostOptions("idnet-mac", Usage, new MacPlatform()))` **is** the program:
+one-shot commands, the single-instance socket, service mode, the web UI, signals and shutdown all come from the
+shared host.
+
+## The platform layer (`MacPlatform`)
+
+`IClientPlatform` has eleven members; macOS answers each one differently from Linux:
+
+| member | macOS |
+|---|---|
+| `CreateTun()` | `MacTun` — a `utun` unit on the built-in kernel control socket (see below) |
+| `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
+| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) |
+| `InstallDnsRedirect` / `RemoveDnsRedirect` | writes / deletes `/etc/resolver/idnet` (see below) |
+| `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Darwin has no equivalent of |
+| `ExtendedModeUnsupported` | **refused**: per-app routing needs cgroup v2 + nftables socket marking, per-domain routing an nftables IP set |
+| `CleanupRouting()` | `NetConfig.CleanupRouting()` — flushes the `/1` defaults and removes the resolver file |
+
+Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
+`platform.extendedModeReason` / `platform.exitNodeReason`, so the shared SPA greys the "extended" radio out with
+the explanation on hover, and a connect request in that mode comes back **409** with the same sentence. This is
+the one place the shared UI has to know which binary it is talking to, and it asks rather than assumes.
 
 ## The TUN device (`MacTun`)
 
@@ -58,87 +74,105 @@ Cisco ziti use (no NetworkExtension, no kext, no entitlements, no MDM, no consen
    (`AF` = `AF_INET` 2 / `AF_INET6` 30, chosen from the packet's IP-version nibble)
 5. Interface name via `getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME)`
 
-Constants come from Apple's public XNU header `bsd/net/if_utun.h` (`UTUN_CONTROL_NAME`, `UTUN_OPT_IFNAME`) and
-`sys/sockio.h` (`CTLIOCGINFO = 0xC0404106`). The C exports are standard source-generated interop
-(`[Library("libSystem.B.dylib")]` partials in `DarwinSys`) — deliberately NOT manual
-`NativeLibrary` + `GetDelegateForFunctionPointer`: on macOS 26 the hand-rolled stubs were untrustworthy
-(`socket()` reported failure with errno still 0, plus a later access-violation crash), while the runtime's own
-DllImport path (Kestrel's sockets) worked. Every failure message carries the kernel `errno` (via `__error()`)
-so platform regressions are diagnosable. **Root is required** — a non-root `connect()` fails, and off-macOS the
-constructor throws a clear "utun is macOS-only" error (guarded by `OperatingSystem.IsMacOS()`) that surfaces as
-a connect error (the service stays up for the web UI to retry). The 4-byte framing is pure logic (`UtunFraming`)
-and unit-tested off-macOS.
+Constants come from Apple's public XNU header `bsd/net/if_utun.h` (`UTUN_CONTROL_NAME`, `UTUN_OPT_IFNAME`). The C
+exports are standard source-generated interop (`[LibraryImport("libSystem.B.dylib")]` partials in `DarwinSys`) —
+deliberately NOT manual `NativeLibrary` + `GetDelegateForFunctionPointer`: on macOS 26 the hand-rolled stubs were
+untrustworthy (`socket()` reported failure with errno still 0, plus a later access-violation crash), while the
+runtime's own DllImport path (Kestrel's sockets) worked. Every failure message carries the kernel `errno` (via
+`__error()`) so platform regressions are diagnosable. **Root is required** — a non-root `connect()` fails, and
+off-macOS the constructor throws a clear "utun is macOS-only" error (guarded by `OperatingSystem.IsMacOS()`) that
+surfaces as a connect error (the service stays up for the web UI to retry). The 4-byte framing is pure logic
+(`UtunFraming`) and unit-tested off-macOS.
 
 ## Routing (`MacNetConfig`)
 
-Shells out to `ifconfig`/`route` — the same "one helper, same errors" approach as `NetConfig` on Linux.
+Shells out to `ifconfig`/`route` — the same "one helper, same errors" approach as `NetConfig` on Linux, with the
+command lists exposed as pure builders so they are asserted off-macOS in `MacNetConfigTests`.
 
-- **Split (default):** `ifconfig utunN inet <ip> <netmask>`, `ifconfig utunN mtu 1400`, `ifconfig utunN up`,
-  `route add -net <overlay-subnet> utunN`.
+- **Split (default):** `ifconfig utunN inet <ip> <netmask>`, `ifconfig utunN mtu 1400`, `ifconfig utunN up`. The
+  connected subnet route is created by `ifconfig` itself — macOS 26's rewritten `route(8)` no longer resolves
+  interface names as gateways, so no explicit `route add` is issued.
 - **Full tunnel:** macOS has no `fwmark`/`SO_MARK` (Linux's loop-avoidance), so full tunnel is the classic
-  **/1 default split** — `route add -net 0.0.0.0/1 utunN` + `route add -net 128.0.0.0/1 utunN` (all of IPv4,
-  without touching the real default route) — plus a per-server escape route `route add -host <server_ip>
+  **/1 default split** — `route add -net 0.0.0.0/1 <overlayIp>` + `route add -net 128.0.0.0/1 <overlayIp>` (all of
+  IPv4, without touching the real default route) — plus a per-server escape route `route add -host <server_ip>
   <physical-gateway>` (resolved first via `route -n get -inet <server_ip>`), so idnet's own control/data traffic
-  escapes instead of looping back into the tunnel. Teardown removes the escape route + the two /1 defaults;
-  `cleanup-routing` (crash recovery) flushes the /1 defaults.
+  escapes instead of looping back into the tunnel. Profile `localSubnets` become LAN bypass routes out the
+  physical gateway. Teardown removes the escape route, the bypasses and the two /1 defaults; `cleanup-routing`
+  (crash recovery) flushes the /1 defaults.
+- Because the escape route needs the **resolved server IP** and the /1 routes need the **overlay IP** as gateway,
+  `MacPlatform.SetupFullTunnel` refuses (before touching the kernel) when either is missing — the engine passes
+  both in `TunnelRouting`, captured at connect and at teardown.
 
-## Configuration storage (`ProfileStore`)
+## Mesh DNS (`/etc/resolver/idnet`)
 
-Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`** (`{"profiles":[…],"active":"<id>"}`)
-created **0600** — a profile is credential material (it carries the device's private key + network PSK). On a root
-launchd run that is `/var/root/.config/idnet`. Missing/corrupt file → reseeded with one empty profile (the Droid
-behaviour). A `Profile` is field-for-field the Linux/Android client's plus a stable `Id`; the identity fields
-(`NodeKeyHex`, `ClientId`, `Network`, `DeviceName`) are **import-only** — a hand edit cannot change *who* the
-device is (the same `UpsertProfile` rule as the desktop client).
+The shared engine runs a local resolver (`DnsServer` on `127.0.0.1:5353`) that answers `*.idnet` from the live
+mesh peers and forwards everything else to the server's DNS policy endpoint. Linux points the host at it with an
+`IDNETDNS` iptables REDIRECT chain; macOS has no iptables, so the client uses the **per-domain resolver
+directory** (`man 5 resolver`) instead:
 
-## The local web API (token-gated)
+```
+/etc/resolver/idnet
+  nameserver 127.0.0.1
+  port 5353
+```
 
-Embedded Kestrel, **127.0.0.1:8788** by default (`--web [PORT]`, `--web off`, `--web-host HOST`, `--web-token CODE`
-— default token random, printed to the console log at start: `web ui : http://127.0.0.1:8788/?token=…`). Same
-contract as the desktop client: Bearer token with a `?token=` query fallback (for the SSE stream), null JSON
-properties omitted. **The SPA is the desktop client's, byte-for-byte** (`Web/static/{index.html,app.js,style.css}` —
-same Connection/Statistics/Devices/Log cards, the three egress modes, the self-update row, join-link import); the
-endpoints below are the full desktop surface, so the two UIs never diverge.
+That file is the only macOS mechanism that can point a domain at a resolver on a **non-53 port**
+(`networksetup -setdnsservers` takes no port). It is written when a DNS policy is active and deleted on teardown
+and by `cleanup-routing`; the client only ever touches the one file it wrote.
 
-| endpoint | what it does |
-|---|---|
-| `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `proxyMode` (always `false`), `stealth`, `exitNode` (always `false`), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `update` (`offered?` = `{updateId,version,size,sha256,uploadedAtUtc}`, `fileReady`, `version?`, `status`), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`) |
-| `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live counters since session start), `cumulative` (lifetime totals + `controlDrops`, `sessions`, `drops`), `drops[]` (control-link drop history), `sessions[]` — see the desktop doc's `StatsStore` section |
-| `POST /api/connect` | `{profileId?, fullTunnel?, proxyMode?}` → 202 when starting; **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first". `proxyMode: true` on an otherwise-valid profile is **409** "proxy mode (SOCKS5) is not supported on macOS" (no SO_MARK to route only the proxy's sockets through the utun — the shared UI shows the mode, macOS refuses it) |
-| `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
-| `POST /api/update` | start the in-band download of the offered darwin build over the control channel → 202; **409** + `error` when not connected, no offer, or a download is already running; progress rides the SSE `state` stream |
-| `POST /api/update/apply` | replace the running binary with the verified download (atomic `.new` + rename) and restart → 202 `{restarting:true}`; the restart is a clean exit so launchd's `KeepAlive` relaunches the new binary when a LaunchDaemon governs the process (parent PID 1), a plain re-exec otherwise |
-| `GET /api/profiles` | `{profiles:[…], activeId}` |
-| `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; refusal when the tunnel is on it). Profiles carry `proxyPort` + `localSubnets` for UI parity; `localSubnets` is honoured by full-tunnel (LAN bypass routes) |
-| `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
-| `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
-| `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
-| `GET /api/events` | SSE: initial `state` + `stats` snapshots, then `state` on every transition, `presence` on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
+Consequence — and the honest difference from Linux: **only `*.idnet` goes through the mesh resolver.** Every other
+name keeps the system's own DNS path, including in full tunnel (the `localSubnets` bypass keeps a LAN resolver
+reachable). Routing *all* system DNS through the mesh on macOS would mean rewriting every network service's DNS
+servers, which is intrusive and easy to leave behind on a crash — not done, deliberately.
 
-Static SPA is served from **embedded resources** through a flat catch-all route (no traversal) so the single-file
-publish stays intact.
+## Configuration storage
+
+Identical to the Linux client (the code is the same): `~/.config/idnet/profiles.json` (`0600` — a profile is
+credential material: the device's private key + the network PSK), plus `stats.json`, `access-rules.json` and
+`domain-rules.json` next to it. On a root launchd run that is `/var/root/.config/idnet`. Missing/corrupt profile
+file → reseeded with one empty profile. Identity fields (`NodeKeyHex`, `ClientId`, `Network`, `DeviceName`) are
+import-only — a hand edit cannot change *who* the device is.
+
+## The local web API
+
+The shared `ClientWebServer` on **127.0.0.1:8788** by default (`--web [PORT]`, `--web off`, `--web-host HOST`,
+`--web-token CODE`; the token is random and printed at start). Bearer token with a `?token=` query fallback for
+the SSE stream. **The endpoints and the SPA are the desktop client's, byte-for-byte** — see the
+[Linux desktop client doc](desktop-client.md#the-local-web-api) for the full contract. The only macOS-visible
+differences are in the payloads, not the shape:
+
+- `GET /api/state` carries `platform: {name:"macOS", extendedMode:false, extendedModeReason, exitNode:false, exitNodeReason}`
+- `POST /api/connect` with the extended mode selected → **409** with the platform reason (the SPA disables the
+  radio for it anyway)
+- the Routing page's domain rules still persist and list — they simply never activate here
 
 ## Service mode (launchd)
 
 ```
 idnet-mac --config /etc/idnet/office.json [--full-tunnel] [--stealth] [--web off]
+idnet-mac --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
 ```
 
-`--config` (a bare positional path works too) is the whole setup: it imports the profile, connects, and on a
+`--config` (a bare positional argument works too) is the whole setup: it imports the profile, connects, and on a
 failed initial connect **stays up** — the web UI can fix the profile (bad PSK/host) and retry without restarting.
-`scripts/install-service-macos.sh --config FILE` installs it: a root **LaunchDaemon**
+`scripts/install-service-macos.sh --config FILE|URL` installs it: a root **LaunchDaemon**
 (`/Library/LaunchDaemons/network.idnet.mac.plist`, label `network.idnet.mac`) with `RunAtLoad` + `KeepAlive`
 (restart-on-exit, like systemd `Restart=always`), `ProgramArguments = [idnet-mac, --config, FILE, …]`,
 `ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-mac.{out,err}.log`. It uses the
 `artifacts/idnet-mac` binary (osx-arm64 only), building it first if absent. `--remove` boots the daemon out and
 removes the plist.
 
+The `idnet://` URL scheme is **not** wired on macOS: it needs a `.app` bundle (Info.plist `CFBundleURLTypes`), and
+`idnet-mac` is a plain binary + launchd. Mac users use the join page's "Download config (.json)" fallback or
+`--config URL`. The single-instance control socket (`~/.config/idnet/ctl.sock`) still works — a second
+`idnet-mac --config URL` hands the import to the running instance and exits 0.
+
 ## Build & deploy
 
 `scripts/build.sh` cross-compiles for osx-arm64 from any host (no special toolchain — .NET fetches the osx
-runtime packs): `artifacts/idnet-mac`, a self-contained single-file Mach-O binary. Gatekeeper: an
-unsigned/ad-hoc binary is fine to run after `xattr -d com.apple.quarantine <bin>` (or ad-hoc codesign it) — no
-notarization is required for a sideloaded root LaunchDaemon, only if distributing past the App Store.
+runtime packs): `artifacts/idnet-mac`, a self-contained single-file Mach-O binary; `--no-macos` skips it.
+Gatekeeper: an unsigned/ad-hoc binary is fine to run after `xattr -d com.apple.quarantine <bin>` (or ad-hoc
+codesign it) — no notarization is required for a sideloaded root LaunchDaemon, only for distribution.
 
 ## Known pitfalls
 
@@ -156,20 +190,13 @@ notarization is required for a sideloaded root LaunchDaemon, only if distributin
 
 ## MVP limits
 
-- **Needs root** (creates a utun + edits routes). Run as a root LaunchDaemon, or `sudo`.
+- **Needs root** (creates a utun, edits routes, writes `/etc/resolver`). Run as a root LaunchDaemon, or `sudo`.
 - The utun control socket is a **public-but-undocumented** kernel interface (stable 15+ years, used by
   wireguard-go/OpenVPN/ziti) — Apple gives no stability guarantee, so pin and test on the target OS versions
-  (Sonoma/Sequoia, Apple Silicon).
+  (Sonoma/Sequoia, Apple Silicon). x64 Macs are not built (`osx-arm64` only).
 - Member-only: this client joins and (optionally) full-tunnels its own traffic; it does not act as a mesh exit
-  gateway (no NAT/forwarding) — that is the Linux node agent / server's job.
-- No per-app split tunnel (like the Linux desktop client — full-tunnel or split, no allowlist).
-- **No proxy mode** (the desktop client's third egress mode, a local SOCKS5 proxy carrying only its own traffic):
-  it needs SO_MARK/fwmark policy routing, which macOS has no equivalent of — the web UI still shows the mode (the
-  shared SPA), and a connect with it selected returns the platform 409 above.
-- No exit node (`IdNet.Core.ExitNode.SetupNat` is iptables-based; Linux only) — `state.exitNode` stays `false`.
+  gateway (no NAT/forwarding) — that is the Linux node agent / server's job. `--exit-node` is refused with that
+  reason and `state.exitNode` stays `false`.
+- **No extended mode** (per-app / per-domain routing): no cgroup v2, no nftables. Split and full tunnel both work.
 - No menu-bar status item; management is the web UI.
-- The OS resolver is not rewritten (same as the Linux `idnet-desktop` client). A hand-made profile's `Dns` list is
-  still registered with `MeshNode` and rides through the tunnel to the exit node, but **imported** profiles carry no
-  DNS (plan server-controlled-dns — `FromClientConfig` stores `Dns = []`; the server is the mesh's DNS authority and
-  delivers its endpoint in `Registered`). The Mac client receives that policy but ignores it for now — automatic
-  system DNS on macOS is a follow-up, not implemented.
+- Only `*.idnet` is routed to the mesh resolver — see [Mesh DNS](#mesh-dns-etcresolveridnet).

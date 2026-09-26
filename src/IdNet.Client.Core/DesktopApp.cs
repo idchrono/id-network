@@ -27,9 +27,13 @@ public sealed class DesktopApp
     /// from disk at connect time.</summary>
     public ExtendedRules ExtendedRules { get; }
 
-    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? domainRulesPath = null, string? accessRulesPath = null)
+    /// <param name="platform">The OS layer the tunnel engine drives. Defaults to <see cref="NoClientPlatform"/> —
+    /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
+    /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
+    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? domainRulesPath = null, string? accessRulesPath = null,
+        IClientPlatform? platform = null)
     {
-        Engine = new Engine();
+        Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId, _mode) = ProfileStore.Load(_profilesPath);
         ExtendedRules = new ExtendedRules(domainRulesPath);
@@ -73,6 +77,15 @@ public sealed class DesktopApp
             serverVersion = e.ServerVersion,
             nodeId = e.NodeIdHex.Length > 0 ? e.NodeIdHex : null,
             appVersion = AppVersion.Current,
+            // What this OS can do: the SPA is shared by every client binary, so it asks rather than assumes.
+            platform = new
+            {
+                name = e.Platform.Name,
+                extendedMode = e.Platform.ExtendedModeUnsupported is null,
+                extendedModeReason = e.Platform.ExtendedModeUnsupported,
+                exitNode = e.Platform.ExitNodeUnsupported is null,
+                exitNodeReason = e.Platform.ExitNodeUnsupported,
+            },
             peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new
             {

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build the standalone idnet binaries for Linux: idnet-server (coordination + relay + web UI)
-# and idnet-desktop (the Linux client: web-UI/tray desktop app, also a headless service).
+# Build the standalone idnet binaries: idnet-server (coordination + relay + web UI) and idnet-desktop
+# (the Linux client: web-UI/tray desktop app, also a headless service) for Linux, plus idnet-mac (the
+# macOS client, osx-arm64) which cross-compiles from any host.
 # Output is self-contained single-file — no .NET install needed on target.
 # The build version (YYYY.MM.DD.HHMMSS) is stamped inside each binary via InformationalVersion,
 # not in the file name. Additionally builds the Android client APK when its toolchain is
@@ -12,6 +13,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-$(command -v dotnet || true)}"
 SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"   # -> idnet-server (coordination + relay + web UI)
 DESKTOP_PROJ="src/IdNet.Client/IdNet.Client.csproj"   # -> idnet-desktop (the Linux client: web UI + tray; also a headless service)
+MAC_PROJ="src/IdNet.Mac/IdNet.Mac.csproj"             # -> idnet-mac (macOS client: utun + web UI; also a headless launchd service)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
 CONFIG="Release"
 OUT="$REPO_ROOT/artifacts"
@@ -21,12 +23,14 @@ TRIM=false                 # optional size reduction (see caveat)
 COMPRESS=true              # single-file compression; disable with --no-compress (see .NET 10.0.13 AV fix, dotnet/runtime#132710)
 RID="${RUNTIME_ID:-}"      # target platform; auto-detected when empty
 ANDROID=auto               # auto | on | off
+MACOS=on                   # on | off — cross-compile the macOS client (osx-arm64 only); needs no special toolchain
 
 usage() {
   cat <<'USAGE'
 Build self-contained idnet binaries into ./artifacts/:
   idnet-server        — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
   idnet-desktop       — the Linux mesh client: local web UI + tray, or a headless service (`idnet-desktop --help`)
+  idnet-mac           — the macOS (osx-arm64, Apple Silicon) mesh client: local web UI, or a headless launchd service (utun; `idnet-mac --help`)
 Also builds the Android APK (artifacts/idnet-android.apk) when an android toolchain is detected;
 use --android to make it mandatory, --no-android to skip even if available.
 
@@ -36,13 +40,14 @@ Usage: scripts/build.sh [options]
   --trim                  IL-trim to shrink the binaries (CAUTION: verify at runtime; JSON/crypto may need testing).
   --no-compress           Disable single-file compression (workaround for the sporadic AccessViolation in
                           compressed single-file apps on Apple Silicon until the .NET 10.0.13 runtime is used).
+  --no-macos              Skip the macOS client (idnet-mac, osx-arm64); built by default.
   --android               Also build the Android APK and fail if its toolchain is missing.
   --no-android            Skip the Android APK even when a toolchain exists.
   --out DIR               Output directory (default ./artifacts).
   --version V             Pin the version string instead of using the current date.
    -h, --help              Show this help.
 
-Output files: ./artifacts/idnet-server, ./artifacts/idnet-desktop  (version is stamped inside via
+Output files: ./artifacts/idnet-server, ./artifacts/idnet-desktop, ./artifacts/idnet-mac  (version is stamped inside via
 InformationalVersion; precedence --version > $BUILD_VERSION env > $(date +%Y.%m.%d.%H%M%S))
 USAGE
 }
@@ -53,6 +58,7 @@ while [[ $# -gt 0 ]]; do
     -r|--runtime)          RID="$2"; shift 2 ;;
     --trim)                TRIM=true; shift ;;
     --no-compress)         COMPRESS=false; shift ;;
+    --no-macos)          MACOS=off; shift ;;
     --android)           ANDROID=on; shift ;;
     --no-android)        ANDROID=off; shift ;;
     --out)               OUT="$2"; shift 2 ;;
@@ -76,7 +82,7 @@ if [[ -z "$RID" ]]; then
   esac
 fi
 
-# Artifacts are named by each project's AssemblyName (idnet-server, idnet-desktop). The build version is
+# Artifacts are named by each project's AssemblyName (idnet-server, idnet-desktop, idnet-mac). The build version is
 # still stamped inside the binary via InformationalVersion; it just isn't part of the file name.
 
 extra=()
@@ -100,13 +106,35 @@ publish_one() { # $1 = project, $2 = expected output name
     "${extra[@]}"
 }
 
+publish_mac() { # -> $OUT/idnet-mac (osx-arm64 only; straight into the artifacts dir, no per-arch subdir)
+  local mextra=()
+  if [[ "$SELF_CONTAINED" == true ]]; then
+    mextra+=(--self-contained -r osx-arm64 -p:PublishSingleFile=true -p:EnableCompressionInSingleFile="$COMPRESS")
+    [[ "$TRIM" == true ]] && mextra+=(-p:PublishTrimmed=true)
+  else
+    mextra+=(--no-self-contained -r osx-arm64)
+  fi
+  echo "==> publishing $MAC_PROJ -> ${OUT}/idnet-mac (v${VERSION})"
+  "$DOTNET" publish "$MAC_PROJ" -c "$CONFIG" -o "$OUT" --nologo \
+    -p:InformationalVersion="$VERSION" \
+    -p:IncludeSourceRevisionInInformationalVersion=false \
+    -p:DebugType=none \
+    "${mextra[@]}"
+}
+
 publish_one "$SERVER_PROJ" idnet-server
 publish_one "$DESKTOP_PROJ" idnet-desktop
+
+# ---- macOS client (cross-compiles from any host; no extra toolchain needed) -------------
+if [[ "$MACOS" == on ]]; then
+  publish_mac
+fi
 
 echo "done."
 if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binaries (no .NET required on target):"; else echo "portable binaries (.NET runtime required on target):"; fi
 echo "  $OUT/idnet-server"
 echo "  $OUT/idnet-desktop"
+if [[ "$MACOS" == on ]]; then echo "  $OUT/idnet-mac                  (macOS Apple Silicon, osx-arm64)"; fi
 
 # ---- Android APK ---------------------------------------------------------------------
 # Needs: `dotnet workload install android`, JDK 17, an SDK root containing platforms/android-*.
@@ -150,4 +178,5 @@ if [[ "$build_apk" == true ]]; then
   echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-android.apk"
 fi
 
-echo "run:   $OUT/idnet-desktop --config FILE ..."
+echo "run:   $OUT/idnet-desktop --config FILE ...            (Linux)"
+if [[ "$MACOS" == on ]]; then echo "       $OUT/idnet-mac --config FILE|URL ...        (macOS; xattr -d com.apple.quarantine it after copying)"; fi

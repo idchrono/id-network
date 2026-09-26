@@ -11,7 +11,15 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-26T07:29:0
 
 The `IdNet.Droid` analogue for Linux: one self-contained binary (**`idnet-desktop`**, `src/IdNet.Client`) that
 reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `LinuxTun`) and wraps it in one process
-with three front doors:
+with three front doors.
+
+> **Project layout.** Everything described here that is not Linux-specific lives in **`src/IdNet.Client.Core`** —
+> `ClientHost` (the program itself: one-shot commands, single instance, service mode, web UI, signals),
+> `DesktopApp`, the `Engine` state machine, `ProfileStore`/`StatsStore`/`AccessRuleStore`, the CLI and the web UI
+> with its SPA. `src/IdNet.Client` is its **Linux platform layer**: `LinuxPlatform` (TUN, `ip` routing, the
+> `IDNETDNS` chain, exit-node NAT), `LinuxExtendedMode` (`ProcessWatcher` + `DnsInterceptor`) and the tray. The
+> macOS client ([macos-client.md](macos-client.md)) is the same core with a `MacPlatform`, so the two binaries
+> only differ where the operating system does.
 
 1. **Profiles + embedded local web UI** (Kestrel, the same token-gated pattern as the server's admin UI) — the
    primary way to manage the client: import a web-UI one-time join link (or a config file), switch profiles,
@@ -29,7 +37,12 @@ exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for 
 `ip addr/route` on the TUN → optional full-tunnel policy routing → overlay-IP reassignment watch (a server restart
 resets its allocator; the interface is reconfigured when the IP changes) → teardown on stop (full-tunnel rules
 removed, TUN closed). The TUN/routing helpers were factored out of the CLI into **`IdNet.Core/NetConfig.cs`** so
-`idnet` and `idnet-desktop` share one implementation (table 200, `fwmark` 99, priority 100).
+`idnet` and `idnet-desktop` share one implementation (table 200, `fwmark` 99, priority 100). The `Engine` itself
+never calls the kernel directly — it goes through **`IClientPlatform`** (`CreateTun`, `ConfigureInterface`,
+`SetupFullTunnel`/`TeardownFullTunnel`, `InstallDnsRedirect`/`RemoveDnsRedirect`, `SetupExitNodeNat`,
+`CreateExtendedMode`, `CleanupRouting`), of which `LinuxPlatform` is a thin forwarder to exactly the helpers
+listed here. A platform that lacks a feature says so by name (`ExitNodeUnsupported` / `ExtendedModeUnsupported`)
+and the engine refuses that connect with the reason before touching anything; on Linux both are supported.
 
 ## Configuration storage (`ProfileStore`)
 
@@ -79,7 +92,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 
 | endpoint | what it does |
 |---|---|
- | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
+ | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, `extendedMode`/`exitNode` capability booleans + `…Reason` strings — the SPA is shared with `idnet-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
 | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
  | `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; `fullTunnel` is the mode for THIS connection, absent = the persisted mode; the persisted `extended` mode also applies (single-profile connects only); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |

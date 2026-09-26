@@ -137,12 +137,27 @@ function renderProfiles() {
 }
 
 // The mode is a connection-time selection persisted by the client (not a profile field); the radios always
-// mirror state.mode, and are locked while the tunnel is not idle.
+// mirror state.mode, and are locked while the tunnel is not idle. This UI is shared by every client binary, so
+// a mode the running platform cannot do (extended on macOS) is disabled with the platform's own reason on it —
+// the server-side connect refuses it too, this just says why before you try.
 function renderModeRadios() {
-  const mode = state.mode === "extended" ? "extended" : state.mode === "full" ? "full" : "split";
+  const platform = state.st.platform || {};
+  const extendedOk = platform.extendedMode !== false;
+  let mode = state.mode === "extended" ? "extended" : state.mode === "full" ? "full" : "split";
+  if (mode === "extended" && !extendedOk) mode = "split";
   $(`#mode-${mode}`).checked = true;
   const locked = state.st.state !== "idle";
   document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.disabled = locked; });
+
+  const ext = $("#mode-extended");
+  if (ext) {
+    ext.disabled = locked || !extendedOk;
+    const label = ext.closest("label");
+    if (label) {
+      label.classList.toggle("dim", !extendedOk);
+      label.title = extendedOk ? "" : `not available on ${platform.name || "this platform"}: ${platform.extendedModeReason || ""}`;
+    }
+  }
 }
 
 // The Routing page is always visible; domain rules are persisted settings and the DNS cache renders empty

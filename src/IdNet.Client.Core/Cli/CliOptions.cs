@@ -1,0 +1,85 @@
+using System.Net;
+
+namespace IdNet.Client.Cli;
+
+/// <summary>Start-up options for a client binary — everything after the one-shot command dispatch
+/// (<c>cleanup-routing</c>, <c>peers</c>, <c>access-rules</c>, help/version). <c>NoTray</c> only means anything on
+/// a platform with a tray (Linux); elsewhere it is parsed and ignored, so the flag never fails a script.</summary>
+public sealed record StartOptions(
+    string? ConfigPath, int WebPort, bool WebOff, string WebHost, string? WebToken,
+    bool FullTunnel, bool Stealth, bool ExitNode, bool NoTray);
+
+/// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
+/// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
+/// always printed). The usage text itself is per-binary (the flags a platform honours differ) and is passed in.</summary>
+internal static class CliOptions
+{
+    public const int DefaultWebPort = 8788;
+
+    /// <summary>Parses the start-up arguments. Returns the options, or an error message (printed verbatim by the
+    /// caller). <paramref name="usage"/> is the calling binary's own help text, appended to an unknown-option error.</summary>
+    public static (StartOptions? Options, string? Error) Parse(string[] args, string usage)
+    {
+        string? configPath = null;
+        var webPort = DefaultWebPort;
+        var webOff = false;
+        var webHost = "127.0.0.1";
+        string? webToken = null;
+        var fullTunnelFlag = false;
+        var stealthFlag = false;
+        var exitNodeFlag = false;
+        var noTray = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--config":
+                    if (++i >= args.Length) return (null, "error: --config needs a FILE argument");
+                    configPath = args[i];
+                    break;
+                case "--web":
+                    if (i + 1 < args.Length && (args[i + 1] == "off" || int.TryParse(args[i + 1], out _)))
+                    {
+                        if (args[i + 1] == "off") { webOff = true; i++; }
+                        else { webPort = int.Parse(args[i + 1]); i++; }
+                    }
+                    break; // bare --web = default port
+                case "--web-host":
+                    if (++i >= args.Length) return (null, "error: --web-host needs a HOST argument");
+                    webHost = args[i];
+                    break;
+                case "--web-token":
+                    if (++i >= args.Length) return (null, "error: --web-token needs a TOKEN argument");
+                    webToken = args[i];
+                    break;
+                case "--full-tunnel": fullTunnelFlag = true; break;
+                case "--stealth": stealthFlag = true; break;
+                case "--exit-node": exitNodeFlag = true; break;
+                case "--no-tray": noTray = true; break;
+                default:
+                    if (args[i].StartsWith('-')) return (null, $"unknown option: {args[i]}\n{usage}");
+                    configPath ??= args[i]; // a bare path = the config file
+                    break;
+            }
+        }
+
+        try { _ = IPAddress.Parse(webHost); } catch { return (null, $"error: --web-host '{webHost}' is not an IP address"); }
+
+        // ---- deep link (plan join-links): idnet://join?url=<config url> — the URL-scheme handler's payload -----
+        // A bare idnet:// argument (what the join page's "Open in idnet app" button fires) carries the config URL as
+        // its `url` query param; rewrite it so the rest of start-up treats it exactly like --config URL.
+        if (configPath is not null && configPath.StartsWith("idnet://", StringComparison.OrdinalIgnoreCase))
+        {
+            var deepLinkUrl = DeepLink.ConfigUrl(configPath);
+            if (deepLinkUrl is null) return (null, $"error: cannot parse the deep link '{configPath}' (want idnet://join?url=<config url>)");
+            configPath = deepLinkUrl;
+        }
+
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, fullTunnelFlag, stealthFlag, exitNodeFlag, noTray), null);
+    }
+
+    /// <summary>True when the value is an http(s) URL — a one-time join link to fetch, not a config file path.</summary>
+    public static bool IsConfigUrl(string s) =>
+        s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || s.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+}

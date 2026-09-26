@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- The OS-neutral client application shared by every desktop client binary (idnet-desktop on Linux,
+         idnet-mac on macOS): profiles, the tunnel Engine state machine, stats, per-peer access rules, the
+         one-shot CLI commands and the embedded web UI. Everything that differs per OS (TUN device, routing,
+         system DNS, extended mode, tray) lives behind Platform/IClientPlatform, which each platform project
+         implements. Namespace stays IdNet.Client so the platform projects and the tests read unchanged. -->
+    <RootNamespace>IdNet.Client</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Local web control plane: minimal ASP.NET Core hosted by the platform binary (same pattern as IdNet.Server). -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\IdNet.Core\IdNet.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The UI ships inside the binary (single-file deploy stays intact; no web/ folder next to the exe).
+         The resource prefix stays IdNet.Client.Web.static.* — EmbeddedUi loads it from THIS assembly. -->
+    <EmbeddedResource Include="Web\static\**\*" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="IdNet.Tests" />
+  </ItemGroup>
+</Project>

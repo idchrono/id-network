@@ -20,15 +20,19 @@ src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Contro
 src/IdNet.Server/   Program.cs   # -> idnet-server: serve (env-driven, no-args) + embedded web UI + DNS + exit node. Linux.
                       DnsStore.cs DnsController.cs   # the mesh's DNS: dns.json persistence + the runtime listener
 src/IdNet.Server/Web/  WebServer.cs static/   # embedded web UI (Kestrel) + static SPA, token-gated
-src/IdNet.Client/  Program.cs   # -> idnet-desktop (the Linux client): profiles + local web UI + tray, or headless service from --config FILE
-src/IdNet.Client/  DesktopApp.cs Engine.cs ProfileStore.cs Tray.cs AppLog.cs
-src/IdNet.Client/Web/  ClientWebServer.cs static/   # local token-gated web UI (Kestrel) + static SPA
+src/IdNet.Client.Core/  ClientHost.cs DesktopApp.cs Engine.cs ProfileStore.cs StatsStore.cs AccessRuleStore.cs AppLog.cs
+                     Platform/IClientPlatform.cs   # the OS seam: TUN, routing, system DNS, extended mode
+                     Cli/   Web/ClientWebServer.cs Web/static/   # shared CLI + local token-gated web UI (Kestrel) + SPA
+src/IdNet.Client/  Program.cs   # -> idnet-desktop (the Linux client): the Linux layer of IdNet.Client.Core
+                     LinuxPlatform.cs LinuxExtendedMode.cs ProcessWatcher.cs DnsInterceptor.cs Tray.cs
+src/IdNet.Mac/     Program.cs MacPlatform.cs   # -> idnet-mac (the macOS client): utun + ifconfig/route + /etc/resolver
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegrationTests.cs RegistryContractTests.cs
                       NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
                         DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
                         LiveRegistryTests.cs DesktopWebApiTests.cs DesktopProfileTests.cs
-                        MacTunFramingTests.cs MacNetConfigTests.cs ControlClient.cs (shared test helper)
-scripts/              build.sh deploy-server.sh install-service.sh deploy-desktop.sh deploy-client-exit.sh deploy-client-node.sh url-scheme.sh
+                        MacTunFramingTests.cs MacNetConfigTests.cs MacPlatformTests.cs ControlClient.cs (shared test helper)
+scripts/              build.sh deploy-server.sh install-service.sh install-service-macos.sh deploy-desktop.sh
+                      deploy-client-exit.sh deploy-client-node.sh url-scheme.sh
 ```
 
 ## Quick start
