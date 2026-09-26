@@ -1,0 +1,48 @@
+using System.Reflection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.StaticFiles;
+
+namespace IdNet.Server.Web;
+
+/// <summary>The UI files embedded in the binary (<c>IdNet.Server.Web.static.*</c>), served from memory through a
+/// catch-all route. A small stand-in for UseStaticFiles: the file set is flat and fixed, and Kestrel's kernel
+/// sendfile wants a physical path — so the body is a plain copy. The whole UI is a few dozen KB.</summary>
+internal sealed class EmbeddedUi
+{
+    private static readonly FileExtensionContentTypeProvider Types = new();
+
+    private readonly Dictionary<string, byte[]> _files;
+
+    private EmbeddedUi(Dictionary<string, byte[]> files) { _files = files; }
+
+    public static EmbeddedUi Load(Assembly assembly)
+    {
+        const string prefix = "IdNet.Server.Web.static.";
+        var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in assembly.GetManifestResourceNames())
+        {
+            if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            using var s = assembly.GetManifestResourceStream(name)!;
+            using var ms = new MemoryStream();
+            s.CopyTo(ms);
+            files[name[prefix.Length..]] = ms.ToArray();
+        }
+        return new EmbeddedUi(files);
+    }
+
+    public IResult Serve(string path)
+    {
+        var file = path.TrimStart('/');
+        if (file.Length == 0 || file.Contains('/') || file.Contains('\\') || file.Contains("..")) return Results.NotFound(); // flat layout, no traversal
+        if (!_files.TryGetValue(file, out var data)) return Results.NotFound();
+        return Results.File(data, Types.TryGetContentType(file, out var ct) ? ct : "application/octet-stream");
+    }
+
+    /// <summary>Raw bytes of an embedded file (the join page template is substituted before serving).</summary>
+    public byte[]? TryGet(string path)
+    {
+        var file = path.TrimStart('/');
+        if (file.Length == 0 || file.Contains('/') || file.Contains('\\') || file.Contains("..")) return null; // flat layout, no traversal
+        return _files.TryGetValue(file, out var data) ? data : null;
+    }
+}

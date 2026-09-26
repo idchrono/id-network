@@ -16,7 +16,22 @@ namespace IdNet.Server;
 ///    setups).
 /// When none yields a value, <see cref="Current"/> is null and the web layer falls back to the request's Host
 /// header (the pre-feature behavior) with a visible warning in the UI.</summary>
-public sealed class PublicAddress
+/// <summary>The read-only view of the server's WAN address that consumers (the web layer) depend on — best-known
+/// host + its source, with a change notification. Implemented by <see cref="PublicAddress"/>; tests and callers
+/// program against this seam instead of the detector's concrete type.</summary>
+public interface IServerAddress
+{
+    /// <summary>Best-known WAN host, or null (the caller then falls back to its own default).</summary>
+    string? Current { get; }
+
+    /// <summary>Where <see cref="Current"/> came from: "pin" | "http" | "observed" | "none".</summary>
+    string Source { get; }
+
+    /// <summary>Raised whenever <see cref="Current"/> actually changes (re-observation of the same value never fires).</summary>
+    event Action Changed;
+}
+
+public sealed class PublicAddress : IServerAddress
 {
     private static readonly string[] EchoUrls = ["https://ifconfig.me/ip", "https://api.ipify.org"];
 

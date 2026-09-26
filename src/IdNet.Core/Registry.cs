@@ -92,6 +92,16 @@ public interface ITrafficRegistry
     IReadOnlyDictionary<string, ExitTrafficStats> GetExitTrafficForClient(string networkId, string nodeIdHex);
 }
 
+/// <summary>Runtime broadcast of DNS policy changes to a network's members (plan server-controlled-dns): the web
+/// layer pushes it after saving new settings so members pick up the endpoint without waiting for re-registration.
+/// Implemented by CoordinationServer; null in tests that don't wire a live broadcaster.</summary>
+public interface IDnsPolicyBroadcaster
+{
+    /// <summary>Push one DNS policy to every connected member of <paramref name="networkId"/> (null = no mesh DNS).
+    /// No-op for an unknown network.</summary>
+    void SendDnsPolicy(string networkId, DnsEndpoint? endpoint);
+}
+
 /// <summary>A configured client (device) as the management plane sees it — the clients.json row WITHOUT the node
 /// key's private half (the per-client secret, which only ever appears in the one-time CreateClient config). Live
 /// presence is NOT part of this record — it is merged from <see cref="INetworkRegistry"/> into

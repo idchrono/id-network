@@ -13,10 +13,12 @@ public sealed record QueryCounters(long Queries, long AnsweredLocal, long Forwar
 
 /// <summary>Runtime owner of the server's DNS listener (plan server-controlled-dns): (re)builds the
 /// <see cref="DnsServer"/> — with its server-side <see cref="DohClient"/> when enabled — from a
-/// <see cref="DnsSettings"/> so the web UI can toggle / rebind it without a restart. The directory is the
-/// coordination server itself (it is the live INetworkRegistry / IDeviceDirectory; the built-in gateway is a
-/// member of the default network). The listener is a best-effort feature: a bind failure (port in use, not root)
-/// is reported through <see cref="LastError"/> — the server keeps serving the mesh, just without DNS.</summary>
+/// <see cref="DnsSettings"/> so the web UI can toggle / rebind it without a restart. The two capabilities are
+/// injected separately (ISP): <paramref name="registry"/> supplies the live gateway lookup for the served endpoint,
+/// <paramref name="directory"/> answers *.idnet names — in production both are the coordination server itself (the
+/// built-in gateway is a member of the default network). The listener is a best-effort feature: a bind failure
+/// (port in use, not root) is reported through <see cref="LastError"/> — the server keeps serving the mesh, just
+/// without DNS.</summary>
 public sealed class DnsController : IAsyncDisposable
 {
     private readonly INetworkRegistry _registry;
@@ -28,12 +30,10 @@ public sealed class DnsController : IAsyncDisposable
     private DohClient? _doh; // kept for the stats block; DnsServer.DisposeAsync disposes it (idempotent)
     private string? _lastError;
 
-    public DnsController(INetworkRegistry registry, Action<string>? diag = null)
+    public DnsController(INetworkRegistry registry, IDeviceDirectory directory, Action<string>? diag = null)
     {
-        if (registry is not IDeviceDirectory dir)
-            throw new ArgumentException($"{nameof(registry)} must also implement IDeviceDirectory (the DnsServer answers *.idnet from it)");
         _registry = registry;
-        _directory = dir;
+        _directory = directory;
         _diag = diag;
     }
 
