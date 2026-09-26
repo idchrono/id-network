@@ -5,6 +5,7 @@ using Android.OS;
 using Android.Views;
 using Android.Widget;
 using IdNet.Core;
+using OperationCanceledException = System.OperationCanceledException;
 
 namespace IdNet.Droid;
 
@@ -31,7 +32,7 @@ public sealed class PeerListActivity : Activity
         var title = new TextView(this) { TextSize = 20f }; title.Text = "Mesh peers";
         form.AddView(title);
 
-        _empty = new TextView(this) { TextSize = 13f, TextColor = Color.ParseColor("#7d8b99") };
+        _empty = new TextView(this) { TextSize = 13f }; _empty.SetTextColor(Color.ParseColor("#7d8b99"));
         var emptyLp = Lp(LinearLayout.LayoutParams.MatchParent); emptyLp.TopMargin = 24;
         form.AddView(_empty, emptyLp);
 
@@ -39,7 +40,7 @@ public sealed class PeerListActivity : Activity
         var rowsLp = Lp(LinearLayout.LayoutParams.MatchParent); rowsLp.TopMargin = 16;
         form.AddView(_rows, rowsLp);
 
-        var hint = new TextView(this) { TextSize = 11f, TextColor = Color.ParseColor("#7d8b99") };
+        var hint = new TextView(this) { TextSize = 11f }; hint.SetTextColor(Color.ParseColor("#7d8b99"));
         hint.Text = "SSH to a peer: ssh user@<dns name> (replace 'user'). Blocking drops direct traffic silently — full-tunnel exit routing is unaffected.";
         var hintLp = Lp(LinearLayout.LayoutParams.MatchParent); hintLp.TopMargin = 24;
         form.AddView(hint, hintLp);
@@ -102,7 +103,7 @@ public sealed class PeerListActivity : Activity
         line1.SetTextColor(onlineColor);
         card.AddView(line1, Lp(LinearLayout.LayoutParams.MatchParent));
 
-        var sub = new TextView(this) { TextSize = 12f, TextColor = Color.ParseColor("#7d8b99") };
+        var sub = new TextView(this) { TextSize = 12f }; sub.SetTextColor(Color.ParseColor("#7d8b99"));
         sub.Text = string.Join(" · ", new[] { peer.OverlayIp ?? "—", peer.DnsName }.Where(s => !string.IsNullOrEmpty(s)));
         card.AddView(sub, Lp(LinearLayout.LayoutParams.MatchParent));
 
@@ -149,7 +150,7 @@ public sealed class PeerListActivity : Activity
     {
         var cm = (ClipboardManager?)GetSystemService(ClipboardService);
         if (cm is null) return;
-        cm.SetPrimaryClip(new ClipData("idnet", text));
+        cm.PrimaryClip = global::Android.Content.ClipData.NewPlainText("idnet", text);
         Toast.MakeText(this, "copied: " + text, ToastLength.Short)?.Show();
     }
 
