@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- macOS client (idnet-mac): the Darwin platform layer of IdNet.Client.Core — a utun TUN device
+         (com.apple.net.utun_control), ifconfig/route routing and /etc/resolver for the mesh DNS zone.
+         Profiles, the tunnel engine, the CLI and the web UI are shared with the Linux client, so the two
+         binaries only differ where the operating system does. The same binary doubles as a headless launchd
+         service: `idnet-mac` with a web-UI join link joins straight from it — nothing else to set up.
+         Cross-compiles from any host (`dotnet publish -r osx-arm64`); no macOS toolchain needed to build. -->
+    <AssemblyName>idnet-mac</AssemblyName>
+    <RootNamespace>IdNet.Mac</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="IdNet.Tests" />
+  </ItemGroup>
+</Project>

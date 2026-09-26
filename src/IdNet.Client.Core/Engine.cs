@@ -25,23 +25,36 @@ public sealed class Engine
 {
     private sealed class Session
     {
-        public required LinuxTun Tun;
+        public required ITun Tun;
         public required MeshNode Node;
         public required CancellationTokenSource Cts;
         public required ConnectParams Params;
+        public required IPAddress ServerIp; // the resolved control endpoint — the platform carves it back out of a full tunnel
         public DnsServer? Dns;    // local resolver (plan server-controlled-dns): 127.0.0.1:5353, stopped before the node
         public DnsEndpoint? DnsEp; // the policy endpoint the resolver is currently configured for (hot-swap marker)
         public Action<DnsEndpoint?>? DnsPolicyHandler; // the exact DnsPolicyChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
-        public ProcessWatcher? Watcher; // extended mode: per-app PID watcher
-        public DnsInterceptor? Interceptor; // extended mode: DNS interceptor for domain rules
+        public IExtendedModeRuntime? Extended; // extended mode: the platform's per-app + per-domain runtime
+        public bool ExtendedRoutingUp;         // its policy routing is installed (teardown must undo it)
+
+        /// <summary>What the platform needs to install or remove this session's routing.</summary>
+        public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets);
     }
 
     private readonly object _gate = new();
     private readonly object _dnsGate = new(); // serializes local-resolver (re)builds: pump thread vs DnsPolicyChanged hot-swaps
+    private readonly IClientPlatform _platform;
     private Session? _session;
+
+    /// <param name="platform">The OS layer (TUN, routing, system DNS, extended mode) — the ONLY place this engine
+    /// touches the kernel, so the same lifecycle runs unchanged on every supported platform.</param>
+    public Engine(IClientPlatform platform) => _platform = platform;
+
+    /// <summary>The OS layer this engine drives — the web/API layer reads its name and its unsupported-feature
+    /// reasons to explain platform refusals in the UI.</summary>
+    public IClientPlatform Platform => _platform;
 
     // In-session auto-reconnect (plan auto-reconnect): the TUN device can die mid-session (fd read error, interface reset) while the node keeps "running" — this loop re-establishes the session with its captured params. Bounded by MeshNode.MaxReconnectAttempts; user Connect/Disconnect/Shutdown cancels it via _reconCts.
     private CancellationTokenSource? _reconCts; // non-null while ReconnectAsync runs (under _gate) — doubles as the idempotent "loop armed" flag
@@ -149,7 +162,7 @@ public sealed class Engine
 
     /// <summary>The extended-mode DNS interceptor's TTL-tracked cache of resolved include-domain IPs (null when no
     /// session or the interceptor is not running) — the /api/dns-cache debug surface.</summary>
-    public IReadOnlyDictionary<string, DnsCacheEntry>? ExtendedDnsCache => _session?.Interceptor?.GetCache();
+    public IReadOnlyDictionary<string, DnsCacheEntry>? ExtendedDnsCache => _session?.Extended?.DnsCache;
 
     /// <summary>Start joining. Returns a human-readable error (state stays Idle) or null once the session is running
     /// (state Connecting — it flips to Connected on its own once the server hands out the overlay IP). All fallible
@@ -158,6 +171,12 @@ public sealed class Engine
 
     private string? ConnectCore(ConnectParams p)
     {
+        // Platform refusals come FIRST: a mode this OS cannot do is a 409 with a reason, never a half-up tunnel.
+        if (p.ExtendedMode && _platform.ExtendedModeUnsupported is { } noExt)
+            return $"extended mode (per-app / per-domain routing) is not supported on {_platform.Name}: {noExt}";
+        if (p.ExitNode && _platform.ExitNodeUnsupported is { } noExit)
+            return $"exit-node mode is not supported on {_platform.Name}: {noExit}";
+
         IPEndPoint tcpEp, udpEp;
         try { tcpEp = NetConfig.ResolveEp(p.Host, p.TcpPort); udpEp = NetConfig.ResolveEp(p.Host, p.UdpPort); }
         catch (Exception ex) { return $"cannot reach '{p.Host}': {ex.Message}"; }
@@ -172,9 +191,9 @@ public sealed class Engine
         }
         catch (Exception ex) { return $"bad key material: {ex.Message} — import a fresh config from the server's web ui"; }
 
-        LinuxTun tun;
-        try { tun = new LinuxTun("idnet%d"); }
-        catch (Exception ex) { return $"cannot create TUN device: {ex.Message} (run as root or grant CAP_NET_ADMIN)"; }
+        ITun tun;
+        try { tun = _platform.CreateTun(); }
+        catch (Exception ex) { return $"cannot create TUN device: {ex.Message}"; }
 
         try
         {
@@ -209,7 +228,7 @@ public sealed class Engine
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler };
                     _session = session;
                 }
             }
@@ -324,18 +343,22 @@ public sealed class Engine
                     forwardMode: DnsServer.ForwardMode.Direct, socketMark: 0, bind: IPAddress.Loopback);
                 dns.Start();
                 s.Dns = dns;
+                // How much of the host's DNS is rerouted is the platform's call (Linux redirects all of :53 through
+                // an nat chain; macOS claims the mesh zone through /etc/resolver) — it reports back what it did.
+                string redirect;
                 try
                 {
-                    if (ep is null) DnsRedirect.Remove();
-                    else DnsRedirect.Install(LocalDnsPort);
+                    if (ep is null) { _platform.RemoveDnsRedirect(); redirect = "system DNS redirection off"; }
+                    else redirect = _platform.InstallDnsRedirect(dns.Port);
                 }
                 catch (Exception re)
                 {
-                    AppLog.Add($"system dns redirect: could not {(ep is null ? "remove" : "install")} the {DnsRedirect.Chain} chain: {re.Message} — the resolver still answers on 127.0.0.1:{dns.Port}");
+                    redirect = "system DNS unchanged";
+                    AppLog.Add($"system dns redirect: could not {(ep is null ? "remove" : "install")} it on {_platform.Name}: {re.Message} — the resolver still answers on 127.0.0.1:{dns.Port}");
                 }
                 AppLog.Add(ep is null
-                    ? $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (no server DNS policy — foreign names REFUSED, system redirection off)"
-                    : $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via the mesh to {ep.Ip}:{ep.Port} (system DNS redirected)");
+                    ? $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (no server DNS policy — foreign names REFUSED, {redirect})"
+                    : $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via the mesh to {ep.Ip}:{ep.Port} ({redirect})");
             }
             catch (Exception ex)
             {
@@ -344,78 +367,16 @@ public sealed class Engine
                 AppLog.Add($"local dns: could not apply the DNS policy: {ex.Message} — continuing without it (the tunnel stays up)");
             }
 
-            // Extended mode keeps its DNS interceptor in step with the policy: a late-arriving endpoint activates
-            // domain rules that were skipped at connect; an updated one re-points the mesh upstream. Under _dnsGate,
-            // so this cannot race the resolver rebuild above or the teardown's dispose below.
-            if (s.Params.ExtendedMode && ep is not null)
+            // Extended mode keeps its DNS-dependent services in step with the policy: a late-arriving endpoint
+            // activates domain rules that were skipped at connect; an updated one re-points the mesh upstream.
+            // Under _dnsGate, so this cannot race the resolver rebuild above or the teardown's dispose below.
+            if (s.Extended is { } ext)
             {
-                try
-                {
-                    // s.Node.Dns IS this endpoint by now, so TryStartDnsInterceptor picks it up as mesh upstream.
-                    if (s.Interceptor is null) TryStartDnsInterceptor(s, DomainRuleStore.Load().Where(r => r.Enabled).ToList());
-                    else s.Interceptor.SetMeshUpstreams([new IPEndPoint(IPAddress.Parse(ep.Ip), ep.Port)]);
-                }
+                try { ext.OnDnsPolicy(ep); }
                 catch { /* best effort — the tunnel and its routing are already up */ }
             }
 
             FireStateChanged(); // the UI surfaces the resolver port + status
-        }
-    }
-
-    /// <summary>Starts the extended-mode runtime services (best effort — a failure logs and continues, never taking
-    /// the tunnel down): the per-app cgroup watcher and the DNS interceptor with its marked-:53 redirect. Rules are
-    /// snapshotted from their stores at connect time; mid-session edits apply on the next connect.</summary>
-    private void StartExtendedServices(Session s)
-    {
-        try
-        {
-            var appRules = AppRuleStore.Load().Where(r => r.Enabled).ToList();
-            if (appRules.Count > 0 && !ProcessWatcher.CgroupsAvailable())
-                AppLog.Add("extended: no cgroup v2 hierarchy on this host — per-app rules inactive");
-            else if (appRules.Count > 0)
-            {
-                s.Watcher = new ProcessWatcher(appRules, m => AppLog.Add($"[ext] {m}"));
-                s.Watcher.Start(); // throws when the cgroup leaf cannot be created (needs root)
-                AppLog.Add($"extended: per-app routing ON — {appRules.Count} rule(s), matched processes move to /sys/fs/cgroup/{AppRouting.CgroupName}/apps");
-            }
-        }
-        catch (Exception ex)
-        {
-            try { s.Watcher?.Dispose(); } catch { }
-            s.Watcher = null;
-            AppLog.Add($"extended: per-app routing unavailable: {ex.Message} — domain rules unaffected");
-        }
-
-        var domainRules = DomainRuleStore.Load().Where(r => r.Enabled).ToList();
-        if (domainRules.Count > 0) TryStartDnsInterceptor(s, domainRules);
-    }
-
-    /// <summary>Starts the DNS interceptor + IDNET_EXT_DNS redirect for a session with enabled domain rules. Needs
-    /// the server's DNS policy endpoint as mesh upstream; without it the rules stay inactive (a later policy update
-    /// activates them via EnsureLocalDns). Best effort — on failure nothing is left half-installed.</summary>
-    private void TryStartDnsInterceptor(Session s, IReadOnlyList<DomainRule> rules)
-    {
-        if (s.Interceptor is not null || rules.Count == 0) return; // already running / nothing to route
-        var ep = s.Node.Dns;
-        if (ep is null || !IPAddress.TryParse(ep.Ip, out _))
-        {
-            AppLog.Add("extended: no server DNS policy yet — domain rules inactive until the policy arrives or reconnect");
-            return;
-        }
-        try
-        {
-            var engine = new DomainRuleEngine(rules);
-            s.Interceptor = new DnsInterceptor(DnsInterceptor.DefaultPort, engine, [new IPEndPoint(IPAddress.Parse(ep.Ip), ep.Port)], SystemDns.Nameservers(), m => AppLog.Add($"[ext] {m}"));
-            s.Interceptor.Start(); // throws when 127.0.0.1:1053 is taken — the redirect must not point at a dead port
-            AppRouting.InstallDnsRedirect(DnsInterceptor.DefaultPort);
-            AppLog.Add($"extended: per-domain routing ON — {rules.Count} rule(s), mesh DNS {ep.Ip}:{ep.Port}, marked :53 → 127.0.0.1:{DnsInterceptor.DefaultPort}");
-        }
-        catch (Exception ex)
-        {
-            try { s.Interceptor?.Dispose(); } catch { }
-            s.Interceptor = null;
-            AppRouting.RemoveDnsRedirect(); // never leave a redirect pointing at a dead port
-            AppLog.Add($"extended: per-domain routing unavailable: {ex.Message}");
         }
     }
 
@@ -435,7 +396,7 @@ public sealed class Engine
                 return;
             }
 
-            NetConfig.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet);
+            _platform.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet);
             s.ConfiguredIp = ip;
             AppLog.Add($"mesh up: {s.Tun.Name} = {ip}/{NetConfig.Prefix(s.Node.OverlaySubnet)} (server v{s.Node.ServerVersion ?? "?"})");
 
@@ -443,8 +404,8 @@ public sealed class Engine
             {
                 try
                 {
-                    IdNet.Core.ExitNode.SetupNat();
-                    AppLog.Add($"exit-node ON: this device advertises internet exit; forwarding + MASQUERADE for {IdNet.Core.ExitNode.OverlaySpace} enabled");
+                    _platform.SetupExitNodeNat();
+                    AppLog.Add($"exit-node ON: this device advertises internet exit; forwarding + NAT for {IdNet.Core.ExitNode.OverlaySpace} enabled");
                 }
                 catch (Exception ex)
                 {
@@ -459,7 +420,7 @@ public sealed class Engine
             {
                 try
                 {
-                    NetConfig.SetupFullTunnel(s.Tun.Name, localSubnets: s.Params.LocalSubnets);
+                    _platform.SetupFullTunnel(s.Routing);
                     AppLog.Add(s.Node.HasGateway
                         ? "full-tunnel ON: default route via exit gateway"
                         : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");
@@ -468,26 +429,30 @@ public sealed class Engine
                 }
                 catch (Exception ex)
                 {
-                    NetConfig.TeardownFullTunnel();
+                    _platform.TeardownFullTunnel(s.Routing);
                     AppLog.Add($"could not enable full tunnel: {ex.Message} (tunnel kept up in split mode)");
                 }
             }
 
             if (s.Params.ExtendedMode)
             {
+                var ext = _platform.CreateExtendedMode(m => AppLog.Add($"[ext] {m}"));
                 try
                 {
-                    NetConfig.SetupExtendedRouting(s.Tun.Name, localSubnets: s.Params.LocalSubnets);
-                    // BEFORE EnsureLocalDns on purpose: the IDNET_EXT_DNS OUTPUT jump must precede the generic
-                    // system-DNS chain's so marked :53 queries reach the interceptor first.
-                    StartExtendedServices(s);
+                    ext.SetupRouting(s.Tun.Name, s.Params.LocalSubnets);
+                    s.Extended = ext;
+                    s.ExtendedRoutingUp = true;
+                    // BEFORE EnsureLocalDns on purpose: the extended DNS redirect must precede the generic
+                    // system-DNS one so marked :53 queries reach the interceptor first.
+                    ext.Start(s.Node.Dns);
                     AppLog.Add("extended mode ON: per-app and per-domain routing enabled");
                 }
                 catch (Exception ex)
                 {
-                    NetConfig.TeardownExtendedRouting(localSubnets: s.Params.LocalSubnets);
-                    try { s.Watcher?.Dispose(); } catch { } s.Watcher = null;
-                    try { s.Interceptor?.Dispose(); } catch { } s.Interceptor = null;
+                    ext.TeardownRouting(s.Params.LocalSubnets);
+                    try { ext.Dispose(); } catch { /* nothing started */ }
+                    s.Extended = null;
+                    s.ExtendedRoutingUp = false;
                     AppLog.Add($"could not enable extended mode: {ex.Message} (tunnel kept up without extended routing)");
                 }
             }
@@ -508,7 +473,7 @@ public sealed class Engine
                 if (cur is null || cur.Equals(s.ConfiguredIp)) continue;
                 try
                 {
-                    NetConfig.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet);
+                    _platform.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet);
                     s.ConfiguredIp = cur;
                     AppLog.Add($"overlay IP reassigned: {s.Tun.Name} = {cur}/{NetConfig.Prefix(s.Node.OverlaySubnet)}");
                     if (State == TunnelState.Connected) { Status = $"connected — {cur}"; FireStateChanged(); }
@@ -652,7 +617,7 @@ public sealed class Engine
         if (s.TornDown) return;
         s.TornDown = true;
         bool wasFullTunnel = s.Params.FullTunnel;
-        bool wasExtended = s.Params.ExtendedMode;
+        var routing = s.Routing; // captured before the session fields are cleared — the platform needs the server/overlay IPs
         var localSubnets = s.Params.LocalSubnets;
         lock (_gate) if (ReferenceEquals(_session, s)) _session = null;
         // Session stats BEFORE the node dies: the counters are final and the node object is still ours.
@@ -660,19 +625,18 @@ public sealed class Engine
         try
         {
             s.Cts.Cancel();
-            s.Watcher?.Dispose();
-            s.Watcher = null;
-            s.Interceptor?.Dispose();
-            s.Interceptor = null;
+            var extended = s.Extended;
+            s.Extended = null;
+            try { extended?.Dispose(); } catch { /* best effort */ }
             // Synchronously, under _dnsGate: an in-flight policy hot-swap (OnDnsPolicyChanged -> EnsureLocalDns)
             // must not rebuild the resolver after teardown, and this dispose must not race its rebuild.
             lock (_dnsGate)
             {
                 if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
             }
-            DnsRedirect.Remove(); // the session is gone: the host's DNS goes back to whatever it had before (idempotent)
-            if (wasFullTunnel) NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
-            if (wasExtended) NetConfig.TeardownExtendedRouting(localSubnets: localSubnets);
+            _platform.RemoveDnsRedirect(); // the session is gone: the host's DNS goes back to whatever it had before (idempotent)
+            if (wasFullTunnel) _platform.TeardownFullTunnel(routing);
+            if (s.ExtendedRoutingUp) extended?.TeardownRouting(localSubnets);
             try
             {
                 s.Node.LinkLost -= ForwardLinkLost;

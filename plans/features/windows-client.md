@@ -12,9 +12,9 @@ A headless Windows client `idnet-win.exe` (project `src/IdNet.WinClient`) with t
 
 ## Context
 
-- Depends on the task plan `plans/tasks/rename-client-projects.md`: `IdNet.Client` → `IdNet.LinuxClient` and the extraction of shared client logic (Engine, DesktopApp, ProfileStore, StatsStore, AppLog, DeepLink, Web UI) into `src/IdNet.Client.Core` with platform seams (`ITunFactory`, `INetConfig`, `IInstanceChannel`).
+- **Unblocked (2026-09-26, plan `macos-client`)**: `src/IdNet.Client.Core` and its OS seam now exist — `IClientPlatform` (`CreateTun`, `ConfigureInterface`, `SetupFullTunnel`/`TeardownFullTunnel`, `InstallDnsRedirect`/`RemoveDnsRedirect`, `SetupExitNodeNat`, `CreateExtendedMode`, `CleanupRouting`, plus `ExitNodeUnsupported`/`ExtendedModeUnsupported` reason strings) and `IExtendedModeRuntime`. A Windows client is a `WinPlatform : IClientPlatform` plus a `Program.cs` calling `ClientHost.RunAsync`, exactly like `src/IdNet.Mac`. The project renames in `rename-client-projects.md` are cosmetic and no longer a prerequisite. The one seam still missing is the single-instance channel: `InstanceSocket` is a Unix domain socket (fine on Linux/macOS, needs a named-pipe implementation behind an interface for Windows).
 - `IdNet.Core` holds the protocol (`MeshNode`, `ClientConfig`, `DnsServer`, crypto) and is reused verbatim; it already contains `MacTun`/`MacNetConfig` as a precedent for per-OS glue.
-- A future `IdNet.MacClient` will follow the same pattern, so the Windows layer should stay thin and confined to `src/IdNet.WinClient`.
+- `src/IdNet.Mac` (`idnet-mac`, shipped 2026-09-26) is the worked example of that pattern — ~120 lines of platform layer — so the Windows layer should stay just as thin and confined to `src/IdNet.WinClient`. Note how it refuses exit-node and extended mode **by name** (a reason string surfaced in `/api/state` and the SPA) rather than stubbing them; do the same for whatever Windows cannot do.
 - Wintun: user-mode API (`wintun.dll` P/Invoke — official .NET bindings exist via the `Wintun` NuGet or direct P/Invoke), the driver itself is Microsoft-signed and shipped with the app; creates a real L3 adapter visible to the Windows IP stack, packets exchanged through a shared ring buffer session (`WintunStartSession`/`WintunSendPacket`/`WintunReceivePacket`) — a near-mechanical replacement for `LinuxTun`'s read/write loop.
 
 ## Scope
@@ -54,7 +54,7 @@ A headless Windows client `idnet-win.exe` (project `src/IdNet.WinClient`) with t
 
 ## Approach
 
-1. **Wait for / co-develop with `rename-client-projects.md`** — the TUN/NetConfig/Instance seams must exist in `IdNet.Client.Core` first. If that plan slips, a stopgap is a direct `LinuxTun`-shaped `WinTun` inside `IdNet.WinClient` against a copied `Engine`, but the shared-library route is strongly preferred (MacClient is next).
+1. **Start from `src/IdNet.Mac`** — the TUN/routing/DNS seams already exist in `IdNet.Client.Core`; copy the shape of `MacPlatform` + `Program.cs`. Only the single-instance channel still needs a seam (Unix socket → named pipe).
 2. **WinTun**: P/Invoke `wintun.dll` (CreateAdapter, StartSession, AllocateSendPacket/SendPacket, ReceivePacket, EndSession, CloseAdapter, GetAdapterLUID). Wrap as the `ITun` the Core seam expects. `GetAdapterLUID` → `ConvertInterfaceLuidToIndex` gives the interface index for route/socket binding.
 3. **Routing**: prefer P/Invoke (`CreateUnicastIpAddressEntry`, `CreateIpForwardEntry2`) over shelling `netsh` — atomic, no console parsing, easy teardown by tag/metric. Full-tunnel escape: host routes (/32) to the server TCP/UDP endpoints via the physical gateway installed before the default-route flip, mirroring the Linux fwmark escape.
  4. **Exit-node selection** needs no platform work: gateway discovery, runtime switching (`SetPreferredGateway`) and the web UI endpoints live in `IdNet.Core`/shared client code — verify they surface through the Wintun adapter as-is (chain connections were removed from the codebase; exit-node selection replaced them).

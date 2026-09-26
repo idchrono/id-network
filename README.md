@@ -4,7 +4,7 @@ A minimal, dependency-light overlay network that joins several devices into one 
 IPv4 mesh(es) (`100.64.0.0/16` per network), with end-to-end encryption and NAT traversal via a small
 self-hosted coordination + relay server, plus an embedded web admin UI and server-controlled DNS (the mesh's
 resolver: by-name zone + upstream forwarding).
-Written in C# / .NET 10 for Linux nodes (plus Android and desktop clients).
+Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 
 ```
    laptop ─┐                                   ┌─ home-server
@@ -35,10 +35,13 @@ Written in C# / .NET 10 for Linux nodes (plus Android and desktop clients).
 |---|---|
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
 | `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding) + exit node. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service.sh server`, or one-SSH via `scripts/deploy-server.sh`). |
-| `src/IdNet.Client`| **the Linux client** binary `idnet-desktop` — one process: profiles + embedded local web UI (token-guarded, 127.0.0.1) + optional tray icon; the same binary runs headless as a service from a single `--config FILE|URL` (the web-UI one-time join link or a config file); `idnet://` deep link + single instance. |
+| `src/IdNet.Client.Core` | **the client application, OS-neutral** — profiles, the tunnel `Engine`, stats, per-peer access rules, the one-shot CLI and the embedded local web UI + SPA. Everything that differs per OS sits behind one seam, `IClientPlatform`, so the desktop clients cannot drift apart. |
+| `src/IdNet.Client`| **the Linux client** binary `idnet-desktop` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables/nftables routing, exit-node NAT, extended mode (per-app + per-domain) and the tray icon. `idnet://` deep link + single instance. |
+| `src/IdNet.Mac`   | **the macOS client** binary `idnet-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No tray, no exit-node role, no extended mode (refused with a reason in the UI). See [knowledge-base/macos-client.md](knowledge-base/macos-client.md). |
 | `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
 
-Both are self-contained single-file binaries (`scripts/build.sh`) — no .NET install needed on the target.
+All of them are self-contained single-file binaries (`scripts/build.sh`; the macOS one cross-compiles for
+osx-arm64 from any host) — no .NET install needed on the target.
 
 ## Build & test
 
@@ -58,7 +61,7 @@ loopback only (plus the gateway's overlay IP in the exit variant, mesh-only) and
 configured in the web UI (see [DNS](#dns-server-controlled)).
 
 ```bash
-./scripts/build.sh                        # -> artifacts/idnet-server (+ idnet-desktop, + Android APK)
+./scripts/build.sh                        # -> artifacts/idnet-server (+ idnet-desktop, idnet-mac, + Android APK)
 sudo ./scripts/install-service.sh server  # systemd unit; control+data :7443, web UI http://127.0.0.1:8787/
 # opens TCP :7443 (control) and UDP :7443 (data). Open both in the firewall.
 # add --exit-node for the gateway variant (--psk-file PATH to supply the default network's PSK).
@@ -87,8 +90,10 @@ Get a device on:
   or copy the link into the app's **⚙ Settings → Paste**;
 - **a Linux desktop** — open the link in a browser and hit "Open in idnet app" (after `scripts/url-scheme.sh`, the
   running instance imports it live), or headless: `idnet-desktop --config <link>`;
-- **headless / a Mac** — `--config <link>` (the client fetches the config over HTTP and burns the link), or
-  the join page's "Download config (.json)" as the file fallback.
+- **a Mac** — `sudo idnet-mac --config <link>` (the client fetches the config over HTTP and burns the link), or
+  the join page's "Download config (.json)" as the file fallback, then manage it in the client's web UI;
+- **headless** — `--config <link>` on either desktop binary; install it as a service with
+  `install-service.sh desktop` (systemd) or `install-service-macos.sh` (launchd).
 
 "Revoke" later disables that exact device (and any unspent join link of it). An expired/used link is gone — revoke the
 device and add it again. The old raw-config response no longer exists; file/JSON import stays as an offline fallback.
@@ -151,6 +156,40 @@ log tail. Profiles live in `~/.config/idnet/profiles.json` (mode 600) — a prof
 Needs root or `CAP_NET_ADMIN` (`setcap cap_net_admin+ep artifacts/idnet-desktop`); as a systemd service, root.
 Details: [knowledge-base/desktop-client.md](./knowledge-base/desktop-client.md).
 
+## Run — macOS client
+
+**`idnet-mac`** is the same client on Darwin: profiles, the local web UI and the same connect flow, with a
+`utun` TUN instead of `/dev/net/tun` and `ifconfig`/`route` instead of `ip`. It needs **root** (creating a utun,
+editing routes, writing `/etc/resolver`), Apple Silicon (`osx-arm64`), and no toolchain to build — it
+cross-compiles from any host.
+
+```bash
+./scripts/build.sh                                  # -> artifacts/idnet-mac (+ the Linux binaries)
+scp artifacts/idnet-mac mac:~ && ssh mac
+xattr -d com.apple.quarantine ~/idnet-mac           # Gatekeeper: the binary is unsigned
+sudo ./idnet-mac --config 'http://vps.example.com:8787/join/AbC…'   # join link (single-use) or a config FILE
+# web ui : http://127.0.0.1:8788/?token=<printed at startup>
+
+# or unattended, as a root launchd LaunchDaemon (RunAtLoad + KeepAlive, logs in /var/log/idnet-mac.*.log):
+sudo scripts/install-service-macos.sh --config /etc/idnet/office.json [--full-tunnel]
+sudo scripts/install-service-macos.sh --remove
+```
+
+Same web UI, same API, same profile files (`~/.config/idnet/`, `/var/root/.config/idnet` under launchd) as the
+Linux client — it is literally the same code above the OS layer. What macOS does differently, and what it cannot
+do, in full: [knowledge-base/macos-client.md](knowledge-base/macos-client.md).
+
+- **Full tunnel** works. macOS has no `fwmark`, so instead of policy routing it installs the classic
+  `0.0.0.0/1` + `128.0.0.0/1` pair via the utun plus a host route that keeps the client's own traffic to the
+  server on the physical interface. `localSubnets` stay on the LAN as usual.
+- **Mesh DNS**: while connected, `*.idnet` resolves through the client's local resolver via
+  `/etc/resolver/idnet` (removed on disconnect). Other names keep the system's DNS path — macOS has no way to
+  redirect all of :53 to a non-53 port the way the Linux client's iptables chain does.
+- **Not available**: `--exit-node` (no iptables MASQUERADE) and extended mode (no cgroup v2 / nftables). Both are
+  refused with that reason, and the web UI greys the "extended" radio out instead of pretending.
+- **No `idnet://` deep link** (it needs a `.app` bundle) and no menu-bar item — use `--config URL` or the join
+  page's "Download config (.json)".
+
 ## Multiple networks on one server
 
 One server can host **several independent meshes** — each with its own PSK, device list and overlay subnet. The
@@ -201,6 +240,8 @@ settings saved). The served endpoint (gateway overlay IP + port) is pushed to me
 Clients use it without any DNS of their own:
 - **Linux desktop** — routes the system resolver to a local port (an `IDNETDNS` iptables chain) that forwards to the
   served endpoint; removed again on disconnect.
+- **macOS** — claims the `idnet` zone for its local resolver through `/etc/resolver/idnet` (the only macOS form
+  that carries a port); foreign names keep the system resolver. Removed again on disconnect.
 - **Android** — points the phone's VPN resolver at the gateway's overlay IP (Android queries UDP/53, so use port 53 on
   the server for full-tunnel phones; a non-53 port is logged as not resolving on the device).
 
@@ -212,7 +253,7 @@ the gateway, so with the gateway offline names stop resolving until it is back.
 
 ```bash
 # Build the standalone binaries (self-contained single-file, no .NET needed on target):
-./scripts/build.sh                       # -> artifacts/idnet-server + artifacts/idnet-desktop  (+ idnet-android.apk if toolchain present)
+./scripts/build.sh                       # -> artifacts/idnet-server + idnet-desktop + idnet-mac  (+ idnet-android.apk if toolchain present)
 # pin the version with --version V or $BUILD_VERSION.
 
 # Server on the VPS — one SSH command: build here, rsync over, install the systemd unit there:
@@ -226,6 +267,7 @@ installs the binary and writes/enables a unit (add `-n/--dry-run` to preview; re
 sudo ./scripts/install-service.sh server                              # idnet-server.service (coordination + relay + web UI)
 sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json   # idnet-desktop.service (the mesh client, headless)
 # sudo ./scripts/install-service.sh <role> --remove                   # stop/disable/remove the unit
+# on macOS: sudo ./scripts/install-service-macos.sh --config FILE|URL  # network.idnet.mac LaunchDaemon (--remove to undo)
 ```
 
 The published binaries need **no .NET install** on the target; run them directly, e.g.
@@ -319,4 +361,5 @@ Full assessment: [knowledge-base/security-and-limitations.md](./knowledge-base/s
 ## Roadmap ideas
 
 Per-device certs & ACLs · endpoint verification via control channel · IPv6 · real hole-punching (port prediction) ·
-DERP-style multi-relay with failover · HTTPS web UI + per-device tokens + audit log · cross-platform TUN (macOS/Windows).
+DERP-style multi-relay with failover · HTTPS web UI + per-device tokens + audit log · a Windows client (Wintun)
+on the shared `IdNet.Client.Core` · exit-node/extended-mode equivalents for macOS.

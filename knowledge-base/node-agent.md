@@ -9,7 +9,7 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:1
 
 # Node agent (`MeshNode`)
 
-Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; on Linux driven by the **`idnet-desktop`** client's `Engine` (`src/IdNet.Client/Engine.cs`, headless via `--config FILE`), and on Android by the `VpnService` (see [android-client.md](./android-client.md)).
+Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; on Linux and macOS driven by the shared client `Engine` (`src/IdNet.Client.Core/Engine.cs`, headless via `--config FILE`) inside **`idnet-desktop`** / **`idnet-mac`**, and on Android by the `VpnService` (see [android-client.md](./android-client.md)).
 
 ## Lifecycle (`StartAsync`)
 

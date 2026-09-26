@@ -7,9 +7,9 @@ namespace IdNet.Client.Cli;
 /// FileSystemWatcher within ~150 ms.</summary>
 internal static class AccessRulesCommand
 {
-    public static int Run(string[] args)
+    public static int Run(string[] args, string binary)
     {
-        if (args.Length < 2) { Console.Error.WriteLine("usage: idnet-desktop access-rules list | add <nodeId> allow|block [--ports 22,80-90] | remove <ruleId|nodeId>"); return 2; }
+        if (args.Length < 2) { Console.Error.WriteLine($"usage: {binary} access-rules list | add <nodeId> allow|block [--ports 22,80-90] | remove <ruleId|nodeId>"); return 2; }
         using var store = new AccessRuleStore(); // default path — a running instance watches this file and hot-reloads
 
         switch (args[1])
@@ -23,7 +23,7 @@ internal static class AccessRulesCommand
             }
 
             case "add": {
-                if (args.Length < 4) { Console.Error.WriteLine("usage: idnet-desktop access-rules add <nodeId> allow|block [--ports 22,80-90]"); return 2; }
+                if (args.Length < 4) { Console.Error.WriteLine($"usage: {binary} access-rules add <nodeId> allow|block [--ports 22,80-90]"); return 2; }
                 var action = string.Equals(args[3], "allow", StringComparison.OrdinalIgnoreCase) ? PeerAccessAction.Allow
                     : string.Equals(args[3], "block", StringComparison.OrdinalIgnoreCase) ? PeerAccessAction.Block
                     : (PeerAccessAction?)null;
@@ -41,14 +41,14 @@ internal static class AccessRulesCommand
             }
 
             case "remove": {
-                if (args.Length < 3) { Console.Error.WriteLine("usage: idnet-desktop access-rules remove <ruleId|nodeId>"); return 2; }
+                if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} access-rules remove <ruleId|nodeId>"); return 2; }
                 var removed = store.Remove(args[2]);
                 Console.WriteLine(removed ? $"removed rule(s) matching '{args[2]}'" : $"no rule or node matches '{args[2]}'");
                 return removed ? 0 : 1;
             }
 
             default:
-                Console.Error.WriteLine("usage: idnet-desktop access-rules list | add <nodeId> allow|block [--ports …] | remove <ruleId|nodeId>");
+                Console.Error.WriteLine($"usage: {binary} access-rules list | add <nodeId> allow|block [--ports …] | remove <ruleId|nodeId>");
                 return 2;
         }
     }

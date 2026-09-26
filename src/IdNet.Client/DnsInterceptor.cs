@@ -207,4 +207,3 @@ public sealed class DnsInterceptor : IDisposable
     }
 }
 
-public sealed record DnsCacheEntry(string Ip, string Domain, DateTime ExpiresUtc);

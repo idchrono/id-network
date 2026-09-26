@@ -22,8 +22,12 @@
     <ProjectReference Include="..\..\src\IdNet.Core\IdNet.Core.csproj" />
     <!-- WebApiTests exercises the embedded ASP.NET control plane (plan T3/T4, now in IdNet.Server) over real HTTP. -->
     <ProjectReference Include="..\..\src\IdNet.Server\IdNet.Server.csproj" />
-    <!-- DesktopWebApiTests / DesktopProfileTests exercise the idnet-desktop web UI and profile store. -->
+    <!-- DesktopWebApiTests / DesktopProfileTests exercise the shared client: web UI, engine and profile store. -->
+    <ProjectReference Include="..\..\src\IdNet.Client.Core\IdNet.Client.Core.csproj" />
+    <!-- ExtendedModeTests exercises the Linux platform layer (DomainRuleEngine, DnsInterceptor). -->
     <ProjectReference Include="..\..\src\IdNet.Client\IdNet.Client.csproj" />
+    <!-- MacPlatformTests exercises the macOS platform layer (refusals + routing inputs). -->
+    <ProjectReference Include="..\..\src\IdNet.Mac\IdNet.Mac.csproj" />
   </ItemGroup>
 
 </Project>

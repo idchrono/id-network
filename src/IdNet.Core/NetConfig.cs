@@ -143,6 +143,7 @@ public static class NetConfig
         TeardownFullTunnel();
         TeardownExtendedRouting();
         DnsRedirect.Remove(); // Linux-only, best effort (no-op elsewhere)
+        if (OperatingSystem.IsMacOS()) MacNetConfig.RemoveResolver(); // the mesh zone goes back to the system resolver
     }
 
     /// <summary>Wait for an overlay IP to appear — the server hands one out at registration (success), so this polls

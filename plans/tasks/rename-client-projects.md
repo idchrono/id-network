@@ -6,6 +6,13 @@ created: 2026-09-24
 
 # Rename Client Projects + Extract IdNet.Client.Core
 
+> **Partly done (2026-09-26, plan `macos-client`).** The extraction half shipped: `src/IdNet.Client.Core` exists
+> with the shared client logic and the `IClientPlatform` / `IExtendedModeRuntime` seams, `src/IdNet.Client` is now
+> only the Linux layer, and `src/IdNet.Mac` is the first second implementation. The namespace was deliberately
+> kept as `IdNet.Client` so nothing downstream had to move at the same time. **What remains is the renames** —
+> `IdNet.Client` → `IdNet.LinuxClient` (binary `idnet-desktop` → `idnet-linux`), `IdNet.Droid` →
+> `IdNet.DroidClient`, the shared namespace → `IdNet.Client.Core` — and their build/deploy/doc fallout.
+
 ## Summary
 
 Restructure the client projects for multi-platform consistency ahead of the Windows client (`IdNet.WinClient`, plan `windows-client.md`) and a future `IdNet.MacClient`: rename `IdNet.Client` → `IdNet.LinuxClient` (binary `idnet-desktop` → `idnet-linux`), rename `IdNet.Droid` → `IdNet.DroidClient` (folder/project/namespace only — Android package id and APK artifact name stay), and extract the platform-neutral client logic (`Engine`, `DesktopApp`, `ProfileStore`, `StatsStore`, `AppLog`, `DeepLink`, Web UI) into a new shared library `IdNet.Client.Core` so each platform client keeps only its OS-specific layer.
@@ -29,8 +36,9 @@ Touch points for the rename (from a repo-wide search):
 **Included:**
 - `git mv src/IdNet.Client src/IdNet.LinuxClient`; project file → `IdNet.LinuxClient.csproj`; namespace `IdNet.Client` → `IdNet.LinuxClient`; assembly name `idnet-desktop` → `idnet-linux`
 - `git mv src/IdNet.Droid src/IdNet.DroidClient`; project file → `IdNet.DroidClient.csproj`; namespace `IdNet.Droid` → `IdNet.DroidClient`
-- New `src/IdNet.Client.Core/` library with the shared client logic moved out of `IdNet.LinuxClient`: `Engine`, `DesktopApp`, `ProfileStore`, `StatsStore`, `AppLog`, `DeepLink`, `Web/` (embedded web UI + static assets)
-- Platform seams in `IdNet.Client.Core`: abstractions for what differs per OS — TUN creation, net config (routing/DNS redirect/interface addressing), instance socket, process watching / DNS interception hooks (extended mode). Each platform client provides implementations (Linux keeps `LinuxTun`/`NetConfig`/Unix socket/`ProcessWatcher`/`DnsInterceptor`).
+- ~~New `src/IdNet.Client.Core/` library with the shared client logic~~ — **done 2026-09-26** (`ClientHost`, `Engine`, `DesktopApp`, `ProfileStore`, `StatsStore`, `AccessRuleStore`, `AppLog`, `DeepLink`, `Cli/`, `Web/`)
+- ~~Platform seams in `IdNet.Client.Core`~~ — **done 2026-09-26**: `IClientPlatform` (TUN creation, interface addressing, full-tunnel routing, system-DNS redirect, exit-node NAT, extended mode, cleanup) + `IExtendedModeRuntime`; implemented by `LinuxPlatform` and `MacPlatform`. The instance socket stayed shared (a Unix socket works on both); a Windows port will need a seam for it.
+- Rename the shared namespace `IdNet.Client` → `IdNet.Client.Core` (deliberately deferred in the extraction so the move and the rename were separate diffs)
 - Update all build/deploy artifacts to the new names: systemd unit (`idnet-linux.service`), deploy scripts, `url-scheme.sh`, README, knowledge-base docs, test project references
 - Extended mode code (`AppRules`, `DomainRules`, `DomainRuleEngine`, `ProcessWatcher`, `DnsInterceptor`) stays in `IdNet.LinuxClient`; `IdNet.Client.Core` exposes the hook points `Engine` needs (the `Session.Watcher`/`Session.Interceptor` slots) without Linux dependencies
 

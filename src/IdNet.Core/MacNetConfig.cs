@@ -86,6 +86,47 @@ public static class MacNetConfig
         return list;
     }
 
+    // ---- mesh DNS (plan server-controlled-dns, macOS form) ----------------------------------------
+    // macOS has no iptables, so the Linux IDNETDNS REDIRECT chain has no equivalent. What it does have is the
+    // per-domain resolver directory (man 5 resolver): a file named after a domain routes THAT domain — and only
+    // it — to a nameserver, port included, which `networksetup -setdnsservers` cannot express (it takes no port).
+    // So the mesh zone is claimed for the client's local resolver and every other name keeps the system path.
+
+    /// <summary>The macOS per-domain resolver directory.</summary>
+    public const string ResolverDir = "/etc/resolver";
+
+    /// <summary>The DNS zone the mesh serves (<c>&lt;device&gt;.&lt;network&gt;.idnet</c>) — the resolver file's name.</summary>
+    public const string MeshZone = "idnet";
+
+    /// <summary>Full path of the resolver file this client owns. A literal Darwin path, not <c>Path.Combine</c> —
+    /// the separator must stay '/' even when the constant is read on another build host (tests).</summary>
+    public const string ResolverPath = ResolverDir + "/" + MeshZone;
+
+    /// <summary>The resolver file's content for a local resolver on <paramref name="localPort"/> (exposed for tests).
+    /// LF-terminated lines on every host — libresolv reads the file line by line.</summary>
+    internal static string ResolverFile(int localPort) => string.Join('\n',
+    [
+        "# written by the idnet client while the mesh is up",
+        "nameserver 127.0.0.1",
+        $"port {localPort}",
+        "",
+    ]);
+
+    /// <summary>Point <c>*.idnet</c> at the client's local resolver. Needs root (the client already is, for utun).
+    /// Throws with the underlying IO error — the caller logs it and keeps the tunnel up.</summary>
+    public static void InstallResolver(int localPort)
+    {
+        Directory.CreateDirectory(ResolverDir);
+        File.WriteAllText(ResolverPath, ResolverFile(localPort));
+    }
+
+    /// <summary>Give <c>*.idnet</c> back to the system resolver (best effort, idempotent) — session teardown and
+    /// crash recovery. Only ever removes the file this client writes.</summary>
+    public static void RemoveResolver()
+    {
+        try { if (File.Exists(ResolverPath)) File.Delete(ResolverPath); } catch { /* best effort */ }
+    }
+
     /// <summary>The gateway that would carry traffic to <paramref name="serverIp"/> on the CURRENT (physical)
     /// routing table — the real egress, used to carve the server back out of a full tunnel. Null if unresolvable.</summary>
     public static IPAddress? ResolveGateway(IPAddress serverIp)
