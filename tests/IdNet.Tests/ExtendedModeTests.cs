@@ -405,7 +405,7 @@ public class ExtendedModeTests
         Assert.Empty(rules);
     }
 
-    // ---- DesktopApp.AppRulesChanged event ------------------------------------------------------
+    // ---- ExtendedRules.AppRulesChanged event -------------------------------------------------
 
     [Fact]
     public void AppRulesChanged_Fires_On_Add()
@@ -416,8 +416,8 @@ public class ExtendedModeTests
         {
             var app = new DesktopApp(tmpProfiles, appRulesPath: tmpRules);
             int fired = 0;
-            app.AppRulesChanged += () => fired++;
-            app.AddAppRule("test", null);
+            app.ExtendedRules.AppRulesChanged += () => fired++;
+            app.ExtendedRules.AddAppRule("test", null);
             Assert.Equal(1, fired);
         }
         finally
@@ -435,10 +435,10 @@ public class ExtendedModeTests
         try
         {
             var app = new DesktopApp(tmpProfiles, appRulesPath: tmpRules);
-            var rule = app.AddAppRule("test", null);
+            var rule = app.ExtendedRules.AddAppRule("test", null);
             int fired = 0;
-            app.AppRulesChanged += () => fired++;
-            app.ToggleAppRule(rule.Id);
+            app.ExtendedRules.AppRulesChanged += () => fired++;
+            app.ExtendedRules.ToggleAppRule(rule.Id);
             Assert.Equal(1, fired);
         }
         finally
@@ -456,10 +456,10 @@ public class ExtendedModeTests
         try
         {
             var app = new DesktopApp(tmpProfiles, appRulesPath: tmpRules);
-            var rule = app.AddAppRule("test", null);
+            var rule = app.ExtendedRules.AddAppRule("test", null);
             int fired = 0;
-            app.AppRulesChanged += () => fired++;
-            app.DeleteAppRule(rule.Id);
+            app.ExtendedRules.AppRulesChanged += () => fired++;
+            app.ExtendedRules.DeleteAppRule(rule.Id);
             Assert.Equal(1, fired);
         }
         finally
@@ -478,8 +478,8 @@ public class ExtendedModeTests
         {
             var app = new DesktopApp(tmpProfiles, appRulesPath: tmpRules);
             int fired = 0;
-            app.AppRulesChanged += () => fired++;
-            app.ToggleAppRule("nonexistent-id");
+            app.ExtendedRules.AppRulesChanged += () => fired++;
+            app.ExtendedRules.ToggleAppRule("nonexistent-id");
             Assert.Equal(0, fired);
         }
         finally
@@ -498,8 +498,8 @@ public class ExtendedModeTests
         {
             var app = new DesktopApp(tmpProfiles, appRulesPath: tmpRules);
             int fired = 0;
-            app.AppRulesChanged += () => fired++;
-            app.DeleteAppRule("nonexistent-id");
+            app.ExtendedRules.AppRulesChanged += () => fired++;
+            app.ExtendedRules.DeleteAppRule("nonexistent-id");
             Assert.Equal(0, fired);
         }
         finally

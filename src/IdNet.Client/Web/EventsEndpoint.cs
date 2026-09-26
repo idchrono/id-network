@@ -1,0 +1,87 @@
+using IdNet.Core;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+
+namespace IdNet.Client.Web;
+
+/// <summary>The SSE stream (plan mesh-inter-device-access): state + presence/peers + app-rule snapshots + log lines
+/// + stats, with a 15 s ping so proxies don't drop idle streams. EventSource cannot set headers — auth is ?token=.</summary>
+internal static class EventsEndpoint
+{
+    public static void Map(WebApplication app, WebOptions o)
+    {
+        // ---- SSE stream: state + presence + log lines ---------------------------------------
+        app.MapGet("/api/events", async (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token)) { ctx.Response.StatusCode = StatusCodes.Status401Unauthorized; return; }
+            ctx.Response.ContentType = "text/event-stream";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            ctx.Response.Headers["X-Accel-Buffering"] = "no"; // reverse proxies must not buffer the stream
+            var gate = new SemaphoreSlim(1, 1);
+            Action<string, string> onFrame = (name, data) => _ = Push(ctx, gate, name, data);
+            var onState = new Action(() => onFrame("state", StateJson(o.App)));
+            // Presence change -> push the fresh peer list itself (plan mesh-inter-device-access): subscribers render it
+            // directly instead of re-fetching /api/state. The "presence" frame stays for log/summary consumers.
+            var onPresence = new Action<MeshPresence>(p =>
+            {
+                onFrame("peers", PeersJson(o.App));
+                onFrame("presence", JsonSerializer.SerializeToElement(p, ApiResults.Json).GetRawText());
+            });
+            o.App.StateChanged += onState;
+            o.App.PresenceChanged += onPresence;
+            var onAppRules = new Action(() => onFrame("app-rules", JsonSerializer.SerializeToElement(new { rules = o.App.ExtendedRules.GetAppRules() }, ApiResults.Json).GetRawText()));
+            o.App.ExtendedRules.AppRulesChanged += onAppRules;
+            var onLog = new Action(() => onFrame("log", JsonSerializer.SerializeToElement(new { line = LastLine() }, ApiResults.Json).GetRawText()));
+            AppLog.Changed += onLog;
+            var onStats = new Action<StatsSnapshot>(s => onFrame("stats", JsonSerializer.SerializeToElement(s, ApiResults.Json).GetRawText()));
+            o.App.Stats.Updated += onStats;
+            try
+            {
+                await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so the stream opens visibly
+                await Raw(ctx, gate, $"event: state\ndata: {StateJson(o.App)}\n\n"); // initial snapshot
+                await Raw(ctx, gate, $"event: peers\ndata: {PeersJson(o.App)}\n\n");  // same list as a dedicated event (plan mesh-inter-device-access)
+                await Raw(ctx, gate, $"event: stats\ndata: {JsonSerializer.SerializeToElement(o.App.Stats.Snapshot(), ApiResults.Json).GetRawText()}\n\n");
+                while (!ctx.RequestAborted.IsCancellationRequested)
+                {
+                    await Task.Delay(15_000, ctx.RequestAborted); // the contract pins a 15 s ping so proxies don't drop idle streams
+                    await Raw(ctx, gate, ": ping\n\n");
+                }
+            }
+            catch (OperationCanceledException) { /* client disconnected — the normal path */ }
+            catch (IOException) { /* client socket died mid-write */ }
+            finally
+            {
+                o.App.StateChanged -= onState;
+                o.App.PresenceChanged -= onPresence;
+                o.App.ExtendedRules.AppRulesChanged -= onAppRules;
+                AppLog.Changed -= onLog;
+                o.App.Stats.Updated -= onStats;
+            }
+
+            static string LastLine()
+            {
+                var s = AppLog.Snapshot();
+                var i = s.LastIndexOf('\n');
+                return i < 0 ? s : s[(i + 1)..];
+            }
+        });
+
+        static async Task Raw(HttpContext ctx, SemaphoreSlim gate, string text)
+        {
+            await gate.WaitAsync();
+            try { await ctx.Response.WriteAsync(text); await ctx.Response.Body.FlushAsync(); }
+            finally { gate.Release(); }
+        }
+
+        static async Task Push(HttpContext ctx, SemaphoreSlim gate, string name, string data)
+        {
+            try { await Raw(ctx, gate, $"event: {name}\ndata: {data}\n\n"); }
+            catch { /* connection already dead; the keepalive loop's catch winds the handler down */ }
+        }
+
+        static string StateJson(DesktopApp app) => JsonSerializer.SerializeToElement(app.GetState(), ApiResults.Json).GetRawText();
+
+        static string PeersJson(DesktopApp app) => JsonSerializer.SerializeToElement(app.GetPeers(), ApiResults.Json).GetRawText();
+    }
+}
