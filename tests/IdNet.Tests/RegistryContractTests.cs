@@ -1,5 +1,5 @@
-using IdNet.Core;
 using Xunit;
+using IdNet.Core.Coordination;
 
 namespace IdNet.Tests;
 

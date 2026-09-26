@@ -1,4 +1,5 @@
 using System.Net;
+using IdNet.Core.Net;
 
 namespace IdNet.Client.Cli;
 

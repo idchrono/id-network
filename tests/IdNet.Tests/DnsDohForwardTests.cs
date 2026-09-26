@@ -1,7 +1,8 @@
 using System.Net;
 using System.Net.Http.Headers;
+using IdNet.Core.Coordination;
+using IdNet.Core.Dns;
 using System.Net.Sockets;
-using IdNet.Core;
 using Xunit;
 
 namespace IdNet.Tests;

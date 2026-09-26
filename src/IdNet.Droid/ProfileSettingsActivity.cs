@@ -1,10 +1,10 @@
 using Android.App;
 using Android.Content;
+using IdNet.Core.Coordination;
 using Android.OS;
 using Android.Text;
 using Android.Widget;
 using System.Text.Json;
-using IdNet.Core;
 
 namespace IdNet.Droid;
 

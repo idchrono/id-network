@@ -1,6 +1,6 @@
 using System.Text.Json;
 using Android.Content;
-using IdNet.Core;
+using IdNet.Core.Mesh;
 
 namespace IdNet.Droid;
 

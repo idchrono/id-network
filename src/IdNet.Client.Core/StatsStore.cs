@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using IdNet.Core;
+using IdNet.Core.Mesh;
 
 namespace IdNet.Client;
 

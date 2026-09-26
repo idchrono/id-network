@@ -1,6 +1,6 @@
 using System.Net;
-using IdNet.Core;
 using Xunit;
+using IdNet.Core.Protocol;
 
 namespace IdNet.Tests;
 

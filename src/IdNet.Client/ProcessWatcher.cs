@@ -1,11 +1,11 @@
 using System.Diagnostics;
-using IdNet.Core;
+using IdNet.Core.Net;
 
 namespace IdNet.Client;
 
 /// <summary>Maintains the cgroup membership that extended-mode app routing marks on. nftables has no PID
 /// matching, so matched processes are moved into a leaf under /sys/fs/cgroup/idnet/ and one static rule
-/// (<see cref="IdNet.Core.AppRouting.SetupAppCommands"/>) marks every socket whose cgroup lives there. The watcher
+/// (<see cref="IdNet.Core.Net.AppRouting.SetupAppCommands"/>) marks every socket whose cgroup lives there. The watcher
 /// re-scans /proc on an interval and converges the leaf's membership onto "PIDs matching any enabled rule": new
 /// matches are moved in (their origin cgroup is remembered), non-matches are restored to their origin, so a
 /// process that stops matching — or a disconnect — leaves no residue. Rules are snapshotted at Start; mid-session

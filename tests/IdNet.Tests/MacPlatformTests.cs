@@ -1,7 +1,7 @@
 using System.Net;
 using System.Text.Json;
+using IdNet.Core.Net;
 using IdNet.Client;
-using IdNet.Core;
 using IdNet.Mac;
 using Xunit;
 

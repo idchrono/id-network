@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
+using IdNet.Core.Net;
 using System.Net.Sockets;
-using IdNet.Core;
 
 namespace IdNet.Client;
 

@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
-using IdNet.Core;
 using Xunit;
+using IdNet.Core.Crypto;
 
 namespace IdNet.Tests;
 

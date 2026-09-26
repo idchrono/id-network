@@ -1,6 +1,6 @@
 using Android.Net;
 using Android.OS;
-using IdNet.Core;
+using IdNet.Core.Tun;
 using IOException = System.IO.IOException;
 using OperationCanceledException = System.OperationCanceledException;
 

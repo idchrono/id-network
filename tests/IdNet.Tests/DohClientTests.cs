@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
-using IdNet.Core;
+using IdNet.Core.Dns;
+using IdNet.Core.Mesh;
 using Xunit;
 
 namespace IdNet.Tests;

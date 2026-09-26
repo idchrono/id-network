@@ -1,6 +1,7 @@
 using System.Net;
-using IdNet.Core;
 using Xunit;
+using IdNet.Core.Crypto;
+using IdNet.Core.Dns;
 
 namespace IdNet.Tests;
 

@@ -1,5 +1,5 @@
 using System.Text.Json;
-using IdNet.Core;
+using IdNet.Core.Mesh;
 
 namespace IdNet.Client;
 

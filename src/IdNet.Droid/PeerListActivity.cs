@@ -1,10 +1,11 @@
 using Android.App;
 using Android.Content;
+using IdNet.Core.Mesh;
+using IdNet.Core.Protocol;
 using Android.Graphics;
 using Android.OS;
 using Android.Views;
 using Android.Widget;
-using IdNet.Core;
 
 namespace IdNet.Droid;
 

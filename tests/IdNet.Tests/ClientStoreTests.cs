@@ -1,5 +1,6 @@
-using IdNet.Core;
 using Xunit;
+using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
 
 namespace IdNet.Tests;
 

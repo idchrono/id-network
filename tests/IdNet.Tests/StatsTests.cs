@@ -1,6 +1,6 @@
 using System.Text.Json;
-using IdNet.Core;
 using IdNet.Client;
+using IdNet.Core.Mesh;
 using Xunit;
 
 namespace IdNet.Tests;

@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using IdNet.Core.Crypto;
 using System.Security.Cryptography;
-using IdNet.Core;
 using Xunit;
 
 namespace IdNet.Tests;

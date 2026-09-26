@@ -1,6 +1,7 @@
 using System.Net;
 using IdNet.Client;
-using IdNet.Core;
+using IdNet.Core.Net;
+using IdNet.Core.Tun;
 
 namespace IdNet.Mac;
 

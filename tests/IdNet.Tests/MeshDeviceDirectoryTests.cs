@@ -1,5 +1,6 @@
-using IdNet.Core;
 using Xunit;
+using IdNet.Core.Dns;
+using IdNet.Core.Protocol;
 
 namespace IdNet.Tests;
 

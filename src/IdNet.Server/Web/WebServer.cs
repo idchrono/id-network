@@ -1,6 +1,6 @@
 using System.Net;
-using IdNet.Core;
 using Microsoft.AspNetCore.Builder;
+using IdNet.Core.Coordination;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;

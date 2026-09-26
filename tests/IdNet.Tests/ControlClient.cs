@@ -1,6 +1,11 @@
 using System.Net;
 using System.Net.Sockets;
-using IdNet.Core;
+using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
+using IdNet.Core.Dns;
+using IdNet.Core.Mesh;
+using IdNet.Core.Protocol;
+using IdNet.Core.Tun;
 
 namespace IdNet.Tests;
 

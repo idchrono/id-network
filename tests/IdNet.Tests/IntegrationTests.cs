@@ -1,8 +1,13 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using IdNet.Core;
+using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
+using IdNet.Core.Mesh;
+using IdNet.Core.Protocol;
+using IdNet.Core.Tun;
 using System.Net;
 using System.Net.Sockets;
-using IdNet.Core;
 using Xunit;
 
 namespace IdNet.Tests;

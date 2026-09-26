@@ -1,7 +1,14 @@
 using System.Net;
 using System.Net.Sockets;
-using IdNet.Core;
+using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
+using IdNet.Core.Mesh;
+using IdNet.Core.Net;
+using IdNet.Core.Protocol;
+using IdNet.Core.Tun;
 using IdNet.Server;
+using IdNet.Core;
+using IdNet.Core.Dns;
 
 // idnet-server — the coordination + relay server (Linux, VPS). Clients are managed ONLY through the embedded web
 // UI (plan SPLIT): "Add device" mints a per-client node keypair (the device's identity), stores the record in
