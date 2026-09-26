@@ -28,7 +28,14 @@
     </div>
   </header>
 
-  <main class="single">
+  <nav id="navbar">
+    <button data-page="connection" class="active">Connection</button>
+    <button data-page="routing">Routing</button>
+    <button data-page="firewall">Firewall</button>
+    <button data-page="logs">Logs</button>
+  </nav>
+
+  <div id="page-connection" class="single page">
     <section class="card-block">
       <div class="net-head">
         <h2>Connection</h2>
@@ -69,42 +76,6 @@
       <p id="gateways-empty" class="dim">no exit-nodes available in the mesh.</p>
     </section>
 
-    <section class="card-block" id="extended-panel" style="display:none">
-      <h2>Extended Mode</h2>
-      <h3 style="margin:12px 0 8px">App Rules</h3>
-      <div class="net-head">
-        <span class="dim">Route specific applications through the mesh</span>
-        <span class="spacer"></span>
-        <button id="add-app-rule" class="ghost">+ select app</button>
-      </div>
-      <table id="app-rules">
-        <thead><tr><th>name</th><th>path</th><th></th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <p id="app-rules-empty" class="dim">no app rules configured.</p>
-
-      <h3 style="margin:16px 0 8px">Domain Rules</h3>
-      <div class="net-head">
-        <span class="dim">Route traffic to specific domains through the mesh</span>
-        <span class="spacer"></span>
-        <button id="add-domain-rule" class="ghost">+ add domain</button>
-      </div>
-      <table id="domain-rules">
-        <thead><tr><th>pattern</th><th>type</th><th></th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <p id="domain-rules-empty" class="dim">no domain rules configured.</p>
-      <p class="dim hint">Use <code>.example.com</code> for all subdomains, or <code>example.com</code> for exact match only. Exclude rules take priority over include.</p>
-
-      <h3 style="margin:16px 0 8px">DNS Cache</h3>
-      <table id="dns-cache">
-        <thead><tr><th>domain</th><th>ip</th><th>ttl left</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <p id="dns-cache-empty" class="dim">no resolved domains yet.</p>
-      <p class="dim hint">Resolved include-domain IPs with their remaining DNS TTL — entries drop out when the record expires. Refreshes every 5 s while connected in extended mode.</p>
-    </section>
-
     <section class="card-block">
       <h2>Statistics</h2>
       <div class="stats-speed">
@@ -130,7 +101,36 @@
       <p class="dim hint">speed = 6-second average · sent/received = IP traffic at the tunnel (wire overhead shown in the log) ·
        drop counters are locally observed only (no route / no exit / queue overflow / decrypt errors / blocked by access rules) — end-to-end UDP loss is not measured by the protocol.</p>
     </section>
+  </div>
 
+  <div id="page-routing" class="single page hidden">
+    <section class="card-block">
+      <h2>Domain Rules</h2>
+      <div class="net-head">
+        <span class="dim">Route traffic to specific domains through the mesh</span>
+        <span class="spacer"></span>
+        <button id="add-domain-rule" class="ghost">+ add domain</button>
+      </div>
+      <table id="domain-rules">
+        <thead><tr><th>pattern</th><th>type</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="domain-rules-empty" class="dim">no domain rules configured.</p>
+      <p class="dim hint">Use <code>.example.com</code> for all subdomains, or <code>example.com</code> for exact match only. Exclude rules take priority over include.</p>
+    </section>
+
+    <section class="card-block">
+      <h2>DNS Cache</h2>
+      <table id="dns-cache">
+        <thead><tr><th>domain</th><th>ip</th><th>ttl left</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="dns-cache-empty" class="dim">no resolved domains yet.</p>
+      <p class="dim hint">Resolved include-domain IPs with their remaining DNS TTL — entries drop out when the record expires. Refreshes every 5 s while connected in extended mode.</p>
+    </section>
+  </div>
+
+  <div id="page-firewall" class="single page hidden">
     <section class="card-block">
       <h2>Devices</h2>
       <table id="peers">
@@ -154,12 +154,14 @@
       <p id="access-rules-empty" class="dim">no access rules — all peers are allowed.</p>
       <p class="dim hint">Rules apply to direct peer-to-peer traffic only (full-tunnel exit routing is unaffected). Blocked packets are dropped silently and counted in Statistics as lost. Rules live on this machine (<code>~/.config/idnet/access-rules.json</code>) — the CLI's <code>access-rules</code> command edits the same file.</p>
     </section>
+  </div>
 
+  <div id="page-logs" class="single page hidden">
     <section class="card-block">
       <h2>Log</h2>
       <pre id="log" class="log"></pre>
     </section>
-  </main>
+  </div>
 
   <div id="toasts"></div>
 </div>

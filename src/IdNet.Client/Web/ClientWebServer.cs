@@ -65,7 +65,6 @@ public sealed class ClientWebServer : IAsyncDisposable
     // connection-time selection (POST /api/selection), not a profile field.
     private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex,
         bool? Stealth, string[]? LocalSubnets);
-    private sealed record AppRuleBody(string? Name, string? ExePath);
     private sealed record DomainRuleBody(string? Pattern, string? Type);
 
     // Per-peer access control (plan mesh-inter-device-access): ports are inclusive ranges; null/absent = all ports.
@@ -248,35 +247,6 @@ public sealed class ClientWebServer : IAsyncDisposable
         _app.MapGet("/api/logs", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, new { lines = AppLog.Snapshot() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
-        // ---- extended mode: processes -------------------------------------------------------
-        _app.MapGet("/api/processes", (HttpContext ctx) =>
-            Authorized(ctx, o.Token) ? Ok(ctx, new { processes = ProcessWatcher.ListRunningProcesses() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
-
-        // ---- extended mode: app rules -------------------------------------------------------
-        _app.MapGet("/api/app-rules", (HttpContext ctx) =>
-            Authorized(ctx, o.Token) ? Ok(ctx, new { rules = o.App.GetAppRules() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
-
-        _app.MapPost("/api/app-rules", async (HttpContext ctx) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            var b = await ctx.Request.ReadFromJsonAsync<AppRuleBody>(Json);
-            if (string.IsNullOrWhiteSpace(b?.Name)) return Err(ctx, "'name' is required", StatusCodes.Status400BadRequest);
-            var rule = o.App.AddAppRule(b!.Name!.Trim(), b.ExePath?.Trim());
-            return Ok(ctx, new { rule }, StatusCodes.Status201Created);
-        });
-
-        _app.MapPut("/api/app-rules/{id}", (HttpContext ctx, string id) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            return o.App.ToggleAppRule(id) ? Ok(ctx, new { ok = true }) : Err(ctx, $"unknown rule '{id}'", StatusCodes.Status404NotFound);
-        });
-
-        _app.MapDelete("/api/app-rules/{id}", (HttpContext ctx, string id) =>
-        {
-            if (!Authorized(ctx, o.Token)) return Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            return o.App.DeleteAppRule(id) ? Results.NoContent() : Err(ctx, $"unknown rule '{id}'", StatusCodes.Status404NotFound);
-        });
-
         // ---- extended mode: domain rules ----------------------------------------------------
         _app.MapGet("/api/domain-rules", (HttpContext ctx) =>
             Authorized(ctx, o.Token) ? Ok(ctx, new { rules = o.App.GetDomainRules() }) : Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
@@ -366,8 +336,6 @@ public sealed class ClientWebServer : IAsyncDisposable
             });
             o.App.StateChanged += onState;
             o.App.PresenceChanged += onPresence;
-            var onAppRules = new Action(() => onFrame("app-rules", JsonSerializer.SerializeToElement(new { rules = o.App.GetAppRules() }, Json).GetRawText()));
-            o.App.AppRulesChanged += onAppRules;
             var onLog = new Action(() => onFrame("log", JsonSerializer.SerializeToElement(new { line = LastLine() }, Json).GetRawText()));
             AppLog.Changed += onLog;
             var onStats = new Action<StatsSnapshot>(s => onFrame("stats", JsonSerializer.SerializeToElement(s, Json).GetRawText()));
@@ -390,7 +358,6 @@ public sealed class ClientWebServer : IAsyncDisposable
             {
                 o.App.StateChanged -= onState;
                 o.App.PresenceChanged -= onPresence;
-                o.App.AppRulesChanged -= onAppRules;
                 AppLog.Changed -= onLog;
                 o.App.Stats.Updated -= onStats;
             }

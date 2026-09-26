@@ -9,12 +9,10 @@ public sealed class DesktopApp
 {
     private readonly object _gate = new();
     private readonly string _profilesPath;
-    private readonly string? _appRulesPath;
     private readonly string? _domainRulesPath;
     private List<Profile> _profiles;
     private string? _activeId; // the last-selected connection target (profile id)
     private ConnMode _mode = ConnMode.Split; // the last-selected mode (chosen separately from the profile)
-    private List<AppRule> _appRules;
     private List<DomainRule> _domainRules;
 
     public Engine Engine { get; }
@@ -27,14 +25,12 @@ public sealed class DesktopApp
     /// every session the engine starts through its policy. Null path = <c>~/.config/idnet/access-rules.json</c>.</summary>
     public AccessRuleStore AccessRules { get; }
 
-    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? appRulesPath = null, string? domainRulesPath = null, string? accessRulesPath = null)
+    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? domainRulesPath = null, string? accessRulesPath = null)
     {
         Engine = new Engine();
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
-        _appRulesPath = appRulesPath;
         _domainRulesPath = domainRulesPath;
         (_profiles, _activeId, _mode) = ProfileStore.Load(_profilesPath);
-        _appRules = AppRuleStore.Load(_appRulesPath);
         _domainRules = DomainRuleStore.Load(_domainRulesPath);
         AccessRules = new AccessRuleStore(accessRulesPath);
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
@@ -58,9 +54,6 @@ public sealed class DesktopApp
 
     /// <summary>Peers joining/leaving the mesh.</summary>
     public event Action<MeshPresence>? PresenceChanged;
-
-    /// <summary>Raised when app rules are added, toggled, or deleted — the SSE stream pushes a fresh snapshot.</summary>
-    public event Action? AppRulesChanged;
 
     /// <summary>The /api/state payload: everything the UI shows on the main card.</summary>
     public object GetState()
@@ -303,54 +296,6 @@ public sealed class DesktopApp
         });
 
     public string? GetActiveProfileId() { lock (_gate) return _activeId; }
-
-    // ---- Extended mode: app rules ----------------------------------------------------------
-
-    public IReadOnlyList<AppRule> GetAppRules() { lock (_gate) return _appRules.ToList(); }
-
-    public AppRule AddAppRule(string name, string? exePath)
-    {
-        AppRule rule;
-        lock (_gate)
-        {
-            rule = new AppRule(Guid.NewGuid().ToString("N"), name, exePath, true);
-            _appRules.Add(rule);
-            AppRuleStore.Save(_appRules, _appRulesPath);
-        }
-        AppRulesChanged?.Invoke();
-        return rule;
-    }
-
-    public bool ToggleAppRule(string id)
-    {
-        bool changed;
-        lock (_gate)
-        {
-            var idx = _appRules.FindIndex(r => r.Id == id);
-            if (idx < 0) return false;
-            var old = _appRules[idx];
-            _appRules[idx] = old with { Enabled = !old.Enabled };
-            AppRuleStore.Save(_appRules, _appRulesPath);
-            changed = true;
-        }
-        if (changed) AppRulesChanged?.Invoke();
-        return changed;
-    }
-
-    public bool DeleteAppRule(string id)
-    {
-        bool changed;
-        lock (_gate)
-        {
-            var idx = _appRules.FindIndex(r => r.Id == id);
-            if (idx < 0) return false;
-            _appRules.RemoveAt(idx);
-            AppRuleStore.Save(_appRules, _appRulesPath);
-            changed = true;
-        }
-        if (changed) AppRulesChanged?.Invoke();
-        return changed;
-    }
 
     // ---- Extended mode: domain rules -------------------------------------------------------
 
