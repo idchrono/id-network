@@ -30,7 +30,7 @@ public sealed class Engine
         public required CancellationTokenSource Cts;
         public required ConnectParams Params;
         public required IPAddress ServerIp; // the resolved control endpoint — the platform carves it back out of a full tunnel
-        public DnsServer? Dns;    // local resolver (plan server-controlled-dns): 127.0.0.1:5353, stopped before the node
+        public DnsServer? Dns;    // local resolver (plan server-controlled-dns) on loopback <see cref="LocalDnsPort"/>, stopped before the node
         public DnsEndpoint? DnsEp; // the policy endpoint the resolver is currently configured for (hot-swap marker)
         public Action<DnsEndpoint?>? DnsPolicyHandler; // the exact DnsPolicyChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
@@ -112,10 +112,10 @@ public sealed class Engine
     public string? ServerVersion => _session?.Node.ServerVersion;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
 
-    /// <summary>The local DNS resolver's loopback port (plan server-controlled-dns): the <see cref="DnsRedirect"/>
-    /// nat chain points the host's udp/tcp 53 at <c>127.0.0.1:&lt;port&gt;</c> while the server's DNS policy is
-    /// active. Null while no session is up or the bind failed.</summary>
-    public const int LocalDnsPort = 5353;
+    /// <summary>The local DNS resolver's loopback port (plan server-controlled-dns): the platform redirection points
+    /// the host's udp/tcp 53 at <c>127.0.0.1:&lt;port&gt;</c> while a DNS policy is active. Deliberately NOT 5353 — that
+    /// port is commonly taken (on macOS Chrome/mDNS bind it), which made the resolver unbindable and mesh DNS dead.</summary>
+    public const int LocalDnsPort = 15353;
 
     /// <summary>The live session's local resolver port (null when the resolver is not running) — shown in the UI.</summary>
     public int? LocalResolverPort
@@ -385,10 +385,19 @@ public sealed class Engine
         var ct = s.Cts.Token;
         try
         {
-            _ = Task.Run(() => s.Node.StartAsync(ct), ct);
+            var startTask = Task.Run(() => s.Node.StartAsync(ct), ct);
             WatchForTunnelDeath(s, ct); // plan auto-reconnect: a pump exit that is not our own teardown re-establishes the session
 
-            var ip = await NetConfig.WaitForOverlayIpAsync(() => s.Node.OverlayIp, TimeSpan.FromSeconds(15));
+            // Registration can fail for many reasons (refusal, PSK mismatch, server silence, socket error): surface the REAL one —
+            // previously this task's fault went unobserved and every failure looked like a generic overlay-IP timeout.
+            var ipWait = NetConfig.WaitForOverlayIpAsync(() => s.Node.OverlayIp, TimeSpan.FromSeconds(15));
+            if (await Task.WhenAny(startTask, ipWait) == startTask && !ct.IsCancellationRequested && startTask.IsFaulted)
+            {
+                var reason = FailureReason(startTask); // null when the fault was our own cancellation — a graceful stop, not an error
+                if (reason is not null) { await FailAsync(s, reason); return; }
+            }
+
+            var ip = ct.IsCancellationRequested ? null : await ipWait;
             if (ct.IsCancellationRequested) return;
             if (ip is null)
             {
@@ -500,6 +509,12 @@ public sealed class Engine
         }
     }
 
+    /// <summary>The real registration/connect failure from a faulted StartAsync task — its root exception's message, so the
+    /// status line says WHY (rejection reason, server silence, socket error) instead of a generic timeout. Null when every inner
+    /// exception was our own cancellation.</summary>
+    private static string? FailureReason(Task startTask) =>
+        startTask.Exception?.Flatten().InnerExceptions.FirstOrDefault(e => e is not OperationCanceledException)?.Message;
+
     /// <summary>Registration/connect failure: tear everything down and surface the error in the status line.</summary>
     private async Task FailAsync(Session s, string message)
     {
@@ -519,7 +534,13 @@ public sealed class Engine
             {
                 while (!ct.IsCancellationRequested && s.Node.TunPump is null) await Task.Delay(50, ct).ConfigureAwait(false); // StartAsync assigns the pump right after registration
                 var pump = s.Node.TunPump; if (pump is null || ct.IsCancellationRequested) return;
-                try { await pump.ConfigureAwait(false); } catch (OperationCanceledException) { /* intentional teardown */ return; } catch { /* unexpected fault — a dead read loop means the tunnel died either way */ }
+                try { await pump.ConfigureAwait(false); } 
+                catch (OperationCanceledException) { /* intentional teardown */ return; } 
+                catch (Exception e) // an unlogged fault here is undiagnosable: "tun pump exited" must say WHY the read loop died
+                {
+                    var why = e.InnerException is { } i ? $"{e.GetType().Name}: {e.Message} — inner: {i.GetType().Name}: {i.Message}" : $"{e.GetType().Name}: {e.Message}";
+                    AppLog.Add($"tun pump exited unexpectedly: {why}"); // a dead read loop means the tunnel died either way — re-establish below
+                }
             }
             catch (OperationCanceledException) { return; } // session torn down while waiting for registration to finish
 
