@@ -4,7 +4,7 @@ title: macOS client (idnet-mac)
 description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, /etc/resolver mesh DNS, launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: current
-generated: { by: agent/claude-opus-5, at: 2026-09-26T00:00:00Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-26T23:02:06Z }
 ---
 
 # macOS client (`idnet-mac`) — architecture
@@ -105,15 +105,15 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
 
 ## Mesh DNS (`/etc/resolver/idnet`)
 
-The shared engine runs a local resolver (`DnsServer` on `127.0.0.1:5353`) that answers `*.idnet` from the live
-mesh peers and forwards everything else to the server's DNS policy endpoint. Linux points the host at it with an
+The shared engine runs a local resolver (`DnsServer` on `127.0.0.1:15353`, `Engine.LocalDnsPort`) that answers
+`*.idnet` from the live mesh peers and forwards everything else to the server's DNS policy endpoint. Linux points the host at it with an
 `IDNETDNS` iptables REDIRECT chain; macOS has no iptables, so the client uses the **per-domain resolver
 directory** (`man 5 resolver`) instead:
 
 ```
 /etc/resolver/idnet
   nameserver 127.0.0.1
-  port 5353
+  port 15353
 ```
 
 That file is the only macOS mechanism that can point a domain at a resolver on a **non-53 port**

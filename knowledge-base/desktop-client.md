@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-desktop)
 description: Linux desktop client with profiles, embedded web UI, tray, service mode, runtime exit-node selection, local DNS resolver, and per-app/per-domain extended routing.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-26T07:29:04Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-26T23:02:06Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -123,8 +123,8 @@ endpoint (the gateway's overlay IP + port) to every member: inside `Registered` 
 `DnsPolicy` frame when it changes (the built-in gateway joins the default network, so the endpoint appears and
 disappears with its presence). The client does two things with the policy:
 
-- **Local resolver** — every live session runs Core's `DnsServer` on **`127.0.0.1:5353`**
-  (`Engine.LocalDnsPort`, loopback only, torn down **before** the node on stop):
+- **Local resolver** — every live session runs Core's `DnsServer` on **`127.0.0.1:15353`**
+  (`Engine.LocalDnsPort`, loopback only, torn down **before** the node on stop; deliberately not 5353 — that port is commonly taken, e.g. by Chrome/mDNS on macOS):
   - **`<device>.<network>.idnet`** answers from the **live mesh peer list** (Core's `MeshDeviceDirectory` — a client
     has no server registry to read, so only the peers we can actually reach resolve; names matched through
     `DnsServer.NormalizeName` on both sides, network-strict; a peer without an overlay IP doesn't resolve).
@@ -133,7 +133,7 @@ disappears with its presence). The client does two things with the policy:
     Without a policy (server without DNS, or no gateway registered) the resolver runs **zone-only** and foreign
     names get REFUSED (the existing no-upstream behavior).
 - **System redirection** — while a policy is active, an `IDNETDNS` nat chain (Core's `DnsRedirect`; needs
-  root/CAP_NET_ADMIN) REDIRECTs the host's own DNS (udp/tcp 53) to `127.0.0.1:5353`. A leading
+  root/CAP_NET_ADMIN) REDIRECTs the host's own DNS (udp/tcp 53) to `127.0.0.1:15353`. A leading
   `-d 100.64.0.0/10 -j RETURN` is loop avoidance: the resolver's own upstream queries (destined for the overlay
   space) must not re-enter the redirect. The chain is installed when a policy arrives, removed on a null policy,
   on disconnect, and by `cleanup-routing`.
@@ -312,5 +312,5 @@ the `tun` module load at boot. The UI token is printed to the journal:
 - Tray via `libappindicator3` only (GNOME/KDE ship it as `libayatana-appindicator3`); no DBus menu, no system-tray
   fallback. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
 - The `IDNETDNS` redirection (see above) needs root/CAP_NET_ADMIN like the rest of the client; without it the local
-  resolver still answers on `127.0.0.1:5353` but the host has to point its resolver at it manually. Android's
+  resolver still answers on `127.0.0.1:15353` but the host has to point its resolver at it manually. Android's
   `VpnService` points the phone's resolver at the server's endpoint instead — it has no iptables equivalent.
