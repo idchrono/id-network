@@ -2,7 +2,7 @@ using System.Net;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 
-namespace IdNet.Client;
+namespace IdNet.Client.Linux;
 
 /// <summary>The Linux OS layer of <see cref="ClientHost"/>: a <see cref="LinuxTun"/> device via
 /// <c>/dev/net/tun</c>, <c>ip</c> addressing and policy routing, the <c>IDNETDNS</c> iptables chain for system

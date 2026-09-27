@@ -1,4 +1,4 @@
-namespace IdNet.Client;
+namespace IdNet.Client.Linux;
 
 public sealed class DomainRuleEngine
 {

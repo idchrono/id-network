@@ -1,4 +1,5 @@
 using IdNet.Client;
+using IdNet.Client.Linux;
 
 // idnet-desktop — the idnet mesh client for Linux desktops (the IdNet.Droid analogue): profiles, one-time config
 // import, connect/disconnect, a local web UI (same pattern as the server's admin UI) and an optional tray icon.

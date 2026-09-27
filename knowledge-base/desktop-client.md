@@ -9,14 +9,14 @@ generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-26T
 
 # Linux desktop client (`idnet-desktop`) — architecture
 
-The `IdNet.Droid` analogue for Linux: one self-contained binary (**`idnet-desktop`**, `src/IdNet.Client`) that
+The `IdNet.Droid` analogue for Linux: one self-contained binary (**`idnet-desktop`**, `src/IdNet.Client.Linux`) that
 reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `LinuxTun`) and wraps it in one process
 with three front doors.
 
 > **Project layout.** Everything described here that is not Linux-specific lives in **`src/IdNet.Client.Core`** —
 > `ClientHost` (the program itself: one-shot commands, single instance, service mode, web UI, signals),
 > `DesktopApp`, the `Engine` state machine, `ProfileStore`/`StatsStore`/`AccessRuleStore`, the CLI and the web UI
-> with its SPA. `src/IdNet.Client` is its **Linux platform layer**: `LinuxPlatform` (TUN, `ip` routing, the
+> with its SPA. `src/IdNet.Client.Linux` is its **Linux platform layer** (namespace `IdNet.Client.Linux`): `LinuxPlatform` (TUN, `ip` routing, the
 > `IDNETDNS` chain, exit-node NAT), `LinuxExtendedMode` (`ProcessWatcher` + `DnsInterceptor`) and the tray. The
 > macOS client ([macos-client.md](macos-client.md)) is the same core with a `MacPlatform`, so the two binaries
 > only differ where the operating system does.

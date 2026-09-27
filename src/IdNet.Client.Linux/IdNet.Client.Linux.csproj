@@ -7,7 +7,7 @@
          The same binary doubles as a headless service: 'idnet-desktop' with a config file argument joins
          straight from a web-UI config (no profiles needed), the tray skips itself without a display. -->
     <AssemblyName>idnet-desktop</AssemblyName>
-    <RootNamespace>IdNet.Client</RootNamespace>
+    <RootNamespace>IdNet.Client.Linux</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />

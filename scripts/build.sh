@@ -11,9 +11,9 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-$(command -v dotnet || true)}"
-SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"   # -> idnet-server (coordination + relay + web UI)
-DESKTOP_PROJ="src/IdNet.Client/IdNet.Client.csproj"   # -> idnet-desktop (the Linux client: web UI + tray; also a headless service)
-MAC_PROJ="src/IdNet.Mac/IdNet.Mac.csproj"             # -> idnet-mac (macOS client: utun + web UI; also a headless launchd service)
+SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"              # -> idnet-server (coordination + relay + web UI)
+DESKTOP_PROJ="src/IdNet.Client.Linux/IdNet.Client.Linux.csproj"  # -> idnet-desktop (the Linux client: web UI + tray; also a headless service)
+MAC_PROJ="src/IdNet.Mac/IdNet.Mac.csproj"                        # -> idnet-mac (macOS client: utun + web UI; also a headless launchd service)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
 CONFIG="Release"
 OUT="$REPO_ROOT/artifacts"

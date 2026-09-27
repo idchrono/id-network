@@ -2,7 +2,7 @@ using System.Net;
 using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 
-namespace IdNet.Client;
+namespace IdNet.Client.Linux;
 
 /// <summary>Linux extended mode for one tunnel session: the per-app cgroup watcher (<see cref="ProcessWatcher"/>)
 /// and the per-domain DNS interceptor (<see cref="DnsInterceptor"/>) behind the marked-:53 redirect, on top of the

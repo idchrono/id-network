@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace IdNet.Client;
+namespace IdNet.Client.Linux;
 
 /// <summary>System tray icon via libappindicator3 (the StatusNotifier implementation most Linux desktops ship).
 /// Entirely OPTIONAL: no library, no display, or any P/Invoke hiccup → the app runs without a tray (a headless
