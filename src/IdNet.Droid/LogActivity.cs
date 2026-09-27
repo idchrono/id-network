@@ -18,7 +18,7 @@ public sealed class LogActivity : Activity
         base.OnCreate(savedInstanceState);
 
         var col = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        col.SetPadding(32, 96, 32, 32); // top padding clears the status bar — buttons under it swallow taps
+        col.SetPadding(32, 96, 32, 128); // top padding clears the status bar — buttons under it swallow taps
 
         var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         var bCopy = new Button(this) { Text = "Copy logs" }; bCopy.Click += (_, _) => CopyLogs();
