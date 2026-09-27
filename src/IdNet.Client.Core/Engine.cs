@@ -591,7 +591,8 @@ public sealed class Engine
                 string? err = ConnectCore(single);
                 if (err is not null) { AppLog.Add($"reconnect attempt {_reconAttempts + 1} failed: {err}"); _reconAttempts++; }
                 else if (!await AwaitSessionSettledAsync(ct).ConfigureAwait(false)) { AppLog.Add($"reconnect attempt {_reconAttempts + 1} did not reach a connected session (registration failure or teardown)"); _reconAttempts++; }
-                else return; // live and Connected — its own pump watch re-arms on the next death, budget already reset there
+                else if (CurrentTunDead()) { AppLog.Add($"reconnect attempt {_reconAttempts + 1} reached Connected but its TUN pump is already dead — retrying"); _reconAttempts++; }
+                else return; // live and Connected with a living data plane — its own pump watch re-arms on the next death, budget already reset there
 
                 if (ct.IsCancellationRequested) return;   // user Stop/Connect landed mid-attempt: no further attempts, silent exit
                 try { await Task.Delay(MeshNode.ReconnectBackoff(_reconAttempts), ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
@@ -620,6 +621,13 @@ public sealed class Engine
             try { await Task.Delay(250, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return false; }
         }
         return State == TunnelState.Connected; // timeout: judge by current state — a session stuck in Connecting past the deadline is not one we can count on
+    }
+
+    /// <summary>True when the live session's TUN pump has already faulted. Closes the arm race where a pump death lands while this loop is mid-attempt and ArmReconnect swallows it, leaving "Connected" with a dead data plane.</summary>
+    private bool CurrentTunDead()
+    {
+        Session? s; lock (_gate) s = _session;
+        return State == TunnelState.Connected && (s?.Node.TunPump is null || s.Node.TunPump.IsCompleted);
     }
 
     /// <summary>Tears down whatever session is currently active, with an end reason that keeps stats.json honest (plan auto-reconnect risk note). No-op when idle.</summary>

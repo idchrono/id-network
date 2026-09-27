@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, /etc/resolver mesh DNS, launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: current
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-26T23:02:06Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-27T11:49:46Z }
 ---
 
 # macOS client (`idnet-client-mac`) — architecture
@@ -84,6 +84,10 @@ off-macOS the constructor throws a clear "utun is macOS-only" error (guarded by 
 surfaces as a connect error (the service stays up for the web UI to retry). The 4-byte framing is pure logic
 (`UtunFraming`) and unit-tested off-macOS.
 
+Both native buffers must be allocated **pinned** (`GCHandle.Alloc(buf, GCHandleType.Pinned)`): the reader's single
+reused read buffer once, and each write frame per call — a Normal handle makes `AddrOfPinnedObject()` throw on every
+use (see [Known pitfalls](#known-pitfalls)).
+
 ## Routing (`MacNetConfig`)
 
 Shells out to `ifconfig`/`route` — the same "one helper, same errors" approach as `NetConfig` on Linux, with the
@@ -95,13 +99,18 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
 - **Full tunnel:** macOS has no `fwmark`/`SO_MARK` (Linux's loop-avoidance), so full tunnel is the classic
   **/1 default split** — `route add -net 0.0.0.0/1 <overlayIp>` + `route add -net 128.0.0.0/1 <overlayIp>` (all of
   IPv4, without touching the real default route) — plus a per-server escape route `route add -host <server_ip>
-  <physical-gateway>` (resolved first via `route -n get -inet <server_ip>`), so idnet's own control/data traffic
-  escapes instead of looping back into the tunnel. The machine-local `localSubnets` (`routing.json`) become LAN
-  bypass routes out the physical gateway. Teardown removes the escape route, the bypasses and the two /1 defaults;
-  `cleanup-routing` (crash recovery) flushes the /1 defaults.
-- Because the escape route needs the **resolved server IP** and the /1 routes need the **overlay IP** as gateway,
-  `MacPlatform.SetupFullTunnel` refuses (before touching the kernel) when either is missing — the engine passes
-  both in `TunnelRouting`, captured at connect and at teardown.
+  <physical-gateway>` (resolved first via `route -n get -inet <server_ip>`; its output is indented —
+  `    gateway: …` — so lines are trimmed before matching), so idnet's own control/data traffic escapes instead of
+  looping back into the tunnel. The machine-local `localSubnets` (`routing.json`) become LAN bypass routes out the
+  physical gateway. Teardown removes the escape route, the bypasses and the two /1 defaults; `cleanup-routing`
+  (crash recovery) flushes the /1 defaults. Without that escape route a full-tunnel client cuts itself off from its
+  own server within a minute of NAT/conntrack expiry — which is why setup refuses rather than installs it anyway
+  (below).
+- Because the escape route needs the **resolved server IP** and the **physical gateway**, and the /1 routes need
+  the **overlay IP** as gateway, `MacPlatform.SetupFullTunnel` refuses (before touching the kernel) when any of
+  them is missing — including an unresolvable physical gateway (`ResolveGateway` returned null); the engine falls
+  back to split mode with a log line. The other values are passed in `TunnelRouting`, captured at connect and at
+  teardown.
 
 ## Mesh DNS (`/etc/resolver/idnet`)
 
@@ -176,6 +185,14 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
 
 ## Known pitfalls
 
+- **Unpinned `GCHandle`s kill the data plane silently** (`MacTun`, fixed 2026-09-27): both native buffers must be
+  allocated with `GCHandleType.Pinned`. With a Normal handle, `AddrOfPinnedObject()` throws
+  `InvalidOperationException: Handle is not pinned.` on every call — the reader loop died ~50 ms after start and
+  `Write` (called for each *received* IP packet) threw inside `MeshNode.OnData`, which used to kill the UDP receive
+  loop with no log line. Symptom in full tunnel: first handshake round-trip succeeds, then every frame "went
+  unanswered" while rx stays frozen — peers' replies pile up unread in the socket buffer and look like a dead peer.
+  The receive loop now catches per-frame faults and logs them (`udp: receive handler faulted …`), so any future
+  variant surfaces instead of vanishing.
 - **`CTLIOCGINFO` fails with errno 2 (ENOENT)**: the kernel control `com.apple.net.utun_control` is only
   registered once the utun IOKit driver has attached (`utun_register_control()` in `bsd/net/if_utun.c`).
   ENOENT means the driver is NOT loaded on that Mac — check `ifconfig utun0` (healthy Macs always have

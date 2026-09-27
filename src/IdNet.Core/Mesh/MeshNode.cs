@@ -495,6 +495,8 @@ public sealed class MeshNode : IAsyncDisposable
             peer.LastHandshakeAttemptUtc = DateTime.UtcNow;
         }
         if (retrying) Diag?.Invoke($"udp: handshake to {peer.NodeIdHex} went unanswered — re-initiating");
+        var eps = peer.Endpoints;
+        if (eps is not null && eps.Count > 0) Diag?.Invoke($"udp: endpoints for {peer.NodeIdHex}: [{string.Join(", ", eps.Select(e => e.ToString()))}] direct={(object?)peer.DirectEp ?? "none"} viaRelayLastRx={peer.LastRxViaRelay}");
         await SendFrameAsync(UdpType.HsInit, peer.NodeIdHex, m1, peer, ct).ConfigureAwait(false);
     }
 
@@ -519,15 +521,18 @@ public sealed class MeshNode : IAsyncDisposable
 
         if (!_opt.ForceRelay && peer?.DirectEp is not null)
         {
+            if (type != UdpType.Data) Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: direct to confirmed endpoint {peer.DirectEp}");
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
         }
         else if (!_opt.ForceRelay && peer is not null && !peer.LastRxViaRelay && FirstRoutableEndpoint(peer) is { } ep)
         {
-            await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false); // try first known candidate directly
+            if (type != UdpType.Data) Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: direct to candidate endpoint {ep}"); // try first known candidate directly
+            await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false);
         }
         else
         {
-            await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false); // relay through the server
+            if (type != UdpType.Data) Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: relay via server {_opt.ServerUdp}"); // relay through the server
+            await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);
         }
         _stats.UdpFrameSent(datagram.Length); // post-seal length: the bytes that actually went out
     }
@@ -553,18 +558,18 @@ public sealed class MeshNode : IAsyncDisposable
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
 
-            if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol / foreign traffic
-            _stats.UdpFrameReceived(r.Buffer.Length);
-            // Reply-path hint: remember how this peer reached us (relay vs direct) so our next frame to it follows
-            // the same path until a direct one is confirmed — see SendFrameAsync.
-            if (env.SrcId.Length == 16 && _peers.TryGetValue(Identity.Display(env.SrcId), out var known))
+            try // a single malformed or foreign packet must never kill the receive loop — log and keep going
             {
-                known.LastRxViaRelay = r.RemoteEndPoint.Equals(_opt.ServerUdp);
-                known.LastRxSealed = env.Sealed;
-            }
+                if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol / foreign traffic
+                _stats.UdpFrameReceived(r.Buffer.Length);
+                // Reply-path hint: remember how this peer reached us (relay vs direct) so our next frame to it follows
+                // the same path until a direct one is confirmed — see SendFrameAsync.
+                if (env.SrcId.Length == 16 && _peers.TryGetValue(Identity.Display(env.SrcId), out var known))
+                {
+                    known.LastRxViaRelay = r.RemoteEndPoint.Equals(_opt.ServerUdp);
+                    known.LastRxSealed = env.Sealed;
+                }
 
-            try // a single malformed or forged packet must never kill the receive loop
-            {
                 switch (env.Type)
                 {
                     case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint, env.Sealed).ConfigureAwait(false); break;
@@ -575,6 +580,9 @@ public sealed class MeshNode : IAsyncDisposable
                 }
             }
             catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; } // teardown in flight — end the loop cleanly
+            catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; } // tun/udp disposed by a racing teardown
+            catch (Exception e) { Diag?.Invoke($"udp: receive handler faulted ({e.GetType().Name}: {e.Message}) — frame dropped, loop continues"); }
         }
     }
 
