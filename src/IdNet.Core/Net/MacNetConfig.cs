@@ -38,6 +38,9 @@ public static class MacNetConfig
     {
         TeardownFullTunnel(serverIp, localSubnets);
         var gw = ResolveGateway(serverIp);
+        // Without the physical gateway there is no escape route for idnet's own traffic — installing the /1
+        // defaults would black-hole the control link within a minute. Refuse; the caller falls back to split mode.
+        if (gw is null) throw new InvalidOperationException($"could not resolve the physical gateway for {serverIp}");
         foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw, overlayIp, localSubnets)) RunIpc(cmd, args);
     }
 
@@ -138,8 +141,12 @@ public static class MacNetConfig
             using var p = Process.Start(psi)!;
             string? line;
             while ((line = p.StandardOutput.ReadLine()) is not null)
-                if (line.StartsWith("gateway:", StringComparison.Ordinal))
-                    return IPAddress.Parse(line["gateway:".Length..].Trim());
+            {
+                // route(8) indents its fields ("    gateway: 192.168.x.x") — trim before matching, or this never hits on macOS.
+                var t = line.TrimStart();
+                if (t.StartsWith("gateway:", StringComparison.Ordinal))
+                    return IPAddress.Parse(t["gateway:".Length..].Trim());
+            }
             p.WaitForExit();
             return null;
         }

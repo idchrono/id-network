@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-desktop)
 description: Linux desktop client with profiles, embedded web UI, tray, service mode, runtime exit-node selection, local DNS resolver, and per-app/per-domain extended routing.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-26T23:02:06Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-27T11:49:46Z }
 ---
 
 # Linux desktop client (`idnet-desktop`) — architecture
@@ -250,7 +250,10 @@ A TUN device can die mid-session (fd read error, interface reset): the pump task
   (stats record end reason "tunnel lost"), then reconnects with the same profile: status
   `reconnecting… (attempt N/10)`, up to `MeshNode.MaxReconnectAttempts` attempts at `MeshNode.ReconnectBackoff`
   backoff (1 s → 30 s capped, ≈3 minutes). Because `Connect()` returns before registration settles, each attempt is
-  judged by waiting for the new session to actually reach Connected (`AwaitSessionSettledAsync`).
+  judged by waiting for the new session to actually reach Connected (`AwaitSessionSettledAsync`) **and** verifying
+  its TUN pump has not already faulted (`CurrentTunDead`): a pump death that lands mid-loop would otherwise be
+  swallowed by `ArmReconnect`'s idempotent re-arm, leaving "Connected" over a dead data plane. Such an attempt is
+  counted as failed and retried.
 - **Exhaustion** — state Idle + status "error: reconnect failed after 10 attempts — press Connect". The shared
   counter resets only when a re-established session reaches Connected, so a session that dies immediately cannot
   mint fresh 10-attempt windows forever.

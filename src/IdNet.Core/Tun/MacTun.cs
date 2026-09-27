@@ -180,7 +180,7 @@ public sealed class MacTun : ITun
     private void ReaderLoop(Func<byte[], int, CancellationToken, ValueTask> onPacket, CancellationToken ct)
     {
         var buf = new byte[ReadMtu + UtunFraming.HeaderLen];
-        var pinned = GCHandle.Alloc(buf); // pin once: every read lands in the same buffer
+        var pinned = GCHandle.Alloc(buf, GCHandleType.Pinned); // pin once: every read lands in the same buffer (a Normal handle makes AddrOfPinnedObject throw)
         var ptr = pinned.AddrOfPinnedObject();
         try
         {
@@ -205,7 +205,7 @@ public sealed class MacTun : ITun
     public void Write(ReadOnlySpan<byte> ipPacket)
     {
         var framed = UtunFraming.Prepend(ipPacket.ToArray());
-        var pinned = GCHandle.Alloc(framed);
+        var pinned = GCHandle.Alloc(framed, GCHandleType.Pinned); // a Normal handle makes AddrOfPinnedObject throw on every write
         try
         {
             lock (_writeLock)
