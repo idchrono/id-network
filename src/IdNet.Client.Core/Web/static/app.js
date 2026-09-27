@@ -129,8 +129,6 @@ function renderProfiles() {
       </tr>`
     )
     .join("");
-
-  renderProfiles();
 }
 
 // The Routing page is always visible; local subnets are persisted settings.
