@@ -6,13 +6,10 @@ const state = {
   token: new URLSearchParams(location.search).get("token") || localStorage.getItem("idnet.client.token") || null,
   profiles: [],
   activeId: null,
-  mode: "split",
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
   localSubnets: [],
-  domainRules: [],
   accessRules: [],
-  dnsCache: [],
   gateways: [],
   activeGateway: null,
 };
@@ -80,7 +77,6 @@ function connectSse() {
     state.st = JSON.parse(e.data);
     renderConnection(); renderPeers(); renderHeader(); renderGatewayPanel();
     api("/api/stats").then(renderStats).catch(() => {}); // transitions (connect/disconnect) re-baseline the stats card
-    if (state.mode === "extended") refreshDnsCache(); // connect fills it, disconnect clears it — no waiting for the poll
   });
   es.addEventListener("stats", (e) => renderStats(JSON.parse(e.data))); // 1 Hz while a session is live
   es.addEventListener("peers", (e) => { // peers list changed — the frame carries the fresh list directly
@@ -134,39 +130,12 @@ function renderProfiles() {
     )
     .join("");
 
-  renderModeRadios();
+  renderProfiles();
 }
 
-// The mode is a connection-time selection persisted by the client (not a profile field); the radios always
-// mirror state.mode, and are locked while the tunnel is not idle. This UI is shared by every client binary, so
-// a mode the running platform cannot do (extended on macOS) is disabled with the platform's own reason on it —
-// the server-side connect refuses it too, this just says why before you try.
-function renderModeRadios() {
-  const platform = state.st.platform || {};
-  const extendedOk = platform.extendedMode !== false;
-  let mode = state.mode === "extended" ? "extended" : state.mode === "full" ? "full" : "split";
-  if (mode === "extended" && !extendedOk) mode = "split";
-  $(`#mode-${mode}`).checked = true;
-  const locked = state.st.state !== "idle";
-  document.querySelectorAll('input[name="conn-mode"]').forEach((r) => { r.disabled = locked; });
-
-  const ext = $("#mode-extended");
-  if (ext) {
-    ext.disabled = locked || !extendedOk;
-    const label = ext.closest("label");
-    if (label) {
-      label.classList.toggle("dim", !extendedOk);
-      label.title = extendedOk ? "" : `not available on ${platform.name || "this platform"}: ${platform.extendedModeReason || ""}`;
-    }
-  }
-}
-
-// The Routing page is always visible; local subnets and domain rules are persisted settings, the DNS cache renders
-// empty until a session in extended mode fills it (polling self-guards on mode + connection state).
+// The Routing page is always visible; local subnets are persisted settings.
 function renderRoutingPage() {
   renderLocalSubnets();
-  renderDomainRules();
-  renderDnsCache();
 }
 
 // Local subnets: machine-local routing settings (~/.config/idnet/routing.json), not per profile — they apply to
@@ -185,42 +154,6 @@ async function refreshRoutingSettings() {
   } catch {}
 }
 
-function renderDomainRules() {
-  const tbody = $("#domain-rules tbody");
-  if (!tbody) return;
-  $("#domain-rules-empty").style.display = state.domainRules.length ? "none" : "";
-  tbody.innerHTML = state.domainRules
-    .map((r) => `<tr class="${r.enabled ? '' : 'dim'}">
-      <td class="name mono">${esc(r.pattern)}</td>
-      <td><span class="badge ${r.type === 'exclude' ? 'key' : ''}">${esc(r.type)}</span></td>
-      <td class="row-actions">
-        <button data-domain-toggle="${r.id}">${r.enabled ? "disable" : "enable"}</button>
-        <button data-domain-del="${r.id}" class="danger">delete</button>
-      </td>
-    </tr>`)
-    .join("");
-}
-
-// The live DNS cache of the extended-mode interceptor: resolved include-domain IPs with their remaining TTL.
-// Sorted for a stable view (the server-side dictionary has no enumeration order).
-function renderDnsCache() {
-  const tbody = $("#dns-cache tbody");
-  if (!tbody) return;
-  const entries = [...state.dnsCache].sort((a, b) => a.domain.localeCompare(b.domain) || a.ip.localeCompare(b.ip));
-  $("#dns-cache-empty").style.display = entries.length ? "none" : "";
-  const now = Date.now();
-  tbody.innerHTML = entries
-    .map((e) => {
-      const leftSec = Math.round((new Date(e.expiresUtc).getTime() - now) / 1000);
-      return `<tr>
-        <td class="name mono">${esc(e.domain)}</td>
-        <td class="mono">${esc(e.ip)}</td>
-        <td class="mono dim">${leftSec > 0 ? fmtDur(leftSec) : "expired"}</td>
-      </tr>`;
-    })
-    .join("");
-}
-
 function renderConnection() {
   const s = state.st;
   const p = selectedProfile();
@@ -232,13 +165,11 @@ function renderConnection() {
   btn.classList.toggle("active", up || busy);
   btn.disabled = busy && !up;
 
-  renderModeRadios();
-
   if (p) {
     $("#summary").textContent =
       `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
       (s.exitNode ? " · EXIT NODE" : "") +
-      ((up ? s.fullTunnel : state.mode === "full") ? " · full tunnel" : "") +
+      (up ? " · full tunnel" : "") +
       (s.overlayIp ? ` · ${s.overlayIp}/${(s.subnet || "").split("/")[1] || 16}` : "");
   }
 
@@ -523,7 +454,6 @@ $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") clos
 async function refreshProfiles() {
   const data = await api("/api/profiles");
   state.profiles = data.profiles || [];
-  state.mode = data.mode === "full" ? "full" : data.mode === "extended" ? "extended" : "split";
   const valid = state.activeId
     && data.profiles.some((p) => p.id === state.activeId);
   if (!valid) state.activeId = data.activeId;
@@ -532,18 +462,10 @@ async function refreshProfiles() {
   renderRoutingPage();
 }
 
-async function refreshDomainRules() {
-  try {
-    const data = await api("/api/domain-rules");
-    state.domainRules = data.rules || [];
-    renderDomainRules();
-  } catch {}
-}
-
-// Persist the selection (target + mode) so a reopened window restores it. Fire-and-forget: a failure just
+// Persist the selection so a reopened window restores it. Fire-and-forget: a failure just
 // means the client couldn't persist it (it toasts), the local state stays what the user picked.
 function pushSelection() {
-  api("/api/selection", { method: "POST", body: JSON.stringify({ profileId: state.activeId, mode: state.mode }) })
+  api("/api/selection", { method: "POST", body: JSON.stringify({ profileId: state.activeId }) })
     .catch((e) => toast(e.message, true));
 }
 
@@ -559,7 +481,7 @@ function openProfileModal(existing) {
     </div>
     <div class="field"><label>network PSK <span class="dim">(hex — from the server or an imported config)</span></label>
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
-    <p class="dim hint">DNS is served by the mesh server — nothing to configure here (the client points its system DNS at the mesh automatically while connected). The tunnel mode (split / full) and local subnets are picked on this machine, not per profile.</p>
+    <p class="dim hint">DNS is served by the mesh server — nothing to configure here (the client points its system DNS at the mesh automatically while connected). Local subnets are picked on this machine, not per profile.</p>
     <div class="btns">
       <button id="m-save" class="primary">save</button>
       <button id="m-cancel" class="ghost">cancel</button>
@@ -636,8 +558,7 @@ async function doConnect() {
   const active = state.activeId;
   if (!active) return;
   try {
-    const full = state.mode === "full";
-    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active, fullTunnel: full }) });
+    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active, fullTunnel: true }) });
   } catch (e) { toast(e.message, true); }
 }
 
@@ -663,10 +584,7 @@ async function enter(token) {
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
     api("/api/stats").then(renderStats).catch(() => {});
     refreshRoutingSettings();
-    refreshDomainRules();
     refreshAccessRules();
-    if (state.mode === "extended") refreshDnsCache();
-    startDnsCachePolling();
     startAccessRulesPolling();
     connectSse();
   } catch (e) {
@@ -688,7 +606,6 @@ $("#gate-form").addEventListener("submit", (e) => {
 $("#logout").onclick = () => {
   localStorage.removeItem("idnet.client.token");
   state.token = null;
-  if (dnsCacheTimer) { clearInterval(dnsCacheTimer); dnsCacheTimer = null; }
   if (accessRulesTimer) { clearInterval(accessRulesTimer); accessRulesTimer = null; }
   if (es) { es.close(); es = null; }
   showGate();
@@ -713,16 +630,6 @@ if (gatewaySel) gatewaySel.onchange = (e) => {
     .then(() => toast(nodeIdHex ? "exit-node selected" : "exit-node preference cleared"))
     .catch((err) => toast(err.message, true));
 };
-// The mode is locked while the tunnel is active (the radios are disabled then); a change persists the selection.
-document.querySelectorAll('input[name="conn-mode"]').forEach((r) => {
-  r.onchange = () => {
-    if (state.st.state !== "idle") { renderModeRadios(); return; }
-    state.mode = r.value;
-    renderConnection();
-    pushSelection();
-  };
-});
-
 $("#profiles").addEventListener("click", (e) => {
   const id = e.target.dataset.edit || e.target.dataset.del;
   if (!id) return;
@@ -747,58 +654,6 @@ if (saveLocalSubnetsBtn) saveLocalSubnetsBtn.onclick = async () => {
     toast("local subnets saved");
   } catch (e) { toast(e.message, true); }
 };
-
-// ---- extended mode: domain rules ------------------------------------------------------------
-const addDomainRuleBtn = $("#add-domain-rule");
-if (addDomainRuleBtn) addDomainRuleBtn.onclick = () => {
-  showModal(`
-    <h2>Add domain rule</h2>
-    <div class="field"><label>pattern <span class="dim">(.example.com for subdomains)</span></label><input id="dr-pattern" placeholder=".example.com"></div>
-    <div class="field"><label>type</label><select id="dr-type"><option value="include">include</option><option value="exclude">exclude</option></select></div>
-    <div class="btns">
-      <button id="dr-save" class="primary">add</button>
-      <button id="dr-cancel" class="ghost">cancel</button>
-      <p id="dr-error" class="error"></p>
-    </div>`);
-  $("#dr-cancel").onclick = closeModal;
-  $("#dr-save").onclick = async () => {
-    const pattern = $("#dr-pattern").value.trim();
-    if (!pattern) { $("#dr-error").textContent = "pattern is required"; return; }
-    try {
-      await api("/api/domain-rules", { method: "POST", body: JSON.stringify({ pattern, type: $("#dr-type").value }) });
-      closeModal();
-      await refreshDomainRules();
-      toast("domain rule added");
-    } catch (e) { $("#dr-error").textContent = e.message; }
-  };
-};
-
-$("#domain-rules").addEventListener("click", (e) => {
-  const toggleId = e.target.dataset.domainToggle;
-  const delId = e.target.dataset.domainDel;
-  if (toggleId) {
-    api("/api/domain-rules/" + toggleId, { method: "PUT" }).then(refreshDomainRules).catch((err) => toast(err.message, true));
-  } else if (delId && confirm("delete this domain rule?")) {
-    api("/api/domain-rules/" + delId, { method: "DELETE" }).then(() => { toast("rule deleted"); return refreshDomainRules(); }).catch((err) => toast(err.message, true));
-  }
-});
-
-// ---- extended mode: dns cache ---------------------------------------------------------------
-let dnsCacheTimer = null;
-async function refreshDnsCache() {
-  try {
-    const data = await api("/api/dns-cache");
-    state.dnsCache = data.entries || [];
-    renderDnsCache();
-  } catch {}
-}
-// Polls only while extended mode is selected and a session is live — the cache exists nowhere else.
-function startDnsCachePolling() {
-  if (dnsCacheTimer) clearInterval(dnsCacheTimer);
-  dnsCacheTimer = setInterval(() => {
-    if (state.mode === "extended" && state.st.state !== "idle") refreshDnsCache();
-  }, 5000);
-}
 
 if (state.token) enter(state.token);
 else showGate();

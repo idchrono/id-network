@@ -47,11 +47,7 @@
         <select id="profile-select" title="profile"></select>
         <button id="toggle" class="primary big">Connect</button>
       </div>
-      <div class="mode-row">
-        <label class="checkline"><input type="radio" name="conn-mode" id="mode-split" class="check" value="split"> split <span class="dim">(mesh devices only)</span></label>
-        <label class="checkline"><input type="radio" name="conn-mode" id="mode-full" class="check" value="full"> full tunnel <span class="dim">(route everything through the mesh's exit node)</span></label>
-        <label class="checkline"><input type="radio" name="conn-mode" id="mode-extended" class="check" value="extended"> extended <span class="dim">(per-app and per-domain routing)</span></label>
-      </div>
+
       <p id="summary" class="dim mono"></p>
       <p id="status" class="status"></p>
       <table id="profiles">
@@ -107,7 +103,7 @@
     <section class="card-block">
       <h2>Local subnets</h2>
       <div class="net-head">
-        <span class="dim">CIDRs that stay on the physical interface — LAN bypass in full-tunnel and extended mode</span>
+        <span class="dim">CIDRs that stay on the physical interface — LAN bypass in full-tunnel mode</span>
         <span class="spacer"></span>
         <button id="save-local-subnets" class="primary">save</button>
       </div>
@@ -115,30 +111,7 @@
       <p class="dim hint">Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations never enters the tunnel — it stays on this machine's physical interface even in full-tunnel mode. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied at connect time.</p>
     </section>
 
-    <section class="card-block">
-      <h2>Domain Rules</h2>
-      <div class="net-head">
-        <span class="dim">Route traffic to specific domains through the mesh</span>
-        <span class="spacer"></span>
-        <button id="add-domain-rule" class="ghost">+ add domain</button>
-      </div>
-      <table id="domain-rules">
-        <thead><tr><th>pattern</th><th>type</th><th></th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <p id="domain-rules-empty" class="dim">no domain rules configured.</p>
-      <p class="dim hint">Use <code>.example.com</code> for all subdomains, or <code>example.com</code> for exact match only. Exclude rules take priority over include.</p>
-    </section>
 
-    <section class="card-block">
-      <h2>DNS Cache</h2>
-      <table id="dns-cache">
-        <thead><tr><th>domain</th><th>ip</th><th>ttl left</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <p id="dns-cache-empty" class="dim">no resolved domains yet.</p>
-      <p class="dim hint">Resolved include-domain IPs with their remaining DNS TTL — entries drop out when the record expires. Refreshes every 5 s while connected in extended mode.</p>
-    </section>
   </div>
 
   <div id="page-firewall" class="single page hidden">
