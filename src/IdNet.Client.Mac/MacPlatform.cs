@@ -3,7 +3,7 @@ using IdNet.Client;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 
-namespace IdNet.Mac;
+namespace IdNet.Client.Mac;
 
 /// <summary>The macOS OS layer of <see cref="ClientHost"/>. Darwin has no <c>/dev/net/tun</c>, no <c>fwmark</c>
 /// and no iptables, so each piece has its own shape:

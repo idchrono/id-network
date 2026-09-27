@@ -1,5 +1,5 @@
 using IdNet.Client;
-using IdNet.Mac;
+using IdNet.Client.Mac;
 
 // idnet-mac — the idnet mesh client for macOS (the idnet-desktop / IdNet.Droid analogue): profiles, one-time
 // join-link/config import, connect/disconnect and a local web UI (same pattern as the server's admin UI). The TUN

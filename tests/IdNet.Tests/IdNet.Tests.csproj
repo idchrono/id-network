@@ -27,7 +27,7 @@
     <!-- ExtendedModeTests exercises the Linux platform layer (DomainRuleEngine, DnsInterceptor). -->
     <ProjectReference Include="..\..\src\IdNet.Client.Linux\IdNet.Client.Linux.csproj" />
     <!-- MacPlatformTests exercises the macOS platform layer (refusals + routing inputs). -->
-    <ProjectReference Include="..\..\src\IdNet.Mac\IdNet.Mac.csproj" />
+    <ProjectReference Include="..\..\src\IdNet.Client.Mac\IdNet.Client.Mac.csproj" />
   </ItemGroup>
 
 </Project>

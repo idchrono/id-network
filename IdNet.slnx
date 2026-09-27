@@ -12,7 +12,7 @@
     <Project Path="src/IdNet.Server/IdNet.Server.csproj" />
     <Project Path="src/IdNet.Client.Core/IdNet.Client.Core.csproj" />
     <Project Path="src/IdNet.Client.Linux/IdNet.Client.Linux.csproj" />
-    <Project Path="src/IdNet.Mac/IdNet.Mac.csproj" />
+    <Project Path="src/IdNet.Client.Mac/IdNet.Client.Mac.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/IdNet.Tests/IdNet.Tests.csproj" />

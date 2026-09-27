@@ -25,7 +25,7 @@ src/IdNet.Client.Core/  ClientHost.cs DesktopApp.cs Engine.cs ProfileStore.cs St
                      Cli/   Web/ClientWebServer.cs Web/static/   # shared CLI + local token-gated web UI (Kestrel) + SPA
 src/IdNet.Client.Linux/  Program.cs   # -> idnet-desktop (the Linux client): the Linux layer of IdNet.Client.Core
                          LinuxPlatform.cs LinuxExtendedMode.cs ProcessWatcher.cs DnsInterceptor.cs Tray.cs
-src/IdNet.Mac/     Program.cs MacPlatform.cs   # -> idnet-mac (the macOS client): utun + ifconfig/route + /etc/resolver
+src/IdNet.Client.Mac/  Program.cs MacPlatform.cs   # -> idnet-mac (the macOS client): utun + ifconfig/route + /etc/resolver
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegrationTests.cs RegistryContractTests.cs
                       NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
                         DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs

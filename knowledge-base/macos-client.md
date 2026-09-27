@@ -10,7 +10,7 @@ generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-26T
 # macOS client (`idnet-mac`) — architecture
 
 The `IdNet.Client.Linux` / `IdNet.Droid` analogue for macOS: one self-contained binary (**`idnet-mac`**,
-`src/IdNet.Mac`) that reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `ClientConfig`)
+`src/IdNet.Client.Mac`) that reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `ClientConfig`)
 **and** the whole client application — profiles, tunnel engine, CLI, web UI — from
 [`src/IdNet.Client.Core`](desktop-client.md). What this project contains is the Darwin platform layer and a
 `Program.cs`: ~120 lines. That is the point of the split — the Linux and macOS clients cannot drift in anything
@@ -29,7 +29,7 @@ but the operating system.
 | utun device, ifconfig/route commands, `/etc/resolver` file | `IdNet.Core` (`MacTun`, `MacNetConfig`) | pure Darwin glue, unit-tested off-macOS through its command/content builders |
 | profiles, `Engine` state machine, stats, access rules, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-desktop` |
 | the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
-| `MacPlatform` + `Program.cs` (usage text, binary name) | `src/IdNet.Mac` | the entire macOS-specific surface |
+| `MacPlatform` + `Program.cs` (usage text, binary name) | `src/IdNet.Client.Mac` | the entire macOS-specific surface |
 
 `ClientHost.RunAsync(args, new ClientHostOptions("idnet-mac", Usage, new MacPlatform()))` **is** the program:
 one-shot commands, the single-instance socket, service mode, the web UI, signals and shutdown all come from the
