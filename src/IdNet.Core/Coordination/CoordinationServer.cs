@@ -442,8 +442,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         lock (_gate) member.PreferredGatewayNodeId = sg.NodeIdHex;
         _diag?.Invoke($"gateway: {member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)]} selected preferred exit-node: {sg.NodeIdHex ?? "(auto)"}");
 
-        DnsEndpoint? dnsEp = null;
-        if (sg.NodeIdHex is not null)
+        DnsEndpoint? dnsEp = _dnsEndpoint?.Invoke(net.Id);
+        if (dnsEp is null && sg.NodeIdHex is not null)
         {
             lock (_gate)
             {
@@ -451,7 +451,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     dnsEp = new DnsEndpoint(gw.OverlayIp, 53);
             }
         }
-        if (dnsEp is null) dnsEp = _dnsEndpoint?.Invoke(net.Id);
         _ = SafeSendAsync(member, new DnsPolicy { Dns = dnsEp });
     }
 
