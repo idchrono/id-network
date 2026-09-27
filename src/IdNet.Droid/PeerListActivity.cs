@@ -28,7 +28,7 @@ public sealed class PeerListActivity : Activity
         base.OnCreate(savedInstanceState);
 
         var form = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        form.SetPadding(32, 96, 32, 128); // top clears status bar; bottom clears navigation buttons
+        form.SetPadding(32, 96, 32, 32); // top clears status bar; bottom matches main window
         var scroll = new ScrollView(this); scroll.AddView(form); SetContentView(scroll);
 
         var title = new TextView(this) { TextSize = 20f }; title.Text = "Mesh peers";

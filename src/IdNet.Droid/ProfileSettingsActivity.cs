@@ -27,7 +27,7 @@ public sealed class ProfileSettingsActivity : Activity
         (_profiles, _active) = ProfileStore.Load(this);
 
         var col = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        col.SetPadding(32, 96, 32, 16);
+        col.SetPadding(32, 96, 32, 32);
 
         var title = new TextView(this) { TextSize = 20f } ; title.Text = "Profiles";
         col.AddView(title);
