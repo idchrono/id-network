@@ -21,7 +21,7 @@ public sealed record ConnectParams(
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool FullTunnel, bool Stealth, bool ExitNode = false,
     IReadOnlyList<string>? LocalSubnets = null, bool ExtendedMode = false,
-    string? PreferredExitNodeId = null);
+    string? PreferredExitNodeId = null, bool DnsForwarding = true);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
@@ -336,34 +336,33 @@ public sealed class Engine
     {
         lock (_dnsGate)
         {
-            if (s.Cts.IsCancellationRequested) return; // teardown is running (or done) — never build a resolver for a dead session
-            if (Equals(s.DnsEp, ep) && s.Dns is not null) return; // the (re)registration repeated the policy
+            if (s.Cts.IsCancellationRequested) return;
+            if (Equals(s.DnsEp, ep) && s.Dns is not null) return;
             s.DnsEp = ep;
+            var forwarding = s.Params.DnsForwarding && ep is not null;
             try
             {
                 if (s.Dns is { } old) { try { old.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
                 var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
                 var dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"),
-                    upstreams: ep is null ? [] : [new IPEndPoint(IPAddress.Parse(ep.Ip), ep.Port)],
+                    upstreams: forwarding ? [new IPEndPoint(IPAddress.Parse(ep!.Ip), ep.Port)] : [],
                     forwardMode: DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: IPAddress.Loopback);
                 dns.Start();
                 s.Dns = dns;
-                // How much of the host's DNS is rerouted is the platform's call (Linux redirects all of :53 through
-                // an nat chain; macOS claims the mesh zone through /etc/resolver) — it reports back what it did.
                 string redirect;
                 try
                 {
-                    if (ep is null) { _platform.RemoveDnsRedirect(); redirect = "system DNS redirection off"; }
+                    if (!forwarding) { _platform.RemoveDnsRedirect(); redirect = "system DNS redirection off"; }
                     else redirect = _platform.InstallDnsRedirect(dns.Port);
                 }
                 catch (Exception re)
                 {
                     redirect = "system DNS unchanged";
-                    AppLog.Add($"system dns redirect: could not {(ep is null ? "remove" : "install")} it on {_platform.Name}: {re.Message} — the resolver still answers on 127.0.0.1:{dns.Port}");
+                    AppLog.Add($"system dns redirect: could not {(forwarding ? "install" : "remove")} it on {_platform.Name}: {re.Message} — the resolver still answers on 127.0.0.1:{dns.Port}");
                 }
-                AppLog.Add(ep is null
-                    ? $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (no server DNS policy — foreign names REFUSED, {redirect})"
-                    : $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via the mesh to {ep.Ip}:{ep.Port} ({redirect})");
+                AppLog.Add(!forwarding
+                    ? $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (dns forwarding off, {redirect})"
+                    : $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via the mesh to {ep!.Ip}:{ep.Port} ({redirect})");
             }
             catch (Exception ex)
             {
