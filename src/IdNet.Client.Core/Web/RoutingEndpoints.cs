@@ -8,12 +8,12 @@ namespace IdNet.Client.Web;
 /// (<see cref="RoutingSettings"/>), applied at connect time.</summary>
 internal static class RoutingEndpoints
 {
-    private sealed record RoutingBody(string[]? LocalSubnets, bool? DnsForwarding);
+    private sealed record RoutingBody(string[]? LocalSubnets);
 
     public static void Map(WebApplication app, WebOptions o)
     {
         app.MapGet("/api/routing", (HttpContext ctx) =>
-            ApiResults.Authorized(ctx, o.Token) ? ApiResults.Ok(ctx, new { localSubnets = o.App.Routing.LocalSubnets, dnsForwarding = o.App.Routing.DnsForwarding }) : ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+            ApiResults.Authorized(ctx, o.Token) ? ApiResults.Ok(ctx, new { localSubnets = o.App.Routing.LocalSubnets }) : ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
         app.MapPut("/api/routing", async (HttpContext ctx) =>
         {
@@ -21,7 +21,6 @@ internal static class RoutingEndpoints
             var b = await ctx.Request.ReadFromJsonAsync<RoutingBody>(ApiResults.Json);
             if (b is null) return ApiResults.Err(ctx, "body is required", StatusCodes.Status400BadRequest);
             if (b.LocalSubnets is not null) o.App.Routing.SetLocalSubnets(b.LocalSubnets);
-            if (b.DnsForwarding is not null) o.App.Routing.SetDnsForwarding(b.DnsForwarding.Value);
             return ApiResults.Ok(ctx, new { ok = true });
         });
     }

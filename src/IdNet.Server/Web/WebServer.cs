@@ -2,7 +2,6 @@ using System.Net;
 using Microsoft.AspNetCore.Builder;
 using IdNet.Core.Coordination;
 using IdNet.Server.Backup;
-using IdNet.Server.Dns;
 using IdNet.Server.Net;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Hosting;
@@ -19,13 +18,10 @@ namespace IdNet.Server.Web;
 /// config, and the public <c>/join/…</c> endpoints redeem from it (null only in tests that don't wire it).
 /// <see cref="JoinLinkTtl"/> is null by default = the store's own default (10 minutes); <see cref="ServerAddress"/>
 /// is the auto-detected WAN address (plan auto-server-address) stamped into new configs and join links — null in
-/// tests that don't wire it, which keeps the request-Host fallback. <see cref="DnsStore"/> / <see cref="DnsCtl"/>
-/// are the DNS settings (dns.json) + runtime listener (plan server-controlled-dns) — the <c>/api/dns</c> endpoints
-/// read/apply them (null only in tests that don't wire DNS). <see cref="Backups"/> is the in-server backup
+/// tests that don't wire it, which keeps the request-Host fallback. <see cref="Backups"/> is the in-server backup
 /// service (plan container-deploy) — the <c>/api/backups*</c> endpoints manage it and its <c>Completed</c> event
-/// feeds the SSE <c>backup</c> event (null only in tests that don't wire it). <see cref="DnsBroadcast"/> is the
-/// runtime DNS-policy push to members after a settings change — null = no live broadcaster wired (tests).</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, DnsStore? DnsStore = null, DnsController? DnsCtl = null, BackupService? Backups = null, IDnsPolicyBroadcaster? DnsBroadcast = null);
+/// feeds the SSE <c>backup</c> event (null only in tests that don't wire it).</summary>
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
@@ -72,7 +68,6 @@ public sealed class WebServer : IAsyncDisposable
         NetworksEndpoints.Map(_app, o);
         ServerAddressEndpoint.Map(_app, o);
         ClientsEndpoints.Map(_app, o, ui);
-        DnsEndpoints.Map(_app, o);
         BackupsEndpoints.Map(_app, o);
         EventsEndpoint.Map(_app, o);
 

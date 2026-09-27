@@ -5,10 +5,10 @@ using IdNet.Core.Tun;
 namespace IdNet.Client.Linux;
 
 /// <summary>The Linux OS layer of <see cref="ClientHost"/>: a <see cref="LinuxTun"/> device via
-/// <c>/dev/net/tun</c>, <c>ip</c> addressing and policy routing, the <c>IDNETDNS</c> iptables chain for system
-/// DNS, iptables MASQUERADE for the exit-node role and the full extended mode (per-app cgroup marking +
-/// per-domain DNS interception). Everything here needs root or CAP_NET_ADMIN — exactly what the binary already
-/// required. No behavioural change: each member forwards to the helper the engine used to call directly.</summary>
+/// <c>/dev/net/tun</c>, <c>ip</c> addressing and policy routing, iptables MASQUERADE for the exit-node role and the
+/// full extended mode (per-app cgroup marking + per-domain DNS interception). Everything here needs root or
+/// CAP_NET_ADMIN — exactly what the binary already required. No behavioural change: each member forwards to the
+/// helper the engine used to call directly.</summary>
 public sealed class LinuxPlatform : IClientPlatform
 {
     public string Name => "Linux";
@@ -32,14 +32,6 @@ public sealed class LinuxPlatform : IClientPlatform
     public string? ExtendedModeUnsupported => null;
 
     public IExtendedModeRuntime CreateExtendedMode(Action<string> log) => new LinuxExtendedMode(log);
-
-    public string InstallDnsRedirect(int localPort)
-    {
-        DnsRedirect.Install(localPort);
-        return "system DNS redirected";
-    }
-
-    public void RemoveDnsRedirect() => DnsRedirect.Remove();
 
     public void CleanupRouting() => NetConfig.CleanupRouting();
 }

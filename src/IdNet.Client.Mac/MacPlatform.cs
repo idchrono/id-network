@@ -14,14 +14,11 @@ namespace IdNet.Client.Mac;
 ///   <c>0.0.0.0/1 + 128.0.0.0/1</c> split (all of IPv4 without touching the real default route) plus a host
 ///   route for the server out the physical gateway, which is Darwin's answer to the Linux fwmark escape — hence
 ///   the server and overlay addresses this platform insists on.</item>
-/// <item>Mesh DNS — <c>/etc/resolver/idnet</c>, the only macOS mechanism that can point a domain at a resolver
-///   on a non-53 port. Foreign names keep the system's own DNS path (the gateway still answers them for a
-///   full-tunnel host, through the resolver's mesh upstream).</item>
-/// <item>Exit node and extended mode — refused by name: both are iptables/nftables + cgroup features with no
-///   Darwin equivalent, so the shared web UI can say so instead of silently doing nothing.</item>
-/// </list>
-/// Everything here needs root (creating a utun, editing routes, writing <c>/etc/resolver</c>) — run under
-/// <c>sudo</c> or as the launchd LaunchDaemon.</summary>
+ /// <item>Exit node and extended mode — refused by name: both are iptables/nftables + cgroup features with no
+ ///   Darwin equivalent, so the shared web UI can say so instead of silently doing nothing.</item>
+ /// </list>
+ /// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
+ /// LaunchDaemon.</summary>
 public sealed class MacPlatform : IClientPlatform
 {
     public string Name => "macOS";
@@ -54,14 +51,6 @@ public sealed class MacPlatform : IClientPlatform
         "per-app routing needs cgroup v2 + nftables socket marking and per-domain routing needs an nftables IP set — macOS has neither; use split or full tunnel";
 
     public IExtendedModeRuntime CreateExtendedMode(Action<string> log) => throw new PlatformNotSupportedException(ExtendedModeUnsupported);
-
-    public string InstallDnsRedirect(int localPort)
-    {
-        MacNetConfig.InstallResolver(localPort);
-        return $"*.{MacNetConfig.MeshZone} via {MacNetConfig.ResolverPath}; other names keep the system resolver";
-    }
-
-    public void RemoveDnsRedirect() => MacNetConfig.RemoveResolver();
 
     public void CleanupRouting() => NetConfig.CleanupRouting();
 }

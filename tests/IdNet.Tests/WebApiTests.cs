@@ -539,19 +539,6 @@ public class WebApiTests : IAsyncLifetime
         finally { await web.DisposeAsync(); }
     }
 
-    // ---- DNS (plan server-controlled-dns): this fixture wires NO DNS — the endpoints must say so ----------
-
-    [Fact]
-    public async Task Dns_Endpoints_Report_Not_Wired_As_503()
-    {
-        using var get = await AuthAsync(HttpMethod.Get, "/api/dns");
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, get.StatusCode);
-        Assert.Contains("not wired", await get.Content.ReadAsStringAsync());
-
-        using var put = await AuthAsync(HttpMethod.Put, "/api/dns", new { enabled = true, port = 53, useDoh = false, dohUrl = "", plainUpstream = (string?)null });
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, put.StatusCode);
-    }
-
     // ---- network writes: 501 until T2 ---------------------------------------------------------
 
     [Theory]

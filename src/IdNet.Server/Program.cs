@@ -7,10 +7,8 @@ using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 using IdNet.Server.Backup;
-using IdNet.Server.Dns;
 using IdNet.Server.Net;
 using IdNet.Core;
-using IdNet.Core.Dns;
 
 // idnet-server — the coordination + relay server (Linux, VPS). Clients are managed ONLY through the embedded web
 // UI (plan SPLIT): "Add device" mints a per-client node keypair (the device's identity), stores the record in
@@ -27,7 +25,7 @@ const string Usage = """
 
       --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
                                (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
-      --data DIR             data directory holding networks.json + clients.json + dns.json (env IDNET_DATA_DIR, default ./data)
+       --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
       --networks PATH        networks.json at an explicit path (default <data>/networks.json)
       --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1; with --exit-node it ALSO
                                binds the gateway's overlay IP (mesh members reach it over the overlay). It never
@@ -41,13 +39,9 @@ const string Usage = """
 
       Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
       (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
-      IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
+       IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
 
-      DNS (zone 'idnet.', foreign-name DoH/upstream) is configured in the web ui — it persists to dns.json in the
-      data dir. With --exit-node the endpoint (the gateway's overlay IP) is served to default-network members at
-      registration; without a gateway no endpoint is served (a warning shows in the web ui).
-
-      Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
+       Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
      any member gets internet with `idnet-client-linux --config FILE --full-tunnel`. Full tunnel needs an advertised
      gateway in the mesh.
     """;
@@ -130,13 +124,6 @@ int Serve(string[] a)
     var backups = new BackupService(dataDir, log: m => Console.WriteLine(m));
 
 
-    // DNS (plan server-controlled-dns): the server is the mesh's single DNS authority — settings live in dns.json
-    // (web UI is the sole editor; sane defaults on a fresh install) and the runtime listener is owned by a
-    // DnsController so the web UI can toggle/rebind it without a restart.
-    DnsStore dnsStore;
-    try { dnsStore = new DnsStore(Path.Combine(dataDir, "dns.json")); }
-    catch (Exception ex) { Console.Error.WriteLine($"dns store: {ex.Message}\n"); return 2; }
-
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
@@ -160,31 +147,12 @@ int Serve(string[] a)
     // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
     // pubkey matches, MAC verifies against the network PSK. Stealth is per-network (the shared PSK), so no per-client
     // boxes to maintain. Revoking one evicts its live session (R7); the next (re)register is refused as revoked.
-    // The served DNS endpoint (the gateway's overlay IP + the configured port) is resolved lazily — it depends on
-    // the controller's live listener state AND the gateway's registration, both of which settle after this ctor.
-    DnsController? dnsCtl = null;
-    DnsEndpoint? EndpointFor(string networkId) =>
-        networkId == NetworkInfo.DefaultNetworkId && dnsCtl is not null
-            ? dnsCtl.EndpointFor(dnsStore.Current)
-            : null; // the built-in gateway joins the default network only — other networks get no DNS for now
     var server = new CoordinationServer(networks, tcp, udp,
         diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null,
         clientLookup: clients.FindByNodeId,
         persistAssignedIp: clients.SetAssignedIp,
         assignedIps: clients.GetAssignedIps,
-        endpointObserved: publicAddress.Observe,
-        dnsEndpoint: EndpointFor);
-    // The coordination server is both capabilities: the live gateway lookup (INetworkRegistry) and the *.idnet directory.
-    dnsCtl = new DnsController(server, server, verbose ? m => Console.WriteLine($"[diag] {m}") : null);
-    server.GatewayPresenceChanged += netId =>
-    {
-        // The endpoint IS the gateway's overlay IP — a (re)registration or departure may have moved/dropped it.
-        var ep = EndpointFor(netId);
-        server.SendToNetwork(netId, new DnsPolicy { Dns = ep });
-        Console.WriteLine(ep is null
-            ? $"[dns] policy: no endpoint served to network '{netId}' (DNS off, listener down, or no gateway) — pushed to members"
-            : $"[dns] policy: endpoint {ep.Ip}:{ep.Port} served to network '{netId}' — pushed to members");
-    };
+        endpointObserved: publicAddress.Observe);
     bool multiNet = networks.Count > 1;
     server.PresenceChanged += p =>
     {
@@ -205,21 +173,12 @@ int Serve(string[] a)
         Console.WriteLine($"idnet-server v{AppVersion.Current} listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
         foreach (var n in networks)
             Console.WriteLine($"network    : '{n.Id}' — {n.Name}  subnet={n.Subnet}");
-        Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json, dns.json — clients and dns are managed in the web ui)");
+        Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json — both are managed in the web ui)");
         // Echo the key actually in use: every "membership MAC mismatch" rejection means client ≠ this value, so printing it
         // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
         // (Other networks' PSKs live in the networks file only — not printed.)
         Console.WriteLine($"psk in use : {server.PskHex}   (network 'default')");
         Console.WriteLine($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
-
-        // Start (or keep stopped) the DNS listener from the persisted settings. A bind failure is a WARNING, not a
-        // fatal error: the mesh serves fine without DNS, and the operator fixes the port in the web ui. The endpoint
-        // itself is pushed to members when the gateway registers (GatewayPresenceChanged below).
-        var dnsErr = dnsCtl.Apply(dnsStore.Current);
-        if (dnsErr is not null)
-            Console.Error.WriteLine($"warning: {dnsErr} — DNS is down; the mesh keeps serving, fix the port in the web ui");
-        else if (dnsStore.Current.Enabled)
-            Console.WriteLine($"dns       : udp :{dnsCtl.Port}  zone '{DnsServer.Zone}.'  (endpoint is pushed to members once the gateway registers)");
 
         // Backups (plan container-deploy): start the schedule loop under the main CTS and echo the persisted
         // settings — the web ui (when up) edits them; the loop re-reads the config every pass.
@@ -274,7 +233,7 @@ int Serve(string[] a)
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, DnsStore: dnsStore, DnsCtl: dnsCtl, Backups: backups, DnsBroadcast: server));
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, Backups: backups));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
                 Console.WriteLine("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -292,7 +251,6 @@ int Serve(string[] a)
     finally
     {
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        dnsCtl.DisposeAsync().AsTask().GetAwaiter().GetResult(); // stop the DNS listener before the gateway + server go
         gwNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // closes the gateway's control socket -> server observes departure
         gwTun?.Dispose();
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();

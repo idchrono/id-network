@@ -296,8 +296,7 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            fullTunnel, p.Stealth, ExitNode, Routing.LocalSubnets, extendedMode,
-            DnsForwarding: Routing.DnsForwarding));
+            fullTunnel, p.Stealth, ExitNode, Routing.LocalSubnets, extendedMode));
         if (err is null)
             PersistSelection(p.Id, extendedMode ? ConnMode.Extended : fullTunnel ? ConnMode.Full : ConnMode.Split);
         return err;

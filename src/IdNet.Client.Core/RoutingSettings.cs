@@ -23,20 +23,14 @@ public sealed class RoutingSettings
     public RoutingSettings(string? path = null)
     {
         _path = path ?? DefaultPath;
-        (_localSubnets, _dnsForwarding) = Load(_path);
+        _localSubnets = Load(_path);
     }
 
-    private sealed record FileShape(List<string>? LocalSubnets, bool? DnsForwarding);
+    private sealed record FileShape(List<string>? LocalSubnets);
 
     /// <summary>The CIDRs that must bypass the tunnel (LAN, printer, NAS…). A missing/corrupt file falls back to
     /// <see cref="DefaultLan"/>; an explicit list — even empty ("route everything through the mesh") — is respected.</summary>
     public IReadOnlyList<string> LocalSubnets { get { lock (_gate) return _localSubnets; } }
-
-    /// <summary>When true, foreign DNS queries are forwarded through the mesh DNS endpoint (server-side resolution).
-    /// When false, the local resolver answers *.idnet only and the system keeps its original DNS (no redirect).
-    /// Default: true (existing behaviour).</summary>
-    public bool DnsForwarding { get { lock (_gate) return _dnsForwarding; } }
-    private bool _dnsForwarding;
 
     /// <summary>Replaces the whole list and persists it. Entries are trimmed, empties dropped (a bad CIDR is kept —
     /// the kernel rejects it per-entry at connect time with a logged warning, same as before this setting moved).</summary>
@@ -44,33 +38,24 @@ public sealed class RoutingSettings
     {
         var clean = new List<string>((subnets ?? []).Select(s => s.Trim()).Where(s => s.Length > 0));
         lock (_gate) _localSubnets = clean;
-        Save(_path, clean, _dnsForwarding);
+        Save(_path, clean);
     }
 
-    /// <summary>Sets whether foreign DNS queries are forwarded through the mesh. Persists immediately.</summary>
-    public void SetDnsForwarding(bool value)
+    public static List<string> Load(string path)
     {
-        lock (_gate) _dnsForwarding = value;
-        Save(_path, _localSubnets, value);
-    }
-
-    public static (List<string> LocalSubnets, bool DnsForwarding) Load(string path)
-    {
-        if (!File.Exists(path)) return ([DefaultLan], true);
+        if (!File.Exists(path)) return [DefaultLan];
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
-            var subnets = shape?.LocalSubnets is not null ? new List<string>(shape.LocalSubnets) : [DefaultLan];
-            var dns = shape?.DnsForwarding ?? true;
-            return (subnets, dns);
+            return shape?.LocalSubnets is not null ? new List<string>(shape.LocalSubnets) : [DefaultLan];
         }
-        catch (JsonException) { return ([DefaultLan], true); }
+        catch (JsonException) { return [DefaultLan]; }
     }
 
-    public static void Save(string path, List<string> localSubnets, bool dnsForwarding)
+    public static void Save(string path, List<string> localSubnets)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(localSubnets, dnsForwarding), new JsonSerializerOptions { WriteIndented = false }));
+        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(localSubnets), new JsonSerializerOptions { WriteIndented = false }));
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
             try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
     }
@@ -105,7 +90,7 @@ public sealed class RoutingSettings
                 }
 
             // No key anywhere -> nothing to migrate. A key present but all-empty is still migrated (the user cleared it).
-            if (sawKey || seen.Count > 0) Save(target, [.. seen], true);
+            if (sawKey || seen.Count > 0) Save(target, [.. seen]);
         }
         catch (Exception) { /* missing/corrupt profiles.json — best effort */ }
     }

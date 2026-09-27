@@ -12,8 +12,8 @@ namespace IdNet.Client;
 public sealed record TunnelRouting(
     string Interface, IPAddress? ServerIp, IPAddress? OverlayIp, IReadOnlyList<string>? LocalSubnets);
 
-/// <summary>The OS layer of the client: creating the TUN device, addressing it, full-tunnel routing, system-DNS
-/// redirection, exit-node NAT and extended mode. <see cref="Engine"/> is written entirely against this interface,
+/// <summary>The OS layer of the client: creating the TUN device, addressing it, full-tunnel routing, exit-node NAT
+/// and extended mode. <see cref="Engine"/> is written entirely against this interface,
 /// so a platform port is one implementation plus a <c>Program.cs</c> — see <c>LinuxPlatform</c> (idnet-client-linux)
 /// and <c>MacPlatform</c> (idnet-client-mac). Features a platform does not have are refused by NAME (an
 /// <c>…Unsupported</c> reason string) rather than silently no-oped, so the shared web UI can explain itself.</summary>
@@ -47,14 +47,6 @@ public interface IClientPlatform
     /// <summary>Create the per-session extended-mode runtime (only called when <see cref="ExtendedModeUnsupported"/>
     /// is null).</summary>
     IExtendedModeRuntime CreateExtendedMode(Action<string> log);
-
-    /// <summary>Point the host's own DNS at the local mesh resolver on <paramref name="localPort"/>. Returns a
-    /// one-line description of what was installed (logged verbatim — platforms redirect different amounts of
-    /// traffic); throws on failure, which the engine logs without taking the tunnel down.</summary>
-    string InstallDnsRedirect(int localPort);
-
-    /// <summary>Undo <see cref="InstallDnsRedirect"/> (best effort, never throws; idempotent).</summary>
-    void RemoveDnsRedirect();
 
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: remove whatever routing/DNS state a killed
     /// process may have left behind.</summary>
@@ -107,7 +99,5 @@ public sealed class NoClientPlatform : IClientPlatform
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(Reason);
     public string? ExtendedModeUnsupported => Reason;
     public IExtendedModeRuntime CreateExtendedMode(Action<string> log) => throw new PlatformNotSupportedException(Reason);
-    public string InstallDnsRedirect(int localPort) => throw new PlatformNotSupportedException(Reason);
-    public void RemoveDnsRedirect() { }
     public void CleanupRouting() { }
 }

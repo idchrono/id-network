@@ -21,7 +21,7 @@ public sealed record ConnectParams(
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool FullTunnel, bool Stealth, bool ExitNode = false,
     IReadOnlyList<string>? LocalSubnets = null, bool ExtendedMode = false,
-    string? PreferredExitNodeId = null, bool DnsForwarding = true);
+    string? PreferredExitNodeId = null);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
@@ -324,14 +324,11 @@ public sealed class Engine
         _ = Task.Run(() => EnsureLocalDns(s, endpoint));
     }
 
-    /// <summary>(Re)builds the session's local DNS resolver to match the DNS policy (plan server-controlled-dns):
-    /// a <see cref="DnsServer"/> on 127.0.0.1:<see cref="LocalDnsPort"/> that answers <c>*.idnet</c> from the live
-    /// mesh peers and forwards foreign names to the delivered endpoint (the gateway's overlay IP — mesh-routable in
-    /// every mode, so the UNMARKED socket needs no special routing). A null policy keeps the resolver running
-    /// zone-only (foreign names REFUSED — the existing no-upstream behavior) and takes the system redirection off.
-    /// The <see cref="DnsRedirect"/> nat chain is installed only while a policy is active. Best effort — a bind
-    /// failure or an iptables failure logs and continues, never taking the tunnel down. Called from the pump thread
-    /// at session start and from <see cref="OnDnsPolicyChanged"/> (hot-swap); <c>_dnsGate</c> serializes them.</summary>
+    /// <summary>(Re)builds the session's local DNS resolver: a zone-only <see cref="DnsServer"/> on
+    /// 127.0.0.1:<see cref="LocalDnsPort"/> that answers <c>*.idnet</c> from the live mesh peers; foreign names are
+    /// REFUSED and the system keeps its own DNS (no redirection). Best effort — a bind failure logs and continues,
+    /// never taking the tunnel down. Called from the pump thread at session start and from
+    /// <see cref="OnDnsPolicyChanged"/> (hot-swap); <c>_dnsGate</c> serializes them.</summary>
     private void EnsureLocalDns(Session s, DnsEndpoint? ep)
     {
         lock (_dnsGate)
@@ -339,30 +336,14 @@ public sealed class Engine
             if (s.Cts.IsCancellationRequested) return;
             if (Equals(s.DnsEp, ep) && s.Dns is not null) return;
             s.DnsEp = ep;
-            var forwarding = s.Params.DnsForwarding && ep is not null;
             try
             {
                 if (s.Dns is { } old) { try { old.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
                 var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
-                var dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"),
-                    upstreams: forwarding ? [new IPEndPoint(IPAddress.Parse(ep!.Ip), ep.Port)] : [],
-                    forwardMode: DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: IPAddress.Loopback);
+                var dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"), bind: IPAddress.Loopback);
                 dns.Start();
                 s.Dns = dns;
-                string redirect;
-                try
-                {
-                    if (!forwarding) { _platform.RemoveDnsRedirect(); redirect = "system DNS redirection off"; }
-                    else redirect = _platform.InstallDnsRedirect(dns.Port);
-                }
-                catch (Exception re)
-                {
-                    redirect = "system DNS unchanged";
-                    AppLog.Add($"system dns redirect: could not {(forwarding ? "install" : "remove")} it on {_platform.Name}: {re.Message} — the resolver still answers on 127.0.0.1:{dns.Port}");
-                }
-                AppLog.Add(!forwarding
-                    ? $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (dns forwarding off, {redirect})"
-                    : $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via the mesh to {ep!.Ip}:{ep.Port} ({redirect})");
+                AppLog.Add($"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (foreign names REFUSED, system DNS unchanged)");
             }
             catch (Exception ex)
             {
@@ -667,7 +648,6 @@ public sealed class Engine
             {
                 if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
             }
-            _platform.RemoveDnsRedirect(); // the session is gone: the host's DNS goes back to whatever it had before (idempotent)
             if (wasFullTunnel) _platform.TeardownFullTunnel(routing);
             if (s.ExtendedRoutingUp) extended?.TeardownRouting(localSubnets);
             try
