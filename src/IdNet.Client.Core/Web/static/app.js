@@ -9,6 +9,7 @@ const state = {
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
   localSubnets: [],
+  dnsForwarding: true,
   accessRules: [],
   gateways: [],
   activeGateway: null,
@@ -142,12 +143,15 @@ function renderLocalSubnets() {
   const el = $("#local-subnets");
   if (!el) return;
   el.value = state.localSubnets.join(", ");
+  const dns = $("#dns-forwarding");
+  if (dns) dns.checked = state.dnsForwarding;
 }
 
 async function refreshRoutingSettings() {
   try {
     const data = await api("/api/routing");
     state.localSubnets = data.localSubnets || [];
+    state.dnsForwarding = data.dnsForwarding !== false;
     renderLocalSubnets();
   } catch {}
 }
@@ -648,8 +652,17 @@ if (saveLocalSubnetsBtn) saveLocalSubnetsBtn.onclick = async () => {
   const list = $("#local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean);
   try {
     await api("/api/routing", { method: "PUT", body: JSON.stringify({ localSubnets: list }) });
-    state.localSubnets = list; // the server trims/drops empties exactly like this, so no re-fetch needed
+    state.localSubnets = list;
     toast("local subnets saved");
+  } catch (e) { toast(e.message, true); }
+};
+
+const dnsForwardingEl = $("#dns-forwarding");
+if (dnsForwardingEl) dnsForwardingEl.onchange = async () => {
+  try {
+    await api("/api/routing", { method: "PUT", body: JSON.stringify({ dnsForwarding: dnsForwardingEl.checked }) });
+    state.dnsForwarding = dnsForwardingEl.checked;
+    toast(dnsForwardingEl.checked ? "DNS forwarding enabled" : "DNS forwarding disabled — using local DNS");
   } catch (e) { toast(e.message, true); }
 };
 

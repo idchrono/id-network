@@ -111,6 +111,15 @@
       <p class="dim hint">Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations never enters the tunnel — it stays on this machine's physical interface even in full-tunnel mode. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied at connect time.</p>
     </section>
 
+    <section class="card-block">
+      <h2>DNS forwarding</h2>
+      <label class="toggle-row">
+        <input type="checkbox" id="dns-forwarding">
+        <span>Route DNS through the mesh</span>
+      </label>
+      <p class="dim hint">When enabled, all DNS queries go through the server's resolver (exit-node). When disabled, only <code>*.idnet</code> names use the mesh — everything else resolves via your local DNS. Applied at next connect.</p>
+    </section>
+
 
   </div>
 
