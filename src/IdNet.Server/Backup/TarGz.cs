@@ -1,7 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 
-namespace IdNet.Server;
+namespace IdNet.Server.Backup;
 
 /// <summary>One entry of a ustar archive: a regular file (<see cref="Data"/> set) or a directory
 /// (<see cref="Data"/> null, the stored name carries the trailing '/'). Paths are the archive-relative

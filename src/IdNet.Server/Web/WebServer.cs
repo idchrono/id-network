@@ -1,6 +1,9 @@
 using System.Net;
 using Microsoft.AspNetCore.Builder;
 using IdNet.Core.Coordination;
+using IdNet.Server.Backup;
+using IdNet.Server.Dns;
+using IdNet.Server.Net;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -22,7 +25,7 @@ namespace IdNet.Server.Web;
 /// service (plan container-deploy) — the <c>/api/backups*</c> endpoints manage it and its <c>Completed</c> event
 /// feeds the SSE <c>backup</c> event (null only in tests that don't wire it). <see cref="DnsBroadcast"/> is the
 /// runtime DNS-policy push to members after a settings change — null = no live broadcaster wired (tests).</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, IdNet.Server.DnsStore? DnsStore = null, IdNet.Server.DnsController? DnsCtl = null, BackupService? Backups = null, IDnsPolicyBroadcaster? DnsBroadcast = null);
+public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, DnsStore? DnsStore = null, DnsController? DnsCtl = null, BackupService? Backups = null, IDnsPolicyBroadcaster? DnsBroadcast = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file

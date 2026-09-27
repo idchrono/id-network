@@ -1,7 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
-using IdNet.Server;
+using IdNet.Server.Backup;
 using Xunit;
 
 namespace IdNet.Tests;

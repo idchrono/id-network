@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 
-namespace IdNet.Server;
+namespace IdNet.Server.Net;
 
 /// <summary>The built-in exit node's layer-3 plumbing (plan SPLIT, --exit-node): address the gateway TUN device and
 /// route its network's overlay subnet through it. Kept out of Program.cs so the composition root stays about wiring,

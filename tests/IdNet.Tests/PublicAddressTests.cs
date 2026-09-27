@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using IdNet.Core.Coordination;
 using System.Text;
-using IdNet.Server;
+using IdNet.Server.Net;
 using Xunit;
 
 namespace IdNet.Tests;

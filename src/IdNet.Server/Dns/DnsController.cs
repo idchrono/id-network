@@ -4,7 +4,7 @@ using IdNet.Core.Coordination;
 using IdNet.Core.Dns;
 using IdNet.Core.Protocol;
 
-namespace IdNet.Server;
+namespace IdNet.Server.Dns;
 
 /// <summary>Query counters for the admin status block (plan server-controlled-dns). Named fields on purpose: a
 /// bare ValueTuple serializes to <c>{}</c> (its Item1..N are fields, and System.Text.Json only writes properties).</summary>

@@ -1,4 +1,4 @@
-using IdNet.Server;
+using IdNet.Server.Dns;
 using Xunit;
 
 namespace IdNet.Tests;

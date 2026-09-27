@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace IdNet.Server;
+namespace IdNet.Server.Dns;
 
 /// <summary>The server's DNS configuration (plan server-controlled-dns): the web UI is the sole source of truth
 /// and it persists here (dns.json in the data dir). The server is the single DNS authority for the mesh — when

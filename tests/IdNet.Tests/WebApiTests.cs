@@ -3,7 +3,7 @@ using System.Text;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
 using System.Text.Json;
-using IdNet.Server;
+using IdNet.Server.Net;
 using IdNet.Server.Web;
 using Xunit;
 

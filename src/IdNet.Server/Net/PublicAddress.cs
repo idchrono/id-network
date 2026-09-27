@@ -2,7 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Sockets;
 
-namespace IdNet.Server;
+namespace IdNet.Server.Net;
 
 /// <summary>The server's best-known WAN (public) IPv4 address, stamped into generated client configs and join links
 /// (plan auto-server-address) — the operator should not have to know or type the server's public address.

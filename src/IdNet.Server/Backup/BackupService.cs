@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace IdNet.Server;
+namespace IdNet.Server.Backup;
 
 /// <summary>The persisted backup settings (backups.json in the data dir). <see cref="Directory"/> empty =
 /// the default <c>&lt;data&gt;/backups</c>; a non-empty value must be an absolute path (it may live outside

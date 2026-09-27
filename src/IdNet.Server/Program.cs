@@ -6,7 +6,9 @@ using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
-using IdNet.Server;
+using IdNet.Server.Backup;
+using IdNet.Server.Dns;
+using IdNet.Server.Net;
 using IdNet.Core;
 using IdNet.Core.Dns;
 
