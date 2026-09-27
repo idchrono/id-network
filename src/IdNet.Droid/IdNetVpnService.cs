@@ -104,7 +104,7 @@ public sealed class IdNetVpnService : VpnService
         _activeCfg = cfg;
         try
         {
-            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} stealth={cfg.Stealth} apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} app v{AppVersion.Current} network: {DescribeNetwork()}");
+            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} stealth={cfg.Stealth} apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} lan={(cfg.LocalSubnets is { Count: > 0 } l ? string.Join(",", l) : "none")} app v{AppVersion.Current} network: {DescribeNetwork()}");
             PostNotification("idnet: connecting…");
 
             KeyPair kp;
@@ -131,6 +131,7 @@ public sealed class IdNetVpnService : VpnService
                 .AddAddress($"{ip}", 16)
                 .AddRoute("100.64.0.0", 16);
             if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true);
+            AddLocalSubnetBypass(builder, cfg);
 
             if (_node.Dns is { } dnsEp)
             {
@@ -206,6 +207,7 @@ public sealed class IdNetVpnService : VpnService
             .AddAddress($"{ip}", 16)
             .AddRoute("100.64.0.0", 16);
         if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true);
+        AddLocalSubnetBypass(builder, cfg);
         if (dns is not null)
         {
             builder.AddDnsServer(dns.Ip);
@@ -221,6 +223,16 @@ public sealed class IdNetVpnService : VpnService
             ? "dns: tunnel rebuilt — no DNS server configured"
             : $"dns: tunnel rebuilt — resolver -> {dns.Ip}:{dns.Port}");
         return Task.CompletedTask;
+    }
+
+    /// <summary>The full-tunnel LAN bypass (a machine-local setting, not per profile): each configured CIDR becomes a
+    /// disallowed route so traffic to it stays on the phone's physical interface. Best effort per entry — a bad CIDR is
+    /// logged and skipped instead of failing the tunnel.</summary>
+    private static void AddLocalSubnetBypass(Builder builder, ConnectionConfig cfg)
+    {
+        if (!cfg.FullTunnel || cfg.LocalSubnets is not { Count: > 0 }) return; // split mode has no default route to carve out of
+        foreach (var cidr in cfg.LocalSubnets)
+            try { builder.AddDisallowedRoute(cidr); } catch (Exception ex) { AppLog.Add($"skipping local subnet {cidr}: {ex.Message}"); }
     }
 
     internal static string FriendlyError(Exception ex, System.Net.IPAddress host)
@@ -448,7 +460,7 @@ public sealed class IdNetVpnService : VpnService
     }
 }
 
-public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", string? PreferredExitNodeId = null);
+public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", string? PreferredExitNodeId = null, IReadOnlyList<string>? LocalSubnets = null);
 
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback
 {

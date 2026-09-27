@@ -10,9 +10,10 @@ internal static class ProfilesEndpoints
     private sealed record SelectionBody(string? ProfileId, string? Mode);
     // No dns/doh fields (plan server-controlled-dns): the server is the DNS authority. Old UIs that still send
     // them are ignored by the deserializer and dropped on the next save. No fullTunnel either — the mode is a
-    // connection-time selection (POST /api/selection), not a profile field.
+    // connection-time selection (POST /api/selection), not a profile field. And no localSubnets: LAN bypass is
+    // machine-local routing state, configured via GET/PUT /api/routing, never per server config.
     private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex,
-        bool? Stealth, string[]? LocalSubnets);
+        bool? Stealth);
 
     public static void Map(WebApplication app, WebOptions o)
     {
@@ -73,9 +74,6 @@ internal static class ProfilesEndpoints
             UdpPort = b.UdpPort is > 0 and < 65536 ? b.UdpPort.Value : 7443,
             PskHex = (b.PskHex ?? "").Trim(),
             Stealth = true,
-            LocalSubnets = b.LocalSubnets is not null
-                ? [.. b.LocalSubnets.Select(s => s.Trim()).Where(s => s.Length > 0)]
-                : ["192.168.1.0/24"],
         };
     }
 }

@@ -18,7 +18,7 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:1
 
 ## Chicken-and-egg: IP before establish, establish needs IP
 
-`Builder.AddAddress()` requires the overlay IP, but MeshNode only receives it after registering — which wants a TUN. **`DeferredTun`** (Core) closes the loop: registration runs against it while writes buffer (bounded, drop-oldest); once `OverlayIp` arrives the service configures routes (`100.64.0.0/16`, plus default when full-tunneling), calls `Establish()`, and `Attach(AndroidTun)` flushes everything in order.
+`Builder.AddAddress()` requires the overlay IP, but MeshNode only receives it after registering — which wants a TUN. **`DeferredTun`** (Core) closes the loop: registration runs against it while writes buffer (bounded, drop-oldest); once `OverlayIp` arrives the service configures routes (`100.64.0.0/16`, plus default when full-tunneling — with the configured local subnets carved out as disallowed routes), calls `Establish()`, and `Attach(AndroidTun)` flushes everything in order.
 
 ## Service lifecycle (`IdNetVpnService`)
 
@@ -129,12 +129,13 @@ imported config (no node key / network) cannot connect — Connect refuses it wi
 
 ## Connection settings (global, not per-profile)
 
-Full-tunnel mode, per-app selection and the preferred exit-node are **global connection settings** on `MainActivity`, not per-profile fields.
+Full-tunnel mode, per-app selection, the preferred exit-node and the **local subnets** are **global connection settings**, not per-profile fields — LAN bypass has no server-side meaning, so it is configured only on this device.
 The main screen shows a **Full tunnel** checkbox, an **Apps** label/button that opens the app picker, and (while connected)
-the **Exit node** spinner — all apply to whichever profile is currently selected. `ProfileEditActivity` no longer carries these
-fields — it edits only connection identity (name, host, ports, stealth); `ProfileSettingsActivity` manages the profile list itself.
-The `ProfileStore` persists `fullTunnel`, `selectedApps` and `preferredExitNodeId` as top-level keys in SharedPreferences
-alongside the active profile index, so they survive restarts independently of any single profile.
+the **Exit node** spinner; the ⚙ Settings screen (`ProfileSettingsActivity`) carries the profile list plus a **Local subnets** field — comma-separated CIDRs saved with one button. All of it applies to whichever profile is currently selected. `ProfileEditActivity` no longer carries these
+fields — it edits only connection identity (name, host, ports, stealth).
+The `ProfileStore` persists the settings as one JSON blob (`connection_settings_json`) in SharedPreferences alongside the active profile index, so they survive restarts independently of any single profile; a saved value without the newer key deserializes to its default.
+
+In full-tunnel mode each configured subnet becomes a **disallowed route** on `VpnService.Builder` (both the initial establish and the DNS-policy rebuild), so traffic to it stays on the phone's physical interface — Android's equivalent of the desktop client's LAN-bypass routes (`routing.json`). A bad CIDR is logged and skipped per entry instead of failing the tunnel; split mode ignores the list entirely.
 
 ## Build & usage
 

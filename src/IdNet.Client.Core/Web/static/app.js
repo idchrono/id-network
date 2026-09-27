@@ -9,6 +9,7 @@ const state = {
   mode: "split",
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
+  localSubnets: [],
   domainRules: [],
   accessRules: [],
   dnsCache: [],
@@ -123,7 +124,7 @@ function renderProfiles() {
       (p) => `<tr${p.id === state.activeId ? ' class="active-prof"' : ""}>
         <td class="name">${esc(p.name)}</td>
         <td class="mono">${esc(p.host)}:${esc(p.tcpPort)}</td>
-        <td>${(p.localSubnets || []).length ? '<span class="badge">lan ' + p.localSubnets.length + "</span>" : ""}${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
+        <td>${p.network ? '<span class="badge">' + esc(p.network) + "</span>" : ""}</td>
         <td>${p.nodeKeyHex ? '<span class="badge key">device key</span>' : '<span class="badge">no key</span>'}</td>
         <td class="row-actions">
           <button data-edit="${p.id}">edit</button>
@@ -160,11 +161,28 @@ function renderModeRadios() {
   }
 }
 
-// The Routing page is always visible; domain rules are persisted settings and the DNS cache renders empty
-// until a session in extended mode fills it (polling self-guards on mode + connection state).
+// The Routing page is always visible; local subnets and domain rules are persisted settings, the DNS cache renders
+// empty until a session in extended mode fills it (polling self-guards on mode + connection state).
 function renderRoutingPage() {
+  renderLocalSubnets();
   renderDomainRules();
   renderDnsCache();
+}
+
+// Local subnets: machine-local routing settings (~/.config/idnet/routing.json), not per profile — they apply to
+// every connect from this device. No polling (only the UI edits them); refreshed on entry and after a save.
+function renderLocalSubnets() {
+  const el = $("#local-subnets");
+  if (!el) return;
+  el.value = state.localSubnets.join(", ");
+}
+
+async function refreshRoutingSettings() {
+  try {
+    const data = await api("/api/routing");
+    state.localSubnets = data.localSubnets || [];
+    renderLocalSubnets();
+  } catch {}
 }
 
 function renderDomainRules() {
@@ -530,7 +548,7 @@ function pushSelection() {
 }
 
 function openProfileModal(existing) {
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", stealth: false, localSubnets: ["192.168.1.0/24"] };
+  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", stealth: false };
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -541,9 +559,7 @@ function openProfileModal(existing) {
     </div>
     <div class="field"><label>network PSK <span class="dim">(hex — from the server or an imported config)</span></label>
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
-    <div class="field"><label>local subnets <span class="dim">(comma-separated CIDR, bypass tunnel in full-tunnel mode)</span></label>
-      <input id="f-local-subnets" value="${esc((p.localSubnets || []).join(", "))}" placeholder="192.168.1.0/24, 10.0.0.0/8"></div>
-    <p class="dim hint">DNS is served by the mesh server — nothing to configure here (the client points its system DNS at the mesh automatically while connected). The tunnel mode (split / full) is picked at connect time, not per profile.</p>
+    <p class="dim hint">DNS is served by the mesh server — nothing to configure here (the client points its system DNS at the mesh automatically while connected). The tunnel mode (split / full) and local subnets are picked on this machine, not per profile.</p>
     <div class="btns">
       <button id="m-save" class="primary">save</button>
       <button id="m-cancel" class="ghost">cancel</button>
@@ -558,7 +574,6 @@ function openProfileModal(existing) {
       udpPort: parseInt($("#f-udp").value, 10),
       pskHex: existing && existing.nodeKeyHex ? existing.pskHex : $("#f-psk").value.trim(),
       stealth: true,
-      localSubnets: $("#f-local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
     };
     try {
       const saved = existing
@@ -647,6 +662,7 @@ async function enter(token) {
     renderConnection(); renderPeers(); renderHeader(); renderGatewayPanel();
     api("/api/logs").then((d) => { $("#log").textContent = d.lines || ""; }).catch(() => {});
     api("/api/stats").then(renderStats).catch(() => {});
+    refreshRoutingSettings();
     refreshDomainRules();
     refreshAccessRules();
     if (state.mode === "extended") refreshDnsCache();
@@ -720,6 +736,17 @@ $("#profiles").addEventListener("click", (e) => {
 
 $("#new-profile").onclick = () => openProfileModal(null);
 $("#import-cfg").onclick = () => openImportModal();
+
+// ---- routing: local subnets ------------------------------------------------------------------
+const saveLocalSubnetsBtn = $("#save-local-subnets");
+if (saveLocalSubnetsBtn) saveLocalSubnetsBtn.onclick = async () => {
+  const list = $("#local-subnets").value.split(",").map((s) => s.trim()).filter(Boolean);
+  try {
+    await api("/api/routing", { method: "PUT", body: JSON.stringify({ localSubnets: list }) });
+    state.localSubnets = list; // the server trims/drops empties exactly like this, so no re-fetch needed
+    toast("local subnets saved");
+  } catch (e) { toast(e.message, true); }
+};
 
 // ---- extended mode: domain rules ------------------------------------------------------------
 const addDomainRuleBtn = $("#add-domain-rule");

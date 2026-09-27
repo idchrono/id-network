@@ -78,6 +78,7 @@ public class DesktopProfileTests
             Assert.DoesNotContain("dns", raw);
             Assert.DoesNotContain("doh", raw);
             Assert.DoesNotContain("FullTunnel", raw); // the per-profile mode is gone for good — it is the store's "Mode" now
+            Assert.DoesNotContain("LocalSubnets", raw); // LAN bypass moved to routing.json (RoutingSettings) — not a profile field anymore
         }
         finally { File.Delete(path); }
     }

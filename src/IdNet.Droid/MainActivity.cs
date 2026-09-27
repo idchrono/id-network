@@ -243,7 +243,7 @@ public sealed class MainActivity : Activity
         var gs = ProfileStore.LoadConnectionSettings(this);
         var cfg = new ConnectionConfig(
             new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, gs.FullTunnel, AllowedApps: [.. gs.AllowedApps], Stealth: p.Stealth,
-            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, PreferredExitNodeId: gs.PreferredExitNodeId);
+            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, PreferredExitNodeId: gs.PreferredExitNodeId, LocalSubnets: [.. gs.LocalSubnets]);
 
         IdNetVpnService.PendingConfig = cfg;
 

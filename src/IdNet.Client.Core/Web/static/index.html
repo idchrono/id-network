@@ -105,6 +105,17 @@
 
   <div id="page-routing" class="single page hidden">
     <section class="card-block">
+      <h2>Local subnets</h2>
+      <div class="net-head">
+        <span class="dim">CIDRs that stay on the physical interface — LAN bypass in full-tunnel and extended mode</span>
+        <span class="spacer"></span>
+        <button id="save-local-subnets" class="primary">save</button>
+      </div>
+      <input id="local-subnets" placeholder="192.168.1.0/24, 10.0.0.0/8" spellcheck="false">
+      <p class="dim hint">Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations never enters the tunnel — it stays on this machine's physical interface even in full-tunnel mode. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied at connect time.</p>
+    </section>
+
+    <section class="card-block">
       <h2>Domain Rules</h2>
       <div class="net-head">
         <span class="dim">Route traffic to specific domains through the mesh</span>

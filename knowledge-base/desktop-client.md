@@ -57,6 +57,17 @@ dangling selection (its profile deleted) falls back to the first profile on load
 is **not** persisted — it resets to auto-pick on every start (Android does persist its choice; see
 [android-client.md](./android-client.md)).
 
+Machine-local routing settings live in a separate file, **`~/.config/idnet/routing.json`** (`{"LocalSubnets":[…]}`,
+0600) — owned by `RoutingSettings`, not the profile store. The LAN-bypass subnets (CIDRs that stay on the physical
+interface even in full-tunnel / extended mode: LAN, printer, NAS…) used to be a per-profile field; they have no
+server-side meaning and are configured only locally now, so they moved out of `profiles.json` into this file and
+apply to **every** profile. Missing/corrupt file → the default `192.168.1.0/24`; an explicit list — even empty
+("route everything through the mesh") — is respected as-is. On first start after upgrading, a pre-move
+`profiles.json` that still carries per-profile `LocalSubnets` seeds this file once (order-preserving deduped union
+across all profiles) so an upgrade never silently drops the machine's LAN bypass; it never overwrites an existing
+file. The web UI edits them on its Routing page (`GET/PUT /api/routing`); they are read at connect time, so a change
+applies to the next connection.
+
 A `Profile` is field-for-field the Android client's (minus the Android-only per-app allowlist, which has no Linux
 equivalent) plus a stable `Id` the API addresses it by:
 
@@ -66,6 +77,8 @@ equivalent) plus a stable `Id` the API addresses it by:
   next save.
   No DNS fields (plan server-controlled-dns — the server is the DNS authority; old profiles with `dns`/`doh*`
   keys are ignored on load and dropped on the next save; see [the DNS section](#dns-plan-server-controlled-dns)).
+  And no local-subnet field: LAN bypass moved to machine-local routing settings (`routing.json`, above) — a body or
+  file `localSubnets` key is likewise ignored on load and dropped on the next save.
 - **Identity (import-only)**: `NodeKeyHex` (the server-minted private key), `ClientId` (revocation target in the
   server's `clients.json`), `Network` (hosted network id), `DeviceName` (the DNS label). A hand edit — profile `PUT`
   or the web form — **cannot change these**: `UpsertProfile` overwrites them with the stored values, so editing a
@@ -104,17 +117,19 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
  | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
-| `GET/POST/PUT/DELETE /api/domain-rules` | extended-mode domain rules: `GET` `{rules:[{id,pattern,type,enabled}]}`; `POST` `{pattern, type: include\|exclude}` → 201; `PUT /{id}` toggles `enabled`; `DELETE /{id}` → 204 (404 unknown) |
+ | `GET/PUT /api/routing` | machine-local routing settings: `GET` `{localSubnets:[…]}`; `PUT {localSubnets:[…]}` replaces the whole list (entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time) → 200 `{ok}`. Persisted to `routing.json`, applied at connect |
+ | `GET/POST/PUT/DELETE /api/domain-rules` | extended-mode domain rules: `GET` `{rules:[{id,pattern,type,enabled}]}`; `POST` `{pattern, type: include\|exclude}` → 201; `PUT /{id}` toggles `enabled`; `DELETE /{id}` → 204 (404 unknown) |
 | `GET /api/dns-cache` | `{entries:[{ip,domain,expiresUtc}]}` — the `DnsInterceptor`'s resolved-IP cache; empty until the interceptor runs (see Extended mode); shown on the web UI's Routing page as a live table with remaining TTL |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
 Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
 route (no traversal) so the single-file publish stays intact; the UI auto-consumes `?token=` from the tray's
 `xdg-open` link. The page splits into four views behind a nav bar — **Connection** (the connection card with
-profiles + mode radios, the Exit Node panel while connected, and Statistics), **Routing** (domain rules + the live
-DNS cache — what used to be the "Extended Mode" section minus app rules), **Firewall** (mesh devices + per-peer
-access rules) and **Logs**; Connection is the default on load and after every token entry. All views share one SSE
-stream, so log lines, stats and peer updates keep flowing while another page is shown.
+profiles + mode radios, the Exit Node panel while connected, and Statistics), **Routing** (local subnets — the LAN
+bypass list — plus domain rules + the live DNS cache; what used to be the "Extended Mode" section minus app rules),
+**Firewall** (mesh devices + per-peer access rules) and **Logs**; Connection is the default on load and after every
+token entry. All views share one SSE stream, so log lines, stats and peer updates keep flowing while another page
+is shown.
 
 ## DNS (plan server-controlled-dns)
 
@@ -172,8 +187,8 @@ like split/full). Only *marked* traffic is routed into the mesh; everything else
 `ConnectParams.ExtendedMode` switches `NetConfig.SetupExtendedRouting` (on stop, `TeardownExtendedRouting`,
 which runs first inside setup — idempotent) in place of the plain split routing:
 
-- **table 200** gets `100.64.0.0/16` + `default`, the per-profile local-subnet bypasses (`to <cidr> lookup main`),
-  the mesh's own fwmark rule, and a **`fwmark 0x4950` → table 200** rule for marked packets.
+- **table 200** gets `100.64.0.0/16` + `default`, the local-subnet bypasses (`to <cidr> lookup main`; machine-local,
+  from `routing.json` — not per profile), the mesh's own fwmark rule, and a **`fwmark 0x4950` → table 200** rule for marked packets.
 - **nftables `inet idnet`** (Core's `AppRouting`) — two marking chains set mark `0x4950` (`AppRouting.Mark`,
   distinct from the data-plane fwmark 99):
   - *per-app* — nftables has no PID matching, so app traffic is marked by **cgroup v2 membership**: matched

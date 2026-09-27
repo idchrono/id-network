@@ -46,10 +46,10 @@ public sealed record Profile
     /// <summary>The device's DNS label from the config — sent as the register hostname. Empty = OS hostname.</summary>
     public string DeviceName { get; init; } = "";
 
-    /// <summary>CIDR subnets that must bypass the tunnel even in full-tunnel mode (LAN, printer, NAS…). Traffic to
-    /// these destinations stays on the physical interface. Default is 192.168.1.0/24 so the common home LAN is
-    /// always reachable.</summary>
-    public List<string> LocalSubnets { get; init; } = ["192.168.1.0/24"];
+    // No local-subnet field either: LAN bypass is machine-local routing state, not server configuration — it lives in
+    // RoutingSettings (~/.config/idnet/routing.json) and applies to every profile. Old profiles.json files that still
+    // carry a per-profile LocalSubnets are ignored by the deserializer and dropped on the next save; DesktopApp seeds
+    // routing.json from them once so an upgrade does not lose the machine's LAN bypass.
 }
 
 /// <summary>Named profiles persisted as one JSON file at <c>~/.config/idnet/profiles.json</c> (same shape the

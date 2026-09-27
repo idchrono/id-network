@@ -36,7 +36,14 @@ public sealed record Profile
     public string DeviceName { get; init; } = "";
 }
 
-public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps, string? PreferredExitNodeId = null);
+/// <summary>The machine-local connection settings (global, not per-profile): full-tunnel mode, the allowed-apps list
+/// and the preferred exit-node — plus the LAN-bypass subnets. Old saved values without a key deserialize to its default.</summary>
+public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps, string? PreferredExitNodeId = null)
+{
+    /// <summary>CIDRs that must stay on the phone's own network even in full-tunnel mode (LAN, printer…) — a device
+    /// setting, never part of a server profile. Empty = no bypass (everything through the mesh).</summary>
+    public List<string> LocalSubnets { get; init; } = new();
+}
 
 /// <summary>Named profiles persisted as one JSON array in the "idnet" SharedPreferences file. A config saved by a
 /// pre-profiles build (flat keys) is imported once under its host name.</summary>

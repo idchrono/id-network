@@ -47,6 +47,7 @@ public sealed class ClientWebServer : IAsyncDisposable
     {
         TunnelEndpoints.Map(_app, o);
         ProfilesEndpoints.Map(_app, o);
+        RoutingEndpoints.Map(_app, o);
         ImportEndpoints.Map(_app, o);
         StatsLogEndpoints.Map(_app, o);
         ExtendedModeEndpoints.Map(_app, o);

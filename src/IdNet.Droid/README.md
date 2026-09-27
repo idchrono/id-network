@@ -29,7 +29,8 @@ Primary flow — join a mesh whose server you manage (its web UI mints your devi
    - There is no other join flow — a profile without an imported config can't connect.
 
 With full tunnel ticked, the phone's egress IP is the mesh's advertised exit node's; it appears in the directory by its
-config name.
+config name. **⚙ Settings → Local subnets** (comma-separated CIDRs) keeps those networks on the phone's own interface
+even in full-tunnel mode — a device setting that applies to every profile, not part of any server config.
 
 ## Notes / current limits
 

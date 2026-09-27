@@ -18,6 +18,7 @@ public sealed class ProfileSettingsActivity : Activity
     private ArrayAdapter<string> _adapter = null!;
     private ListView _list = null!;
     private TextView _hint = null!;
+    private EditText _localSubnetsEdit = null!;
     private int _active;
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -50,8 +51,35 @@ public sealed class ProfileSettingsActivity : Activity
         _list.ItemClick += (_, e) => { SetActive(e.Position); };
         col.AddView(_list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, 0) { Weight = 1 });
 
-        SetContentView(col);
+        // Machine-local routing setting — NOT per profile: the LAN-bypass subnets apply to every connection from this phone.
+        var lsTitle = new TextView(this) { TextSize = 16f }; lsTitle.Text = "Local subnets";
+        col.AddView(lsTitle, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MatchParent, LinearLayout.LayoutParams.WrapContent) { TopMargin = 24 });
+
+        _localSubnetsEdit = new EditText(this) { Hint = "e.g. 192.168.1.0/24" };
+        col.AddView(_localSubnetsEdit);
+
+        var lsHint = new TextView(this) { TextSize = 11f, Text = "Comma-separated CIDRs that stay on this phone's own network even in full-tunnel mode (LAN, printer…). A device setting — applies to every profile." };
+        col.AddView(lsHint);
+
+        var lsRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        AddButton(lsRow, "Save subnets", (_, _) => SaveLocalSubnets());
+        col.AddView(lsRow);
+
+        _localSubnetsEdit.Text = string.Join(", ", ProfileStore.LoadConnectionSettings(this).LocalSubnets);
+
+        var scroll = new ScrollView(this) { FillViewport = true }; // the list + local-subnet block must never clip on small screens
+        scroll.AddView(col);
+        SetContentView(scroll);
         Refresh();
+    }
+
+    private void SaveLocalSubnets()
+    {
+        var list = (_localSubnetsEdit.Text?.ToString() ?? "").Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+        var settings = ProfileStore.LoadConnectionSettings(this);
+        ProfileStore.SaveConnectionSettings(this, settings with { LocalSubnets = list });
+        AppLog.Add($"local subnets: {(list.Count == 0 ? "cleared" : string.Join(", ", list))}");
+        Toast.MakeText(this, $"local subnets saved ({list.Count})", ToastLength.Short)?.Show();
     }
 
     private string[] DisplayNames()

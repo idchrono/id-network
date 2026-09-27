@@ -7,8 +7,8 @@ using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 namespace IdNet.Client;
 
-/// <summary>The desktop client's orchestrator: owns the profile store and the tunnel <see cref="Engine"/>, and is the
-/// single surface the web API (and tests) drive. Profile edits are persisted immediately (0600 file — the imported
+/// <summary>The desktop client's orchestrator: owns the profile store, the local routing settings and the tunnel
+/// <see cref="Engine"/>, and is the single surface the web API (and tests) drive. Profile edits are persisted immediately (0600 file — the imported
 /// one-time configs carry the device's private key); connect requests resolve a profile into engine params.</summary>
 public sealed class DesktopApp
 {
@@ -32,15 +32,23 @@ public sealed class DesktopApp
     /// from disk at connect time.</summary>
     public ExtendedRules ExtendedRules { get; }
 
+    /// <summary>The machine-local routing settings (LAN-bypass subnets) — not part of a profile, because they have no
+    /// server-side meaning: read once per connect by <see cref="RequestConnect"/>.</summary>
+    public RoutingSettings Routing { get; }
+
     /// <param name="platform">The OS layer the tunnel engine drives. Defaults to <see cref="NoClientPlatform"/> —
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
     public DesktopApp(string? profilesPath = null, string? statsPath = null, string? domainRulesPath = null, string? accessRulesPath = null,
-        IClientPlatform? platform = null)
+        string? routingPath = null, IClientPlatform? platform = null)
     {
         Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId, _mode) = ProfileStore.Load(_profilesPath);
+        var routingFile = routingPath ?? RoutingSettings.DefaultPath;
+        if (!File.Exists(routingFile)) // one-time: rescue the per-profile LocalSubnets a pre-move profiles.json still carries
+            RoutingSettings.SeedFromLegacyProfiles(_profilesPath, routingFile);
+        Routing = new RoutingSettings(routingFile);
         ExtendedRules = new ExtendedRules(domainRulesPath);
         AccessRules = new AccessRuleStore(accessRulesPath);
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
@@ -288,7 +296,7 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            fullTunnel, p.Stealth, ExitNode, p.LocalSubnets, extendedMode));
+            fullTunnel, p.Stealth, ExitNode, Routing.LocalSubnets, extendedMode));
         if (err is null)
             PersistSelection(p.Id, extendedMode ? ConnMode.Extended : fullTunnel ? ConnMode.Full : ConnMode.Split);
         return err;

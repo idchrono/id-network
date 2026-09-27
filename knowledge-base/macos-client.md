@@ -96,9 +96,9 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
   **/1 default split** — `route add -net 0.0.0.0/1 <overlayIp>` + `route add -net 128.0.0.0/1 <overlayIp>` (all of
   IPv4, without touching the real default route) — plus a per-server escape route `route add -host <server_ip>
   <physical-gateway>` (resolved first via `route -n get -inet <server_ip>`), so idnet's own control/data traffic
-  escapes instead of looping back into the tunnel. Profile `localSubnets` become LAN bypass routes out the
-  physical gateway. Teardown removes the escape route, the bypasses and the two /1 defaults; `cleanup-routing`
-  (crash recovery) flushes the /1 defaults.
+  escapes instead of looping back into the tunnel. The machine-local `localSubnets` (`routing.json`) become LAN
+  bypass routes out the physical gateway. Teardown removes the escape route, the bypasses and the two /1 defaults;
+  `cleanup-routing` (crash recovery) flushes the /1 defaults.
 - Because the escape route needs the **resolved server IP** and the /1 routes need the **overlay IP** as gateway,
   `MacPlatform.SetupFullTunnel` refuses (before touching the kernel) when either is missing — the engine passes
   both in `TunnelRouting`, captured at connect and at teardown.
@@ -128,10 +128,10 @@ servers, which is intrusive and easy to leave behind on a crash — not done, de
 ## Configuration storage
 
 Identical to the Linux client (the code is the same): `~/.config/idnet/profiles.json` (`0600` — a profile is
-credential material: the device's private key + the network PSK), plus `stats.json`, `access-rules.json` and
-`domain-rules.json` next to it. On a root launchd run that is `/var/root/.config/idnet`. Missing/corrupt profile
-file → reseeded with one empty profile. Identity fields (`NodeKeyHex`, `ClientId`, `Network`, `DeviceName`) are
-import-only — a hand edit cannot change *who* the device is.
+credential material: the device's private key + the network PSK), plus `stats.json`, `access-rules.json`,
+`domain-rules.json` and `routing.json` (the machine-local LAN-bypass subnets) next to it. On a root launchd run that
+is `/var/root/.config/idnet`. Missing/corrupt profile file → reseeded with one empty profile. Identity fields
+(`NodeKeyHex`, `ClientId`, `Network`, `DeviceName`) are import-only — a hand edit cannot change *who* the device is.
 
 ## The local web API
 
