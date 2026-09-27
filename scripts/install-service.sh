@@ -12,9 +12,9 @@
 set -euo pipefail
 
 ROLE=""
-BIN="${IDNET_BIN:-}"                 # explicit binary override; default per role: ./artifacts/idnet-server | ./artifacts/idnet-desktop (built if missing)
+BIN="${IDNET_BIN:-}"                 # explicit binary override; default per role: ./artifacts/idnet-server | ./artifacts/idnet-client-linux (built if missing)
 PREFIX="/usr/local/bin"              # where the binary is installed
-UNIT=""                              # unit name; defaults per role: idnet-server | idnet-desktop
+UNIT=""                              # unit name; defaults per role: idnet-server | idnet-client-linux
 RUN_AS=""                            # service user; server default 'idnet', desktop default 'root'
 
 # Server options
@@ -38,9 +38,9 @@ PURGE_DATA=false                     # with --remove: also delete /etc/idnet sec
 usage() { sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; cat <<'USAGE'
 
 Options (all roles):
-  --bin PATH        built idnet binary (default per role: ./artifacts/idnet-server | ./artifacts/idnet-desktop; runs scripts/build.sh if absent)
+  --bin PATH        built idnet binary (default per role: ./artifacts/idnet-server | ./artifacts/idnet-client-linux; runs scripts/build.sh if absent)
   --prefix DIR      install dir for the binary (default /usr/local/bin)
-  --unit NAME       systemd unit name (default: idnet-server | idnet-desktop)
+  --unit NAME       systemd unit name (default: idnet-server | idnet-client-linux)
   --run-as USER     service account (server default 'idnet', desktop default 'root')
   -n, --dry-run     print what would happen; make no changes and need no root
       --remove      stop/disable/remove the unit (add --purge-data to also delete secrets/state)
@@ -113,7 +113,7 @@ done
 # ---- role defaults -----------------------------------------------------------------
 case "$ROLE" in
   server)  UNIT="${UNIT:-idnet-server}";  RUN_AS="${RUN_AS:-idnet}"; BIN_NAME=idnet-server ;;
-  desktop) UNIT="${UNIT:-idnet-desktop}"; RUN_AS="${RUN_AS:-root}";  BIN_NAME=idnet-desktop ;;
+  desktop) UNIT="${UNIT:-idnet-client-linux}"; RUN_AS="${RUN_AS:-root}";  BIN_NAME=idnet-client-linux ;;
 esac
 # The server's exit variant needs root (TUN + NAT) — switch the service account before any
 # user/ownership work below (the desktop exit variant already defaults to root).

@@ -4,7 +4,7 @@ namespace IdNet.Core.Net;
 
 /// <summary>Turns a Linux host into an internet egress for mesh traffic: forwarding on + idempotent
 /// MASQUERADE/FORWARD rules for the overlay space. Shared by the server's embedded exit node (<c>--exit-node</c>)
-/// and by clients running the exit role (<c>idnet-desktop --exit-node</c>), so both paths converge on the same
+/// and by clients running the exit role (<c>idnet-client-linux --exit-node</c>), so both paths converge on the same
 /// custom chains instead of stacking rules.
 /// The source range is the whole CGNAT block 100.64.0.0/10 — the overlay space every hosted network allocates
 /// from (default is 100.64.0.0/16, named networks take /24s in 100.65.x.0/24); a narrower rule would silently

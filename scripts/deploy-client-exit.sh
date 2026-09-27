@@ -162,9 +162,9 @@ deploy() {
       *) local_arch="" ;;
     esac
   fi
-  local bin="$REPO_ROOT/artifacts/idnet-desktop"
+  local bin="$REPO_ROOT/artifacts/idnet-client-linux"
   if ! $DRY_RUN && [[ ! -f "$bin" || "$local_arch" != "$rid" ]]; then
-    echo "== building idnet-desktop for $rid (this machine: ${local_arch:-unknown}) =="
+    echo "== building idnet-client-linux for $rid (this machine: ${local_arch:-unknown}) =="
     "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-android
   fi
   if ! $DRY_RUN; then
@@ -172,19 +172,19 @@ deploy() {
   fi
 
   prepare_remote_dir
-  echo "-- syncing idnet-desktop binary + installer to $TARGET:$REMOTE_DIR/"
+  echo "-- syncing idnet-client-linux binary + installer to $TARGET:$REMOTE_DIR/"
   if $DRY_RUN; then
-    echo "+ rsync -az $bin $TARGET:$REMOTE_DIR/idnet-desktop"
+    echo "+ rsync -az $bin $TARGET:$REMOTE_DIR/idnet-client-linux"
     echo "+ rsync -az $REPO_ROOT/scripts/install-service.sh $TARGET:$REMOTE_DIR/"
   else
-    rsync -az -e "$RSYNC_SSH" "$bin" "$TARGET:$REMOTE_DIR/idnet-desktop"
+    rsync -az -e "$RSYNC_SSH" "$bin" "$TARGET:$REMOTE_DIR/idnet-client-linux"
     rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service.sh" "$TARGET:$REMOTE_DIR/"
   fi
 
   upload_config
 
   local remote_cmd=(bash "$REMOTE_DIR/install-service.sh" desktop \
-                    --bin "$REMOTE_DIR/idnet-desktop" \
+                    --bin "$REMOTE_DIR/idnet-client-linux" \
                     --config "$REMOTE_CONFIG" \
                     --exit-node \
                     --web "$WEB_PORT")
@@ -210,8 +210,8 @@ else echo \"note: neither ufw nor firewalld on the target — open ${WEB_PORT}/t
 # ---- remove --------------------------------------------------------------------------
 remove_remote() {
   echo "== removing idnet desktop client from $TARGET =="
-  rsh "if [ -e /etc/systemd/system/idnet-desktop.service ]; then $SUDO systemctl disable --now idnet-desktop.service 2>/dev/null || true; $SUDO rm -f /etc/systemd/system/idnet-desktop.service; $SUDO systemctl daemon-reload || true; fi"
-  rsh "$SUDO rm -f /usr/local/bin/idnet-desktop"
+  rsh "if [ -e /etc/systemd/system/idnet-client-linux.service ]; then $SUDO systemctl disable --now idnet-client-linux.service 2>/dev/null || true; $SUDO rm -f /etc/systemd/system/idnet-client-linux.service; $SUDO systemctl daemon-reload || true; fi"
+  rsh "$SUDO rm -f /usr/local/bin/idnet-client-linux"
   rsh "$SUDO rm -rf '$REMOTE_DIR'"
   $PURGE_DATA && rsh "$SUDO rm -rf /etc/idnet /var/lib/idnet"
   if $PURGE_DATA; then echo "removed (state purged)."; else
@@ -232,8 +232,8 @@ $FIREWALL && open_firewall
 cat <<EOF
 
 == idnet desktop client (exit-node) deployed to $TARGET (systemd) ==
-  status : ssh $TARGET '$SUDO systemctl status idnet-desktop'
-  logs   : ssh $TARGET '$SUDO journalctl -u idnet-desktop -f'
+  status : ssh $TARGET '$SUDO systemctl status idnet-client-linux'
+  logs   : ssh $TARGET '$SUDO journalctl -u idnet-client-linux -f'
   update : re-run this script — binary and unit are replaced in place
   remove : scripts/deploy-client-exit.sh $TARGET --remove
   web ui : tunnel in with

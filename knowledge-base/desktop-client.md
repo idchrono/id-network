@@ -1,15 +1,15 @@
 ---
 type: Component
-title: Linux desktop client (idnet-desktop)
+title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI, tray, service mode, runtime exit-node selection, local DNS resolver, and per-app/per-domain extended routing.
 tags: [linux, desktop, client]
 status: stable
 generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-26T23:02:06Z }
 ---
 
-# Linux desktop client (`idnet-desktop`) — architecture
+# Linux desktop client (`idnet-client-linux`) — architecture
 
-The `IdNet.Droid` analogue for Linux: one self-contained binary (**`idnet-desktop`**, `src/IdNet.Client.Linux`) that
+The `IdNet.Droid` analogue for Linux: one self-contained binary (**`idnet-client-linux`**, `src/IdNet.Client.Linux`) that
 reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `LinuxTun`) and wraps it in one process
 with three front doors.
 
@@ -26,7 +26,7 @@ with three front doors.
    connect/disconnect, watch devices and logs.
 2. **Optional tray icon** (`libappindicator3` via P/Invoke) — open web UI / connect-toggle / quit; icon state
    mirrors the tunnel state. Skipped automatically when there is no `DISPLAY`/`WAYLAND_DISPLAY` (headless).
-3. **Service mode** — `idnet-desktop --config FILE|URL` imports the config (fetching the link over HTTP, burning it
+3. **Service mode** — `idnet-client-linux --config FILE|URL` imports the config (fetching the link over HTTP, burning it
    on the server) and connects immediately; the same binary then runs unattended as a systemd service with nothing
    else to configure.
 4. **`idnet://` deep link** (URL scheme) — the join page's "Open in idnet app" button; single-instance via
@@ -37,7 +37,7 @@ exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for 
 `ip addr/route` on the TUN → optional full-tunnel policy routing → overlay-IP reassignment watch (a server restart
 resets its allocator; the interface is reconfigured when the IP changes) → teardown on stop (full-tunnel rules
 removed, TUN closed). The TUN/routing helpers were factored out of the CLI into **`IdNet.Core/NetConfig.cs`** so
-`idnet` and `idnet-desktop` share one implementation (table 200, `fwmark` 99, priority 100). The `Engine` itself
+`idnet` and `idnet-client-linux` share one implementation (table 200, `fwmark` 99, priority 100). The `Engine` itself
 never calls the kernel directly — it goes through **`IClientPlatform`** (`CreateTun`, `ConfigureInterface`,
 `SetupFullTunnel`/`TeardownFullTunnel`, `InstallDnsRedirect`/`RemoveDnsRedirect`, `SetupExitNodeNat`,
 `CreateExtendedMode`, `CleanupRouting`), of which `LinuxPlatform` is a thin forwarder to exactly the helpers
@@ -105,7 +105,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 
 | endpoint | what it does |
 |---|---|
- | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, `extendedMode`/`exitNode` capability booleans + `…Reason` strings — the SPA is shared with `idnet-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
+ | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `fullTunnel`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, `extendedMode`/`exitNode` capability booleans + `…Reason` strings — the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
 | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
  | `POST /api/connect` | `{profileId?, fullTunnel?}` → 202 when starting; `fullTunnel` is the mode for THIS connection, absent = the persisted mode; the persisted `extended` mode also applies (single-profile connects only); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
@@ -278,8 +278,8 @@ reassignment (a server restart resets its allocator) still uses the interface-re
 ## Service mode (headless)
 
 ```
-idnet-desktop --config /etc/idnet/office.json [--full-tunnel] [--stealth] [--web off] [--no-tray]
-idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' [--full-tunnel]   # the one-time join link
+idnet-client-linux --config /etc/idnet/office.json [--full-tunnel] [--stealth] [--web off] [--no-tray]
+idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…' [--full-tunnel]   # the one-time join link
 ```
 
 `--config FILE|URL` (a bare positional path/url works too) is the whole setup: it imports the profile, connects,
@@ -307,15 +307,15 @@ the URL-scheme handler, but the scheme handler **spawns a fresh process** — so
 - The socket is unlinked on shutdown.
 
 **URL-scheme registration (Linux)** — `scripts/url-scheme.sh`: writes
-`~/.local/share/applications/idnet.desktop` (`Exec=idnet-desktop %u`, `MimeType=x-scheme-handler/idnet;`,
+`~/.local/share/applications/idnet.desktop` (`Exec=idnet-client-linux %u`, `MimeType=x-scheme-handler/idnet;`,
 `NoDisplay=true`), then `update-desktop-database` + `xdg-mime default`. `--remove` unregisters. After that, a
 browser link tap routes straight to the running (or fresh) client.
 
-`scripts/install-service.sh desktop --config FILE` installs it: unit `idnet-desktop.service`, `User=root` (TUN +
+`scripts/install-service.sh desktop --config FILE` installs it: unit `idnet-client-linux.service`, `User=root` (TUN +
 routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the binary is the unprivileged alternative for
 interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful teardown), `ExecStopPost` cleanup-routing, and
 the `tun` module load at boot. The UI token is printed to the journal:
-`journalctl -u idnet-desktop | grep 'web ui'`.
+`journalctl -u idnet-client-linux | grep 'web ui'`.
 
 ## MVP limits
 

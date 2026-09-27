@@ -1,12 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- Desktop client (idnet-desktop): the Linux platform layer of IdNet.Client.Core — a LinuxTun TUN device,
+    <!-- Desktop client (idnet-client-linux): the Linux platform layer of IdNet.Client.Core — a LinuxTun TUN device,
          ip/iptables/nftables routing, the libappindicator tray and extended mode (per-app + per-domain routing).
           Everything else (profiles, engine, web UI, CLI) is shared with the macOS client (src/IdNet.Client.Mac).
-         The same binary doubles as a headless service: 'idnet-desktop' with a config file argument joins
+         The same binary doubles as a headless service: 'idnet-client-linux' with a config file argument joins
          straight from a web-UI config (no profiles needed), the tray skips itself without a display. -->
-    <AssemblyName>idnet-desktop</AssemblyName>
+    <AssemblyName>idnet-client-linux</AssemblyName>
     <RootNamespace>IdNet.Client.Linux</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

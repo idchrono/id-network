@@ -34,7 +34,7 @@ DNS works in both modes: the client points its resolver at the mesh's served end
   is live or has had authenticated traffic within the stale-session window), plus copy buttons for the overlay IP, the
   SSH command (`ssh user@<dns>` — replace `user`), and a per-peer **block/unblock** toggle. *Access rules* table below it:
   add (node id + allow/block + optional ports) / delete.
-- **CLI**: `idnet-desktop peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-mac peers` on macOS — same
+- **CLI**: `idnet-client-linux peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-client-mac peers` on macOS — same
   command, shared code) — reads the running instance's web API
   (default port 8788; the token is printed at startup and in the tray link).
 - **Android** → *Peers…* button: same info, copy actions for IP / DNS name / SSH command, block/unblock per row.
@@ -68,7 +68,7 @@ Consequences worth knowing:
 
 | Platform | Where rules live | Hot reload |
 | --- | --- | --- |
-| Desktop, Linux + macOS (web UI / CLI) | `~/.config/idnet/access-rules.json` (mode 600 on POSIX; atomic tmp+move writes) | A `FileSystemWatcher` re-reads the file ~150 ms after any external change — so `idnet-desktop access-rules add …` (or `idnet-mac access-rules add …`) from a second terminal applies to the running instance immediately. Memory is authoritative: a corrupt/partial read keeps the last good list. |
+| Desktop, Linux + macOS (web UI / CLI) | `~/.config/idnet/access-rules.json` (mode 600 on POSIX; atomic tmp+move writes) | A `FileSystemWatcher` re-reads the file ~150 ms after any external change — so `idnet-client-linux access-rules add …` (or `idnet-client-mac access-rules add …`) from a second terminal applies to the running instance immediately. Memory is authoritative: a corrupt/partial read keeps the last good list. |
 | Android | The app's SharedPreferences (`access_rules_json`) via `PeerAccessRules`; one process-wide `PeerAccessPolicy` shared by every hop of a chain | Immediate — the toggle writes prefs and swaps the policy in place; no reconnect. |
 
 The CLI's `peers` command talks to the running instance over HTTP (it needs its web token); `access-rules list|add|remove`
@@ -76,11 +76,11 @@ edits the JSON file directly, which is why it works even when you want a rule ap
 
 ## Troubleshooting "I can't reach my peer"
 
-1. **Is the tunnel up at all?** Desktop: web UI status / `idnet-desktop peers`; Android: main screen shows connected + IP.
+1. **Is the tunnel up at all?** Desktop: web UI status / `idnet-client-linux peers`; Android: main screen shows connected + IP.
 2. **Is the peer online?** The Devices/Peers panel marks it offline when its session is gone and no authenticated traffic
    arrived within the stale window (default 60 s). An offline peer's overlay IP may already be re-allocated — wait for it
    to reconnect before debugging further.
-3. **Did you block it?** `idnet-desktop access-rules list` / Devices → Access rules; on Android, Peers… shows the toggle
+3. **Did you block it?** `idnet-client-linux access-rules list` / Devices → Access rules; on Android, Peers… shows the toggle
    state. Remember portless traffic (ping) is dropped by a wildcard *block* even when some ports are allowed — test with
    an in-range TCP service first (`nc -vz peer 22`).
 4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.65.x.y`
@@ -90,7 +90,7 @@ edits the JSON file directly, which is why it works even when you want a rule ap
    otherwise its traffic never enters the VPN and "can't connect" means "never tunneled". Use ALL apps or add the app
    (main screen → Apps…). Full tunnel has no such filter.
 6. **Desktop firewall/iptables**: idnet installs `ip rule` policy routing for full tunnel; a broken state can blackhole
-   overlay traffic — run `idnet-desktop cleanup-routing`, disconnect, reconnect.
+   overlay traffic — run `idnet-client-linux cleanup-routing`, disconnect, reconnect.
 
 ## What this is NOT
 

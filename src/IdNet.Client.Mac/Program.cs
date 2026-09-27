@@ -1,10 +1,10 @@
 using IdNet.Client;
 using IdNet.Client.Mac;
 
-// idnet-mac — the idnet mesh client for macOS (the idnet-desktop / IdNet.Droid analogue): profiles, one-time
+// idnet-client-mac — the idnet mesh client for macOS (the idnet-client-linux / IdNet.Droid analogue): profiles, one-time
 // join-link/config import, connect/disconnect and a local web UI (same pattern as the server's admin UI). The TUN
 // is a utun unit (com.apple.net.utun_control), routing is ifconfig/route, and the mesh DNS zone is claimed through
-// /etc/resolver/idnet. The same binary doubles as a headless launchd service: `idnet-mac --config FILE|URL` joins
+// /etc/resolver/idnet. The same binary doubles as a headless launchd service: `idnet-client-mac --config FILE|URL` joins
 // straight from a web-UI join link — nothing else to set up (scripts/install-service-macos.sh installs it).
 //
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
@@ -15,16 +15,16 @@ using IdNet.Client.Mac;
 // There is no menu-bar item either — the web UI is the management surface.
 
 const string Usage = """
-    idnet-mac — idnet mesh client for macOS (web UI, or a headless launchd service)
+    idnet-client-mac — idnet mesh client for macOS (web UI, or a headless launchd service)
 
-      idnet-mac                            start: profiles + web UI; connect from the browser
-      idnet-mac --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
+      idnet-client-mac                            start: profiles + web UI; connect from the browser
+      idnet-client-mac --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
                                            connect immediately — service mode (nothing else to configure)
-      idnet-mac cleanup-routing            remove the full-tunnel /1 routes and /etc/resolver/idnet left
+      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes and /etc/resolver/idnet left
                                            behind by a killed process (crash recovery)
-      idnet-mac peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
+      idnet-client-mac peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token printed at start)
-      idnet-mac access-rules …             manage per-peer allow/block rules (~/.config/idnet/access-rules.json):
+      idnet-client-mac access-rules …             manage per-peer allow/block rules (~/.config/idnet/access-rules.json):
         list                               show the current rules
         add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
                                            hot-reloads this file automatically
@@ -52,4 +52,4 @@ const string Usage = """
     LaunchDaemon (scripts/install-service-macos.sh).
     """;
 
-return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-mac", Usage, new MacPlatform()));
+return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-mac", Usage, new MacPlatform()));

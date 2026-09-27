@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Register idnet-desktop as the handler for the idnet:// URL scheme (plan join-links).
+# Register idnet-client-linux as the handler for the idnet:// URL scheme (plan join-links).
 #
 # After this, the join page's "Open in idnet app" button (idnet://join?url=<config url>) is opened by the
 # desktop client: a fresh instance imports + connects like --config <url>; if an instance is already running
@@ -14,7 +14,7 @@ set -euo pipefail
 APP_ID="idnet.desktop"
 APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 APPS_FILE="$APPS_DIR/$APP_ID"
-BIN_NAME="idnet-desktop"
+BIN_NAME="idnet-client-linux"
 REMOVE=false
 
 usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; cat <<'USAGE'

@@ -22,7 +22,7 @@ internal sealed class TrayIntegration : IDisposable
         if (!HasDisplay()) { AppLog.Add("no display — running headless (web ui only)"); return null; }
 
         var integration = new TrayIntegration(ctx.App, ctx.WebUrl, ctx.WebToken);
-        if (!Tray.TryCreate("idnet-desktop", integration.OpenUrl, integration.ToggleConnect, ctx.Shutdown, out var tray))
+        if (!Tray.TryCreate("idnet-client-linux", integration.OpenUrl, integration.ToggleConnect, ctx.Shutdown, out var tray))
         {
             AppLog.Add("tray unavailable (no libappindicator3) — web ui only");
             return null;

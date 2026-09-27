@@ -1,15 +1,15 @@
 ---
 type: Component
-title: macOS client (idnet-mac)
+title: macOS client (idnet-client-mac)
 description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, /etc/resolver mesh DNS, launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: current
 generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-26T23:02:06Z }
 ---
 
-# macOS client (`idnet-mac`) — architecture
+# macOS client (`idnet-client-mac`) — architecture
 
-The `IdNet.Client.Linux` / `IdNet.Droid` analogue for macOS: one self-contained binary (**`idnet-mac`**,
+The `IdNet.Client.Linux` / `IdNet.Droid` analogue for macOS: one self-contained binary (**`idnet-client-mac`**,
 `src/IdNet.Client.Mac`) that reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `ClientConfig`)
 **and** the whole client application — profiles, tunnel engine, CLI, web UI — from
 [`src/IdNet.Client.Core`](desktop-client.md). What this project contains is the Darwin platform layer and a
@@ -27,11 +27,11 @@ but the operating system.
 |---|---|---|
 | protocol, crypto, `MeshNode`, `DnsServer`, `ClientConfig` | `IdNet.Core` | identical on every client |
 | utun device, ifconfig/route commands, `/etc/resolver` file | `IdNet.Core` (`MacTun`, `MacNetConfig`) | pure Darwin glue, unit-tested off-macOS through its command/content builders |
-| profiles, `Engine` state machine, stats, access rules, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-desktop` |
+| profiles, `Engine` state machine, stats, access rules, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-client-linux` |
 | the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
 | `MacPlatform` + `Program.cs` (usage text, binary name) | `src/IdNet.Client.Mac` | the entire macOS-specific surface |
 
-`ClientHost.RunAsync(args, new ClientHostOptions("idnet-mac", Usage, new MacPlatform()))` **is** the program:
+`ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-mac", Usage, new MacPlatform()))` **is** the program:
 one-shot commands, the single-instance socket, service mode, the web UI, signals and shutdown all come from the
 shared host.
 
@@ -149,28 +149,28 @@ differences are in the payloads, not the shape:
 ## Service mode (launchd)
 
 ```
-idnet-mac --config /etc/idnet/office.json [--full-tunnel] [--stealth] [--web off]
-idnet-mac --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
+idnet-client-mac --config /etc/idnet/office.json [--full-tunnel] [--stealth] [--web off]
+idnet-client-mac --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
 ```
 
 `--config` (a bare positional argument works too) is the whole setup: it imports the profile, connects, and on a
 failed initial connect **stays up** — the web UI can fix the profile (bad PSK/host) and retry without restarting.
 `scripts/install-service-macos.sh --config FILE|URL` installs it: a root **LaunchDaemon**
 (`/Library/LaunchDaemons/network.idnet.mac.plist`, label `network.idnet.mac`) with `RunAtLoad` + `KeepAlive`
-(restart-on-exit, like systemd `Restart=always`), `ProgramArguments = [idnet-mac, --config, FILE, …]`,
-`ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-mac.{out,err}.log`. It uses the
-`artifacts/idnet-mac` binary (osx-arm64 only), building it first if absent. `--remove` boots the daemon out and
+(restart-on-exit, like systemd `Restart=always`), `ProgramArguments = [idnet-client-mac, --config, FILE, …]`,
+`ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-client-mac.{out,err}.log`. It uses the
+`artifacts/idnet-client-mac` binary (osx-arm64 only), building it first if absent. `--remove` boots the daemon out and
 removes the plist.
 
 The `idnet://` URL scheme is **not** wired on macOS: it needs a `.app` bundle (Info.plist `CFBundleURLTypes`), and
-`idnet-mac` is a plain binary + launchd. Mac users use the join page's "Download config (.json)" fallback or
+`idnet-client-mac` is a plain binary + launchd. Mac users use the join page's "Download config (.json)" fallback or
 `--config URL`. The single-instance control socket (`~/.config/idnet/ctl.sock`) still works — a second
-`idnet-mac --config URL` hands the import to the running instance and exits 0.
+`idnet-client-mac --config URL` hands the import to the running instance and exits 0.
 
 ## Build & deploy
 
 `scripts/build.sh` cross-compiles for osx-arm64 from any host (no special toolchain — .NET fetches the osx
-runtime packs): `artifacts/idnet-mac`, a self-contained single-file Mach-O binary; `--no-macos` skips it.
+runtime packs): `artifacts/idnet-client-mac`, a self-contained single-file Mach-O binary; `--no-macos` skips it.
 Gatekeeper: an unsigned/ad-hoc binary is fine to run after `xattr -d com.apple.quarantine <bin>` (or ad-hoc
 codesign it) — no notarization is required for a sideloaded root LaunchDaemon, only for distribution.
 

@@ -15,7 +15,7 @@ using IdNet.Core.Dns;
 // idnet-server — the coordination + relay server (Linux, VPS). Clients are managed ONLY through the embedded web
 // UI (plan SPLIT): "Add device" mints a per-client node keypair (the device's identity), stores the record in
 // clients.json and hands the operator the one-time client config (node key + the network's shared PSK). The client
-// binaries are separate: `idnet-desktop` (src/IdNet.Client.Linux — the Linux client, also a headless service)
+// binaries are separate: `idnet-client-linux` (src/IdNet.Client.Linux — the Linux client, also a headless service)
 // and Android (src/IdNet.Droid).
 
 const string Usage = """
@@ -48,7 +48,7 @@ const string Usage = """
       registration; without a gateway no endpoint is served (a warning shows in the web ui).
 
       Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
-     any member gets internet with `idnet-desktop --config FILE --full-tunnel`. Full tunnel needs an advertised
+     any member gets internet with `idnet-client-linux --config FILE --full-tunnel`. Full tunnel needs an advertised
      gateway in the mesh.
     """;
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install idnet-mac as a root launchd LaunchDaemon on macOS (the idnet-desktop service-mode analogue).
+# Install idnet-client-mac as a root launchd LaunchDaemon on macOS (the idnet-client-linux service-mode analogue).
 # The config is the whole setup (node key + network PSK inside) — nothing else to configure; --config takes
 # a saved config FILE or a one-time join link URL from the server's web UI (the link burns on first fetch).
 #
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 UNIT="network.idnet.mac"
-BIN="${IDNET_MAC_BIN:-}"                 # explicit binary override; default ./artifacts/idnet-mac (osx-arm64; built if missing)
+BIN="${IDNET_MAC_BIN:-}"                 # explicit binary override; default ./artifacts/idnet-client-mac (osx-arm64; built if missing)
 PREFIX="/usr/local/bin"
 PLIST="/Library/LaunchDaemons/${UNIT}.plist"
 CONFIG=""                                 # REQUIRED: web-UI-generated client config (carries node key + network PSK)
@@ -28,7 +28,7 @@ usage() { cat <<'USAGE'
 Options:
   --config FILE|URL REQUIRED: the server web UI's one-time join link, or a saved client config file
                     (either carries the device key + network PSK)
-  --bin PATH        built idnet-mac binary (default ./artifacts/idnet-mac, osx-arm64; runs scripts/build.sh if absent)
+  --bin PATH        built idnet-client-mac binary (default ./artifacts/idnet-client-mac, osx-arm64; runs scripts/build.sh if absent)
   --prefix DIR      install dir for the binary (default /usr/local/bin)
   --web [PORT]      embedded web UI (default on, 127.0.0.1:8788); --web off disables it
   --web-host HOST   web UI bind address (default 127.0.0.1)
@@ -98,21 +98,21 @@ fi
 ARCH="$(uname -m)"
 case "$ARCH" in
   arm64|aarch64) : ;;
-  *) echo "error: idnet-mac is built for osx-arm64 only (this Mac reports '$ARCH')." >&2; exit 1 ;;
+  *) echo "error: idnet-client-mac is built for osx-arm64 only (this Mac reports '$ARCH')." >&2; exit 1 ;;
 esac
 if [[ -z "$BIN" ]]; then
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  for candidate in "./artifacts/idnet-mac" "$repo_root/artifacts/idnet-mac"; do [[ -f "$candidate" ]] && { BIN="$candidate"; break; }; done
+  for candidate in "./artifacts/idnet-client-mac" "$repo_root/artifacts/idnet-client-mac"; do [[ -f "$candidate" ]] && { BIN="$candidate"; break; }; done
 fi
 if [[ ! -f "$BIN" ]]; then
-  command -v dotnet >/dev/null || { echo "error: no idnet-mac (osx-arm64) binary found and 'dotnet' not present to build one. Run scripts/build.sh or pass --bin PATH." >&2; exit 1; }
+  command -v dotnet >/dev/null || { echo "error: no idnet-client-mac (osx-arm64) binary found and 'dotnet' not present to build one. Run scripts/build.sh or pass --bin PATH." >&2; exit 1; }
   echo "== building idnet (no prebuilt binary) =="
   "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/build.sh" >/dev/null
-  BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/artifacts/idnet-mac"
-  [[ -f "$BIN" ]] || { echo "error: idnet-mac not found after build." >&2; exit 1; }
+  BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/artifacts/idnet-client-mac"
+  [[ -f "$BIN" ]] || { echo "error: idnet-client-mac not found after build." >&2; exit 1; }
 fi
 
-INSTALLED_BIN="$PREFIX/idnet-mac"
+INSTALLED_BIN="$PREFIX/idnet-client-mac"
 
 # ---- program arguments -----------------------------------------------------------------
 ARGS=("$INSTALLED_BIN" "--config" "$CONFIG")
@@ -130,7 +130,7 @@ ARGS_XML=""
 for a in "${ARGS[@]}"; do ARGS_XML+="    <string>$(plist_escape "$a")</string>"$'\n'; done
 
 # ---- install path ----------------------------------------------------------------------
-echo "== installing idnet-mac ($UNIT) =="
+echo "== installing idnet-client-mac ($UNIT) =="
 run mkdir -p "$PREFIX"
 if $DRY_RUN; then echo "+ install -m 0755 '$BIN' '$INSTALLED_BIN'"; else install -m 0755 "$BIN" "$INSTALLED_BIN"; fi
 run mkdir -p /Library/LaunchDaemons
@@ -155,9 +155,9 @@ $(printf '%s' "$ARGS_XML")    </array>
     <key>ExitTimeOut</key>
     <integer>10</integer>
     <key>StandardOutPath</key>
-    <string>/var/log/idnet-mac.out.log</string>
+    <string>/var/log/idnet-client-mac.out.log</string>
     <key>StandardErrorPath</key>
-    <string>/var/log/idnet-mac.err.log</string>
+    <string>/var/log/idnet-client-mac.err.log</string>
 </dict>
 </plist>
 EOF
@@ -176,9 +176,9 @@ if $DRY_RUN; then echo "+ launchctl bootstrap system $PLIST"; else launchctl_sta
 echo "done."
 cat <<EOF
 
-  status : launchctl print system/$UNIT   (or: sudo tail -f /var/log/idnet-mac.err.log)
-  logs   : sudo tail -f /var/log/idnet-mac.err.log
+  status : launchctl print system/$UNIT   (or: sudo tail -f /var/log/idnet-client-mac.err.log)
+  logs   : sudo tail -f /var/log/idnet-client-mac.err.log
   stop   : sudo launchctl bootout system/$UNIT
   remove : sudo $0 --remove
-$( [[ "$WEB_PORT" != off ]] && echo "  web ui : the token is printed to /var/log/idnet-mac.err.log on start (or pass --web-token)." )
+$( [[ "$WEB_PORT" != off ]] && echo "  web ui : the token is printed to /var/log/idnet-client-mac.err.log on start (or pass --web-token)." )
 EOF

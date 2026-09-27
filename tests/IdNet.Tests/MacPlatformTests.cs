@@ -7,7 +7,7 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The macOS client's platform layer (<c>idnet-mac</c>), verified off-macOS: everything asserted here is
+/// <summary>The macOS client's platform layer (<c>idnet-client-mac</c>), verified off-macOS: everything asserted here is
 /// either pure construction (the resolver file, the routing inputs) or a refusal, so no utun and no
 /// ifconfig/route are ever touched. The real Darwin syscalls are covered by <see cref="MacTunFramingTests"/> /
 /// <see cref="MacNetConfigTests"/> on the command-string level.</summary>
@@ -128,5 +128,5 @@ public class MacPlatformTests
         Network = "default",
     });
 
-    private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-mac-test-" + Guid.NewGuid().ToString("N") + ".json");
+    private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-client-mac-test-" + Guid.NewGuid().ToString("N") + ".json");
 }

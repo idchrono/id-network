@@ -35,7 +35,7 @@ public sealed class ClientHostContext
 
 /// <summary>The client binary itself, minus the operating system: one-shot commands, the single-instance control
 /// socket and its <c>idnet://</c> hand-off, service mode (<c>--config FILE|URL</c>), the embedded web UI, signal
-/// handling and shutdown. Every platform client (<c>idnet-desktop</c>, <c>idnet-mac</c>) is a
+/// handling and shutdown. Every platform client (<c>idnet-client-linux</c>, <c>idnet-client-mac</c>) is a
 /// <see cref="IClientPlatform"/> implementation plus a <c>Program.cs</c> that calls this — so the two binaries
 /// cannot drift in anything but the OS layer.</summary>
 public static class ClientHost

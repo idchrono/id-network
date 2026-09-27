@@ -23,9 +23,9 @@ src/IdNet.Server/Web/  WebServer.cs static/   # embedded web UI (Kestrel) + stat
 src/IdNet.Client.Core/  ClientHost.cs DesktopApp.cs Engine.cs ProfileStore.cs StatsStore.cs AccessRuleStore.cs AppLog.cs
                      Platform/IClientPlatform.cs   # the OS seam: TUN, routing, system DNS, extended mode
                      Cli/   Web/ClientWebServer.cs Web/static/   # shared CLI + local token-gated web UI (Kestrel) + SPA
-src/IdNet.Client.Linux/  Program.cs   # -> idnet-desktop (the Linux client): the Linux layer of IdNet.Client.Core
+src/IdNet.Client.Linux/  Program.cs   # -> idnet-client-linux (the Linux client): the Linux layer of IdNet.Client.Core
                          LinuxPlatform.cs LinuxExtendedMode.cs ProcessWatcher.cs DnsInterceptor.cs Tray.cs
-src/IdNet.Client.Mac/  Program.cs MacPlatform.cs   # -> idnet-mac (the macOS client): utun + ifconfig/route + /etc/resolver
+src/IdNet.Client.Mac/  Program.cs MacPlatform.cs   # -> idnet-client-mac (the macOS client): utun + ifconfig/route + /etc/resolver
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegrationTests.cs RegistryContractTests.cs
                       NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
                         DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
@@ -45,7 +45,7 @@ dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-e
 # add a device in http://127.0.0.1:8787/  ->  open/scan the one-time join link on the device
 
 # node (Linux, needs CAP_NET_ADMIN):
-sudo idnet-desktop --config office-phone.json --web off
+sudo idnet-client-linux --config office-phone.json --web off
 ```
 
 See [node-agent.md](./node-agent.md), [server.md](./server.md) and [deploy-run.md](./deploy-run.md) for full details.

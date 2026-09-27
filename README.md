@@ -36,8 +36,8 @@ Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
 | `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding) + exit node. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service.sh server`, or one-SSH via `scripts/deploy-server.sh`). |
 | `src/IdNet.Client.Core` | **the client application, OS-neutral** — profiles, the tunnel `Engine`, stats, per-peer access rules, the one-shot CLI and the embedded local web UI + SPA. Everything that differs per OS sits behind one seam, `IClientPlatform`, so the desktop clients cannot drift apart. |
-| `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-desktop` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables/nftables routing, exit-node NAT, extended mode (per-app + per-domain) and the tray icon. `idnet://` deep link + single instance. |
-| `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No tray, no exit-node role, no extended mode (refused with a reason in the UI). See [knowledge-base/macos-client.md](knowledge-base/macos-client.md). |
+| `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-client-linux` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables/nftables routing, exit-node NAT, extended mode (per-app + per-domain) and the tray icon. `idnet://` deep link + single instance. |
+| `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No tray, no exit-node role, no extended mode (refused with a reason in the UI). See [knowledge-base/macos-client.md](knowledge-base/macos-client.md). |
 | `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
 
 All of them are self-contained single-file binaries (`scripts/build.sh`; the macOS one cross-compiles for
@@ -61,7 +61,7 @@ loopback only (plus the gateway's overlay IP in the exit variant, mesh-only) and
 configured in the web UI (see [DNS](#dns-server-controlled)).
 
 ```bash
-./scripts/build.sh                        # -> artifacts/idnet-server (+ idnet-desktop, idnet-mac, + Android APK)
+./scripts/build.sh                        # -> artifacts/idnet-server (+ idnet-client-linux, idnet-client-mac, + Android APK)
 sudo ./scripts/install-service.sh server  # systemd unit; control+data :7443, web UI http://127.0.0.1:8787/
 # opens TCP :7443 (control) and UDP :7443 (data). Open both in the firewall.
 # add --exit-node for the gateway variant (--psk-file PATH to supply the default network's PSK).
@@ -89,8 +89,8 @@ Get a device on:
 - **a phone** — scan the QR (camera → browser → join page → **"Open in idnet app"** → profile imported, press Connect),
   or copy the link into the app's **⚙ Settings → Paste**;
 - **a Linux desktop** — open the link in a browser and hit "Open in idnet app" (after `scripts/url-scheme.sh`, the
-  running instance imports it live), or headless: `idnet-desktop --config <link>`;
-- **a Mac** — `sudo idnet-mac --config <link>` (the client fetches the config over HTTP and burns the link), or
+  running instance imports it live), or headless: `idnet-client-linux --config <link>`;
+- **a Mac** — `sudo idnet-client-mac --config <link>` (the client fetches the config over HTTP and burns the link), or
   the join page's "Download config (.json)" as the file fallback, then manage it in the client's web UI;
 - **headless** — `--config <link>` on either desktop binary; install it as a service with
   `install-service.sh desktop` (systemd) or `install-service-macos.sh` (launchd).
@@ -103,7 +103,7 @@ device and add it again. The old raw-config response no longer exists; file/JSON
 Primary flow — from the web UI's one-time join link (it carries the key + PSK, so nothing else to distribute):
 
 ```bash
-sudo idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' --web off
+sudo idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…' --web off
 # --config takes the link (http/https) or a saved config FILE; the link burns on fetch.
 # then just use normal IPs, e.g. ping another member's 100.64.x.y address.
 ```
@@ -128,16 +128,16 @@ connected devices (2):
 
 ## Run — desktop client (Linux desktop or headless service)
 
-**`idnet-desktop`** is the Linux mesh client in one process: profiles, a local web UI and (on a desktop
+**`idnet-client-linux`** is the Linux mesh client in one process: profiles, a local web UI and (on a desktop
 session) a tray icon. It speaks the same web-UI config files as everything else:
 
 ```bash
 # interactive: no arguments -> empty profile list; add profiles from a join link (or a config file), pick one, Connect
-idnet-desktop
+idnet-client-linux
 # web ui : http://127.0.0.1:8788/?token=<printed at startup>
 
 # or straight from a one-time join link (what a service does) — fetches + burns it, imports, auto-connects:
-idnet-desktop --config 'http://vps.example.com:8787/join/AbC…'   # --full-tunnel works too
+idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'   # --full-tunnel works too
 # (…or from a saved config FILE: --config office.json)
 
 # headless: no DISPLAY/WAYLAND_DISPLAY -> the tray is skipped automatically; --no-tray forces it off
@@ -153,24 +153,24 @@ The web UI (bound to **127.0.0.1**, token printed at startup — `--web-token` t
 `--web-host` to expose) has: connection card (profile + full-tunnel switch + connect/disconnect), profile manager
 (import a join link or a config file, rename, delete — identity fields come from the config only), live device list,
 log tail. Profiles live in `~/.config/idnet/profiles.json` (mode 600) — a profile is a credential (node key + network PSK).
-Needs root or `CAP_NET_ADMIN` (`setcap cap_net_admin+ep artifacts/idnet-desktop`); as a systemd service, root.
+Needs root or `CAP_NET_ADMIN` (`setcap cap_net_admin+ep artifacts/idnet-client-linux`); as a systemd service, root.
 Details: [knowledge-base/desktop-client.md](./knowledge-base/desktop-client.md).
 
 ## Run — macOS client
 
-**`idnet-mac`** is the same client on Darwin: profiles, the local web UI and the same connect flow, with a
+**`idnet-client-mac`** is the same client on Darwin: profiles, the local web UI and the same connect flow, with a
 `utun` TUN instead of `/dev/net/tun` and `ifconfig`/`route` instead of `ip`. It needs **root** (creating a utun,
 editing routes, writing `/etc/resolver`), Apple Silicon (`osx-arm64`), and no toolchain to build — it
 cross-compiles from any host.
 
 ```bash
-./scripts/build.sh                                  # -> artifacts/idnet-mac (+ the Linux binaries)
-scp artifacts/idnet-mac mac:~ && ssh mac
-xattr -d com.apple.quarantine ~/idnet-mac           # Gatekeeper: the binary is unsigned
-sudo ./idnet-mac --config 'http://vps.example.com:8787/join/AbC…'   # join link (single-use) or a config FILE
+./scripts/build.sh                                  # -> artifacts/idnet-client-mac (+ the Linux binaries)
+scp artifacts/idnet-client-mac mac:~ && ssh mac
+xattr -d com.apple.quarantine ~/idnet-client-mac           # Gatekeeper: the binary is unsigned
+sudo ./idnet-client-mac --config 'http://vps.example.com:8787/join/AbC…'   # join link (single-use) or a config FILE
 # web ui : http://127.0.0.1:8788/?token=<printed at startup>
 
-# or unattended, as a root launchd LaunchDaemon (RunAtLoad + KeepAlive, logs in /var/log/idnet-mac.*.log):
+# or unattended, as a root launchd LaunchDaemon (RunAtLoad + KeepAlive, logs in /var/log/idnet-client-mac.*.log):
 sudo scripts/install-service-macos.sh --config /etc/idnet/office.json [--full-tunnel]
 sudo scripts/install-service-macos.sh --remove
 ```
@@ -253,7 +253,7 @@ the gateway, so with the gateway offline names stop resolving until it is back.
 
 ```bash
 # Build the standalone binaries (self-contained single-file, no .NET needed on target):
-./scripts/build.sh                       # -> artifacts/idnet-server + idnet-desktop + idnet-mac  (+ idnet-android.apk if toolchain present)
+./scripts/build.sh                       # -> artifacts/idnet-server + idnet-client-linux + idnet-client-mac  (+ idnet-android.apk if toolchain present)
 # pin the version with --version V or $BUILD_VERSION.
 
 # Server on the VPS — one SSH command: build here, rsync over, install the systemd unit there:
@@ -265,13 +265,13 @@ installs the binary and writes/enables a unit (add `-n/--dry-run` to preview; re
 
 ```bash
 sudo ./scripts/install-service.sh server                              # idnet-server.service (coordination + relay + web UI)
-sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json   # idnet-desktop.service (the mesh client, headless)
+sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json   # idnet-client-linux.service (the mesh client, headless)
 # sudo ./scripts/install-service.sh <role> --remove                   # stop/disable/remove the unit
 # on macOS: sudo ./scripts/install-service-macos.sh --config FILE|URL  # network.idnet.mac LaunchDaemon (--remove to undo)
 ```
 
 The published binaries need **no .NET install** on the target; run them directly, e.g.
-`artifacts/idnet-desktop --config FILE|URL`. A web-UI client carries its own key + PSK in the config, so nothing else
+`artifacts/idnet-client-linux --config FILE|URL`. A web-UI client carries its own key + PSK in the config, so nothing else
 is distributed. All scripts accept `-h`.
 
 For step-by-step deployment (build → server → web UI → join → verify), see
@@ -287,12 +287,12 @@ The simplest setup makes **the server itself** the internet exit — one process
 ./scripts/deploy-server.sh vps --exit-node        # or locally: sudo scripts/install-service.sh server --exit-node
 
 # any member: send everything through it (needs root/CAP_NET_ADMIN) — from its one-time join link (or a config FILE):
-sudo idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' --full-tunnel
+sudo idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…' --full-tunnel
 ```
 
 How it works & caveats:
 - The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, an embedded gateway node (own identity + TUN) registers with its own server and reaches remote members through relay — forwarding + MASQUERADE are enabled automatically at startup (`net.ipv4.ip_forward=1` is persisted in `/etc/sysctl.d/90-idnet.conf`).
-- Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet-desktop cleanup-routing`.
+- Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet-client-linux cleanup-routing`.
 - The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS rides the same model: the server serves the mesh's DNS on the gateway and delivers its endpoint to every member (see [DNS](#dns-server-controlled)), so a full-tunnel member's resolver queries — mesh zone and upstream forwarding — ride the tunnel to the exit node. No per-client DNS settings exist any more. Experimental: validated at the app layer, not against every NAT/firewall setup.
 
 ### Multiple exit nodes
@@ -301,8 +301,8 @@ Run more than one exit — e.g. one on a Russian VPS, one on EU/US:
 
 ```bash
 # second / third exit nodes: the same client, with --exit-node (each on its own VPS, root/CAP_NET_ADMIN)
-sudo idnet-desktop --config gw-ru.json --exit-node
-sudo idnet-desktop --config gw-eu.json --exit-node
+sudo idnet-client-linux --config gw-ru.json --exit-node
+sudo idnet-client-linux --config gw-eu.json --exit-node
 ```
 
 All full-tunnel traffic goes through the **first advertised gateway** in the directory
@@ -320,7 +320,7 @@ $ ping office-phone.work.idnet         # …or use the overlay IP directly: 100.
 ```
 
 Where to find a peer's addresses: the desktop web UI lists every peer under **Devices** (name, overlay IP, DNS name,
-online status) with copy buttons for the IP / DNS name / SSH command; `idnet-desktop peers` prints the same table in
+online status) with copy buttons for the IP / DNS name / SSH command; `idnet-client-linux peers` prints the same table in
 a terminal (`--web-token T` or `$IDNET_WEB_TOKEN`, default port 8788); on Android it is the **Peers…** button.
 
 ### Per-peer access rules (optional safety layer)
@@ -329,9 +329,9 @@ For multi-user meshes, each client can allow/block direct traffic to a peer — 
 ports:
 
 ```bash
-idnet-desktop access-rules add <nodeId> block              # drop ALL direct traffic from this machine to that peer
-idnet-desktop access-rules add <nodeId> allow --ports 22   # …except SSH (a port rule beats the wildcard)
-idnet-desktop access-rules list                            # what is in effect right now
+idnet-client-linux access-rules add <nodeId> block              # drop ALL direct traffic from this machine to that peer
+idnet-client-linux access-rules add <nodeId> allow --ports 22   # …except SSH (a port rule beats the wildcard)
+idnet-client-linux access-rules list                            # what is in effect right now
 ```
 
 Rules live on the **sending** machine (`~/.config/idnet/access-rules.json`, mode 600), apply to direct peer-to-peer

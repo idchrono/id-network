@@ -12,20 +12,20 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:1
 How to run the server (the standalone **`idnet-server` binary under systemd** — containerization was removed;
 hosts that ran the old container deploys are migrated in place by `deploy-server.sh`, see section 2), add clients,
 and join nodes. Both binaries come from [`scripts/build.sh`](../scripts/build.sh) (`artifacts/idnet-server`,
-`artifacts/idnet-desktop`, plus `artifacts/idnet-android.apk`) — they bundle the .NET runtime, so target hosts need
+`artifacts/idnet-client-linux`, plus `artifacts/idnet-android.apk`) — they bundle the .NET runtime, so target hosts need
 no dependencies installed. Clients are added through the server's **web UI** rather than by distributing a shared
 secret.
 
 > **TL;DR flow:** build → deploy the server (`deploy-server.sh vps`, or locally `install-service.sh server`; no PSK
 > needed) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
-> "Open in idnet app"; Linux: `idnet-desktop --config <link>`). This is the ONLY join flow — every device is a
+> "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
 > per-client record (the removed legacy shared-PSK/local-keypair form is refused by the server).
 
 ## 0. Build (any dev machine)
 
 ```bash
 # both binaries (self-contained single-file):
-./scripts/build.sh                            # -> artifacts/idnet-server + artifacts/idnet-desktop (+ idnet-android.apk when an android toolchain is present; --android / --no-android)
+./scripts/build.sh                            # -> artifacts/idnet-server + artifacts/idnet-client-linux (+ idnet-android.apk when an android toolchain is present; --android / --no-android)
 # version is YYYY.MM.DD.HHMMSS, stamped inside each binary via InformationalVersion (not in the file name);
 # pin with --version V or $BUILD_VERSION if you want reproducible builds.
 ```
@@ -33,7 +33,7 @@ secret.
 ## 1. Distribute the client binaries
 
 ```bash
-scp artifacts/idnet-desktop user@client:~/bin/    # then chmod +x there
+scp artifacts/idnet-client-linux user@client:~/bin/    # then chmod +x there
 ```
 
 (The server binary is not distributed by hand — `deploy-server.sh` builds and ships it to the VPS itself.)
@@ -97,7 +97,7 @@ device's X25519 node key, stores the record, and shows a **one-time join link**
 - **phone**: scan the QR (camera → browser → join page) → tap **"Open in idnet app"** → the profile is imported; press
   Connect.
 - **Linux desktop**: open the link in a browser → "Open in idnet app" (after `scripts/url-scheme.sh`), or headless:
-  `idnet-desktop --config <link>`.
+  `idnet-client-linux --config <link>`.
 - **headless**: `--config <link>` (fetches the config over HTTP and burns the link), or the join page's
   "Download config (.json)" as the file fallback.
 
@@ -111,14 +111,14 @@ Needs **root or CAP_NET_ADMIN** — the agent creates the TUN interface and edit
 is needed:
 
 ```bash
-sudo idnet-desktop --config 'http://vps.example.com:8787/join/AbC…' --web off
+sudo idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…' --web off
 # log shows, e.g.: mesh up: idnet0 = 100.64.x.y/16
 ```
 
 To avoid `sudo` entirely, grant just what's needed once per binary:
 
 ```bash
-sudo setcap cap_net_admin+ep ~/bin/idnet-desktop  # then run it unprivileged
+sudo setcap cap_net_admin+ep ~/bin/idnet-client-linux  # then run it unprivileged
 ```
 
 ## 5. Verify the mesh
@@ -209,7 +209,7 @@ enables a unit under `/etc/systemd/system/`, and starts it. Re-running updates t
 everything without touching the system or requiring root.
 
 ```bash
-sudo ./scripts/install-service.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-desktop.service
+sudo ./scripts/install-service.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-client-linux.service
 # --config also takes a one-time join link URL (fetched + burned at service start)
 # sudo ./scripts/install-service.sh desktop --remove                                  # stop/disable/remove the unit
 ```
@@ -234,7 +234,7 @@ the binary client's state dir (`/root/.config/idnet`, only when that target is e
 ```bash
 # egress host (e.g. a spare VPS): a client that also advertises as the exit + enables forwarding/NAT automatically
 sudo ./scripts/install-service.sh desktop --config /etc/idnet/gw.json --exit-node
-# a member that sends ALL its traffic through that exit; unit adds ExecStopPost=idnet-desktop cleanup-routing
+# a member that sends ALL its traffic through that exit; unit adds ExecStopPost=idnet-client-linux cleanup-routing
 sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json --full-tunnel
 ```
 

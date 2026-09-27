@@ -14,8 +14,8 @@ public sealed record TunnelRouting(
 
 /// <summary>The OS layer of the client: creating the TUN device, addressing it, full-tunnel routing, system-DNS
 /// redirection, exit-node NAT and extended mode. <see cref="Engine"/> is written entirely against this interface,
-/// so a platform port is one implementation plus a <c>Program.cs</c> — see <c>LinuxPlatform</c> (idnet-desktop)
-/// and <c>MacPlatform</c> (idnet-mac). Features a platform does not have are refused by NAME (an
+/// so a platform port is one implementation plus a <c>Program.cs</c> — see <c>LinuxPlatform</c> (idnet-client-linux)
+/// and <c>MacPlatform</c> (idnet-client-mac). Features a platform does not have are refused by NAME (an
 /// <c>…Unsupported</c> reason string) rather than silently no-oped, so the shared web UI can explain itself.</summary>
 public interface IClientPlatform
 {
