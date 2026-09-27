@@ -1,0 +1,115 @@
+---
+name: troubleshooting
+description: Diagnose id-network connectivity problems — dead data plane, failed gateway (exit-node) switching, stuck handshakes, DNS failures. Use when the user reports "no internet through the mesh", "tunnel connected but nothing works", "switching exit-node breaks everything", or asks to debug a client/server node.
+disable-model-invocation: false
+---
+
+# id-network Troubleshooting
+
+Field guide for debugging live deployments of this mesh VPN system. Everything here is derived from real incidents; the failure-mode catalog (FM1–FM8) is the most valuable part — match symptoms there first, then run the standard workflow to confirm.
+
+## System model in 30 seconds
+
+- **Control plane**: one sealed TCP connection client → server (`--tcp` port). Carries registration, directory/presence updates, `DnsPolicy`, `SelectGateway`. Has its own reconnect loop; "control=up" in stats means this link is alive.
+- **Data plane**: UDP P2P between members (handshake per peer pair), with relay fallback through the server's UDP port when no direct path exists. IP packets are encapsulated as `UdpType.Data` frames addressed to a specific peer; internet-bound traffic goes to the currently picked gateway (`PickExitPeer`: preferred → anchored → first available).
+- **Full tunnel**: all IPv4 routed via utun (macOS: two /1 default routes + one `-host` escape route for the server IP only; Linux: cgroup v2 + nftables socket marking protects idnet's own sockets). Consequence on macOS: *every* locally-originated internet packet — including the mesh UDP socket's own datagrams to peer endpoints — enters utun and gets encapsulated by whatever gateway is currently active. This drives FM4.
+- **Exit nodes / gateways**: members registered with exit capability (`--exit-node`). The server's built-in one has a loopback endpoint (127.0.0.1) on the server host, so frames to it always travel via relay — immune to direct-path problems. Remote exit nodes have public endpoints and are subject to NAT/firewall behavior.
+- **Mesh DNS**: each client runs a local resolver; `*.idnet` zone is claimed per-domain (macOS: `/etc/resolver/idnet`; Linux: redirect chain) pointing at the gateway's overlay IP for foreign-name forwarding.
+
+## Diagnostic surface
+
+Every node with `--web` exposes a token-gated API on its web port (default 8788, **often bound to localhost only** — see FM8):
+
+| Endpoint | What it gives you |
+| --- | --- |
+| `/api/state?token=<tok>` | state, overlay IP, fullTunnel flag, peers with `online` + `lastSeenUtc`, platform capabilities |
+| `/api/logs?token=<tok>` | ring buffer of app log lines; the `[diag]`-prefixed ones are the data-plane telemetry you want |
+| `/api/gateways?token=<tok>` | gateway list + **`activeGateway`** (what `PickExitPeer` currently returns) |
+| `POST /api/connect`, `POST /api/disconnect` | lifecycle; connect body may carry tunnel-mode flags |
+| `POST /api/gateway/select` | switch preferred gateway at runtime — **body field is `nodeIdHex`**, see FM7 |
+
+### `[diag]` log vocabulary (MeshNode)
+
+- `udp: HsInit -> <peer>: direct to candidate endpoint X:port` / `relay via server ...` — where a frame actually went. Non-Data frames are logged; Data frames are not (volume).
+- `udp: endpoints for <peer>: [...] direct=<ep|none> viaRelayLastRx=bool` — the peer's known-endpoint list and path state, dumped on every handshake attempt.
+- `handshake to <peer> went unanswered — re-initiating` — repeated lines = frames are leaving but never arriving (or replies never coming back). Correlate with the *other* side's logs: if it sees nothing → delivery problem; if it sees and answers → reply-path problem.
+- `secure channel to <peer> established` + `direct path ... hole punched — no more relay` — session up. In macOS full-tunnel mode "hole punched" can be misleading (see FM4): the send direction may still traverse another gateway while only replies arrive directly.
+- `session to <peer> went stale (no authenticated reply for 60s) — torn down` — liveness gave up; next packet re-handshakes.
+- `stats: udp tx=N rx=M, peers=P, control=up|down` every ~60 s — **a frozen `rx` counter means the receive loop died silently** (FM1).
+
+## Standard workflow
+
+Run in order; stop as soon as a failure mode matches.
+
+1. **Calibrate clocks first.** Run `date -u` on every machine involved before correlating logs across nodes. Deployments mix timezones freely; uncalibrated correlation produces phantom timelines.
+2. **Client state**: `/api/state`. Note which peers are `online`, their `lastSeenUtc`, and whether the node you care about is even in the directory (a member that never re-registered after a server restart simply isn't there yet).
+3. **Active gateway vs reality**: `/api/gateways` → compare `activeGateway` with where traffic should go. Then test egress: `curl -s https://<any-ip-echo-service>` from the client host. Expected result = the active gateway's public IP (for a remote exit node) or the server's IP (built-in one). Empty/timeout = data plane blackholed, not just "slow".
+4. **Overlay pings**: `ping <overlay-ip>` for each peer of interest. This splits two failure classes: ping to a peer works but egress fails → that gateway's *forwarding* is broken (its own internet, NAT rules); both fail → the P2P session/path itself is dead.
+5. **Read `[diag]` lines** around the moment things broke; identify which path frames take (`direct to candidate endpoint ...` vs `relay via server`) and whether handshakes loop unanswered.
+6. **Cross-check the other side.** Get the target peer's own logs (its web UI over SSH if not publicly exposed — FM8) and its stats counters: is it *receiving* frames from this client at all? Its journal for crashes/restarts (`ps` start time vs directory `lastSeenUtc`).
+7. **Server journal**: join/leave events (`[mesh] + <name> joined (ip)` / `- left`), the `exit-node ON:` line after service start, and mass-leave bursts (all members dropping at once = server-side event: restart, network blip, state reset).
+
+## Failure-mode catalog
+
+### FM1 — Receive loop died silently ("Connected", rx frozen)
+**Signature**: control=up, stats `rx` counter stops moving while `tx` grows; all pings/egress fail on this node only.
+**Root cause class**: an unhandled exception inside per-frame processing kills the UDP receive task (historically: unpinned GCHandle in TUN read/write paths throwing "Handle is not pinned"; any new thrower works the same way). The loop now has a catch-all guard that logs and continues — if you see rx frozen on a current build, look for an exception *outside* the guarded region or a task that was never restarted.
+**Check**: `/api/logs` for exceptions near the last successful `rx`; compare with a healthy peer's log shape.
+
+### FM2 — Full tunnel ON, control link dies ~45 s later (self-DoS)
+**Signature**: full-tunnel setup succeeds, everything works briefly, then "control: no reply ... reconnecting" and it never recovers while the /1 routes stay installed.
+**Root cause class**: the per-server `-host` escape route was not installed (e.g., physical gateway unresolvable — macOS `route -n get` output is indented; parsers must trim), so idnet's own control traffic got swallowed by its own tunnel. Current code refuses to install /1 routes without a resolvable gateway and falls back to split mode instead.
+**Regression watch**: any change touching full-tunnel route setup — verify the escape host-route exists (`route -n get <server-ip>` shows the physical gateway, not utun) before declaring success.
+
+### FM3 — "Connected" over a dead data plane (reconnect arm-race)
+**Signature**: state=connected after a reconnect cycle, but no data flows; TUN pump had died during an in-flight reconnect and its death was swallowed by idempotent re-arm logic.
+**Root cause class**: fixed via `CurrentTunDead()` check after session settle in the engine's reconnect path — if you see this again on a current build, suspect a new code path that recreates state without checking pump liveness.
+
+### FM4 — Switching preferred gateway to an internet-reachable node blackholes ALL traffic (macOS full tunnel)
+**Signature**: `POST /api/gateway/select` returns ok; within seconds every overlay ping and egress test fails; client log shows endless unanswered `HsInit -> <peer>: direct to candidate endpoint ...`; the target peer's own logs show **nothing received from this client**; switching back to a relay-routable gateway (e.g., the server's built-in exit node) recovers instantly.
+**Root cause**: in macOS full-tunnel mode there is no socket-level exclusion of idnet's own UDP traffic (no SO_MARK/pf equivalent implemented). The mesh socket's raw datagrams toward `<peer-public-ip>:port` match the /1 default routes, enter utun, and get re-encapsulated as Data addressed to `PickExitPeer()` — which is now *the very peer you're trying to reach*. Self-referential encapsulation until MTU (utun mtu 1400) drops everything. It "worked" before the switch only because sends were being carried by the previously-active gateway; replies arrived directly, so the path looked hole-punched when it wasn't.
+**Why built-in exit nodes are immune**: loopback endpoints are never direct targets — frames to them always relay through the server socket, which is carved out of the tunnel by the escape host-route.
+**Status / workaround**: open design gap on macOS (Linux avoids it via cgroup+SO_MARK). Workarounds: keep the preferred gateway one whose endpoint is reachable without traversing the mesh (LAN peer or loopback/relay-only), or run split mode while switching to a remote exit node. A proper fix needs per-socket routing exclusion on macOS (pf anchor keyed on the data socket, or equivalent) — treat any "switch works now" report as suspect until tested with egress IP verification in both directions of an A/B/A switch cycle.
+
+### FM5 — Stale endpoints after a peer restart
+**Signature**: handshakes loop unanswered to one specific `ip:port` for minutes; the port changes between attempts only when the directory refreshes.
+**Root cause class**: endpoint lists are append-only and the most recent non-loopback entry wins, so a restarted member's fresh port eventually supersedes dead ones — but until presence updates propagate (or the old process's socket is still half-alive), clients keep hitting the corpse. Not a bug per se; expect it after any node restart and confirm via the peer's own `ss -ulnp` which port its data socket actually holds now.
+
+### FM6 — Server built-in exit-node leaves mid-run and never rejoins
+**Signature**: directory has no gateway member, clients log "no exit nodes in the mesh (internet stays down until one joins)", server journal shows `- exit-node left` with no matching `+ joined`.
+**Fix**: restart the server service; on start you must see both `[mesh] + exit-node joined` and an `exit-node ON:` line. Investigate what caused the leave if it recurs (mass-leave burst, state reset under `/var/lib/...`).
+
+### FM7 — Gateway select API silently clears preference
+**Signature**: "switching does nothing" or "it switched to auto"; log shows `gateway: preference cleared (auto-pick)` at exactly your request time.
+**Root cause**: the JSON body field is **`nodeIdHex`**. Sending any other name (e.g., `nodeId`) deserializes to null, and a null selection means *clear preference* — the API still returns ok. Always verify with `/api/gateways.activeGateway` after selecting; never trust the 200 alone.
+
+### FM8 — Peer web UI unreachable from outside ≠ peer down
+**Signature**: `curl http://<peer-public-ip>:8788/...` times out or refuses while the member is clearly online in the directory.
+**Root cause class**: client web servers commonly bind to loopback only; a refused port on the public IP proves nothing about process health. Probe via SSH: `curl 127.0.0.1:<web-port>/api/state?token=...` on the host itself, and check `ps` start time + journal for restarts/crashes.
+
+## Server-side checks (generic)
+
+- Service unit runs the server binary with tcp/udp port, data dir, web+token, and optionally `--exit-node`; confirm the running command line matches intent (`systemctl cat <unit>`).
+- After any service start: expect `[mesh] + exit-node joined` + `exit-node ON:` (when built-in) within seconds; absence = FM6.
+- Mass leave/join bursts in one second across all members = server-side event, not N client problems at once.
+- A member that never rejoined after a restart has its own process problem — go to *its* host (FM8 for access).
+
+## Verification battery (run after ANY fix or switch)
+
+1. `ping <gateway-overlay-ip>` and one other peer's overlay IP — 0% loss expected.
+2. Egress check from the client: an IP-echo request must return **the active gateway's public IP** (or server IP for built-in). This is the single test that catches FM4-class blackholes; a plain "https works" can pass via stale paths and lie to you.
+3. `curl -sI https://<well-known-site>` → 200 through the tunnel.
+4. DNS: resolve one `*.idnet` name (should hit mesh resolver) and one foreign domain (should forward via gateway).
+5. For switch tests specifically, do a full **A/B/A cycle** with egress-IP verification after each step — both directions must independently prove out.
+
+## Build & test
+
+```bash
+# macOS client single-file build
+dotnet publish src/IdNet.Client.Mac -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -o <out-dir>
+
+# full suite (a handful of InstanceSocketTests can fail environmentally on some hosts — compare against a known-good baseline, don't chase them blindly)
+dotnet test
+```
+
+Deployed nodes run their own builds; always confirm the running `appVersion`/binary timestamp matches the commit you think is deployed before blaming code.
