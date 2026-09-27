@@ -345,7 +345,7 @@ public sealed class Engine
                 var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
                 var dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"),
                     upstreams: ep is null ? [] : [new IPEndPoint(IPAddress.Parse(ep.Ip), ep.Port)],
-                    forwardMode: DnsServer.ForwardMode.Direct, socketMark: 0, bind: IPAddress.Loopback);
+                    forwardMode: DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: IPAddress.Loopback);
                 dns.Start();
                 s.Dns = dns;
                 // How much of the host's DNS is rerouted is the platform's call (Linux redirects all of :53 through
