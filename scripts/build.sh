@@ -170,7 +170,7 @@ if [[ "$build_apk" == true ]]; then
     -p:InformationalVersion="$VERSION" \
     -p:IncludeSourceRevisionInInformationalVersion=false \
     -p:ApplicationDisplayVersion="$VERSION" \
-    -p:Version=1.0 >/dev/null   # Version stays valid for AssemblyVersion; versionName carries the full stamp
+    -p:Version=1.0   # Version stays valid for AssemblyVersion; versionName carries the full stamp
   # The bin-root APK is rewritten every build; the publish/ subdir copy can be stale with deterministic timestamps.
   apk="$(find "src/IdNet.Droid/bin/$CONFIG" -name '*-Signed.apk' -not -path '*/publish/*' | head -1)"
   [[ -n "$apk" ]] || { echo "error: APK not found after publish" >&2; exit 1; }

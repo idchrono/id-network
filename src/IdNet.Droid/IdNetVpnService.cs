@@ -232,7 +232,12 @@ public sealed class IdNetVpnService : VpnService
     {
         if (!cfg.FullTunnel || cfg.LocalSubnets is not { Count: > 0 }) return; // split mode has no default route to carve out of
         foreach (var cidr in cfg.LocalSubnets)
-            try { builder.AddDisallowedRoute(cidr); } catch (Exception ex) { AppLog.Add($"skipping local subnet {cidr}: {ex.Message}"); }
+            try
+            {
+                var parts = cidr.Split('/');
+                builder.ExcludeRoute(new IpPrefix(Java.Net.InetAddress.GetByAddress(IPAddress.Parse(parts[0]).GetAddressBytes()), (short)(parts.Length > 1 ? int.Parse(parts[1]) : 32)));
+            }
+            catch (Exception ex) { AppLog.Add($"skipping local subnet {cidr}: {ex.Message}"); }
     }
 
     internal static string FriendlyError(Exception ex, System.Net.IPAddress host)
