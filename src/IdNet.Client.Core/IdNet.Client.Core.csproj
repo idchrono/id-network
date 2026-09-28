@@ -3,7 +3,7 @@
     <!-- The OS-neutral client application shared by every desktop client binary (idnet-client-linux on Linux,
          idnet-client-mac on macOS): profiles, the tunnel Engine state machine, stats, per-peer access rules, the
          one-shot CLI commands and the embedded web UI. Everything that differs per OS (TUN device, routing,
-         system DNS, extended mode, tray) lives behind Platform/IClientPlatform, which each platform project
+          system DNS, extended mode) lives behind Platform/IClientPlatform, which each platform project
          implements. Base namespace IdNet.Client with a sub-namespace per area folder (App/, Tunnel/, Storage/,
          Rules/, Cli/, Web/) — same convention as IdNet.Core and IdNet.Server; the few process-wide utilities
          (AppLog, DeepLink, InstanceSocket) stay at the root in IdNet.Client. -->

@@ -1,5 +1,5 @@
 // idnet client web control — vanilla JS, no build step (same conventions as the server admin UI).
-// Talks to the local REST/SSE surface; the token comes from ?token= (the tray link) or localStorage.
+// Talks to the local REST/SSE surface; the token comes from a ?token= query param or localStorage.
 "use strict";
 
 const state = {

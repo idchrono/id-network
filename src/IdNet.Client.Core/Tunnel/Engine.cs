@@ -26,7 +26,7 @@ public sealed record ConnectParams(
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
-/// wrapped as a state machine the web UI and tray can drive. Reuses IdNet.Core verbatim — no protocol code lives here.</summary>
+/// wrapped as a state machine the web UI drives. Reuses IdNet.Core verbatim — no protocol code lives here.</summary>
 public sealed class Engine
 {
     private sealed class Session

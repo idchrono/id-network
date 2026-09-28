@@ -4,11 +4,10 @@ using IdNet.Core.Net;
 namespace IdNet.Client.Cli;
 
 /// <summary>Start-up options for a client binary — everything after the one-shot command dispatch
-/// (<c>cleanup-routing</c>, <c>peers</c>, <c>access-rules</c>, help/version). <c>NoTray</c> only means anything on
-/// a platform with a tray (Linux); elsewhere it is parsed and ignored, so the flag never fails a script.</summary>
+/// (<c>cleanup-routing</c>, <c>peers</c>, <c>access-rules</c>, help/version).</summary>
 public sealed record StartOptions(
     string? ConfigPath, int WebPort, bool WebOff, string WebHost, string? WebToken,
-    bool FullTunnel, bool Stealth, bool ExitNode, bool NoTray);
+    bool FullTunnel, bool Stealth, bool ExitNode);
 
 /// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
 /// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
@@ -29,7 +28,6 @@ internal static class CliOptions
         var fullTunnelFlag = false;
         var stealthFlag = false;
         var exitNodeFlag = false;
-        var noTray = false;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -57,7 +55,7 @@ internal static class CliOptions
                 case "--full-tunnel": fullTunnelFlag = true; break;
                 case "--stealth": stealthFlag = true; break;
                 case "--exit-node": exitNodeFlag = true; break;
-                case "--no-tray": noTray = true; break;
+                case "--no-tray": break; // legacy flag (the Linux tray is gone) — still accepted so old scripts and units keep working
                 default:
                     if (args[i].StartsWith('-')) return (null, $"unknown option: {args[i]}\n{usage}");
                     configPath ??= args[i]; // a bare path = the config file
@@ -77,7 +75,7 @@ internal static class CliOptions
             configPath = deepLinkUrl;
         }
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, fullTunnelFlag, stealthFlag, exitNodeFlag, noTray), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, fullTunnelFlag, stealthFlag, exitNodeFlag), null);
     }
 
     /// <summary>True when the value is an http(s) URL — a one-time join link to fetch, not a config file path.</summary>

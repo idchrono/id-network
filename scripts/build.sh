@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the standalone idnet binaries: idnet-server (coordination + relay + web UI) and idnet-client-linux
-# (the Linux client: web-UI/tray desktop app, also a headless service) for Linux, plus idnet-client-mac (the
+# (the Linux client: local-web-UI desktop app, also a headless service) for Linux, plus idnet-client-mac (the
 # macOS client, osx-arm64) which cross-compiles from any host.
 # Output is self-contained single-file — no .NET install needed on target.
 # The build version (YYYY.MM.DD.HHMMSS) is stamped inside each binary via InformationalVersion,
@@ -12,7 +12,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-$(command -v dotnet || true)}"
 SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"              # -> idnet-server (coordination + relay + web UI)
-DESKTOP_PROJ="src/IdNet.Client.Linux/IdNet.Client.Linux.csproj"  # -> idnet-client-linux (the Linux client: web UI + tray; also a headless service)
+DESKTOP_PROJ="src/IdNet.Client.Linux/IdNet.Client.Linux.csproj"  # -> idnet-client-linux (the Linux client: local web UI; also a headless service)
 MAC_PROJ="src/IdNet.Client.Mac/IdNet.Client.Mac.csproj"           # -> idnet-client-mac (macOS client: utun + web UI; also a headless launchd service)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
 CONFIG="Release"
@@ -29,7 +29,7 @@ usage() {
   cat <<'USAGE'
 Build self-contained idnet binaries into ./artifacts/:
   idnet-server        — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
-  idnet-client-linux       — the Linux mesh client: local web UI + tray, or a headless service (`idnet-client-linux --help`)
+  idnet-client-linux       — the Linux mesh client: local web UI, or a headless service (`idnet-client-linux --help`)
   idnet-client-mac           — the macOS (osx-arm64, Apple Silicon) mesh client: local web UI, or a headless launchd service (utun; `idnet-client-mac --help`)
 Also builds the Android APK (artifacts/idnet-android.apk) when an android toolchain is detected;
 use --android to make it mandatory, --no-android to skip even if available.

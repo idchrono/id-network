@@ -283,7 +283,7 @@ public sealed class DesktopApp
     }
 
     /// <summary>Connect using the given profile in the given mode. A started connection persists the
-    /// selection (target + mode), so a reopened UI — or the tray's connect — restores it. Returns an error
+    /// selection (target + mode), so a reopened UI restores it. Returns an error
     /// message or null when connecting.</summary>
     public string? RequestConnect(Profile p, bool fullTunnel, bool extendedMode = false)
     {
@@ -307,8 +307,7 @@ public sealed class DesktopApp
         return err;
     }
 
-    /// <summary>Persist the last-used selection (target + mode) so a reopened UI — or the tray's connect —
-    /// restores it. A no-op when nothing changed.</summary>
+    /// <summary>Persist the last-used selection (target + mode), so a reopened UI restores it. A no-op when nothing changed.</summary>
     private void PersistSelection(string targetId, ConnMode mode)
     {
         lock (_gate)

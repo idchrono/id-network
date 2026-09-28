@@ -72,7 +72,7 @@ supply the default network's PSK explicitly (it authorizes that network + its bu
 Examples:
   sudo scripts/install-service.sh server
   sudo scripts/install-service.sh server --exit-node              # VPS: coordination + internet exit in one process
-  # headless desktop client (web UI + tray binary running as a service; join straight from the config):
+  # headless desktop client (the web-UI binary running as a service; join straight from the config):
   sudo scripts/install-service.sh desktop --config /etc/idnet/office.json
   # full-tunnel member:
   sudo scripts/install-service.sh desktop --config /etc/idnet/office.json --full-tunnel

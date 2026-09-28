@@ -13,8 +13,8 @@ namespace IdNet.Client.App;
 /// commands' messages), its own usage text, and the OS layer the tunnel engine drives.</summary>
 public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatform Platform)
 {
-    /// <summary>Optional desktop integration, started once the web UI is up and disposed at shutdown — the Linux
-    /// tray icon. Returning null means "not available here" (the app runs on the web UI alone).</summary>
+    /// <summary>Optional desktop integration, started once the web UI is up and disposed at shutdown (e.g. a system-tray
+    /// icon). Null = this platform provides none (the app runs on the web UI alone).</summary>
     public Func<ClientHostContext, IDisposable?>? DesktopIntegration { get; init; }
 }
 
@@ -30,7 +30,7 @@ public sealed class ClientHostContext
     /// <summary>The token that guards the web UI (null when the UI is off).</summary>
     public required string? WebToken { get; init; }
 
-    /// <summary>Stop the client and let the process exit (what the tray's Quit item calls).</summary>
+    /// <summary>Stop the client and let the process exit (a platform's desktop-integration quit hook calls this).</summary>
     public required Action Shutdown { get; init; }
 }
 
@@ -177,7 +177,7 @@ public static class ClientHost
             done.TrySetResult();
         }
 
-        // ---- desktop integration (the Linux tray; skipped headless and on platforms without one) --------
+        // ---- optional desktop integration (a platform-provided hook, e.g. a system-tray icon) ------------------
         IDisposable? desktop = null;
         if (o.DesktopIntegration is { } integrate)
         {

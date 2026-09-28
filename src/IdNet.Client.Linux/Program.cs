@@ -2,17 +2,17 @@ using IdNet.Client.App;
 using IdNet.Client.Linux;
 
 // idnet-client-linux — the idnet mesh client for Linux desktops (the IdNet.Droid analogue): profiles, one-time config
-// import, connect/disconnect, a local web UI (same pattern as the server's admin UI) and an optional tray icon.
+// import, connect/disconnect and a local web UI (same pattern as the server's admin UI).
 // The same binary doubles as a headless service: `idnet-client-linux --config FILE` joins straight from a web-UI
-// config — nothing else to set up (the tray skips itself when there is no display).
+// config — nothing else to set up.
 //
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
-// shared with the macOS client; this project is the Linux layer — LinuxPlatform, extended mode and the tray.
+// shared with the macOS client; this project is the Linux layer — LinuxPlatform and extended mode.
 
 const string Usage = """
-    idnet-client-linux — idnet mesh client for Linux (web UI + optional tray)
+    idnet-client-linux — idnet mesh client for Linux
 
-      idnet-client-linux                          start: profiles + web UI; connect from the browser or the tray
+      idnet-client-linux                          start: profiles + web UI; connect from the browser
       idnet-client-linux --config FILE|URL        import the web-UI one-time join link (URL) or config (FILE) and
                                              connect immediately — service mode (headless-safe; nothing else to configure)
       idnet-client-linux idnet://join?url=…       URL-scheme form (the join page's "Open in idnet app" button) —
@@ -40,9 +40,8 @@ const string Usage = """
        --exit-node        with --config: run this device as an EXIT NODE — it advertises internet exit to the
                           network and enables forwarding + MASQUERADE for the overlay range, so other devices'
                           traffic can leave the mesh through it (the network's routing rules in the server UI
-                          pick who uses it; with no policy it becomes the default exit). Needs root/CAP_NET_ADMIN.
-         --no-tray          don't create a tray icon even when a desktop is available
-        -v, --version      print the version and exit
+                           pick who uses it; with no policy it becomes the default exit). Needs root/CAP_NET_ADMIN.
+         -v, --version      print the version and exit
        -h, --help         show this help
 
     Needs root or CAP_NET_ADMIN (TUN + routing): run with sudo, or `setcap cap_net_admin+ep` the binary.
