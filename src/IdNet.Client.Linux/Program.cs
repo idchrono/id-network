@@ -1,6 +1,5 @@
 using IdNet.Client.App;
 using IdNet.Client.Linux;
-using IdNet.Client.Linux.Tray;
 
 // idnet-client-linux — the idnet mesh client for Linux desktops (the IdNet.Droid analogue): profiles, one-time config
 // import, connect/disconnect, a local web UI (same pattern as the server's admin UI) and an optional tray icon.
@@ -49,7 +48,4 @@ const string Usage = """
     Needs root or CAP_NET_ADMIN (TUN + routing): run with sudo, or `setcap cap_net_admin+ep` the binary.
     """;
 
-return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-linux", Usage, new LinuxPlatform())
-{
-    DesktopIntegration = TrayIntegration.TryStart,
-});
+return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-linux", Usage, new LinuxPlatform()) { });
