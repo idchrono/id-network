@@ -17,7 +17,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 ## Components
 
 * [Coordination server](server.md) — VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS, data-dir backups
-* [Linux desktop client](desktop-client.md) — Profiles, embedded web UI, tray, service mode, runtime exit-node selection, local DNS resolver, per-app/per-domain extended routing
+* [Linux desktop client](desktop-client.md) — Profiles, embedded web UI, service mode, runtime exit-node selection, local DNS resolver, per-app/per-domain extended routing
 * [macOS client](macos-client.md) — The same client on Darwin: utun TUN, ifconfig/route full tunnel, `/etc/resolver` mesh DNS, launchd service; shares `IdNet.Client.Core` with the Linux client and refuses exit-node/extended mode by name
 * [Android client](android-client.md) — .NET for Android client with platform-specific TUN, exit-node selection, server-controlled DNS via in-place VpnService rebuilds, one-time join-link flow
 

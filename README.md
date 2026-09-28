@@ -36,7 +36,7 @@ Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
 | `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding) + exit node. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service.sh server`, or one-SSH via `scripts/deploy-server.sh`). |
 | `src/IdNet.Client.Core` | **the client application, OS-neutral** — profiles, the tunnel `Engine`, stats, per-peer access rules, the one-shot CLI and the embedded local web UI + SPA. Everything that differs per OS sits behind one seam, `IClientPlatform`, so the desktop clients cannot drift apart. |
-| `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-client-linux` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables/nftables routing, exit-node NAT, extended mode (per-app + per-domain) and the tray icon. `idnet://` deep link + single instance. |
+| `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-client-linux` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables/nftables routing, exit-node NAT, and extended mode (per-app + per-domain). `idnet://` deep link + single instance. |
 | `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No tray, no exit-node role, no extended mode (refused with a reason in the UI). See [knowledge-base/macos-client.md](knowledge-base/macos-client.md). |
 | `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
 
@@ -128,8 +128,7 @@ connected devices (2):
 
 ## Run — desktop client (Linux desktop or headless service)
 
-**`idnet-client-linux`** is the Linux mesh client in one process: profiles, a local web UI and (on a desktop
-session) a tray icon. It speaks the same web-UI config files as everything else:
+**`idnet-client-linux`** is the Linux mesh client in one process: profiles and a local web UI. It speaks the same web-UI config files as everything else:
 
 ```bash
 # interactive: no arguments -> empty profile list; add profiles from a join link (or a config file), pick one, Connect
@@ -139,8 +138,6 @@ idnet-client-linux
 # or straight from a one-time join link (what a service does) — fetches + burns it, imports, auto-connects:
 idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'   # --full-tunnel works too
 # (…or from a saved config FILE: --config office.json)
-
-# headless: no DISPLAY/WAYLAND_DISPLAY -> the tray is skipped automatically; --no-tray forces it off
 ```
 
 **Deep link + single instance.** Run `scripts/url-scheme.sh` once and the join page's "Open in idnet app" button

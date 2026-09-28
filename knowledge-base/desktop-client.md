@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Linux desktop client (idnet-client-linux)
-description: Linux desktop client with profiles, embedded web UI, tray, service mode, runtime exit-node selection, local DNS resolver, and per-app/per-domain extended routing.
+description: Linux desktop client with profiles, embedded web UI, service mode, runtime exit-node selection, local DNS resolver, and per-app/per-domain extended routing.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-27T11:49:46Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-28T13:14:51Z }
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -17,19 +17,17 @@ with three front doors.
 > `ClientHost` (the program itself: one-shot commands, single instance, service mode, web UI, signals),
 > `DesktopApp`, the `Engine` state machine, `ProfileStore`/`StatsStore`/`AccessRuleStore`, the CLI and the web UI
 > with its SPA. `src/IdNet.Client.Linux` is its **Linux platform layer** (namespace `IdNet.Client.Linux`): `LinuxPlatform` (TUN, `ip` routing, the
-> `IDNETDNS` chain, exit-node NAT), `LinuxExtendedMode` (`ProcessWatcher` + `DnsInterceptor`) and the tray. The
+> `IDNETDNS` chain, exit-node NAT), `LinuxExtendedMode` (`ProcessWatcher` + `DnsInterceptor`). The
 > macOS client ([macos-client.md](macos-client.md)) is the same core with a `MacPlatform`, so the two binaries
 > only differ where the operating system does.
 
 1. **Profiles + embedded local web UI** (Kestrel, the same token-gated pattern as the server's admin UI) — the
    primary way to manage the client: import a web-UI one-time join link (or a config file), switch profiles,
    connect/disconnect, watch devices and logs.
-2. **Optional tray icon** (`libappindicator3` via P/Invoke) — open web UI / connect-toggle / quit; icon state
-   mirrors the tunnel state. Skipped automatically when there is no `DISPLAY`/`WAYLAND_DISPLAY` (headless).
-3. **Service mode** — `idnet-client-linux --config FILE|URL` imports the config (fetching the link over HTTP, burning it
+2. **Service mode** — `idnet-client-linux --config FILE|URL` imports the config (fetching the link over HTTP, burning it
    on the server) and connects immediately; the same binary then runs unattended as a systemd service with nothing
    else to configure.
-4. **`idnet://` deep link** (URL scheme) — the join page's "Open in idnet app" button; single-instance via
+3. **`idnet://` deep link** (URL scheme) — the join page's "Open in idnet app" button; single-instance via
    `~/.config/idnet/ctl.sock` (see below).
 
 No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
@@ -52,7 +50,7 @@ material (it carries the device's private key + network PSK). Missing or corrupt
 profile, so the UI always has something to select (the Droid behaviour).
 
 The store also keeps the **last UI selection**: `active` is the profile id to connect with next and `mode` is the
-connection mode. A reopened web UI (or the tray's connect) restores both, so the user picks nothing twice. A
+connection mode. A reopened web UI restores both, so the user picks nothing twice. A
 dangling selection (its profile deleted) falls back to the first profile on load. The selected exit-node gateway
 is **not** persisted — it resets to auto-pick on every start (Android does persist its choice; see
 [android-client.md](./android-client.md)).
@@ -123,8 +121,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
 Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
-route (no traversal) so the single-file publish stays intact; the UI auto-consumes `?token=` from the tray's
-`xdg-open` link. The page splits into four views behind a nav bar — **Connection** (the connection card with
+route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=` query parameter, which the UI consumes on load. The page splits into four views behind a nav bar — **Connection** (the connection card with
 profiles + mode radios, the Exit Node panel while connected, and Statistics), **Routing** (local subnets — the LAN
 bypass list — plus domain rules + the live DNS cache; what used to be the "Extended Mode" section minus app rules),
 **Firewall** (mesh devices + per-peer access rules) and **Logs**; Connection is the default on load and after every
@@ -281,7 +278,7 @@ reassignment (a server restart resets its allocator) still uses the interface-re
 ## Service mode (headless)
 
 ```
-idnet-client-linux --config /etc/idnet/office.json [--full-tunnel] [--stealth] [--web off] [--no-tray]
+idnet-client-linux --config /etc/idnet/office.json [--full-tunnel] [--stealth] [--web off]
 idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…' [--full-tunnel]   # the one-time join link
 ```
 
@@ -289,8 +286,7 @@ idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…' [--full-tu
 and on a failed initial connect **stays up** — the web UI can fix the profile (bad PSK/host) and retry without
 restarting the service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP;
 anything else is a config file. `--full-tunnel` picks the mode for that connection (and persists it as the selected
-mode, so the web UI's mode radio shows full afterwards); the profile itself carries no mode. Without a display the
-tray simply doesn't start. `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules (also wired
+mode, so the web UI's mode radio shows full afterwards); the profile itself carries no mode. `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules (also wired
 as the systemd `ExecStopPost`).
 
 ## Deep link (`idnet://`) + single instance
@@ -327,8 +323,7 @@ the `tun` module load at boot. The UI token is printed to the journal:
   keep their old cgroup until they make new connections; app/domain rule edits mid-session apply on the next
   connect (rules are snapshotted at connect time). The nft level match assumes `/sys/fs/cgroup/idnet/...` sits at
   hierarchy depth 1.
-- Tray via `libappindicator3` only (GNOME/KDE ship it as `libayatana-appindicator3`); no DBus menu, no system-tray
-  fallback. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
+- No tray icon or native GUI — the embedded web UI (or CLI) is the whole interface. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
 - The `IDNETDNS` redirection (see above) needs root/CAP_NET_ADMIN like the rest of the client; without it the local
   resolver still answers on `127.0.0.1:15353` but the host has to point its resolver at it manually. Android's
   `VpnService` points the phone's resolver at the server's endpoint instead — it has no iptables equivalent.

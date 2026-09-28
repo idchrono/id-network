@@ -36,7 +36,7 @@ DNS works in both modes: the client points its resolver at the mesh's served end
   add (node id + allow/block + optional ports) / delete.
 - **CLI**: `idnet-client-linux peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-client-mac peers` on macOS — same
   command, shared code) — reads the running instance's web API
-  (default port 8788; the token is printed at startup and in the tray link).
+  (default port 8788; the token is printed at startup).
 - **Android** → *Peers…* button: same info, copy actions for IP / DNS name / SSH command, block/unblock per row.
 
 ## Per-peer access rules — semantics

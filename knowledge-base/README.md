@@ -30,7 +30,6 @@ src/IdNet.Client.Core/  AppLog.cs DeepLink.cs InstanceSocket.cs   # process-wide
  src/IdNet.Client.Linux/  Program.cs   # -> idnet-client-linux (the Linux client): the Linux layer of IdNet.Client.Core
                           LinuxPlatform.cs   # IClientPlatform impl: TUN, ip routing, iptables MASQUERADE
                           ExtendedMode/   # cgroup app marking + :53 DNS interception + domain rules (LinuxExtendedMode et al.)
-                          Tray/Tray.cs TrayIntegration.cs   # optional libappindicator tray icon
  src/IdNet.Client.Mac/  Program.cs MacPlatform.cs   # -> idnet-client-mac (the macOS client): utun + ifconfig/route + /etc/resolver; no extended mode/tray by design, so nothing to group beyond the seam impl
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegrationTests.cs RegistryContractTests.cs
                       NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
