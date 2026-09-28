@@ -229,4 +229,37 @@ public class MeshConnectivityTests
         var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
         Assert.Equal(largePayload, System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
+
+    [Fact]
+    public async Task FullTunnel_Without_Socket_Exemption_Relays_P2P_Traffic()
+    {
+        // macOS full tunnel has no SO_MARK/protect equivalent: a raw "direct" send to an internet endpoint would match the
+        // /1 default routes and re-enter our own utun (self-encapsulating by whatever gateway is active — switching the
+        // preferred gateway to that peer blackholed all traffic). Unmarked full-tunnel nodes must relay every P2P frame.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+
+        await using var a = fx.Node(tunA, with: o => o with { FullTunnel = true });
+        if (a.DirectSendsBypassTunnel) return; // host exempted the socket (Linux + CAP_NET_ADMIN): relay fallback not in effect here
+
+        Assert.False(a.DirectSendsBypassTunnel);
+
+        var receivedByB = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = obsB.RunAsync((pkt, len, _) => { receivedByB.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+
+        await using var b = fx.Node(tunB);
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+
+        // Endpoint must be learned (directory/WhoAmI) even though A never sends raw — otherwise the relay path has nothing to target.
+        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0);
+
+        obsA.Write(FakeIpv4(b.OverlayIp!, "relay-despite-known-endpoint"));
+
+        var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
+        Assert.Equal("relay-despite-known-endpoint", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
 }

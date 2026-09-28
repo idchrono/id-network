@@ -45,6 +45,17 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly Options _opt;
     private volatile IReadOnlyList<IPAddress>? _dnsServers;
     private readonly UdpClient _udp = new(AddressFamily.InterNetwork); // bound to an ephemeral port in the ctor
+
+    /// <summary>Full-tunnel loop-avoidance for raw P2P sends: true when this socket's traffic provably bypasses our own
+    /// tunnel — Linux SO_MARK applied, or Android VpnService.protect. Otherwise (macOS full tunnel has no per-socket routing
+    /// exclusion) a "direct" datagram to an internet endpoint matches the /1 default routes and re-enters utun: it gets
+    /// encapsulated by whatever gateway is active at that moment, so switching the preferred gateway to that very peer
+    /// blackholes all traffic to it (self-referential encapsulation). When false, SendFrameAsync relays every P2P frame.</summary>
+    private readonly bool _directSendsBypassTunnel;
+
+    /// <summary>Whether raw "direct" sends from the data socket bypass our own tunnel (see field above). Test hook — also
+    /// what makes full-tunnel nodes on unmarked platforms relay-only instead of self-encapsulating.</summary>
+    public bool DirectSendsBypassTunnel => _directSendsBypassTunnel;
     private TcpClient? _control;   // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
     private Stream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
     private long _lastControlActivityUtcTicks = DateTime.UtcNow.Ticks; // refreshed by every received frame incl. Pong
@@ -177,8 +188,10 @@ public sealed class MeshNode : IAsyncDisposable
         NodeIdHex = Identity.Display(kp.Id);
         _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1")); // parse always; sealing is gated by Options.Stealth
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
-        if (_opt.FullTunnel && OperatingSystem.IsLinux()) TryMark(_udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN; ignored otherwise)
-        _opt.ProtectSocket?.Invoke(_udp.Client);            // Android: VpnService.protect keeps our traffic out of the TUN
+        var marked = _opt.FullTunnel && OperatingSystem.IsLinux() && TryMark(_udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN)
+        var protectedFromTun = _opt.ProtectSocket?.Invoke(_udp.Client) ?? false;           // Android: VpnService.protect keeps our traffic out of the TUN
+        _directSendsBypassTunnel = !_opt.FullTunnel || marked || protectedFromTun;
+        if (_opt.FullTunnel && !_directSendsBypassTunnel) Diag?.Invoke("full tunnel without socket exemption (no SO_MARK/protect on this platform): P2P frames relay via the server — direct sends would re-enter our own tunnel");
     }
 
     /// <summary>Per-peer link state: identity, reachable endpoints, and the established session (if any).</summary>
@@ -519,12 +532,14 @@ public sealed class MeshNode : IAsyncDisposable
 
         if (type == UdpType.Data && peer is not null && body.Length > 0) peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector (keepalive probes excluded — they don't expect a reply)
 
-        if (!_opt.ForceRelay && peer?.DirectEp is not null)
+        // _directSendsBypassTunnel: on full-tunnel platforms without socket exemption (macOS), a raw send to an internet
+        // endpoint would be routed back into our own utun and re-encapsulated by the active gateway — relay instead.
+        if (_directSendsBypassTunnel && !_opt.ForceRelay && peer?.DirectEp is not null)
         {
             if (type != UdpType.Data) Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: direct to confirmed endpoint {peer.DirectEp}");
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
         }
-        else if (!_opt.ForceRelay && peer is not null && !peer.LastRxViaRelay && FirstRoutableEndpoint(peer) is { } ep)
+        else if (_directSendsBypassTunnel && !_opt.ForceRelay && peer is not null && !peer.LastRxViaRelay && FirstRoutableEndpoint(peer) is { } ep)
         {
             if (type != UdpType.Data) Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: direct to candidate endpoint {ep}"); // try first known candidate directly
             await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false);
@@ -946,7 +961,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>Stamps SO_MARK on a socket so an ip rule can route idnet's own traffic around the TUN (full-tunnel
     /// loop avoidance). Needs CAP_NET_ADMIN — best-effort, ignored otherwise (see <see cref="SocketMarking"/>).</summary>
-    private static void TryMark(Socket s) => SocketMarking.TryMark(s, SocketMark);
+    private static bool TryMark(Socket s) => SocketMarking.TryMark(s, SocketMark);
 
     private static IPEndPoint ParseEp(string s) { var p = s.Split(':'); return new IPEndPoint(IPAddress.Parse(p[0]), int.Parse(p[1])); }
 
