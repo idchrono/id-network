@@ -4,8 +4,13 @@
   </Folder>
   <Folder Name="/SolutionItems/Scripts/">
     <File Path="scripts\build.sh" />
+    <File Path="scripts\deploy-client-exit.sh" />
+    <File Path="scripts\deploy-client-node.sh" />
+    <File Path="scripts\deploy-desktop.sh" />
     <File Path="scripts\deploy-server.sh" />
+    <File Path="scripts\install-service-macos.sh" />
     <File Path="scripts\install-service.sh" />
+    <File Path="scripts\url-scheme.sh" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/IdNet.Core/IdNet.Core.csproj" />
