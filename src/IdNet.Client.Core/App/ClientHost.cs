@@ -11,28 +11,7 @@ namespace IdNet.Client.App;
 
 /// <summary>What a platform binary tells <see cref="ClientHost"/> about itself: its name (used in the one-shot
 /// commands' messages), its own usage text, and the OS layer the tunnel engine drives.</summary>
-public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatform Platform)
-{
-    /// <summary>Optional desktop integration, started once the web UI is up and disposed at shutdown (e.g. a system-tray
-    /// icon). Null = this platform provides none (the app runs on the web UI alone).</summary>
-    public Func<ClientHostContext, IDisposable?>? DesktopIntegration { get; init; }
-}
-
-/// <summary>The live process handed to <see cref="ClientHostOptions.DesktopIntegration"/>.</summary>
-public sealed class ClientHostContext
-{
-    public required DesktopApp App { get; init; }
-    public required StartOptions Options { get; init; }
-
-    /// <summary>The web UI's base URL — empty when it is off or failed to start.</summary>
-    public required string WebUrl { get; init; }
-
-    /// <summary>The token that guards the web UI (null when the UI is off).</summary>
-    public required string? WebToken { get; init; }
-
-    /// <summary>Stop the client and let the process exit (a platform's desktop-integration quit hook calls this).</summary>
-    public required Action Shutdown { get; init; }
-}
+public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatform Platform);
 
 /// <summary>The client binary itself, minus the operating system: one-shot commands, the single-instance control
 /// socket and its <c>idnet://</c> hand-off, service mode (<c>--config FILE|URL</c>), the embedded web UI, signal
@@ -177,24 +156,6 @@ public static class ClientHost
             done.TrySetResult();
         }
 
-        // ---- optional desktop integration (a platform-provided hook, e.g. a system-tray icon) ------------------
-        IDisposable? desktop = null;
-        if (o.DesktopIntegration is { } integrate)
-        {
-            try
-            {
-                desktop = integrate(new ClientHostContext
-                {
-                    App = app,
-                    Options = opts,
-                    WebUrl = url,
-                    WebToken = webToken,
-                    Shutdown = Shutdown,
-                });
-            }
-            catch (Exception ex) { AppLog.Add($"desktop integration unavailable: {ex.Message} — web ui only"); }
-        }
-
         using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; AppLog.Add("SIGINT received"); Shutdown(); });
         using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; AppLog.Add("SIGTERM received"); Shutdown(); });
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; Shutdown(); };
@@ -202,7 +163,6 @@ public static class ClientHost
         await done.Task;
 
         try { web?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* shutting down anyway */ }
-        desktop?.Dispose();
         Console.WriteLine("stopped.");
         return 0;
     }

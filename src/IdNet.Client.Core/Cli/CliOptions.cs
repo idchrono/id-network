@@ -55,7 +55,6 @@ internal static class CliOptions
                 case "--full-tunnel": fullTunnelFlag = true; break;
                 case "--stealth": stealthFlag = true; break;
                 case "--exit-node": exitNodeFlag = true; break;
-                case "--no-tray": break; // legacy flag (the Linux tray is gone) — still accepted so old scripts and units keep working
                 default:
                     if (args[i].StartsWith('-')) return (null, $"unknown option: {args[i]}\n{usage}");
                     configPath ??= args[i]; // a bare path = the config file
