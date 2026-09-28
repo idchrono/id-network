@@ -2,7 +2,7 @@ using System.Diagnostics;
 using IdNet.Client.App;
 using IdNet.Client.Tunnel;
 
-namespace IdNet.Client.Linux;
+namespace IdNet.Client.Linux.Tray;
 
 /// <summary>The Linux desktop integration <see cref="ClientHost"/> starts once the web UI is up: a libappindicator
 /// tray icon that mirrors the tunnel state and offers "open web ui / connect / quit". Entirely optional — no

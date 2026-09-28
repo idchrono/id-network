@@ -27,9 +27,11 @@ src/IdNet.Client.Core/  AppLog.cs DeepLink.cs InstanceSocket.cs   # process-wide
                      Rules/DomainRules.cs ExtendedRules.cs   # extended-mode domain rules
                      Platform/IClientPlatform.cs   # the OS seam: TUN, routing, system DNS, extended mode
                      Cli/   Web/ClientWebServer.cs Web/static/   # shared CLI + local token-gated web UI (Kestrel) + SPA
-src/IdNet.Client.Linux/  Program.cs   # -> idnet-client-linux (the Linux client): the Linux layer of IdNet.Client.Core
-                         LinuxPlatform.cs LinuxExtendedMode.cs ProcessWatcher.cs DnsInterceptor.cs Tray.cs
-src/IdNet.Client.Mac/  Program.cs MacPlatform.cs   # -> idnet-client-mac (the macOS client): utun + ifconfig/route + /etc/resolver
+ src/IdNet.Client.Linux/  Program.cs   # -> idnet-client-linux (the Linux client): the Linux layer of IdNet.Client.Core
+                          LinuxPlatform.cs   # IClientPlatform impl: TUN, ip routing, iptables MASQUERADE
+                          ExtendedMode/   # cgroup app marking + :53 DNS interception + domain rules (LinuxExtendedMode et al.)
+                          Tray/Tray.cs TrayIntegration.cs   # optional libappindicator tray icon
+ src/IdNet.Client.Mac/  Program.cs MacPlatform.cs   # -> idnet-client-mac (the macOS client): utun + ifconfig/route + /etc/resolver; no extended mode/tray by design, so nothing to group beyond the seam impl
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegrationTests.cs RegistryContractTests.cs
                       NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
                         DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs

@@ -3,7 +3,7 @@ using System.Net.Sockets;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 using IdNet.Client.Rules;
-using IdNet.Client.Linux;
+using IdNet.Client.Linux.ExtendedMode;
 using Xunit;
 
 namespace IdNet.Tests;

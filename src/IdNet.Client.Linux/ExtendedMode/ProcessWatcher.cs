@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using IdNet.Core.Net;
 
-namespace IdNet.Client.Linux;
+namespace IdNet.Client.Linux.ExtendedMode;
 
 /// <summary>Maintains the cgroup membership that extended-mode app routing marks on. nftables has no PID
 /// matching, so matched processes are moved into a leaf under /sys/fs/cgroup/idnet/ and one static rule

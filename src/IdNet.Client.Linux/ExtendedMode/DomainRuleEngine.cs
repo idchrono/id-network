@@ -1,6 +1,6 @@
 using IdNet.Client.Rules;
 
-namespace IdNet.Client.Linux;
+namespace IdNet.Client.Linux.ExtendedMode;
 
 public sealed class DomainRuleEngine
 {

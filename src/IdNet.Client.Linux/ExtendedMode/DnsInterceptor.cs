@@ -4,7 +4,7 @@ using IdNet.Core.Net;
 using System.Net.Sockets;
 using IdNet.Client.Platform;
 
-namespace IdNet.Client.Linux;
+namespace IdNet.Client.Linux.ExtendedMode;
 
 /// <summary>The extended-mode DNS proxy (127.0.0.1:<see cref="DefaultPort"/>): marked applications' :53 queries are
 /// redirected here by the <c>IDNET_EXT_DNS</c> nat chain (<see cref="AppRouting.InstallDnsRedirect"/>). Per query:

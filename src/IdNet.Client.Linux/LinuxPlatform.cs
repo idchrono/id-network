@@ -2,6 +2,7 @@ using System.Net;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 using IdNet.Client.Platform;
+using IdNet.Client.Linux.ExtendedMode;
 
 namespace IdNet.Client.Linux;
 
