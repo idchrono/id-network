@@ -2,7 +2,7 @@
 type: feature
 status: in-progress
 created: 2026-09-24
-updated: 2026-09-25 (implementation complete — code + tests; real-device SSH/RDP ACs pending manual verification)
+updated: 2026-09-28 (references refreshed against current tree; implementation status unchanged)
 ---
 
 # Mesh Inter-Device Access
@@ -13,13 +13,13 @@ Enable seamless SSH, RDP, and arbitrary TCP/UDP access between devices in an IdN
 
 ## Context
 
-- **Existing mesh transport is sufficient.** `MeshNode.SendFrameAsync()` (`src/IdNet.Core/MeshNode.cs:430-454`) already implements direct P2P with hole-punching and server-relay fallback. No protocol changes needed.
-- **Overlay subnet:** `100.64.0.0/16` (CGNAT), assigned sequentially by `CoordinationServer.AllocateIp()` (`src/IdNet.Core/CoordinationServer.cs:546-551`).
-- **DNS already works.** `DnsServer` (`src/IdNet.Core/DnsServer.cs`) resolves `<device>.<network>.idnet` → overlay IP with 5s TTL. Desktop redirects system DNS via iptables (`DnsRedirect.cs`); Android injects the resolver into VpnService.Builder.
+- **Existing mesh transport is sufficient.** `MeshNode.SendFrameAsync()` (`src/IdNet.Core/Mesh/MeshNode.cs:525`) already implements direct P2P with hole-punching and server-relay fallback. No protocol changes needed.
+- **Overlay subnet:** `100.64.0.0/16` (CGNAT), assigned sequentially by `CoordinationServer.AllocateIp()` (`src/IdNet.Core/Coordination/CoordinationServer.cs:574`).
+- **DNS already works.** `DnsServer` (`src/IdNet.Core/Dns/DnsServer.cs`) resolves `<device>.<network>.idnet` → overlay IP with 5s TTL. Desktop redirects system DNS via iptables (`src/IdNet.Core/Net/DnsRedirect.cs`); Android injects the resolver into VpnService.Builder.
 - **No inter-peer firewall exists today.** All authenticated members of a network can reach all others freely. This is fine for single-user meshes but risky when multiple untrusted devices share a network.
-- **Routing gap on Desktop (split mode).** In non-full-tunnel mode only `100.64.0.0/16` routes through the TUN (`NetConfig.cs:27-33`). This is correct for mesh access, but local subnets bypass the tunnel — so a user on `192.168.1.0/24` cannot reach a peer whose LAN is also `192.168.1.0/24` without full-tunnel or explicit route. This plan does NOT solve LAN-to-LAN; it focuses on overlay-to-overlay access.
-- **Android gap.** VpnService.Builder adds `100.64.0.0/16` route (`IdNetVpnService.cs:117-132`), so overlay IPs are reachable. However, Android's VpnService captures app traffic — SSH/RDP apps must not be excluded by split-tunnel `AllowedApps`. Current UX doesn't surface this clearly.
-- **Scope platforms:** IdNet.Client (Linux/macOS) and IdNet.Droid (Android). Server and OpenWrt are out of scope for v1.
+- **Routing gap on Desktop (split mode).** In non-full-tunnel mode only the joined network's overlay subnet routes through the TUN (`src/IdNet.Core/Net/NetConfig.cs:28-34`). This is correct for mesh access, but local subnets bypass the tunnel — so a user on `192.168.1.0/24` cannot reach a peer whose LAN is also `192.168.1.0/24` without full-tunnel or explicit route. This plan does NOT solve LAN-to-LAN — that is tracked separately in `plans/features/exit-node-lan-access.md`; this one focuses on overlay-to-overlay access.
+- **Android gap.** VpnService.Builder adds the `100.64.0.0/16` route (`src/IdNet.Droid/IdNetVpnService.cs:132`, repeated at :208), so overlay IPs are reachable. However, Android's VpnService captures app traffic — SSH/RDP apps must not be excluded by split-tunnel `AllowedApps`. Current UX doesn't surface this clearly.
+- **Scope platforms:** Linux desktop client (`IdNet.Client.Linux`) and Android (`IdNet.Droid`). The macOS client shares `IdNet.Client.Core`'s web UI, so the peers panel comes along without extra work. Server changes are out of scope; OpenWrt is a separate effort (its plan was removed from this repo).
 
 ## Scope
 
@@ -34,7 +34,7 @@ Enable seamless SSH, RDP, and arbitrary TCP/UDP access between devices in an IdN
 **Excluded:**
 - LAN-to-LAN routing between peers' local subnets (requires full-tunnel or explicit subnet exchange — separate feature).
 - Server-side changes (relay and coordination already work).
-- OpenWrt client support (separate plan: `plans/features/openwrt-client.md`).
+- OpenWrt client support (separate effort).
 - Port forwarding / NAT traversal for inbound connections from outside the mesh.
 - SOCKS5 or HTTP proxy for mesh access (users connect directly via overlay IP/DNS).
 - Per-app mesh routing (covered by Extended Mode: `plans/archive/features/extended-mode.md`).
@@ -49,7 +49,7 @@ Enable seamless SSH, RDP, and arbitrary TCP/UDP access between devices in an IdN
 - [x] Arbitrary TCP/UDP traffic between mesh peers flows without manual route or firewall configuration. *(MeshConnectivityTests + MeshAccessControlTests: direct delivery of raw IP packets, incl. port-carrying TCP payloads, on a live two-node fixture; no rules = allow-all baseline asserted explicitly)*
 - [x] Desktop "Mesh Peers" panel displays all connected peers with: device name, overlay IP, DNS name (`<name>.<network>.idnet`), online/offline status. *(Devices section of the web UI + `GET /api/peers`; copy actions for IP/DNS/SSH command; per-peer block/unblock toggle)*
 - [x] Android peer list displays the same information with copy-to-clipboard actions. *(PeerListActivity, opened from MainActivity's "Peers…" button; polls LivePeers while visible)*
-- [x] Desktop CLI `idnet peers` outputs a table of peers with name, IP, and DNS name. *(`idnet-desktop peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]`; plus `access-rules list|add|remove` on the shared rule file)*
+- [x] Desktop CLI `idnet peers` outputs a table of peers with name, IP, and DNS name. *(`idnet-client-linux peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]`; plus `access-rules list|add|remove` on the shared rule file)*
 - [x] When per-peer access control is enabled, blocked peers cannot receive any traffic from the local node (enforced in `OnTunPacketAsync`). *(silent drop + DropAccessBlocked counter; integration-tested: wildcard block drops everything incl. portless traffic, a port-range allow overrides it for its ports)*
 - [x] Access control rules persist across reconnects and restarts. *(`~/.config/idnet/access-rules.json` / SharedPreferences; reloaded at startup — round-trip tested; hot-reload of external edits also tested)*
 - [x] No regressions in existing single-profile, exit-node selection, full-tunnel, or split-tunnel functionality. *(full suite green incl. all pre-existing connectivity/exit-node/DNS/stats coverage)*
@@ -85,7 +85,7 @@ public sealed record PortRange(int Start, int End);
 
 Persisted in `~/.config/idnet/access-rules.json` (Desktop) / SharedPreferences (Android). Default policy: **allow all** (backward compatible).
 
-**Enforcement point:** `MeshNode.OnTunPacketAsync()` (`MeshNode.cs:310-355`). After destination IP lookup yields a peer, check rules before forwarding:
+**Enforcement point:** `MeshNode.OnTunPacketAsync()` (`src/IdNet.Core/Mesh/MeshNode.cs:342-402`). After destination IP lookup yields a peer, check rules before forwarding:
 1. Lookup destination peer's NodeId from directory.
 2. Match against rules (most specific wins: port-specific > wildcard).
 3. If blocked: drop silently (no ICMP unreachable — avoids leaking topology).
@@ -95,7 +95,7 @@ Rules are loaded once on connect and hot-reloaded on file change (FileSystemWatc
 
 ### 3. Desktop Peer Panel & CLI
 
-**Web UI** (`ClientWebServer.cs` + `app.js`):
+**Web UI** (`src/IdNet.Client.Core/Web/`: ClientWebServer.cs, PeersEndpoints.cs, static/app.js):
 - New API endpoint: `GET /api/peers` → `[{nodeId, name, overlayIp, dnsName, online, lastSeen}]`.
 - New API endpoints for access rules: `GET/POST/PUT/DELETE /api/access-rules`.
 - Frontend: "Peers" tab/panel with sortable table, copy buttons (IP, DNS name, SSH command template), per-peer block/allow toggle.
