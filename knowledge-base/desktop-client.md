@@ -310,7 +310,7 @@ the URL-scheme handler, but the scheme handler **spawns a fresh process** — so
 `NoDisplay=true`), then `update-desktop-database` + `xdg-mime default`. `--remove` unregisters. After that, a
 browser link tap routes straight to the running (or fresh) client.
 
-`scripts/install-service.sh desktop --config FILE` installs it: unit `idnet-client-linux.service`, `User=root` (TUN +
+`scripts/install-service-linux.sh desktop --config FILE` installs it: unit `idnet-client-linux.service`, `User=root` (TUN +
 routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the binary is the unprivileged alternative for
 interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful teardown), `ExecStopPost` cleanup-routing, and
 the `tun` module load at boot. The UI token is printed to the journal:

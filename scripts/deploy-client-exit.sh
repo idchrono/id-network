@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy the idnet desktop CLIENT to a remote host over SSH as an additional exit-node.
 # No container: builds the standalone binary HERE (scripts/build.sh), rsyncs it to the target and
-# installs a systemd unit there via scripts/install-service.sh desktop --exit-node — no .NET needed
+# installs a systemd unit there via scripts/install-service-linux.sh desktop --exit-node — no .NET needed
 # on the target.
 #
 #   scripts/deploy-client-exit.sh [options] <user@host>     # or an ssh-config alias, e.g. `exit-vps`
@@ -33,7 +33,7 @@ Deploy the idnet desktop client to a remote host over SSH as an additional exit-
 Usage: scripts/deploy-client-exit.sh [options] <user@host>
 
 No container involved: the standalone binary is built here, rsynced to the target and installed as
-a systemd service via scripts/install-service.sh (no .NET needed on the target; systemd required).
+a systemd service via scripts/install-service-linux.sh (no .NET needed on the target; systemd required).
 The client joins the mesh with --exit-node so it advertises itself as an internet exit gateway
 (TUN + NAT/forwarding for 100.64.0.0/10).
 
@@ -175,15 +175,15 @@ deploy() {
   echo "-- syncing idnet-client-linux binary + installer to $TARGET:$REMOTE_DIR/"
   if $DRY_RUN; then
     echo "+ rsync -az $bin $TARGET:$REMOTE_DIR/idnet-client-linux"
-    echo "+ rsync -az $REPO_ROOT/scripts/install-service.sh $TARGET:$REMOTE_DIR/"
+    echo "+ rsync -az $REPO_ROOT/scripts/install-service-linux.sh $TARGET:$REMOTE_DIR/"
   else
     rsync -az -e "$RSYNC_SSH" "$bin" "$TARGET:$REMOTE_DIR/idnet-client-linux"
-    rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service.sh" "$TARGET:$REMOTE_DIR/"
+    rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service-linux.sh" "$TARGET:$REMOTE_DIR/"
   fi
 
   upload_config
 
-  local remote_cmd=(bash "$REMOTE_DIR/install-service.sh" desktop \
+  local remote_cmd=(bash "$REMOTE_DIR/install-service-linux.sh" desktop \
                     --bin "$REMOTE_DIR/idnet-client-linux" \
                     --config "$REMOTE_CONFIG" \
                     --exit-node \

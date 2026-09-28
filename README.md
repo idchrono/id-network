@@ -34,7 +34,7 @@ Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 | project | role |
 |---|---|
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
-| `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding) + exit node. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service.sh server`, or one-SSH via `scripts/deploy-server.sh`). |
+| `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding) + exit node. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service-linux.sh server`, or one-SSH via `scripts/deploy-server.sh`). |
 | `src/IdNet.Client.Core` | **the client application, OS-neutral** — profiles, the tunnel `Engine`, stats, per-peer access rules, the one-shot CLI and the embedded local web UI + SPA. Everything that differs per OS sits behind one seam, `IClientPlatform`, so the desktop clients cannot drift apart. |
 | `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-client-linux` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables/nftables routing, exit-node NAT, and extended mode (per-app + per-domain). `idnet://` deep link + single instance. |
 | `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No tray, no exit-node role, no extended mode (refused with a reason in the UI). See [knowledge-base/macos-client.md](knowledge-base/macos-client.md). |
@@ -62,7 +62,7 @@ configured in the web UI (see [DNS](#dns-server-controlled)).
 
 ```bash
 ./scripts/build.sh                        # -> artifacts/idnet-server (+ idnet-client-linux, idnet-client-mac, + Android APK)
-sudo ./scripts/install-service.sh server  # systemd unit; control+data :7443, web UI http://127.0.0.1:8787/
+sudo ./scripts/install-service-linux.sh server  # systemd unit; control+data :7443, web UI http://127.0.0.1:8787/
 # opens TCP :7443 (control) and UDP :7443 (data). Open both in the firewall.
 # add --exit-node for the gateway variant (--psk-file PATH to supply the default network's PSK).
 # admin code: journalctl -u idnet-server | grep 'admin code' — then add clients in the web UI
@@ -93,7 +93,7 @@ Get a device on:
 - **a Mac** — `sudo idnet-client-mac --config <link>` (the client fetches the config over HTTP and burns the link), or
   the join page's "Download config (.json)" as the file fallback, then manage it in the client's web UI;
 - **headless** — `--config <link>` on either desktop binary; install it as a service with
-  `install-service.sh desktop` (systemd) or `install-service-macos.sh` (launchd).
+  `install-service-linux.sh desktop` (systemd) or `install-service-macos.sh` (launchd).
 
 "Revoke" later disables that exact device (and any unspent join link of it). An expired/used link is gone — revoke the
 device and add it again. The old raw-config response no longer exists; file/JSON import stays as an offline fallback.
@@ -257,13 +257,13 @@ the gateway, so with the gateway offline names stop resolving until it is back.
 ./scripts/deploy-server.sh vps           # add --exit-node for the gateway variant; --firewall to open the ports
 ```
 
-To run either role as a **systemd service** locally (Debian/Ubuntu) instead of in the foreground, `install-service.sh`
+To run either role as a **systemd service** locally (Debian/Ubuntu) instead of in the foreground, `install-service-linux.sh`
 installs the binary and writes/enables a unit (add `-n/--dry-run` to preview; re-running updates in place):
 
 ```bash
-sudo ./scripts/install-service.sh server                              # idnet-server.service (coordination + relay + web UI)
-sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json   # idnet-client-linux.service (the mesh client, headless)
-# sudo ./scripts/install-service.sh <role> --remove                   # stop/disable/remove the unit
+sudo ./scripts/install-service-linux.sh server                              # idnet-server.service (coordination + relay + web UI)
+sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/office.json   # idnet-client-linux.service (the mesh client, headless)
+# sudo ./scripts/install-service-linux.sh <role> --remove                   # stop/disable/remove the unit
 # on macOS: sudo ./scripts/install-service-macos.sh --config FILE|URL  # network.idnet.mac LaunchDaemon (--remove to undo)
 ```
 
@@ -281,7 +281,7 @@ The simplest setup makes **the server itself** the internet exit — one process
 ```bash
 # VPS: coordination server that also advertises as the gateway (runs root, /dev/net/tun, ip_forward=1;
 # PSK via ./idnet-psk.hex or --psk-file PATH)
-./scripts/deploy-server.sh vps --exit-node        # or locally: sudo scripts/install-service.sh server --exit-node
+./scripts/deploy-server.sh vps --exit-node        # or locally: sudo scripts/install-service-linux.sh server --exit-node
 
 # any member: send everything through it (needs root/CAP_NET_ADMIN) — from its one-time join link (or a config FILE):
 sudo idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…' --full-tunnel

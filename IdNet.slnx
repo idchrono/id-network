@@ -9,7 +9,7 @@
     <File Path="scripts\deploy-desktop.sh" />
     <File Path="scripts\deploy-server.sh" />
     <File Path="scripts\install-service-macos.sh" />
-    <File Path="scripts\install-service.sh" />
+    <File Path="scripts\install-service-linux.sh" />
     <File Path="scripts\url-scheme.sh" />
   </Folder>
   <Folder Name="/src/">

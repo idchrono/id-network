@@ -25,7 +25,7 @@ Today the desktop client lives in `src/IdNet.Client` (assembly `idnet-desktop`, 
 
 Touch points for the rename (from a repo-wide search):
 - `IdNet.slnx` — project path entry
-- `scripts/build.sh`, `scripts/install-service.sh`, `scripts/deploy-client-exit.sh`, `scripts/url-scheme.sh` — binary name, systemd unit names, paths
+- `scripts/build.sh`, `scripts/install-service-linux.sh`, `scripts/deploy-client-exit.sh`, `scripts/url-scheme.sh` — binary name, systemd unit names, paths
 - `README.md`, `knowledge-base/*.md` — documentation
 - `tests/IdNet.Tests/*` — `using IdNet.Client;` references and `ProjectReference`
 - `src/IdNet.Server/Program.cs`, `src/IdNet.Server/IdNet.Server.csproj` — comments only
@@ -71,6 +71,6 @@ Touch points for the rename (from a repo-wide search):
 
 ## Risks & Open Questions
 
-- Systemd unit rename (`idnet-desktop.service` → `idnet-linux.service`) breaks existing installations until re-run of `install-service.sh`; the installer already handles legacy-unit replacement (the desktop role removes a running container client install in place) — extend the same pattern.
+- Systemd unit rename (`idnet-desktop.service` → `idnet-linux.service`) breaks existing installations until re-run of `install-service-linux.sh`; the installer already handles legacy-unit replacement (the desktop role removes a running container client install in place) — extend the same pattern.
 - Namespace churn in tests: `using IdNet.Client;` appears in several test files; decide whether tests reference `IdNet.Client.Core` (shared logic) or `IdNet.LinuxClient` (platform layer) per file.
 - The abstraction seam for extended mode must not regress the in-progress `extended-mode` plan (its remaining wires touch `Engine`/`Session` which move to `IdNet.Client.Core`).

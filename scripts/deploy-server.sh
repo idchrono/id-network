@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy the idnet coordination SERVER to a remote host over SSH — the "send it to the VPS" step.
 # No container: builds the standalone binary HERE (scripts/build.sh), rsyncs it to the target and
-# installs a systemd unit there via scripts/install-service.sh server — no .NET needed on the target.
+# installs a systemd unit there via scripts/install-service-linux.sh server — no .NET needed on the target.
 #
 #   scripts/deploy-server.sh [options] <user@host>     # or an ssh-config alias, e.g. `vps`
 #
@@ -44,7 +44,7 @@ Deploy the idnet coordination server to a remote host over SSH.
 Usage: scripts/deploy-server.sh [options] <user@host>
 
 No container involved: the standalone binary is built here, rsynced to the target and installed as
-a systemd service via scripts/install-service.sh (no .NET needed on the target; systemd required).
+a systemd service via scripts/install-service-linux.sh (no .NET needed on the target; systemd required).
 A legacy container deploy of the server (idnet-server.service driving docker/podman) is replaced in
 place — state (/var/lib/idnet) and the pinned web token survive.
 
@@ -253,15 +253,15 @@ deploy() {
   echo "-- syncing idnet-server binary + installer to $TARGET:$REMOTE_DIR/"
   if $DRY_RUN; then
     echo "+ rsync -az $bin $TARGET:$REMOTE_DIR/idnet-server"
-    echo "+ rsync -az $REPO_ROOT/scripts/install-service.sh $TARGET:$REMOTE_DIR/"
+    echo "+ rsync -az $REPO_ROOT/scripts/install-service-linux.sh $TARGET:$REMOTE_DIR/"
   else
     rsync -az -e "$RSYNC_SSH" "$bin" "$TARGET:$REMOTE_DIR/idnet-server"
-    rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service.sh" "$TARGET:$REMOTE_DIR/"
+    rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service-linux.sh" "$TARGET:$REMOTE_DIR/"
   fi
 
   upload_psk
 
-  local remote_cmd=(bash "$REMOTE_DIR/install-service.sh" server --bin "$REMOTE_DIR/idnet-server" \
+  local remote_cmd=(bash "$REMOTE_DIR/install-service-linux.sh" server --bin "$REMOTE_DIR/idnet-server" \
                     --tcp "$TCP_PORT" --udp "$UDP_PORT")
   $EXIT_NODE && remote_cmd+=(--exit-node)
   [[ ${#PSK_ARGS[@]} -gt 0 ]] && remote_cmd+=("${PSK_ARGS[@]}")

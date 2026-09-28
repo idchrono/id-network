@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy the idnet desktop CLIENT to a remote host over SSH as a full-tunnel mesh member.
 # No container: builds the standalone binary HERE (scripts/build.sh), rsyncs it to the target and
-# installs a systemd unit there via scripts/install-service.sh desktop --full-tunnel — no .NET needed
+# installs a systemd unit there via scripts/install-service-linux.sh desktop --full-tunnel — no .NET needed
 # on the target.
 #
 #   scripts/deploy-client-node.sh [options] <user@host>     # or an ssh-config alias
@@ -36,7 +36,7 @@ Deploy the idnet desktop client to a remote host over SSH as a full-tunnel mesh 
 Usage: scripts/deploy-client-node.sh [options] <user@host>
 
 No container involved: the standalone binary is built here, rsynced to the target and installed as
-a systemd service via scripts/install-service.sh (no .NET needed on the target; systemd required).
+a systemd service via scripts/install-service-linux.sh (no .NET needed on the target; systemd required).
 The client joins the mesh in full-tunnel mode — all internet traffic routes through the mesh's
 exit-node. Exit-node selection is available at runtime via the web UI (GET /api/gateways,
 POST /api/gateway/select).
@@ -179,15 +179,15 @@ deploy() {
   echo "-- syncing idnet-client-linux binary + installer to $TARGET:$REMOTE_DIR/"
   if $DRY_RUN; then
     echo "+ rsync -az $bin $TARGET:$REMOTE_DIR/idnet-client-linux"
-    echo "+ rsync -az $REPO_ROOT/scripts/install-service.sh $TARGET:$REMOTE_DIR/"
+    echo "+ rsync -az $REPO_ROOT/scripts/install-service-linux.sh $TARGET:$REMOTE_DIR/"
   else
     rsync -az -e "$RSYNC_SSH" "$bin" "$TARGET:$REMOTE_DIR/idnet-client-linux"
-    rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service.sh" "$TARGET:$REMOTE_DIR/"
+    rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service-linux.sh" "$TARGET:$REMOTE_DIR/"
   fi
 
   upload_config
 
-  local remote_cmd=(bash "$REMOTE_DIR/install-service.sh" desktop \
+  local remote_cmd=(bash "$REMOTE_DIR/install-service-linux.sh" desktop \
                     --bin "$REMOTE_DIR/idnet-client-linux" \
                     --config "$REMOTE_CONFIG" \
                     --full-tunnel \

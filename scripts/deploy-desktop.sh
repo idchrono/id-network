@@ -20,7 +20,7 @@ Deploy idnet-client-linux to a remote Ubuntu host over SSH with web UI enabled.
 Usage: scripts/deploy-desktop.sh [options] <user@host>
 
 Builds the standalone binary locally, rsyncs it to the target and installs a systemd unit
-via scripts/install-service.sh desktop — no .NET needed on the target.
+via scripts/install-service-linux.sh desktop — no .NET needed on the target.
 The client starts without a config: open the web UI in a browser and upload one there.
 
 Options:
@@ -140,13 +140,13 @@ deploy() {
   echo "-- syncing idnet-client-linux binary + installer to $TARGET:$REMOTE_DIR/"
   if $DRY_RUN; then
     echo "+ rsync -az $bin $TARGET:$REMOTE_DIR/idnet-client-linux"
-    echo "+ rsync -az $REPO_ROOT/scripts/install-service.sh $TARGET:$REMOTE_DIR/"
+    echo "+ rsync -az $REPO_ROOT/scripts/install-service-linux.sh $TARGET:$REMOTE_DIR/"
   else
     rsync -az -e "$RSYNC_SSH" "$bin" "$TARGET:$REMOTE_DIR/idnet-client-linux"
-    rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service.sh" "$TARGET:$REMOTE_DIR/"
+    rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service-linux.sh" "$TARGET:$REMOTE_DIR/"
   fi
 
-  local remote_cmd=(bash "$REMOTE_DIR/install-service.sh" desktop \
+  local remote_cmd=(bash "$REMOTE_DIR/install-service-linux.sh" desktop \
                     --bin "$REMOTE_DIR/idnet-client-linux" \
                     --web "$WEB_PORT" \
                     --web-token '"$t"')

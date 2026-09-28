@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Deploy and run
-description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service.sh), client join, verification, revocation, DNS, backups/restore, update/rollback, migrating the legacy container deploys in place.
+description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), client join, verification, revocation, DNS, backups/restore, update/rollback, migrating the legacy container deploys in place.
 tags: [deployment, operations, guide, systemd]
 status: stable
 generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
@@ -16,7 +16,7 @@ and join nodes. Both binaries come from [`scripts/build.sh`](../scripts/build.sh
 no dependencies installed. Clients are added through the server's **web UI** rather than by distributing a shared
 secret.
 
-> **TL;DR flow:** build → deploy the server (`deploy-server.sh vps`, or locally `install-service.sh server`; no PSK
+> **TL;DR flow:** build → deploy the server (`deploy-server.sh vps`, or locally `install-service-linux.sh server`; no PSK
 > needed) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
 > "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
 > per-client record (the removed legacy shared-PSK/local-keypair form is refused by the server).
@@ -56,7 +56,7 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
 ./scripts/deploy-server.sh vps --firewall                    # also open the ports on ufw/firewalld
 ```
 
-Or locally on the VPS: `sudo scripts/install-service.sh server` (`-n/--dry-run` previews; re-running updates in
+Or locally on the VPS: `sudo scripts/install-service-linux.sh server` (`-n/--dry-run` previews; re-running updates in
 place). The unit runs as a dedicated **`idnet`** system user (non-root, no PSK file — see above); `--exit-node`
 switches it to root.
 
@@ -185,7 +185,7 @@ Likewise, **containerization is removed**: `Dockerfile` / `Dockerfile.server`, `
 `scripts/container.sh` are gone from the repo, along with the container deploys (`deploy-container.sh`,
 `deploy-client-container.sh`). The standalone binary deploy above is the only form. Hosts still running a container
 install migrate in place — server via section 2's migration note; client by re-running `deploy-desktop.sh` /
-`install-service.sh desktop` (see below), which replaces the legacy `idnet-client.service`, moves its state from
+`install-service-linux.sh desktop` (see below), which replaces the legacy `idnet-client.service`, moves its state from
 `/var/lib/idnet-client` to `/root/.config/idnet` and reuses `/etc/idnet/client.json`.
 
 ## Notes & troubleshooting
@@ -204,14 +204,14 @@ install migrate in place — server via section 2's migration note; client by re
 ## Run the client as a systemd service (Debian/Ubuntu)
 
 To run the **desktop client** at boot instead of in the foreground, use
-[`scripts/install-service.sh`](../scripts/install-service.sh). It installs the binary to `/usr/local/bin/`, writes and
+[`scripts/install-service-linux.sh`](../scripts/install-service-linux.sh). It installs the binary to `/usr/local/bin/`, writes and
 enables a unit under `/etc/systemd/system/`, and starts it. Re-running updates the service; `-n/--dry-run` previews
 everything without touching the system or requiring root.
 
 ```bash
-sudo ./scripts/install-service.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-client-linux.service
+sudo ./scripts/install-service-linux.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-client-linux.service
 # --config also takes a one-time join link URL (fetched + burned at service start)
-# sudo ./scripts/install-service.sh desktop --remove                                  # stop/disable/remove the unit
+# sudo ./scripts/install-service-linux.sh desktop --remove                                  # stop/disable/remove the unit
 ```
 
 Notes:
@@ -224,7 +224,7 @@ Notes:
 ### Migrating off the old container client deploy
 
 A host that ran the removed `deploy-client-container.sh` (unit `idnet-client.service`, state in `/var/lib/idnet-client`)
-is replaced by either entry point of this section — `install-service.sh desktop` detects the legacy unit by its
+is replaced by either entry point of this section — `install-service-linux.sh desktop` detects the legacy unit by its
 docker/podman ExecStart, stops and removes it (+ container + `/etc/idnet/client.env`), moves `/var/lib/idnet-client` to
 the binary client's state dir (`/root/.config/idnet`, only when that target is empty) and reuses
 `/etc/idnet/client.json` as `--config`. The profiles carry over, so the host keeps its mesh membership.
@@ -233,12 +233,12 @@ the binary client's state dir (`/root/.config/idnet`, only when that target is e
 
 ```bash
 # egress host (e.g. a spare VPS): a client that also advertises as the exit + enables forwarding/NAT automatically
-sudo ./scripts/install-service.sh desktop --config /etc/idnet/gw.json --exit-node
+sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/gw.json --exit-node
 # a member that sends ALL its traffic through that exit; unit adds ExecStopPost=idnet-client-linux cleanup-routing
-sudo ./scripts/install-service.sh desktop --config /etc/idnet/office.json --full-tunnel
+sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/office.json --full-tunnel
 ```
 
-The same two roles have one-SSH deploy scripts (build here → rsync → `install-service.sh` on the target, no .NET
+The same two roles have one-SSH deploy scripts (build here → rsync → `install-service-linux.sh` on the target, no .NET
 needed there; config travels over ssh stdin): [`scripts/deploy-client-exit.sh`](../scripts/deploy-client-exit.sh)
 installs an **exit-node** host (`--exit-node`, forwarding/NAT enabled), and
 [`scripts/deploy-client-node.sh`](../scripts/deploy-client-node.sh) installs a **consumer full-tunnel node** — all of
@@ -249,5 +249,5 @@ device config), and support `--firewall`, `--web-port/--web-token`, `-n/--dry-ru
 `--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself
 installs idempotent MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext
 — only run it on hosts you trust. See [node-agent.md](./node-agent#exit-node--full-tunnel) for how routing and
-loop-avoidance work. (The VPS server's own exit role is `deploy-server.sh` / `install-service.sh server --exit-node` —
+loop-avoidance work. (The VPS server's own exit role is `deploy-server.sh` / `install-service-linux.sh server --exit-node` —
 see section 2 above.)

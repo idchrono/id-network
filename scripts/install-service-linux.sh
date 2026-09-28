@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Install idnet as a systemd service on Debian/Ubuntu (and other systemd distros).
 # Pick the role with the first argument (each installs its own binary):
-#   scripts/install-service.sh server [options]     coordination + relay server (VPS)      -> idnet-server
-#   scripts/install-service.sh desktop --config FILE|URL [options]   the Linux mesh client as a headless
+#   scripts/install-service-linux.sh server [options]     coordination + relay server (VPS)      -> idnet-server
+#   scripts/install-service-linux.sh desktop --config FILE|URL [options]   the Linux mesh client as a headless
 #                                                                    service (web UI + tunnel; needs CAP_NET_ADMIN)
 #
 # It installs the binary, writes a unit under /etc/systemd/system/, enables and starts it.
@@ -70,12 +70,12 @@ supply the default network's PSK explicitly (it authorizes that network + its bu
 'desktop' needs no PSK file — its --config carries the node key + network PSK.
 
 Examples:
-  sudo scripts/install-service.sh server
-  sudo scripts/install-service.sh server --exit-node              # VPS: coordination + internet exit in one process
+  sudo scripts/install-service-linux.sh server
+  sudo scripts/install-service-linux.sh server --exit-node              # VPS: coordination + internet exit in one process
   # headless desktop client (the web-UI binary running as a service; join straight from the config):
-  sudo scripts/install-service.sh desktop --config /etc/idnet/office.json
+  sudo scripts/install-service-linux.sh desktop --config /etc/idnet/office.json
   # full-tunnel member:
-  sudo scripts/install-service.sh desktop --config /etc/idnet/office.json --full-tunnel
+  sudo scripts/install-service-linux.sh desktop --config /etc/idnet/office.json --full-tunnel
 USAGE
 }
 

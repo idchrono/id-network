@@ -36,7 +36,7 @@ tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegration
                         DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
                         LiveRegistryTests.cs DesktopWebApiTests.cs DesktopProfileTests.cs
                         MacTunFramingTests.cs MacNetConfigTests.cs MacPlatformTests.cs ControlClient.cs (shared test helper)
-scripts/              build.sh deploy-server.sh install-service.sh install-service-macos.sh deploy-desktop.sh
+scripts/              build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh deploy-desktop.sh
                       deploy-client-exit.sh deploy-client-node.sh url-scheme.sh
 ```
 
@@ -46,7 +46,7 @@ scripts/              build.sh deploy-server.sh install-service.sh install-servi
 dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-end tests
 
 # server on a VPS (standalone binary under systemd; no PSK needed — clients are added in the web UI):
-./scripts/build.sh && ./scripts/deploy-server.sh vps     # or locally: sudo scripts/install-service.sh server
+./scripts/build.sh && ./scripts/deploy-server.sh vps     # or locally: sudo scripts/install-service-linux.sh server
 # add a device in http://127.0.0.1:8787/  ->  open/scan the one-time join link on the device
 
 # node (Linux, needs CAP_NET_ADMIN):

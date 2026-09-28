@@ -39,10 +39,10 @@ client image, optional config upload (file or join-link URL, burned on the opera
   MASQUERADE are dead in the client image (non-fatal warnings, tunnel stays up). And `docker/entrypoint-node.sh`
   currently **always** forces `--config` (and exits 1 without one) — it cannot start a no-config, web-UI-driven
   instance, which `deploy-desktop.sh` supports.
-- **Binary flows (behavioral references)**: client — `scripts/deploy-desktop.sh` + `scripts/install-service.sh
+- **Binary flows (behavioral references)**: client — `scripts/deploy-desktop.sh` + `scripts/install-service-linux.sh
   desktop`: unit `idnet-desktop.service`, root, `KillSignal=SIGINT`, `cleanup-routing` in `ExecStopPost` for
-  full-tunnel (install-service.sh:179-180), `tun` module load (install-service.sh:208-210), `ip_forward` sysctl
-  persist for exit-node (install-service.sh:156-159), web UI 8788 on loopback.
+  full-tunnel (install-service-linux.sh:179-180), `tun` module load (install-service-linux.sh:208-210), `ip_forward` sysctl
+  persist for exit-node (install-service-linux.sh:156-159), web UI 8788 on loopback.
 - **Client state dir**: `~/.config/idnet/` — `profiles.json`, `stats.json`, `ctl.sock` (ProfileStore.cs:66,
   StatsStore.cs:115, InstanceSocket.cs:34) → `/root/.config/idnet` in the container (the compose `node` profile
   already bind-mounts exactly this path).
@@ -285,14 +285,14 @@ WantedBy=multi-user.target
 ```
 
 - `IDNET_EXIT_SYSCTL` = `--sysctl net.ipv4.ip_forward=1` (with host net this sets the **host** sysctl) only for the
-  `--exit-node` variant; the script also persists `/etc/sysctl.d/90-idnet.conf` exactly like install-service.sh:156-159.
+  `--exit-node` variant; the script also persists `/etc/sysctl.d/90-idnet.conf` exactly like install-service-linux.sh:156-159.
 - `IDNET_CLIENT_ARGS`: with config → `--config /etc/idnet/node.json --web <port> --web-token ${IDNET_WEB_TOKEN}
   [--full-tunnel] [--exit-node]`; without config → the same minus `--config` plus env `IDNET_NODE_CONFIG=off` (the
   entrypoint change below). The token is referenced in the baked args (systemd env substitution), never in the unit
   file.
 - With-config: the config file is bind-mounted read-only at `/etc/idnet/node.json` and the entrypoint's default path
   picks it up — the entrypoint is otherwise untouched.
-- The script writes `/etc/modules-load.d/idnet.conf` (`tun`) like the binary flow (install-service.sh:208-210).
+- The script writes `/etc/modules-load.d/idnet.conf` (`tun`) like the binary flow (install-service-linux.sh:208-210).
 - **Privilege class**: host-net + `NET_ADMIN` = full control of the host's networking (can remove the host's
   routes/rules) — the same class the native binary client already holds (`cap_net_admin+ep`), not a new one;
   documented in the final output and the KB.

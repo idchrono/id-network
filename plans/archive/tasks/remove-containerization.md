@@ -14,7 +14,7 @@ Full removal of containerization from the repo: delete the two images, the compo
 entrypoint, the `container.sh` wrapper and both container deploy scripts, and **restore the
 standalone-binary server deployment** (removed in `61b8dbd` when the server went container-only) so the
 server is distributed again as a self-contained binary under systemd — the same model the Linux client
-already has (`deploy-desktop.sh` + `install-service.sh desktop`). Hosts that run the container deploys
+already has (`deploy-desktop.sh` + `install-service-linux.sh desktop`). Hosts that run the container deploys
 today get an in-place migration (data preserved, web token reused).
 
 ## Context
@@ -26,10 +26,10 @@ today get an in-place migration (data preserved, web token reused).
   (client) on the shared `scripts/lib/deploy-common.sh`.
 - Since `61b8dbd` ("Make the server container-only") the server has **no binary deployment path**:
   `scripts/deploy-server.sh` (408 lines), `scripts/run-server.sh`, the `server` role of
-  `scripts/install-service.sh` and the `idnet-server` artifact of `scripts/build.sh` were deleted. All
+  `scripts/install-service-linux.sh` and the `idnet-server` artifact of `scripts/build.sh` were deleted. All
   four survive in git history (`git show 61b8dbd^:scripts/…`) and are the base for the restore.
 - The client keeps a complete binary flow (`scripts/deploy-desktop.sh`, `scripts/deploy-client-exit.sh`,
-  `install-service.sh desktop`) — its container form is pure redundancy.
+  `install-service-linux.sh desktop`) — its container form is pure redundancy.
 - Server C# is flag-driven with `IDNET_*` env fallbacks introduced for the container form
   (`src/IdNet.Server/Program.cs`). **Decision: keep them** — generic configuration, flags always win;
   only the container-pointing comments/usage text change.
@@ -51,11 +51,11 @@ today get an in-place migration (data preserved, web token reused).
 **In:**
 
 - Restored binary server deploy: `idnet-server` artifact in `scripts/build.sh`, `server` role in
-  `scripts/install-service.sh`, new `scripts/deploy-server.sh` (SSH deploy: probe, build, rsync, systemd
+  `scripts/install-service-linux.sh`, new `scripts/deploy-server.sh` (SSH deploy: probe, build, rsync, systemd
   unit, firewall, `--restore`, `--remove`, dry-run).
 - Deletion of all container artifacts (list in the Approach).
 - Migration hooks: the new `deploy-server.sh` replaces a running container **server** install in place;
-  the desktop flow (`deploy-desktop.sh` / `install-service.sh desktop`) replaces a running container
+  the desktop flow (`deploy-desktop.sh` / `install-service-linux.sh desktop`) replaces a running container
   **client** install in place.
 - Docs: `README.md`, knowledge-base (delete `containerization.md`, rewrite the container-first parts of
   `deploy-run.md`, fix `index.md`, `README.md`, `server.md`), a `log.md` entry, and the update of the open
@@ -76,7 +76,7 @@ today get an in-place migration (data preserved, web token reused).
       are deleted via `git rm` (history keeps clean deletes).
 - [ ] `scripts/build.sh` publishes both `artifacts/idnet-server` and `artifacts/idnet-desktop`
       (self-contained single file, version stamped via `InformationalVersion`).
-- [ ] `scripts/install-service.sh server` works: dry-run output sane, on a systemd VM the unit runs
+- [ ] `scripts/install-service-linux.sh server` works: dry-run output sane, on a systemd VM the unit runs
       (web UI on loopback, a client joins, state in `/var/lib/idnet`), `--exit-node` variant works,
       `--remove [--purge-data]` clean.
 - [ ] `scripts/deploy-server.sh <host>` installs the binary server over SSH end-to-end (probe → build →
@@ -85,7 +85,7 @@ today get an in-place migration (data preserved, web token reused).
       container-driven unit, stops it, removes the container (+ update timer), reuses `/var/lib/idnet`
       and the pinned web token from `/etc/idnet/container.env`, installs the binary unit; existing clients
       keep working without re-joining.
-- [ ] **Migration (client):** `deploy-desktop.sh`/`install-service.sh desktop` on a host with
+- [ ] **Migration (client):** `deploy-desktop.sh`/`install-service-linux.sh desktop` on a host with
       `idnet-client.service` stops/removes the container install, migrates `/var/lib/idnet-client` →
       `/root/.config/idnet` (when the target is empty), reuses `/etc/idnet/client.json` as `--config`.
 - [ ] `dotnet build -c Release && dotnet test -c Release` green; `shellcheck` clean on every script.
@@ -99,13 +99,13 @@ today get an in-place migration (data preserved, web token reused).
 
 ### 1. Restore the binary server deploy
 
-Base: `git show 61b8dbd^:scripts/build.sh`, `…:scripts/install-service.sh`, `…:scripts/deploy-server.sh`
+Base: `git show 61b8dbd^:scripts/build.sh`, `…:scripts/install-service-linux.sh`, `…:scripts/deploy-server.sh`
 (pre-containerization state), adapted to the current codebase:
 
 - **`scripts/build.sh`** — re-add `SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"` and
   `publish_one "$SERVER_PROJ" idnet-server` (the existing `publish_one` already fits); rewrite the
   "server is container-only" usage/help lines to "builds both".
-- **`scripts/install-service.sh`** — restore the `server` role from history (unit
+- **`scripts/install-service-linux.sh`** — restore the `server` role from history (unit
   `idnet-server.service`, data dir `/var/lib/idnet`, web 8787 default, `--tcp/--udp/--psk-file/
   --exit-node/--web*/--run-as`, `KillSignal=SIGINT`, `tun` module-load for the exit variant).
   Deltas vs history:
@@ -143,7 +143,7 @@ Base: `git show 61b8dbd^:scripts/build.sh`, `…:scripts/install-service.sh`, `�
 
 ### 3. Client migration hook
 
-`scripts/deploy-desktop.sh` (with the `install-service.sh desktop` role as the target-side piece): detect
+`scripts/deploy-desktop.sh` (with the `install-service-linux.sh desktop` role as the target-side piece): detect
 the legacy container client deploy — unit `idnet-client.service` whose `ExecStart` runs docker/podman →
 stop/disable it, `rm -f` the container, remove the unit + `/etc/idnet/client.env`; migrate state
 (`/var/lib/idnet-client` → `/root/.config/idnet`, only when the target is empty); reuse
@@ -166,11 +166,11 @@ stop/disable it, `rm -f` the container, remove the unit + `/etc/idnet/client.env
 - **`README.md`** — delete the "Run in Docker / Podman" section (~242–282); rewrite the
   "server is container-only" statements (37, 41, 54–70) and the quick-starts (61–65, 176, 214–223,
   267–299) to the binary flow: `scripts/build.sh` → `scripts/deploy-server.sh vps` (or
-  `scripts/install-service.sh server` locally); the exit section: the gateway is the server binary with
+  `scripts/install-service-linux.sh server` locally); the exit section: the gateway is the server binary with
   `--exit-node`; line 90 "headless / Docker / a Mac" → "headless / a Mac".
 - **`knowledge-base/containerization.md`** — delete (`git rm`).
 - **`knowledge-base/deploy-run.md`** — rewrite the container-first parts: TL;DR flow; section 2
-  (start the server) → binary deploy (`deploy-server.sh` / `install-service.sh server`); update/rollback
+  (start the server) → binary deploy (`deploy-server.sh` / `install-service-linux.sh server`); update/rollback
   → re-run the deploy script (version stamp in `InformationalVersion`, not an image tag); backups/restore
   → `deploy-server.sh --restore`; delete the "Run the client as a systemd container service" section (the
   binary client service section remains).
@@ -211,9 +211,9 @@ stop/disable it, `rm -f` the container, remove the unit + `/etc/idnet/client.env
 
 ## Phases (each independently verifiable)
 
-1. **Restore the binary server deploy** — `build.sh` + `install-service.sh server` role +
+1. **Restore the binary server deploy** — `build.sh` + `install-service-linux.sh server` role +
    `deploy-server.sh` (incl. container replacement + `--restore`). Verify: `build.sh` emits both
-   binaries; `install-service.sh server -n` dry-run sane; `deploy-server.sh -n` dry-run sane;
+   binaries; `install-service-linux.sh server -n` dry-run sane; `deploy-server.sh -n` dry-run sane;
    shellcheck clean.
 2. **Client migration hook** — legacy `idnet-client.service` detection in the desktop flow. Verify:
    dry-run against a target with a container client unit.

@@ -117,7 +117,7 @@ public static async Task<ClientConfig> FetchAsync(string url, TimeSpan? timeout 
 **URL-scheme registration (Linux)** — new `scripts/url-scheme.sh`:
 - writes `~/.local/share/applications/idnet.desktop` (`Exec=idnet-desktop %u`, `MimeType=x-scheme-handler/idnet;`, `NoDisplay=true`),
 - runs `update-desktop-database` + `xdg-mime default idnet.desktop x-scheme-handler/idnet`.
-(Also offered as an `install-service.sh desktop --url-scheme` flag — pick one during implementation; script is the smaller change.)
+(Also offered as an `install-service-linux.sh desktop --url-scheme` flag — pick one during implementation; script is the smaller change.)
 
 **Tests**: `DesktopWebApiTests` — `/api/import-link` against a local stub HTTP server (valid config → 201 + profile with node key; 404 stub → 400 with the expiry message); `--config` URL/file dispatch covered by the existing pattern.
 
