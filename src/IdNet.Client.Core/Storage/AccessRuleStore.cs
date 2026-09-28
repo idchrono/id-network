@@ -1,7 +1,7 @@
 using System.Text.Json;
 using IdNet.Core.Mesh;
 
-namespace IdNet.Client;
+namespace IdNet.Client.Storage;
 
 /// <summary>The desktop client's per-peer access rules (plan mesh-inter-device-access): persisted to
 /// <c>~/.config/idnet/access-rules.json</c> next to profiles/stats, hot-reloaded through a FileSystemWatcher when the

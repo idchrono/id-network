@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using IdNet.Core.Net;
 using System.Net.Sockets;
+using IdNet.Client.Platform;
 
 namespace IdNet.Client.Linux;
 

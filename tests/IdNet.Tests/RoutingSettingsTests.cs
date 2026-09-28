@@ -1,4 +1,5 @@
-using IdNet.Client;
+using IdNet.Client.App;
+using IdNet.Client.Storage;
 using Xunit;
 
 namespace IdNet.Tests;

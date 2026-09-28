@@ -1,4 +1,4 @@
-using IdNet.Client;
+using IdNet.Client.App;
 using IdNet.Client.Linux;
 
 // idnet-client-linux — the idnet mesh client for Linux desktops (the IdNet.Droid analogue): profiles, one-time config

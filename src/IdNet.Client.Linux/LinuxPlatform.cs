@@ -1,6 +1,7 @@
 using System.Net;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
+using IdNet.Client.Platform;
 
 namespace IdNet.Client.Linux;
 

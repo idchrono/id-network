@@ -1,6 +1,8 @@
 using System.Net;
 using IdNet.Core.Net;
 using IdNet.Core.Protocol;
+using IdNet.Client.Platform;
+using IdNet.Client.Rules;
 
 namespace IdNet.Client.Linux;
 

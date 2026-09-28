@@ -2,7 +2,7 @@ using System.Net;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 
-namespace IdNet.Client;
+namespace IdNet.Client.Platform;
 
 /// <summary>Everything a tunnel session needs to know about the routing it must install: the TUN interface, the
 /// resolved server address (carved back out of a full tunnel so idnet's own traffic never loops) and the overlay

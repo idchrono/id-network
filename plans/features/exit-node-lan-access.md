@@ -22,7 +22,7 @@ Let mesh devices reach the physical local network behind an exit node — e.g. a
 ## Scope
 
 **Included (v1):**
-- Manual subnet declaration on the exit node: a list of reachable LAN CIDRs in client connection settings (web UI + config/CLI, persisted like LocalSubnets in `src/IdNet.Client.Core/RoutingSettings.cs`); sent at registration when the exit-node role is active.
+- Manual subnet declaration on the exit node: a list of reachable LAN CIDRs in client connection settings (web UI + config/CLI, persisted like LocalSubnets in `src/IdNet.Client.Core/Storage/RoutingSettings.cs`); sent at registration when the exit-node role is active.
 - Protocol: optional `Subnets` field on `Register` and `PeerEntry`; server relays it through the peer directory (`CoordinationServer`, `src/IdNet.Core/Coordination/CoordinationServer.cs`). Old clients/servers ignore unknown JSON fields — mixed-version meshes degrade to today's behavior.
 - Destination-aware exit selection for full-tunnel Linux clients: in `OnTunPacketAsync`, before falling back to the generic pick, route a foreign destination through a gateway that advertises its CIDR (longest prefix wins); no advertisement → current behavior unchanged.
 - UI/CLI: advertised subnets shown per peer (web UI peers panel + `/api/peers` payload; `idnet-client-linux peers` output); settings field for own LANs when exit-node is enabled.
@@ -50,7 +50,7 @@ Let mesh devices reach the physical local network behind an exit node — e.g. a
 
 1. **Protocol** (`src/IdNet.Core/Protocol/Control.cs`): add `string[]? Subnets` (JSON-ignored when null) to `Register` and `PeerEntry`. No MAC change — subnets are not part of the membership identity.
 2. **Server relay** (`CoordinationServer`): store per-node subnets with the peer record, include them in `Registered.Peers`, `PeerJoined`, and directory refreshes; no new message types (avoids KnownTypes churn).
-3. **Client settings + registration** (`IdNet.Client.Core/RoutingSettings.cs`, web UI under the exit-node section of connection settings): persist the LAN list; pass it into `MeshNode.Options` → `Register.Subnets`; only sent when the exit role is on, else omitted (a non-exit node advertising subnets would be misleading).
+3. **Client settings + registration** (`IdNet.Client.Core/Storage/RoutingSettings.cs`, web UI under the exit-node section of connection settings): persist the LAN list; pass it into `MeshNode.Options` → `Register.Subnets`; only sent when the exit role is on, else omitted (a non-exit node advertising subnets would be misleading).
 4. **Destination-aware selection** (`src/IdNet.Core/Mesh/MeshNode.cs`): keep a `_subnetRoutes: list of (Cidr, nodeIdHex)` built from peer directory updates; in `OnTunPacketAsync`, for foreign destinations first match the longest advertised prefix among gateways and send there; fall back to `PickExitPeer()` as today. Rebuild on UpsertPeer / PeerLeft events.
 5. **UI/CLI**: extend peers panel + `/api/peers` payload with subnets; CLI table column; settings field (comma-separated CIDRs, like LocalSubnets).
 6. **Tests** (`tests/IdNet.Tests`): extend the two-node integration fixture — gateway node registers with Subnets, full-tunnel client sends a packet to that subnet, assert it is delivered to the gateway's TUN side; second test: two gateways, per-subnet routing assertion.

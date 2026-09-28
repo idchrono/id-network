@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace IdNet.Client;
+namespace IdNet.Client.Storage;
 
 /// <summary>The machine-local routing settings: what shapes how THIS device routes traffic while connected but has no
 /// server-side meaning — so it is deliberately NOT part of a profile (a saved *server* configuration) and can only be

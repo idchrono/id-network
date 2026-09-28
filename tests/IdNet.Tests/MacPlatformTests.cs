@@ -1,8 +1,11 @@
 using System.Net;
 using System.Text.Json;
 using IdNet.Core.Net;
-using IdNet.Client;
+using IdNet.Client.App;
 using IdNet.Client.Mac;
+using IdNet.Client.Platform;
+using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
 using Xunit;
 
 namespace IdNet.Tests;

@@ -2,6 +2,8 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using IdNet.Core.Protocol;
 using Microsoft.AspNetCore.Http;
+using IdNet.Client.App;
+using IdNet.Client.Storage;
 
 namespace IdNet.Client.Web;
 

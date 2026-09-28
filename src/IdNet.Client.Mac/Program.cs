@@ -1,4 +1,4 @@
-using IdNet.Client;
+using IdNet.Client.App;
 using IdNet.Client.Mac;
 
 // idnet-client-mac — the idnet mesh client for macOS (the idnet-client-linux / IdNet.Droid analogue): profiles, one-time

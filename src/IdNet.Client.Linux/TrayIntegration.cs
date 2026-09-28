@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using IdNet.Client.App;
+using IdNet.Client.Tunnel;
 
 namespace IdNet.Client.Linux;
 

@@ -20,7 +20,11 @@ src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Contro
 src/IdNet.Server/   Program.cs   # -> idnet-server: serve (env-driven, no-args) + embedded web UI + DNS + exit node. Linux.
                       DnsStore.cs DnsController.cs   # the mesh's DNS: dns.json persistence + the runtime listener
 src/IdNet.Server/Web/  WebServer.cs static/   # embedded web UI (Kestrel) + static SPA, token-gated
-src/IdNet.Client.Core/  ClientHost.cs DesktopApp.cs Engine.cs ProfileStore.cs StatsStore.cs AccessRuleStore.cs AppLog.cs
+src/IdNet.Client.Core/  AppLog.cs DeepLink.cs InstanceSocket.cs   # process-wide log, idnet:// parsing, single-instance socket
+                     App/DesktopApp.cs ClientHost.cs   # orchestrator + binary host (one-shot commands, service mode, web UI)
+                     Tunnel/Engine.cs   # tunnel engine state machine (+ ConnectParams/TunnelState)
+                     Storage/ProfileStore.cs StatsStore.cs AccessRuleStore.cs RoutingSettings.cs   # ~/.config/idnet persistence
+                     Rules/DomainRules.cs ExtendedRules.cs   # extended-mode domain rules
                      Platform/IClientPlatform.cs   # the OS seam: TUN, routing, system DNS, extended mode
                      Cli/   Web/ClientWebServer.cs Web/static/   # shared CLI + local token-gated web UI (Kestrel) + SPA
 src/IdNet.Client.Linux/  Program.cs   # -> idnet-client-linux (the Linux client): the Linux layer of IdNet.Client.Core

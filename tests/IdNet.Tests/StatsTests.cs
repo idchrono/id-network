@@ -1,5 +1,6 @@
 using System.Text.Json;
-using IdNet.Client;
+using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
 using IdNet.Core.Mesh;
 using Xunit;
 

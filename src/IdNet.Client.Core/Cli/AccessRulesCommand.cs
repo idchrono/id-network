@@ -1,6 +1,8 @@
 
 
 using IdNet.Core.Mesh;
+using IdNet.Client.Storage;
+
 namespace IdNet.Client.Cli;
 
 /// <summary>The one-shot <c>access-rules</c> command (plan mesh-inter-device-access): manages the per-peer

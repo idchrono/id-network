@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using IdNet.Core;
 using IdNet.Client;
+using IdNet.Client.App;
 using IdNet.Client.Web;
 using Xunit;
 

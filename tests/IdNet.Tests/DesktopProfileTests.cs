@@ -1,5 +1,6 @@
 using System.Text.Json;
-using IdNet.Client;
+using IdNet.Client.App;
+using IdNet.Client.Storage;
 using IdNet.Core.Coordination;
 using Xunit;
 

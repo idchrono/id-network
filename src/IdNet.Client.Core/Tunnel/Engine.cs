@@ -7,8 +7,9 @@ using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 using System.Net;
+using IdNet.Client.Platform;
 
-namespace IdNet.Client;
+namespace IdNet.Client.Tunnel;
 
 public enum TunnelState { Idle, Connecting, Connected }
 

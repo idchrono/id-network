@@ -1,4 +1,4 @@
-namespace IdNet.Client;
+namespace IdNet.Client.Rules;
 
 /// <summary>The extended-mode rule bookkeeping: domain rules — their CRUD and persistence to
 /// ~/.config/idnet/domain-rules.json. Owns its own gate, so the DesktopApp no longer mixes this into profile state

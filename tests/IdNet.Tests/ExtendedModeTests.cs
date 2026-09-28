@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
-using IdNet.Client;
+using IdNet.Client.Rules;
 using IdNet.Client.Linux;
 using Xunit;
 

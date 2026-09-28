@@ -3,10 +3,11 @@ using System.Security.Cryptography;
 using IdNet.Core.Coordination;
 using IdNet.Core.Net;
 using IdNet.Client.Cli;
+using IdNet.Client.Platform;
 using IdNet.Client.Web;
 using IdNet.Core;
 
-namespace IdNet.Client;
+namespace IdNet.Client.App;
 
 /// <summary>What a platform binary tells <see cref="ClientHost"/> about itself: its name (used in the one-shot
 /// commands' messages), its own usage text, and the OS layer the tunnel engine drives.</summary>

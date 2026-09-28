@@ -1,5 +1,6 @@
 using System.Net;
-using IdNet.Client;
+using IdNet.Client.App;
+using IdNet.Client.Platform;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 

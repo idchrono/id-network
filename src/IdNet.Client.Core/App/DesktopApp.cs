@@ -5,7 +5,12 @@ using IdNet.Core.Coordination;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 using IdNet.Core.Protocol;
-namespace IdNet.Client;
+using IdNet.Client.Platform;
+using IdNet.Client.Rules;
+using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
+
+namespace IdNet.Client.App;
 
 /// <summary>The desktop client's orchestrator: owns the profile store, the local routing settings and the tunnel
 /// <see cref="Engine"/>, and is the single surface the web API (and tests) drive. Profile edits are persisted immediately (0600 file — the imported
