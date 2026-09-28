@@ -25,7 +25,7 @@ public sealed class ProfileEditActivity : Activity
         var p = _orig = JsonSerializer.Deserialize<Profile>(Intent?.GetStringExtra(ExtraProfileJson) ?? "") ?? new Profile();
 
         var form = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        form.SetPadding(48, 96, 48, 32); // top padding clears the status bar — controls under it swallow taps
+        form.SetPadding(48, 96, 48, 128); // top padding clears the status bar — controls under it swallow taps
         var scroll = new ScrollView(this); scroll.AddView(form); SetContentView(scroll); // keyboard must not cover fields
 
         _name = AddLabeled(form, "Profile name", p.Name);

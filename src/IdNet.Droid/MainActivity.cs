@@ -38,7 +38,7 @@ public sealed class MainActivity : Activity
         base.OnCreate(savedInstanceState);
 
         var form = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        form.SetPadding(48, 96, 48, 32);
+        form.SetPadding(48, 96, 48, 128);
         var scroll = new ScrollView(this); scroll.AddView(form); SetContentView(scroll);
 
         var title = new TextView(this) { TextSize = 26f }; title.Text = "idnet";
