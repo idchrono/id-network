@@ -19,10 +19,13 @@ run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — direct P2P with re
 
 ## Split vs full tunnel
 
+The desktop clients connect as **full tunnel** unconditionally; the choice below applies to the Android client,
+which offers both modes:
+
 | Mode | What reaches peers directly | Notes |
 | --- | --- | --- |
-| **Split** (default) | Traffic to `100.64/16` + `100.65/16` overlay ranges only | Everything else goes out the normal network interface. SSH/RDP apps on Android must be in the VPN's allowed-apps list, or they bypass the tunnel entirely (see below). |
-| **Full tunnel** | All traffic; non-mesh destinations ride an exit gateway | Peer-to-peer traffic behaves identically to split mode — it is still addressed straight at the peer. Only *internet* egress changes. |
+| **Split** (default on Android) | Traffic to `100.64/16` + `100.65/16` overlay ranges only | Everything else goes out the normal network interface. SSH/RDP apps must be in the VPN's allowed-apps list, or they bypass the tunnel entirely (see below). |
+| **Full tunnel** | All traffic; non-mesh destinations ride an exit gateway | Peer-to-peer traffic behaves identically to split mode — it is still addressed straight at the peer. Only *internet* egress changes. This is what every desktop connection does. |
 
 DNS works in both modes: the client points its resolver at the mesh's served endpoint (Linux desktop via a local
 `IDNETDNS` redirect, macOS via `/etc/resolver/idnet`, Android via the VPN builder), so `*.idnet` names resolve wherever you are — as long as the

@@ -7,7 +7,7 @@ namespace IdNet.Client.Storage;
 /// server-side meaning — so it is deliberately NOT part of a profile (a saved *server* configuration) and can only be
 /// configured locally. Persisted as one JSON object at <c>~/.config/idnet/routing.json</c>, next to profiles.json.
 /// Currently holds the LAN-bypass subnets: CIDRs that must stay on the physical interface even in full-tunnel /
-/// extended mode (LAN, printer, NAS…). Read once per connect by <see cref="DesktopApp"/>.</summary>
+/// full-tunnel routing (LAN, printer, NAS…). Read once per connect by <see cref="DesktopApp"/>.</summary>
 public sealed class RoutingSettings
 {
     private readonly object _gate = new();

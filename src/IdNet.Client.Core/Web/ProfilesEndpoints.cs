@@ -5,11 +5,12 @@ using IdNet.Client.Tunnel;
 
 namespace IdNet.Client.Web;
 
-/// <summary>The profiles area: CRUD + the UI's selection (which profile to connect with next, in which mode). Wire
-/// shapes mirror the server admin API.</summary>
+/// <summary>The profiles area: CRUD + the UI's selection (which profile to connect with next). Wire shapes mirror
+/// the server admin API.</summary>
 internal static class ProfilesEndpoints
 {
-    private sealed record SelectionBody(string? ProfileId, string? Mode);
+    // Old UIs may still send a "mode" field ("split"/"full"/"extended") — it no longer exists, so it is ignored.
+    private sealed record SelectionBody(string? ProfileId);
     // No dns/doh fields (plan server-controlled-dns): the server is the DNS authority. Old UIs that still send
     // them are ignored by the deserializer and dropped on the next save. No fullTunnel either — the mode is a
     // connection-time selection (POST /api/selection), not a profile field. And no localSubnets: LAN bypass is
@@ -23,17 +24,15 @@ internal static class ProfilesEndpoints
         app.MapGet("/api/profiles", (HttpContext ctx) =>
             ApiResults.Authorized(ctx, o.Token) ? ApiResults.Ok(ctx, o.App.GetProfiles()) : ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
-        // The UI's selection: which profile to connect with next and in which mode. Persisted so a reopened window
-        // restores both. The mode cannot change while the tunnel is active (409 — disconnect first); an unknown
-        // target is a 400.
+        // The UI's selection: which profile to connect with next. Persisted so a reopened window restores it. An
+        // unknown target is a 400.
         app.MapPost("/api/selection", async (HttpContext ctx) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             var body = await ctx.Request.ReadFromJsonAsync<SelectionBody>(ApiResults.Json);
-            var err = o.App.SetSelection(body?.ProfileId, ProfileStore.ParseMode(body?.Mode ?? "split"));
+            var err = o.App.SetSelection(body?.ProfileId);
             if (err is null) return ApiResults.Ok(ctx, new { ok = true });
-            var status = o.App.Engine.State != TunnelState.Idle ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest;
-            return ApiResults.Err(ctx, err, status);
+            return ApiResults.Err(ctx, err, StatusCodes.Status400BadRequest);
         });
 
         app.MapPost("/api/profiles", async (HttpContext ctx) =>

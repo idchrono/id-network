@@ -115,7 +115,8 @@ The gateway advertises itself with `Register.Gateway=true`; the server stores it
 
 The simplest exit is **the server itself**: `idnet-server --exit-node` runs an embedded gateway node inside the coordination process — its own keypair (`--gateway-key`, default `/var/lib/idnet/server-gateway-key.json`) and TUN (`idnetgw%d`), registered over loopback with `AdvertiseGateway=true`. Remote members reach it through relay: `SendFrameAsync` never direct-sends to loopback endpoints (they would blackhole a remote sender; relaying reaches the embedded gateway fine). At startup the server enables forwarding + MASQUERADE for the overlay space (`100.64.0.0/10`) using the same idempotent chains the client exit role uses.
 
-When a member runs with `--full-tunnel`, its `Options.FullTunnel=true` changes two things:
+A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop client connection, or the Android
+client's "full tunnel" switch) differs from a split one in two ways:
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
 - **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP) and data-plane (UDP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-client-linux cleanup-routing`) removes those rules without touching the main routing table.
 

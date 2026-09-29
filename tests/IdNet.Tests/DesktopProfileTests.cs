@@ -29,28 +29,26 @@ public class DesktopProfileTests
     [Fact]
     public void Missing_File_Yields_One_Empty_Profile()
     {
-        var (profiles, active, mode) = ProfileStore.Load(TempPath());
+        var (profiles, active) = ProfileStore.Load(TempPath());
         Assert.Single(profiles);
         Assert.Equal(profiles[0].Id, active);
         Assert.Equal("default", profiles[0].Name);
-        Assert.Equal(ConnMode.Split, mode);
     }
 
     [Fact]
-    public void Save_Then_Load_Roundtrips_Profiles_Active_And_Mode()
+    public void Save_Then_Load_Roundtrips_Profiles_And_Active()
     {
         var path = TempPath();
         try
         {
             var p1 = new Profile { Name = "a", Host = "192.0.2.1", PskHex = "00", Stealth = true };
             var p2 = new Profile { Name = "b", Host = "192.0.2.2" };
-            ProfileStore.Save([p1, p2], p2.Id, ConnMode.Full, path);
+            ProfileStore.Save([p1, p2], p2.Id, path);
 
-            var (loaded, active, mode) = ProfileStore.Load(path);
+            var (loaded, active) = ProfileStore.Load(path);
             Assert.Equal(2, loaded.Count);
             Assert.Equal(p2.Id, active);
             Assert.Equal("b", loaded[1].Name);
-            Assert.Equal(ConnMode.Full, mode);
         }
         finally { File.Delete(path); }
     }
@@ -65,21 +63,22 @@ public class DesktopProfileTests
         {
             // The store's own shape (PascalCase, per ProfileStore.FileShape) with the pre-feature fields still present.
             var legacy = """
-            {"Profiles":[{"Id":"p1","Name":"old","Host":"192.0.2.3","TcpPort":7443,"UdpPort":7443,"PskHex":"00","FullTunnel":true,"ProxyPort":1080,"Stealth":true,"Dns":["9.9.9.9"],"LocalSubnets":["192.168.1.0/24"],"DohUrl":"https://cloudflare-dns.com/dns-query","DohRoute":"tunnel","DohEnabled":true,"NodeKeyHex":"","ClientId":"","Network":"","DeviceName":""}],"Active":"p1"}
+            {"Profiles":[{"Id":"p1","Name":"old","Host":"192.0.2.3","TcpPort":7443,"UdpPort":7443,"PskHex":"00","FullTunnel":true,"ProxyPort":1080,"Stealth":true,"Dns":["9.9.9.9"],"LocalSubnets":["192.168.1.0/24"],"DohUrl":"https://cloudflare-dns.com/dns-query","DohRoute":"tunnel","DohEnabled":true,"NodeKeyHex":"","ClientId":"","Network":"","DeviceName":""}],"Active":"p1","Mode":"extended"}
             """;
             File.WriteAllText(path, legacy);
-            var (loaded, active, _) = ProfileStore.Load(path);
+            var (loaded, active) = ProfileStore.Load(path);
             Assert.Single(loaded);
             Assert.Equal("p1", active);
             Assert.Equal("old", loaded[0].Name);
             Assert.Equal("192.0.2.3", loaded[0].Host);
 
-            ProfileStore.Save(loaded, active, ConnMode.Split, path); // the next save rewrites the file without the legacy fields
+            ProfileStore.Save(loaded, active, path); // the next save rewrites the file without the legacy fields
             var raw = File.ReadAllText(path);
             Assert.DoesNotContain("dns", raw);
             Assert.DoesNotContain("doh", raw);
-            Assert.DoesNotContain("FullTunnel", raw); // the per-profile mode is gone for good — it is the store's "Mode" now
+            Assert.DoesNotContain("FullTunnel", raw); // the per-profile mode is gone for good — every connection is full tunnel now
             Assert.DoesNotContain("LocalSubnets", raw); // LAN bypass moved to routing.json (RoutingSettings) — not a profile field anymore
+            Assert.DoesNotContain("Mode", raw);        // the selectable mode no longer exists at all
         }
         finally { File.Delete(path); }
     }
@@ -91,7 +90,7 @@ public class DesktopProfileTests
         try
         {
             File.WriteAllText(path, "{ not json at all");
-            var (profiles, _, _) = ProfileStore.Load(path);
+            var (profiles, _) = ProfileStore.Load(path);
             Assert.Single(profiles);
         }
         finally { File.Delete(path); }
@@ -148,7 +147,7 @@ public class DesktopProfileTests
             Assert.Equal(first.Id, second.Id);
             Assert.Equal("renamed", second.Name);
 
-            var (profiles, active, _) = ProfileStore.Load(path);
+            var (profiles, active) = ProfileStore.Load(path);
             Assert.Equal(2, profiles.Count); // the default + the imported device
             Assert.Equal(second.Id, active);
         }

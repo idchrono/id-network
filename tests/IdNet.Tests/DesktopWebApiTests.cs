@@ -195,13 +195,13 @@ public class DesktopWebApiTests : IAsyncLifetime
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
         Assert.Equal(1, doc.RootElement.GetProperty("profiles").GetArrayLength());
         Assert.False(string.IsNullOrEmpty(doc.RootElement.GetProperty("activeId").GetString()));
-        Assert.Equal("split", doc.RootElement.GetProperty("mode").GetString());
+        Assert.False(doc.RootElement.TryGetProperty("mode", out _)); // the selectable mode no longer exists — every connection is full tunnel
     }
 
-    // ---- selection (the last-chosen target + mode, persisted for the next window open) ----------
+    // ---- selection (the last-chosen target, persisted for the next window open) -----------------
 
     [Fact]
-    public async Task Selection_Persists_Target_And_Mode()
+    public async Task Selection_Persists_The_Target()
     {
         var created = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "office", host = "192.0.2.10", pskHex = PskHex });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -209,31 +209,29 @@ public class DesktopWebApiTests : IAsyncLifetime
         using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
             id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
 
-        var res = await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id, mode = "full" });
+        var res = await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id });
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
 
         var list = await SendAsync(HttpMethod.Get, "/api/profiles");
         using var ldoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
         Assert.Equal(id, ldoc.RootElement.GetProperty("activeId").GetString());
-        Assert.Equal("full", ldoc.RootElement.GetProperty("mode").GetString());
     }
 
     [Fact]
-    public async Task Selection_Mode_Only_Keeps_The_Current_Target()
+    public async Task Selection_Without_A_Target_Keeps_The_Current_One()
     {
         var created = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "office", host = "192.0.2.10", pskHex = PskHex });
         string id;
         using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
             id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id, mode = "split" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id })).StatusCode);
 
-        var res = await SendAsync(HttpMethod.Post, "/api/selection", new { mode = "full" });
+        var res = await SendAsync(HttpMethod.Post, "/api/selection", new { mode = "full" }); // a legacy field — ignored
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
 
         var list = await SendAsync(HttpMethod.Get, "/api/profiles");
         using var ldoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
         Assert.Equal(id, ldoc.RootElement.GetProperty("activeId").GetString());
-        Assert.Equal("full", ldoc.RootElement.GetProperty("mode").GetString());
     }
 
     [Fact]
@@ -254,7 +252,7 @@ public class DesktopWebApiTests : IAsyncLifetime
             var p = doc.RootElement.GetProperty("profile");
             Assert.Equal("office", p.GetProperty("name").GetString());
             Assert.True(p.GetProperty("stealth").GetBoolean());
-            Assert.False(p.TryGetProperty("fullTunnel", out _)); // the mode is a selection, not a profile field
+            Assert.False(p.TryGetProperty("fullTunnel", out _)); // full tunnel is unconditional — never a profile field
             id = p.GetProperty("id").GetString()!;
         }
 

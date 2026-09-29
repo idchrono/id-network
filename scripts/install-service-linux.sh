@@ -29,7 +29,6 @@ WEB_TOKEN=""                         # admin/UI code; empty = generated + printe
 # Desktop options
 CLIENT_CONFIG=""                     # web-UI-generated client config (carries the device key + network PSK)
 EXIT_NODE=false                      # the node also joins the mesh as the advertised internet exit gateway
-FULL_TUNNEL_CLIENT=false             # desktop routes ALL its own traffic through the mesh's advertised exit
 
 DRY_RUN=false
 REMOVE=false
@@ -58,11 +57,11 @@ Server options:
   --exit-node       the server also joins its own mesh as the advertised internet exit gateway
                     (embedded gateway node; enables IP forwarding + MASQUERADE; runs as root)
 Desktop options:
-  --config FILE|URL the web-UI's one-time join link (URL; fetched + burned at service start) or a
-                    client config FILE (carries the device key + network PSK). Without it the client
-                    starts config-less (web-UI driven); a legacy container client's /etc/idnet/client.json
-                    is picked up automatically
-  --full-tunnel     route ALL of this host's traffic through the mesh's advertised exit node (needs one present)
+   --config FILE|URL the web-UI's one-time join link (URL; fetched + burned at service start) or a
+                     client config FILE (carries the device key + network PSK). Without it the client
+                     starts config-less (web-UI driven); a legacy container client's /etc/idnet/client.json
+                     is picked up automatically. Every desktop connection routes ALL of this host's traffic
+                     through the mesh's advertised exit node (full tunnel)
 
 PSK: 'server' takes no PSK by default — a fresh server mints a private one for the default network
 (persisted in networks.json) and clients join with configs minted in the web UI. Pass --psk-file to
@@ -74,8 +73,6 @@ Examples:
   sudo scripts/install-service-linux.sh server --exit-node              # VPS: coordination + internet exit in one process
   # headless desktop client (the web-UI binary running as a service; join straight from the config):
   sudo scripts/install-service-linux.sh desktop --config /etc/idnet/office.json
-  # full-tunnel member:
-  sudo scripts/install-service-linux.sh desktop --config /etc/idnet/office.json --full-tunnel
 USAGE
 }
 
@@ -104,7 +101,6 @@ while [[ $# -gt 0 ]]; do
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     --config)     CLIENT_CONFIG="$2"; shift 2 ;;
     --exit-node)   EXIT_NODE=true; shift ;;
-    --full-tunnel) FULL_TUNNEL_CLIENT=true; shift ;;
     -h|--help)    usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage; exit 2 ;;
   esac
@@ -276,14 +272,13 @@ fi
 SERVER_EXTRA_FLAGS=""
 if [[ "$ROLE" == server && "$EXIT_NODE" == true ]]; then SERVER_EXTRA_FLAGS=" --exit-node"; fi
 
-FT_POST=""   # full tunnel: remove policy-routing rules on stop/crash (belt-and-suspenders with the client's own teardown)
-$FULL_TUNNEL_CLIENT && FT_POST="ExecStopPost=${INSTALLED_BIN} cleanup-routing"
+FT_POST=""   # every desktop connection is full tunnel: remove policy-routing rules on stop/crash (belt-and-suspenders with the client's own teardown)
+[[ "$ROLE" == desktop ]] && FT_POST="ExecStopPost=${INSTALLED_BIN} cleanup-routing"
 
 # Desktop role flags: the config file is the whole setup (key + PSK inside), plus the local web UI.
 DESKTOP_FLAGS=""
 if [[ "$ROLE" == desktop ]]; then
   [[ -n "$CLIENT_CONFIG" ]] && DESKTOP_FLAGS="--config ${CLIENT_CONFIG}"
-  $FULL_TUNNEL_CLIENT && DESKTOP_FLAGS+=" --full-tunnel"
   $EXIT_NODE && DESKTOP_FLAGS+=" --exit-node"
   if [[ "$WEB_PORT" != off ]]; then
     DESKTOP_FLAGS+=" --web${WEB_PORT:+ ${WEB_PORT}}"

@@ -234,8 +234,9 @@ the binary client's state dir (`/root/.config/idnet`, only when that target is e
 ```bash
 # egress host (e.g. a spare VPS): a client that also advertises as the exit + enables forwarding/NAT automatically
 sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/gw.json --exit-node
-# a member that sends ALL its traffic through that exit; unit adds ExecStopPost=idnet-client-linux cleanup-routing
-sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/office.json --full-tunnel
+# a consumer node — every connection routes all of its traffic through the mesh's advertised exit;
+# unit adds ExecStopPost=idnet-client-linux cleanup-routing
+sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/office.json
 ```
 
 The same two roles have one-SSH deploy scripts (build here → rsync → `install-service-linux.sh` on the target, no .NET

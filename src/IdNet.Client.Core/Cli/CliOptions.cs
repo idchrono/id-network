@@ -7,7 +7,7 @@ namespace IdNet.Client.Cli;
 /// (<c>cleanup-routing</c>, <c>peers</c>, <c>access-rules</c>, help/version).</summary>
 public sealed record StartOptions(
     string? ConfigPath, int WebPort, bool WebOff, string WebHost, string? WebToken,
-    bool FullTunnel, bool Stealth, bool ExitNode);
+    bool Stealth, bool ExitNode);
 
 /// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
 /// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
@@ -25,7 +25,6 @@ internal static class CliOptions
         var webOff = false;
         var webHost = "127.0.0.1";
         string? webToken = null;
-        var fullTunnelFlag = false;
         var stealthFlag = false;
         var exitNodeFlag = false;
 
@@ -52,7 +51,6 @@ internal static class CliOptions
                     if (++i >= args.Length) return (null, "error: --web-token needs a TOKEN argument");
                     webToken = args[i];
                     break;
-                case "--full-tunnel": fullTunnelFlag = true; break;
                 case "--stealth": stealthFlag = true; break;
                 case "--exit-node": exitNodeFlag = true; break;
                 default:
@@ -74,7 +72,7 @@ internal static class CliOptions
             configPath = deepLinkUrl;
         }
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, fullTunnelFlag, stealthFlag, exitNodeFlag), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, stealthFlag, exitNodeFlag), null);
     }
 
     /// <summary>True when the value is an http(s) URL — a one-time join link to fetch, not a config file path.</summary>

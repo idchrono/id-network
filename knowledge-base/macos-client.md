@@ -37,22 +37,20 @@ shared host.
 
 ## The platform layer (`MacPlatform`)
 
-`IClientPlatform` has eleven members; macOS answers each one differently from Linux:
+ `IClientPlatform` has nine members; macOS answers each one differently from Linux:
 
 | member | macOS |
 |---|---|
 | `CreateTun()` | `MacTun` — a `utun` unit on the built-in kernel control socket (see below) |
 | `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
-| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) |
+| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — every desktop connection is full tunnel, so this runs on every connect |
 | `InstallDnsRedirect` / `RemoveDnsRedirect` | writes / deletes `/etc/resolver/idnet` (see below) |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Darwin has no equivalent of |
-| `ExtendedModeUnsupported` | **refused**: per-app routing needs cgroup v2 + nftables socket marking, per-domain routing an nftables IP set |
 | `CleanupRouting()` | `NetConfig.CleanupRouting()` — flushes the `/1` defaults and removes the resolver file |
 
 Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
-`platform.extendedModeReason` / `platform.exitNodeReason`, so the shared SPA greys the "extended" radio out with
-the explanation on hover, and a connect request in that mode comes back **409** with the same sentence. This is
-the one place the shared UI has to know which binary it is talking to, and it asks rather than assumes.
+`platform.exitNodeReason`, so the shared SPA can explain itself instead of silently doing nothing. This is the one
+place the shared UI has to know which binary it is talking to, and it asks rather than assumes.
 
 ## The TUN device (`MacTun`)
 
@@ -108,9 +106,9 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
   (below).
 - Because the escape route needs the **resolved server IP** and the **physical gateway**, and the /1 routes need
   the **overlay IP** as gateway, `MacPlatform.SetupFullTunnel` refuses (before touching the kernel) when any of
-  them is missing — including an unresolvable physical gateway (`ResolveGateway` returned null); the engine falls
-  back to split mode with a log line. The other values are passed in `TunnelRouting`, captured at connect and at
-  teardown.
+  them is missing — including an unresolvable physical gateway (`ResolveGateway` returned null); the engine keeps
+  the tunnel up without full-tunnel routing and logs it. The other values are passed in `TunnelRouting`, captured
+  at connect and at teardown.
 
 ## Mesh DNS (`/etc/resolver/idnet`)
 
@@ -150,20 +148,18 @@ the SSE stream. **The endpoints and the SPA are the desktop client's, byte-for-b
 [Linux desktop client doc](desktop-client.md#the-local-web-api) for the full contract. The only macOS-visible
 differences are in the payloads, not the shape:
 
-- `GET /api/state` carries `platform: {name:"macOS", extendedMode:false, extendedModeReason, exitNode:false, exitNodeReason}`
-- `POST /api/connect` with the extended mode selected → **409** with the platform reason (the SPA disables the
-  radio for it anyway)
-- the Routing page's domain rules still persist and list — they simply never activate here
+- `GET /api/state` carries `platform: {name:"macOS", exitNode:false, exitNodeReason}`
 
 ## Service mode (launchd)
 
 ```
-idnet-client-mac --config /etc/idnet/office.json [--full-tunnel] [--stealth] [--web off]
+idnet-client-mac --config /etc/idnet/office.json [--stealth] [--web off]
 idnet-client-mac --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
 ```
 
-`--config` (a bare positional argument works too) is the whole setup: it imports the profile, connects, and on a
-failed initial connect **stays up** — the web UI can fix the profile (bad PSK/host) and retry without restarting.
+`--config` (a bare positional argument works too) is the whole setup: it imports the profile and connects — every
+connection routes all of this host's traffic through the mesh's advertised exit node (full tunnel). On a failed
+initial connect it **stays up** — the web UI can fix the profile (bad PSK/host) and retry without restarting.
 `scripts/install-service-macos.sh --config FILE|URL` installs it: a root **LaunchDaemon**
 (`/Library/LaunchDaemons/network.idnet.mac.plist`, label `network.idnet.mac`) with `RunAtLoad` + `KeepAlive`
 (restart-on-exit, like systemd `Restart=always`), `ProgramArguments = [idnet-client-mac, --config, FILE, …]`,
@@ -211,9 +207,8 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
 - The utun control socket is a **public-but-undocumented** kernel interface (stable 15+ years, used by
   wireguard-go/OpenVPN/ziti) — Apple gives no stability guarantee, so pin and test on the target OS versions
   (Sonoma/Sequoia, Apple Silicon). x64 Macs are not built (`osx-arm64` only).
-- Member-only: this client joins and (optionally) full-tunnels its own traffic; it does not act as a mesh exit
+- Member-only: this client joins and full-tunnels its own traffic (every connection); it does not act as a mesh exit
   gateway (no NAT/forwarding) — that is the Linux node agent / server's job. `--exit-node` is refused with that
   reason and `state.exitNode` stays `false`.
-- **No extended mode** (per-app / per-domain routing): no cgroup v2, no nftables. Split and full tunnel both work.
 - No menu-bar status item; management is the web UI.
 - Only `*.idnet` is routed to the mesh resolver — see [Mesh DNS](#mesh-dns-etcresolveridnet).
