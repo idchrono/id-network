@@ -6,19 +6,21 @@ disable-model-invocation: false
 
 # id-network Troubleshooting
 
-Field guide for debugging live deployments of this mesh VPN system. Everything here is derived from real incidents; the failure-mode catalog (FM1–FM8) is the most valuable part — match symptoms there first, then run the standard workflow to confirm.
+Field guide for debugging live deployments of this mesh VPN system. Everything here is derived from real incidents; the failure-mode catalog (FM1–FM8) is the most valuable part — match symptoms there first, then run the standard workflow to confirm. It covers all three clients: `idnet-client-mac` (`src/IdNet.Client.Mac`, utun), `idnet-client-linux` (`src/IdNet.Client.Linux`, `/dev/net/tun`) and the Android app (`src/IdNet.Droid`, VpnService). They share one core (protocol, handshake, `MeshNode`); where a failure mode is platform-specific it says so.
 
 ## System model in 30 seconds
 
 - **Control plane**: one sealed TCP connection client → server (`--tcp` port). Carries registration, directory/presence updates, `DnsPolicy`, `SelectGateway`. Has its own reconnect loop; "control=up" in stats means this link is alive.
 - **Data plane**: UDP P2P between members (handshake per peer pair), with relay fallback through the server's UDP port when no direct path exists. IP packets are encapsulated as `UdpType.Data` frames addressed to a specific peer; internet-bound traffic goes to the currently picked gateway (`PickExitPeer`: preferred → anchored → first available).
-- **Full tunnel**: all IPv4 routed via utun (macOS: two /1 default routes + one `-host` escape route for the server IP only; Linux: fwmark policy routing — table 200 holds `default via <tun>` and an `fwmark … lookup main` rule keeps idnet's own marked control/data sockets out of it). Consequence on macOS: *every* locally-originated internet packet — including the mesh UDP socket's own datagrams to peer endpoints — enters utun and gets encapsulated by whatever gateway is currently active. This drives FM4.
+- **Full tunnel**: all IPv4 routed via the platform TUN (macOS `utun`, Linux `/dev/net/tun` device, Android VpnService fd). Loop-avoidance differs per platform — macOS has no socket marking, so it uses two /1 default routes + one `-host` escape route for the server IP only; Linux uses fwmark policy routing (table 200 holds `default via <tun>` and a priority-99 `fwmark … lookup main` rule) plus SO_MARK stamps on idnet's own control/data sockets (needs CAP_NET_ADMIN); Android carves local subnets out as disallowed routes and exempts the app's own sockets with `VpnService.protect()`. Consequence on macOS only: *every* locally-originated internet packet — including the mesh UDP socket's own datagrams to peer endpoints — enters utun and gets encapsulated by whatever gateway is currently active. This drives FM4; Linux/Android are immune because their own sockets bypass the tunnel.
 - **Exit nodes / gateways**: members registered with exit capability (`--exit-node`). The server's built-in one has a loopback endpoint (127.0.0.1) on the server host, so frames to it always travel via relay — immune to direct-path problems. Remote exit nodes have public endpoints and are subject to NAT/firewall behavior.
-- **Mesh DNS**: each client runs a local resolver; `*.idnet` zone is claimed per-domain (macOS: `/etc/resolver/idnet`; Linux: redirect chain) pointing at the gateway's overlay IP for foreign-name forwarding.
+- **Mesh DNS**: the server is the mesh's DNS authority and delivers its endpoint (gateway overlay IP + port). Desktop clients run a local resolver on `127.0.0.1:15353` answering `<device>.<network>.idnet` from the live peer list and forwarding foreign names to that endpoint; macOS claims only the zone via `/etc/resolver/idnet`, Linux redirects the host's own UDP/TCP 53 into it with an `IDNETDNS` iptables chain. Android runs no local resolver — `VpnService.AddDnsServer()` points the phone's resolver straight at the gateway (UDP/53 only, so a non-53 server DNS port breaks name resolution on full-tunnel phones).
 
 ## Diagnostic surface
 
-Every node with `--web` exposes a token-gated API on its web port (default 8788, **often bound to localhost only** — see FM8):
+### Desktop clients (`idnet-client-mac`, `idnet-client-linux`) and the server
+
+Every node with `--web` exposes a token-gated API on its web port (default 8788, **often bound to localhost only** — see FM8). The default token is random and printed at start; for service installs grab it from the journal (`journalctl -u idnet-client-linux | grep 'web ui'`).
 
 | Endpoint | What it gives you |
 | --- | --- |
@@ -28,7 +30,15 @@ Every node with `--web` exposes a token-gated API on its web port (default 8788,
 | `POST /api/connect`, `POST /api/disconnect` | lifecycle; connect body may carry tunnel-mode flags |
 | `POST /api/gateway/select` | switch preferred gateway at runtime — **body field is `nodeIdHex`**, see FM7 |
 
+Both desktop clients share the same web UI — additionally `GET /api/stats` (live session + cumulative counters, drop reasons) and an SSE stream on `/api/events` — plus a CLI: `<binary> peers [--web-port N] [--web-token T]`.
+
+### Android (`IdNet.Droid`)
+
+No web API. The diagnostic surface is the app itself: the main screen shows state/peers/exit-node, there's an in-app log panel (500-line ring buffer), and every line is mirrored to logcat — `adb logcat -s idnet` gives you the same `[diag]` vocabulary from below. The foreground notification doubles as a liveness indicator ("reconnecting…" vs connected).
+
 ### `[diag]` log vocabulary (MeshNode)
+
+Identical on all platforms — read it via `/api/logs` (desktop clients), `adb logcat -s idnet` or the app's log panel (Android):
 
 - `udp: HsInit -> <peer>: direct to candidate endpoint X:port` / `relay via server ...` — where a frame actually went. Non-Data frames are logged; Data frames are not (volume).
 - `udp: endpoints for <peer>: [...] direct=<ep|none> viaRelayLastRx=bool` — the peer's known-endpoint list and path state, dumped on every handshake attempt.
@@ -42,11 +52,11 @@ Every node with `--web` exposes a token-gated API on its web port (default 8788,
 Run in order; stop as soon as a failure mode matches.
 
 1. **Calibrate clocks first.** Run `date -u` on every machine involved before correlating logs across nodes. Deployments mix timezones freely; uncalibrated correlation produces phantom timelines.
-2. **Client state**: `/api/state`. Note which peers are `online`, their `lastSeenUtc`, and whether the node you care about is even in the directory (a member that never re-registered after a server restart simply isn't there yet).
-3. **Active gateway vs reality**: `/api/gateways` → compare `activeGateway` with where traffic should go. Then test egress: `curl -s https://<any-ip-echo-service>` from the client host. Expected result = the active gateway's public IP (for a remote exit node) or the server's IP (built-in one). Empty/timeout = data plane blackholed, not just "slow".
+2. **Client state**: `/api/state`. Note which peers are `online`, their `lastSeenUtc`, and whether the node you care about is even in the directory (a member that never re-registered after a server restart simply isn't there yet). Android has no web API — read state from the app's main screen + logcat instead.
+3. **Active gateway vs reality**: `/api/gateways` → compare `activeGateway` with where traffic should go. Then test egress: an IP-echo request made *from inside the tunnel* (`curl -s https://<any-ip-echo-service>` on desktop hosts; a browser/app or `adb shell curl` if present on phones). Expected result = the active gateway's public IP (for a remote exit node) or the server's IP (built-in one). Empty/timeout = data plane blackholed, not just "slow".
 4. **Overlay pings**: `ping <overlay-ip>` for each peer of interest. This splits two failure classes: ping to a peer works but egress fails → that gateway's *forwarding* is broken (its own internet, NAT rules); both fail → the P2P session/path itself is dead.
 5. **Read `[diag]` lines** around the moment things broke; identify which path frames take (`direct to candidate endpoint ...` vs `relay via server`) and whether handshakes loop unanswered.
-6. **Cross-check the other side.** Get the target peer's own logs (its web UI over SSH if not publicly exposed — FM8) and its stats counters: is it *receiving* frames from this client at all? Its journal for crashes/restarts (`ps` start time vs directory `lastSeenUtc`).
+6. **Cross-check the other side.** Get the target peer's own logs (desktop peers: their web UI over SSH if not publicly exposed — FM8; Android peers: `adb logcat -s idnet`) and its stats counters: is it *receiving* frames from this client at all? Its journal for crashes/restarts (`ps` start time vs directory `lastSeenUtc`; on phones, notification state + OEM battery-kill history).
 7. **Server journal**: join/leave events (`[mesh] + <name> joined (ip)` / `- left`), the `exit-node ON:` line after service start, and mass-leave bursts (all members dropping at once = server-side event: restart, network blip, state reset).
 
 ## Failure-mode catalog
@@ -54,27 +64,27 @@ Run in order; stop as soon as a failure mode matches.
 ### FM1 — Receive loop died silently ("Connected", rx frozen)
 **Signature**: control=up, stats `rx` counter stops moving while `tx` grows; all pings/egress fail on this node only.
 **Root cause class**: an unhandled exception inside per-frame processing kills the UDP receive task (historically: unpinned GCHandle in TUN read/write paths throwing "Handle is not pinned"; any new thrower works the same way). The loop now has a catch-all guard that logs and continues — if you see rx frozen on a current build, look for an exception *outside* the guarded region or a task that was never restarted.
-**Check**: `/api/logs` for exceptions near the last successful `rx`; compare with a healthy peer's log shape.
+**Check**: `/api/logs` (or `adb logcat -s idnet`) for exceptions near the last successful `rx`; compare with a healthy peer's log shape.
 
 ### FM2 — Full tunnel ON, control link dies ~45 s later (self-DoS)
-**Signature**: full-tunnel setup succeeds, everything works briefly, then "control: no reply ... reconnecting" and it never recovers while the /1 routes stay installed.
-**Root cause class**: the per-server `-host` escape route was not installed (e.g., physical gateway unresolvable — macOS `route -n get` output is indented; parsers must trim), so idnet's own control traffic got swallowed by its own tunnel. Current code refuses to install /1 routes without a resolvable gateway and keeps the tunnel up with only mesh traffic routed instead (log: "could not enable full-tunnel routing …").
-**Regression watch**: any change touching full-tunnel route setup — verify the escape host-route exists (`route -n get <server-ip>` shows the physical gateway, not utun) before declaring success.
+**Signature**: full-tunnel setup succeeds, everything works briefly, then "control: no reply ... reconnecting" and it never recovers while the full-tunnel routing stays installed (macOS /1 defaults; Linux table-200 rules).
+**Root cause class**: the platform loop-avoidance was missing — on macOS the per-server `-host` escape route wasn't installed (e.g., physical gateway unresolvable; `route -n get` output is indented, parsers must trim); on Linux the priority-99 fwmark rule or the SO_MARK stamp failed. Either way idnet's own control traffic got swallowed by its own tunnel. Current code refuses to install /1 routes without a resolvable gateway and keeps the tunnel up with only mesh traffic routed instead (log: "could not enable full-tunnel routing …").
+**Regression watch**: any change touching full-tunnel route setup — on macOS verify the escape host-route exists (`route -n get <server-ip>` shows the physical gateway, not utun); on Linux verify `ip rule` still carries the priority-99 fwmark→main and 100→table-200 rules.
 
 ### FM3 — "Connected" over a dead data plane (reconnect arm-race)
 **Signature**: state=connected after a reconnect cycle, but no data flows; TUN pump had died during an in-flight reconnect and its death was swallowed by idempotent re-arm logic.
-**Root cause class**: fixed via `CurrentTunDead()` check after session settle in the engine's reconnect path — if you see this again on a current build, suspect a new code path that recreates state without checking pump liveness.
+**Root cause class**: fixed via `CurrentTunDead()` check after session settle in each client's reconnect path (the Engine on desktops, the VpnService supervision loop on Android) — if you see this again on a current build, suspect a new code path that recreates state without checking pump liveness.
 
-### FM4 — Switching preferred gateway to an internet-reachable node blackholes ALL traffic (macOS full tunnel)
+### FM4 — Switching preferred gateway to an internet-reachable node blackholes ALL traffic (macOS full tunnel only)
 **Signature**: `POST /api/gateway/select` returns ok; within seconds every overlay ping and egress test fails; client log shows endless unanswered `HsInit -> <peer>: direct to candidate endpoint ...`; the target peer's own logs show **nothing received from this client**; switching back to a relay-routable gateway (e.g., the server's built-in exit node) recovers instantly.
-**Root cause**: in macOS full-tunnel mode there is no socket-level exclusion of idnet's own UDP traffic (no SO_MARK/pf equivalent implemented). The mesh socket's raw datagrams toward `<peer-public-ip>:port` match the /1 default routes, enter utun, and get re-encapsulated as Data addressed to `PickExitPeer()` — which is now *the very peer you're trying to reach*. Self-referential encapsulation until MTU (utun mtu 1400) drops everything. It "worked" before the switch only because sends were being carried by the previously-active gateway; replies arrived directly, so the path looked hole-punched when it wasn't.
+**Root cause**: in macOS full-tunnel mode there is no socket-level exclusion of idnet's own UDP traffic (no SO_MARK/pf equivalent implemented). The mesh socket's raw datagrams toward `<peer-public-ip>:port` match the /1 default routes, enter utun, and get re-encapsulated as Data addressed to `PickExitPeer()` — which is now *the very peer you're trying to reach*. Self-referential encapsulation until MTU (utun mtu 1400) drops everything. It "worked" before the switch only because sends were being carried by the previously-active gateway; replies arrived directly, so the path looked hole-punched when it wasn't. Linux and Android never hit this: their own sockets carry SO_MARK / `VpnService.protect`, so direct sends bypass the tunnel (a `[diag]` line "full tunnel without socket exemption …" appears only on platforms that lack both).
 **Why built-in exit nodes are immune**: loopback endpoints are never direct targets — frames to them always relay through the server socket, which is carved out of the tunnel by the escape host-route.
 **Fix (implemented)**: `MeshNode` records whether its UDP data socket is provably exempt from the tunnel (`TryMark` SO_MARK success on Linux, or Android `VpnService.protect`) and exposes it as `DirectSendsBypassTunnel`. When full-tunnel runs without exemption (macOS), `SendFrameAsync` skips both direct branches and relays every P2P frame through the server — whose socket is carved out of the tunnel by the escape host-route, so no recursion. Reply paths still work: peers answer directly at our learned public endpoint (inbound traffic ignores outbound routing) and WhoAmI probes keep that endpoint fresh in the directory. Cost: one extra hop via the server for all P2P traffic from such nodes; LAN-direct is also relayed until a per-socket exclusion exists on macOS. Regression test: `FullTunnel_Without_Socket_Exemption_Relays_P2P_Traffic` (MeshConnectivityTests).
 **Verification that counts**: egress IP check in both directions of an A/B/A switch cycle — "switch works" without it is suspect, because stale direct paths can look alive for a while.
 
 ### FM5 — Stale endpoints after a peer restart
 **Signature**: handshakes loop unanswered to one specific `ip:port` for minutes; the port changes between attempts only when the directory refreshes.
-**Root cause class**: endpoint lists are append-only and the most recent non-loopback entry wins, so a restarted member's fresh port eventually supersedes dead ones — but until presence updates propagate (or the old process's socket is still half-alive), clients keep hitting the corpse. Not a bug per se; expect it after any node restart and confirm via the peer's own `ss -ulnp` which port its data socket actually holds now.
+**Root cause class**: endpoint lists are append-only and the most recent non-loopback entry wins, so a restarted member's fresh port eventually supersedes dead ones — but until presence updates propagate (or the old process's socket is still half-alive), clients keep hitting the corpse. Not a bug per se; expect it after any node restart and confirm via the peer's own `ss -ulnp` which port its data socket actually holds now (desktop peers; on phones just wait for the directory to refresh and re-check endpoints in `[diag]`).
 
 ### FM6 — Server built-in exit-node leaves mid-run and never rejoins
 **Signature**: directory has no gateway member, clients log "no exit nodes in the mesh (internet stays down until one joins)", server journal shows `- exit-node left` with no matching `+ joined`.
@@ -86,7 +96,7 @@ Run in order; stop as soon as a failure mode matches.
 
 ### FM8 — Peer web UI unreachable from outside ≠ peer down
 **Signature**: `curl http://<peer-public-ip>:8788/...` times out or refuses while the member is clearly online in the directory.
-**Root cause class**: client web servers commonly bind to loopback only; a refused port on the public IP proves nothing about process health. Probe via SSH: `curl 127.0.0.1:<web-port>/api/state?token=...` on the host itself, and check `ps` start time + journal for restarts/crashes.
+**Root cause class**: client web servers commonly bind to loopback only; a refused port on the public IP proves nothing about process health. Probe via SSH: `curl 127.0.0.1:<web-port>/api/state?token=...` on the host itself, and check `ps` start time + journal for restarts/crashes. (Android has no web server at all — its health is read from logcat/notification state instead.)
 
 ## Server-side checks (generic)
 
@@ -100,14 +110,21 @@ Run in order; stop as soon as a failure mode matches.
 1. `ping <gateway-overlay-ip>` and one other peer's overlay IP — 0% loss expected.
 2. Egress check from the client: an IP-echo request must return **the active gateway's public IP** (or server IP for built-in). This is the single test that catches FM4-class blackholes; a plain "https works" can pass via stale paths and lie to you.
 3. `curl -sI https://<well-known-site>` → 200 through the tunnel.
-4. DNS: resolve one `*.idnet` name (should hit mesh resolver) and one foreign domain (should forward via gateway).
+4. DNS: resolve one `<device>.<network>.idnet` name and one foreign domain — both should answer through the tunnel (desktop clients: local resolver; Android: phone's resolver pointed at the gateway, so this also proves `AddDnsServer` took effect).
 5. For switch tests specifically, do a full **A/B/A cycle** with egress-IP verification after each step — both directions must independently prove out.
 
 ## Build & test
 
 ```bash
-# macOS client single-file build
-dotnet publish src/IdNet.Client.Mac -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -o <out-dir>
+# everything at once into ./artifacts/ (server + linux client + mac client; APK when an android toolchain is present, --android to require it)
+scripts/build.sh
+
+# individual single-file builds
+dotnet publish src/IdNet.Client.Mac    -c Release -r osx-arm64  --self-contained true -p:PublishSingleFile=true -o <out-dir>
+dotnet publish src/IdNet.Client.Linux  -c Release -r linux-x64  --self-contained true -p:PublishSingleFile=true -o <out-dir>
+
+# Android APK (needs `dotnet workload install android` + JDK 17 + SDK with platforms/android-*)
+export ANDROID_HOME=$HOME/Android && dotnet publish src/IdNet.Droid -c Release   # -> bin/Release/net10.0-android/publish/network.idnet.app-Signed.apk; adb install -r
 
 # full suite (a handful of InstanceSocketTests can fail environmentally on some hosts — compare against a known-good baseline, don't chase them blindly)
 dotnet test
