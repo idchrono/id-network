@@ -107,3 +107,89 @@ public static class UdpOverIpv4
         return true;
     }
 }
+
+/// <summary>ICMP echo self-test codec for the TUN liveness probe (<see cref="Tun.TunSelfTest"/>): build an echo request
+/// addressed to our own overlay IP and inject it into the tunnel, then recognize its kernel-generated reply so we can
+/// swallow it before mesh routing. The local stack answers a probe destined for us and routes that reply out via our
+/// 100.64/16 tunnel route — only a live TUN reader ever sees it.</summary>
+public static class IcmpProbe
+{
+    /// <summary>The id/seq pair marking our probes: no real peer traffic carries both, so an exact match is unambiguous.</summary>
+    public const ushort MagicId = 0xC0DE;
+    public const ushort MagicSeq = 0xA1CE;
+
+    /// <summary>A non-local source address for the probe — any overlay-space address that is not ours will do: only its
+    /// routing (out via our tunnel route) matters, not who "sent" it.</summary>
+    public static readonly IPAddress ProbeSource = new(new byte[] { 100, 64, 255, 254 });
+
+    private const int IcmpHeaderLen = 8; // type, code, checksum, id, seq — no payload needed for a liveness ping
+    /// <summary>Exact size of every packet this codec builds: the base IPv4 header plus the ICMP echo header.</summary>
+    public static readonly int PacketSize = UdpOverIpv4.IpHeaderLen + IcmpHeaderLen;
+
+    /// <summary>An IPv4/ICMP echo request (type 8) addressed to <paramref name="localIp"/> carrying the magic id/seq.
+    /// Injected into our own tunnel, it is answered by the local stack and the reply comes back out of the same interface.</summary>
+    public static byte[] BuildEchoRequest(IPAddress localIp) => Build(type: 8, src: ProbeSource, dst: localIp);
+
+    /// <summary>The kernel's answer to our probe (type 0), for tests that emulate the local stack on a loopback pair.</summary>
+    internal static byte[] BuildKernelReply(IPAddress localIp) => Build(type: 0, src: localIp, dst: ProbeSource);
+
+    private static byte[] Build(int type, IPAddress src, IPAddress dst)
+    {
+        var pkt = new byte[PacketSize];
+        pkt[0] = 0x45; // version=4, IHL=5 — same header shape as UdpOverIpv4.Build
+        pkt[2] = (byte)(PacketSize >> 8); pkt[3] = (byte)(PacketSize & 0xFF); // total length
+        pkt[6] = 0x40; // flags=DF, fragment offset=0
+        pkt[8] = 64;   // TTL
+        pkt[9] = 1;    // protocol=ICMP
+
+        src.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4));
+        dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+
+        var icmp = pkt.AsSpan(UdpOverIpv4.IpHeaderLen);
+        icmp[0] = (byte)type; // 8=request, 0=reply
+        icmp[1] = 0x00;       // code
+        WriteU16(icmp.Slice(4), MagicId);
+        WriteU16(icmp.Slice(6), MagicSeq);
+
+        var cksum = Checksum(icmp); // one's-complement sum over the ICMP portion, checksum field zeroed
+        pkt[UdpOverIpv4.IpHeaderLen + 2] = (byte)(cksum >> 8);
+        pkt[UdpOverIpv4.IpHeaderLen + 3] = (byte)(cksum & 0xFF);
+
+        uint sum = 0; // IP header checksum — same one's-complement sum as UdpOverIpv4.Build
+        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        var ipCk = (ushort)~sum;
+        pkt[10] = (byte)(ipCk >> 8); pkt[11] = (byte)(ipCk & 0xFF);
+
+        return pkt;
+    }
+
+    /// <summary>True when this packet is the kernel's echo reply to one of our probes (ICMP type 0 with the magic id/seq) —
+    /// such packets must be swallowed, never forwarded into the mesh.</summary>
+    public static bool IsEchoReply(ReadOnlySpan<byte> pkt) => TryIcmp(pkt, out var t, out _, out var id, out var seq) && t == 0 && id == MagicId && seq == MagicSeq;
+
+    /// <summary>True when this packet is one of our injected echo requests (for tests emulating the local stack).</summary>
+    public static bool IsEchoRequest(ReadOnlySpan<byte> pkt) => TryIcmp(pkt, out var t, out _, out var id, out var seq) && t == 8 && id == MagicId && seq == MagicSeq;
+
+    private static bool TryIcmp(ReadOnlySpan<byte> pkt, out byte icmpType, out int code, out ushort id, out ushort seq)
+    {
+        icmpType = 0; code = -1; id = seq = 0;
+        if (pkt.Length < PacketSize) return false; // no room for both headers — not a probe of ours either way
+        if ((pkt[0] >> 4) != 4 || pkt[9] != 1) return false; // IPv4/ICMP only, same version gate as the rest of this file
+        icmpType = pkt[UdpOverIpv4.IpHeaderLen];
+        code = pkt[UdpOverIpv4.IpHeaderLen + 1];
+        id = (ushort)((pkt[UdpOverIpv4.IpHeaderLen + 4] << 8) | pkt[UdpOverIpv4.IpHeaderLen + 5]);
+        seq = (ushort)((pkt[UdpOverIpv4.IpHeaderLen + 6] << 8) | pkt[UdpOverIpv4.IpHeaderLen + 7]);
+        return true;
+    }
+
+    private static ushort Checksum(ReadOnlySpan<byte> b)
+    {
+        uint sum = 0;
+        for (int i = 0; i < b.Length; i += 2) sum += (uint)((b[i] << 8) | b[i + 1]);
+        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        return (ushort)~sum;
+    }
+
+    private static void WriteU16(Span<byte> b, ushort v) { b[0] = (byte)(v >> 8); b[1] = (byte)v; }
+}

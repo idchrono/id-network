@@ -49,6 +49,12 @@ public sealed class IdNetVpnService : VpnService
 
     private readonly SemaphoreSlim _dnsRebuildGate = new(1, 1);
 
+    // Every session transition (teardown + connect) runs under this single gate, so a user Connect can never race the auto-reconnect loop's in-flight attempt on _cts/_node/_deferred. Held only for the duration of the transition — not while a healthy session is up.
+    private readonly SemaphoreSlim _transitionGate = new(1);
+
+    // Liveness wrapper around the live AndroidTun (null until established) — see StartTunSelfTest; swapped with it on DNS rebuilds, nulled on teardown.
+    private volatile TunSelfTest? _tunProbe;
+
     // In-session auto-reconnect (plan auto-reconnect): a live tunnel can die without user action — the system tears the VPN fd away on Wi-Fi↔LTE handover / airplane mode, and a server restart reassigns overlay IPs. The loop below rebuilds the session with the same config, bounded by MeshNode.MaxReconnectAttempts so a permanently broken setup ends in a visible "press Connect" state instead of retrying forever.
     private readonly object _reconLock = new();
     private CancellationTokenSource? _reconCts;   // non-null while ReestablishLoopAsync runs — doubles as the idempotent "loop armed" flag
@@ -75,7 +81,7 @@ public sealed class IdNetVpnService : VpnService
         {
             AppLog.Add("stop requested — tearing down tunnel");
             CancelReconnectLoop("user disconnect"); // a user Disconnect at any point cancels the loop: no further attempts, no notification spam
-            _ = Task.Run(TeardownAsync);
+            _ = Task.Run(async () => { await _transitionGate.WaitAsync().ConfigureAwait(false); try { await TeardownAsync().ConfigureAwait(false); } finally { _transitionGate.Release(); } }); // gate-serialized so we can't tear down mid-transition and leave a half-built session behind
             StopSelf();
             return StartCommandResult.NotSticky;
         }
@@ -86,15 +92,14 @@ public sealed class IdNetVpnService : VpnService
         {
             AppLog.Add("connection already active — restarting with the new request");
             CancelReconnectLoop("new connect request"); // a user Connect supersedes an armed loop (its in-flight attempt, if any, gets torn down below)
-            if (cfg is not null)
-                _ = Task.Run(async () => { await TeardownAsync().ConfigureAwait(false); await ConnectAsync(cfg!).ConfigureAwait(false); });
+            if (cfg is not null) _ = Task.Run(() => TransitionAsync(cfg));
             return StartCommandResult.NotSticky;
         }
 
         CancelReconnectLoop("new connect request"); // loop in a backoff delay with the tunnel down: supersede it before starting fresh, so its next attempt can't race this one
 
         if (cfg is null) { AppLog.Add("ERROR: no connection config supplied (process was killed?) — stopping"); StopSelf(); return StartCommandResult.NotSticky; }
-        _ = Task.Run(() => ConnectAsync(cfg));
+        _ = Task.Run(() => TransitionAsync(cfg));
         return StartCommandResult.NotSticky;
     }
 
@@ -149,11 +154,23 @@ public sealed class IdNetVpnService : VpnService
             var pfd = builder.Establish();
             if (pfd is null) throw new InvalidOperationException("VpnService.Builder established nothing — another VPN holds the slot?");
             AppLog.Add($"tun interface up in {swTun.ElapsedMilliseconds} ms");
-            _deferred.Attach(new AndroidTun(pfd, "idnet"));
+
+            // A non-null pfd is not proof the tunnel works: on some Android builds netd's wiring of the fresh interface races and fails ("No such device"), leaving a fd whose read loop dies within milliseconds. Attach first (the pump can only exit once it has this fd), then wait for that death to show up — failing THIS attempt lets the supervisor retry with a fresh Establish() instead of declaring success over a dead data plane (the FM3 "connected but tx=0" trap).
+            var probe = new TunSelfTest(new AndroidTun(pfd, "idnet")); // liveness wrapper: sees every packet before mesh routing and can inject self-test probes
+            _tunProbe = probe;
+            _deferred.Attach(probe);
+
+            var pump = _node.TunPump;
+            await Task.WhenAny(pump, Task.Delay(TimeSpan.FromSeconds(1), _cts.Token)).ConfigureAwait(false); // returns early if the pump dies fast — no need to wait out the whole window on a dead tunnel
+            if (_cts.IsCancellationRequested) throw new OperationCanceledException(); // teardown raced us mid-window — let the cancellation path handle it (WhenAny swallows the delay's OCE otherwise)
+            if (pump.IsCompleted) throw new TunnelDeadOnArrivalException("tunnel read loop died immediately after establish (netd wiring race)");
 
             // Plan auto-reconnect: from this moment a pump exit that is NOT our own teardown = dead tunnel → re-establish with the same config. The IP watch dies with this session's CTS and restarts (with a fresh baseline) on every successful connect below.
             WatchForTunnelDeath(_node?.TunPump, _cts);
             StartIpReassignmentWatch(ip);
+
+            // Positive liveness check for the read loop — only when there is no app allowlist: with one, the kernel does not divert its own generated traffic (the probe's echo reply) into the tunnel, so probes could never answer and would false-alarm.
+            if (cfg.AllowedApps is not { Count: > 0 }) StartTunSelfTest();
 
             WatchNetworkChanges();
             _livePeerSource = _node; // peer panel source from here until teardown
@@ -167,10 +184,23 @@ public sealed class IdNetVpnService : VpnService
         {
             var msg = FriendlyError(ex, cfg.ServerEp.Address);
             AppLog.Add($"FAILED: {ex}");
-            await TeardownAsync().ConfigureAwait(false);
-            if (!reestablishing) PostNotification($"idnet: failed — {msg}"); // loop-initiated failures are surfaced by the loop's own "reconnecting…" line
+            await TeardownAsync().ConfigureAwait(false); // nulls _activeCfg — so the retry below passes the config explicitly
+            if (!reestablishing && ex is TunnelDeadOnArrivalException) ArmReconnect("tunnel died immediately after establish (netd wiring race)", cfg); // transient netd race: retry automatically instead of dead-ending on a failure screen
+            else if (!reestablishing) PostNotification($"idnet: failed — {msg}"); // loop-initiated failures are surfaced by the loop's own "reconnecting…" line
             return false;
         }
+    }
+
+    /// <summary>One atomic session transition: tear down whatever exists, then connect with cfg. Every caller goes through here — a fresh user Connect, a superseding one, and each auto-reconnect attempt — so two transitions can never interleave on _cts/_node/_deferred (the race that let a reconnect-loop teardown kill a just-established user session). A transition that started while we waited is torn down first; the gate covers only teardown + establish, not a session's lifetime.</summary>
+    private async Task<bool> TransitionAsync(ConnectionConfig cfg, bool reestablishing = false)
+    {
+        await _transitionGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_cts is not null || _node is not null) await TeardownAsync().ConfigureAwait(false); // a superseding transition may have run while we waited — always start from a clean slate (no-op when nothing exists yet)
+            return await ConnectAsync(cfg, reestablishing).ConfigureAwait(false);
+        }
+        finally { _transitionGate.Release(); }
     }
 
     private void OnDnsPolicyChanged(DnsEndpoint? dns)
@@ -218,7 +248,8 @@ public sealed class IdNetVpnService : VpnService
                 try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Add($"skipping app {pkg}: {ex.Message}"); }
         var pfd = builder.Establish();
         if (pfd is null) { AppLog.Add("dns: VpnService.Builder established nothing during rebuild"); return Task.CompletedTask; }
-        _deferred.Swap(new AndroidTun(pfd, "idnet"));
+        _tunProbe = new TunSelfTest(new AndroidTun(pfd, "idnet")); // keep the liveness wrapper in place across hot-swaps — DeferredTun.Swap disposes the old inner (and its probe) for us
+        _deferred.Swap(_tunProbe);
         AppLog.Add(dns is null
             ? "dns: tunnel rebuilt — no DNS server configured"
             : $"dns: tunnel rebuilt — resolver -> {dns.Ip}:{dns.Port}");
@@ -302,20 +333,20 @@ public sealed class IdNetVpnService : VpnService
 
     // ---- in-session auto-reconnect (plan auto-reconnect) ----------------------------------------------
 
-    /// <summary>Arms the re-establishment loop — idempotent: only one loop at a time. Captures the active config NOW, before any teardown clears it (TeardownAsync nulls _activeCfg). A fresh arm is always a fresh failure sequence following an established session, so the attempt budget resets here.</summary>
-    private void ArmReconnect(string reason)
+    /// <summary>Arms the re-establishment loop — idempotent: only one loop at a time. Captures the active config NOW, before any teardown clears it (TeardownAsync nulls _activeCfg); callers that already tore down pass their config explicitly via <paramref name="cfgOverride"/>. A fresh arm is always a fresh failure sequence following an established session, so the attempt budget resets here.</summary>
+    private void ArmReconnect(string reason, ConnectionConfig? cfgOverride = null)
     {
         CancellationTokenSource cts; ConnectionConfig? single;
         lock (_reconLock)
         {
-            if (_reconCts is not null) return; // already armed
-            single = _activeCfg;
+            if (_reconCts is not null) { AppLog.Add($"auto-reconnect already running ({reason}) — deferring to it"); return; } // never silently: an unlogged death here was the FM3 "connected but dead" trap that left tx=0 with no trace
+            single = cfgOverride ?? _activeCfg;
             if (single is null) { AppLog.Add($"reconnect: tunnel died ({reason}) but no active config to re-establish — not arming"); return; }
             cts = new CancellationTokenSource();
             _reconCts = cts;
         }
         _reconAttempts = 0; // one 10-attempt budget per failure sequence (reset only by a Connected state that held, or OnAvailable re-arm)
-        AppLog.Add($"tunnel lost mid-session ({reason}) — auto-reconnecting (up to {MeshNode.MaxReconnectAttempts} attempts)");
+        AppLog.Add($"auto-reconnect armed ({reason}) — up to {MeshNode.MaxReconnectAttempts} attempts");
         PostNotification($"idnet: reconnecting…");
         _ = Task.Run(() => ReestablishLoopAsync(cts, single));
     }
@@ -328,9 +359,8 @@ public sealed class IdNetVpnService : VpnService
         {
             while (!ct.IsCancellationRequested && _reconAttempts < MeshNode.MaxReconnectAttempts)
             {
-                await TeardownAsync().ConfigureAwait(false); // clean slate (no-op if already down — the previous attempt's failure path tears down itself)
-
-                bool ok = await ConnectAsync(cfg, reestablishing: true).ConfigureAwait(false);
+                // One atomic gate-serialized transition (teardown + connect), so a user Connect landing mid-attempt can't interleave on the shared session fields. The gate is released again during backoff below, keeping user actions responsive between attempts.
+                bool ok = await TransitionAsync(cfg, reestablishing: true).ConfigureAwait(false);
                 if (ok) { _reconAttempts = 0; AppLog.Add("auto-reconnect: tunnel re-established"); return; } // success — a fresh budget for the next failure sequence
 
                 if (ct.IsCancellationRequested) return;   // user Stop/Connect landed mid-attempt: no further attempts, no notification spam
@@ -367,7 +397,7 @@ public sealed class IdNetVpnService : VpnService
         _ = Task.Run(async () =>
         {
             try { await pump.ConfigureAwait(false); } catch (OperationCanceledException) { /* intentional teardown raced us */ return; } catch { /* unexpected fault — a dead read loop is a dead tunnel either way */ }
-            if (!attemptCts.IsCancellationRequested && _reconCts is null) ArmReconnect("tun pump exited");
+            if (!attemptCts.IsCancellationRequested) ArmReconnect("tun pump exited"); // the already-armed case logs inside instead of being swallowed silently
         });
     }
 
@@ -382,6 +412,31 @@ public sealed class IdNetVpnService : VpnService
                 try { await Task.Delay(TimeSpan.FromSeconds(5), cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
                 var cur0 = _node?.OverlayIp; // null-safe: a racing teardown may have nulled the node — its cancellation ends us on the next tick anyway
                 if (cur0 is not null && !cur0.Equals(ip0)) { AppLog.Add($"overlay IP reassigned: was {ip0}, now {cur0} — re-establishing tunnel"); ArmReconnect("overlay IP reassigned"); return; }
+            }
+        });
+    }
+
+    /// <summary>Positive liveness check for the TUN read loop. The pump-death watch only fires when the reader task EXITS; a reader that is alive but never reads (observed on an Android 15 emulator build — fd open, no thread in read(), "connected" with tx=0 forever) would otherwise be invisible and unrecoverable by any other means here. Every tick we inject an ICMP echo request addressed to our own overlay IP: the local stack answers it and routes the reply out via our tunnel route (100.64/16 dev tun), so only a live reader can see it — <see cref="TunSelfTest"/> swallows that reply before mesh routing ever does. Two consecutive failures re-arm the reconnect loop; one success resets the count.</summary>
+    private void StartTunSelfTest()
+    {
+        var cts = _cts; if (cts is null) return; // dies with this session's CTS, like every other watch — it can never fire on a stale value after teardown
+        Task.Run(async () =>
+        {
+            int fails = 0;
+            while (!cts.IsCancellationRequested)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(30), cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+                var probe = _tunProbe; if (probe is null) continue; // a racing teardown already took the session down — its cancellation ends us on the next tick anyway
+                var ip = _node?.OverlayIp; if (ip is null) continue;
+                bool ok;
+                try { ok = await probe.ProbeAsync(ip, TimeSpan.FromSeconds(3), cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+                if (ok) fails = 0; // a single spurious miss (e.g. probing the old instance right after a DNS-rebuild swap disposes it) must not count against us twice in a row
+                else
+                {
+                    fails++;
+                    AppLog.Add($"tun self-test: no echo reply ({fails} in a row) — TUN read loop may be dead");
+                    if (fails >= 2) ArmReconnect("tun self-test failed twice in a row"); // bounded by the loop's own attempt budget and visible, not silent
+                }
             }
         });
     }
@@ -423,6 +478,7 @@ public sealed class IdNetVpnService : VpnService
                 try { await node.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); }
                 AppLog.Add($"teardown: mesh node closed in {swTd.ElapsedMilliseconds} ms");
             }
+            _tunProbe = null; // stop the self-test timer from probing a device we are about to close (a probe racing Dispose just fails and is absorbed by its two-strikes policy)
             _deferred?.Dispose();
 
             if (_netCb is not null) try { _cm?.UnregisterNetworkCallback(_netCb); } catch { }
@@ -439,7 +495,9 @@ public sealed class IdNetVpnService : VpnService
     public override void OnDestroy()
     {
         CancelReconnectLoop("service destroyed"); // no reconnect loop may outlive the service
-        TeardownAsync().GetAwaiter().GetResult();
+        bool gated = false;
+        try { gated = _transitionGate.Wait(TimeSpan.FromSeconds(2)); } catch (ObjectDisposedException) { /* process is going anyway */ }
+        try { TeardownAsync().GetAwaiter().GetResult(); } finally { if (gated) _transitionGate.Release(); } // best effort: don't block the main thread for a full in-flight connect, but don't race one either when we can avoid it
         base.OnDestroy();
     }
 
@@ -466,6 +524,10 @@ public sealed class IdNetVpnService : VpnService
 }
 
 public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", string? PreferredExitNodeId = null, IReadOnlyList<string>? LocalSubnets = null);
+
+/// <summary>The TUN read loop died within a second of Establish() — netd's wiring race on some Android builds. Transient:
+/// the supervisor retries with a fresh Establish() instead of surfacing a dead-end failure to the user.</summary>
+internal sealed class TunnelDeadOnArrivalException(string message) : Exception(message);
 
 internal sealed class NetworkCallback : ConnectivityManager.NetworkCallback
 {
