@@ -21,7 +21,6 @@
 
 | Task | Description | Blockers |
 |------|-------------|----------|
-| [Rename Client Projects](tasks/rename-client-projects.md) | `IdNet.Client` → `IdNet.LinuxClient` (binary `idnet-desktop` → `idnet-linux`) and `IdNet.Droid` → `IdNet.DroidClient` (project/namespace only — package id and APK name untouched). **The `IdNet.Client.Core` extraction half is done** (2026-09-26, macos-client) — what remains is the renames and their build/deploy/doc fallout. | None |
 
 ## Bugs
 
