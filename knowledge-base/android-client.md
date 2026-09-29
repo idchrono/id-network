@@ -4,7 +4,7 @@ title: Android client (IdNet.Droid)
 description: .NET for Android client reusing IdNet.Core with platform-specific TUN, server-controlled DNS via in-place VpnService rebuilds, exit-node selection, and the one-time join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-09-29T05:10:09Z }
 ---
 
 # Android client (IdNet.Droid) — architecture
@@ -18,7 +18,7 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:1
 
 ## Chicken-and-egg: IP before establish, establish needs IP
 
-`Builder.AddAddress()` requires the overlay IP, but MeshNode only receives it after registering — which wants a TUN. **`DeferredTun`** (Core) closes the loop: registration runs against it while writes buffer (bounded, drop-oldest); once `OverlayIp` arrives the service configures routes (`100.64.0.0/16`, plus default when full-tunneling — with the configured local subnets carved out as disallowed routes), calls `Establish()`, and `Attach(AndroidTun)` flushes everything in order.
+`Builder.AddAddress()` requires the overlay IP, but MeshNode only receives it after registering — which wants a TUN. **`DeferredTun`** (Core) closes the loop: registration runs against it while writes buffer (bounded, drop-oldest); once `OverlayIp` arrives the service configures routes (`100.64.0.0/16`, plus default when full-tunneling — with the configured local subnets carved out as disallowed routes), calls `Establish()`, and attaches an **`AndroidTun` wrapped in `TunSelfTest`** (Core) which flushes everything in order. The wrapper is transparent for mesh traffic but can inject liveness probes into the tunnel and swallow their kernel-generated replies before routing — see [In-session auto-reconnect](#in-session-auto-reconnect).
 
 ## Service lifecycle (`IdNetVpnService`)
 
@@ -52,23 +52,22 @@ multi-hop profiles, and only split (apps allowlist) and full tunnel remain.
 
 ## In-session auto-reconnect
 
-The tunnel can die while the service runs — most commonly when Android tears the VPN down itself (Wi-Fi↔LTE handover, airplane mode): `AndroidTun`'s read loop hits EOF and exits with no observer, leaving a node "running" on a dead fd. An overlay-IP reassignment after a server restart breaks it too: the VpnService address is fixed at `Establish()` time, so the phone keeps holding a stale one. `IdNetVpnService` now supervises every session:
+The tunnel can die while the service runs — most commonly when Android tears the VPN down itself (Wi-Fi↔LTE handover, airplane mode): `AndroidTun`'s read loop hits EOF and exits with no observer, leaving a node "running" on a dead fd. An overlay-IP reassignment after a server restart breaks it too: the VpnService address is fixed at `Establish()` time, so the phone keeps holding a stale one. Worse, some Android builds (observed on an API 35/36 emulator) race netd's wiring of the fresh interface — `Establish()` returns an fd whose read loop dies within milliseconds ("No such device"), or never reads at all: the app sits "connected" with tx=0 forever and no log trace. `IdNetVpnService` supervises every session against all three failure shapes:
 
-- **Pump-death detection** — Core exposes its TUN pump task as `MeshNode.TunPump`; right after connect,
-  `WatchForTunnelDeath` arms on it and fires when the task exits without cancellation.
+- **Dead-on-arrival check** — a non-null pfd is not proof the tunnel works. After attach, connect waits up to 1 s for
+  the pump task (`MeshNode.TunPump`) to exit; if it does, the attempt fails with `TunnelDeadOnArrivalException` and a
+  fresh `Establish()` gets another try — automatically via the loop below when the failure came from a user Connect.
+- **Pump-death detection** — once past that window, `WatchForTunnelDeath` arms on the pump task and fires when it exits without cancellation; an already-running reconnect loop is logged ("deferring to it"), never swallowed silently (the unlogged swallow was how sessions reached "connected" over a dead data plane with no trace).
 - **IP-reassignment watch** — a 5 s poll compares each live node's `OverlayIp` against the address baked into the
   VpnService at Establish time; a mismatch tears down and re-establishes (the only way to change an Android VPN's
   address in place).
-- **Re-establishment loop** (`ReestablishLoopAsync`, its own CTS) — teardown + full reconnect with the same
-  `_activeCfg`: up to `MeshNode.MaxReconnectAttempts` (10) attempts at `MeshNode.ReconnectBackoff`
-  backoff (1 s → 30 s capped, ≈3 minutes). The notification shows "reconnecting…" then the usual connected line; on
-  exhaustion — state down + "idnet: reconnect failed after 10 attempts — press Connect". Loop-initiated failures do
-  not post user-facing "failed" notifications.
+- **TUN self-test** (`StartTunSelfTest`, every 30 s, skipped when an app allowlist is set — with one the kernel does not divert its own generated traffic into the tunnel) — covers the reader that never exits but also never reads: `TunSelfTest.ProbeAsync` injects an ICMP echo request addressed to our own overlay IP; the local stack answers it and routes the reply out via the `100.64/16 dev tun` route, so only a live reader sees it (the wrapper swallows such replies by their magic id/seq before mesh routing). Two consecutive misses re-arm the loop; one success resets the count.
+- **Re-establishment loop** (`ReestablishLoopAsync`, its own CTS) — each attempt is one atomic gate-serialized transition: every session change (fresh/superseding user Connect, loop attempts, Stop's teardown) runs through `TransitionAsync` under `_transitionGate`, so a user Connect can never interleave with an in-flight reconnect attempt on the shared session fields. Teardown + full reconnect with the captured config: up to `MeshNode.MaxReconnectAttempts` (10) attempts at `MeshNode.ReconnectBackoff` backoff (1 s → 30 s capped, ≈3 minutes). The notification shows "reconnecting…" then the usual connected line; on exhaustion — state down + "idnet: reconnect failed after 10 attempts — press Connect". Loop-initiated failures do not post user-facing "failed" notifications.
 - **Counter resets** — when a session reaches Connected, and while the loop is armed also when a new default network
   becomes available (`NetworkCallback.OnAvailable` resets it and pokes the loop) — so outages longer than the ≈3-minute
-  budget can still recover. A first-time connect failure never arms the loop (in-session scope only).
+  budget can still recover. A first-time connect failure arms the loop only for the transient dead-on-arrival case; other registration failures (server refusal, PSK mismatch) still end in a visible "failed" notification without retrying.
 - **User intent wins** — Stop/Disconnect cancels the loop immediately; a new Connect supersedes it (the "connection
-  already active — restarting" path); `OnDestroy` also cancels.
+  already active — restarting" path); `OnDestroy` also cancels and takes the transition gate best-effort (2 s) so its teardown doesn't race an in-flight connect.
 
 Control-link flaps are unchanged: Core's supervisor reconnects those (unbounded), and network handover still calls
 `ForceReconnect()` as before.
