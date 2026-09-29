@@ -1,10 +1,13 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-09-24
+completed: 2026-09-24 (d6c86b8)
 ---
 
 # Android Connection Settings Refactor
+
+## Status: Completed (2026-09-24 — d6c86b8)
 
 ## Summary
 

@@ -7,6 +7,8 @@ completed: 2026-09-24 (2315fe5, d6c86b8)
 
 # Chain Connection for IdNet.Droid (Android)
 
+## Status: Completed (2026-09-24 — 2315fe5, d6c86b8)
+
 ## Summary
 
 Port the desktop client's chain connection (nested TUN) feature to the Android app (`IdNet.Droid`). The user composes a chain from exactly 2 existing profiles, connects, and all application traffic exits through the second server. Hop 0 uses the real `VpnService` tunnel; hop 1 uses a `LoopbackTun` pair with its sockets protected via hop 0's tunnel fd. Proxy mode is removed entirely. As part of this work, `FullTunnel` and `Apps` (split-tunnel allowlist) are moved out of the per-profile model into global connection settings on the main screen, applying uniformly to whichever profile or chain is active. Chains gain an Edit button in `ProfileSettingsActivity`. On any link failure the entire chain tears down and reconnects from scratch.

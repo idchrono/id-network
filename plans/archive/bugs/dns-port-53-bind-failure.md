@@ -8,6 +8,8 @@ resolution: Option A — changed default port to 5353
 
 # DNS Port 53 Bind Failure Recovery
 
+## Status: Completed (2026-09-24 — 0244dff)
+
 ## Summary
 
 When the server starts without root privileges (or port 53 is occupied by another process like systemd-resolved), the DNS listener fails to bind and stays down permanently. The error message tells the operator to "pick a high port in the web ui", but the default port in `DnsSettings.Defaults` is 53, so every fresh install on an unprivileged system hits this wall. The fix should make the server self-heal: detect the bind failure at startup and either auto-fallback to a high port or persist the operator's corrected port reliably so the warning clears without manual intervention beyond one UI save.

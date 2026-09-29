@@ -1,10 +1,13 @@
 ---
 type: task
-status: draft
+status: completed
 created: 2026-09-24
+completed: 2026-09-24 (284f97b)
 ---
 
 # Удалить online-обновление клиентов
+
+## Status: Completed (2026-09-24 — 284f97b)
 
 ## Summary
 

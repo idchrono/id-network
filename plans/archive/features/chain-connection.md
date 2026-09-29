@@ -7,6 +7,8 @@ completed: 2026-09-23 (cc924cb)
 
 # Chain Connection (Nested TUN)
 
+## Status: Completed (2026-09-23 — cc924cb)
+
 ## Summary
 
 Allow the desktop client to connect through a chain of two IdNet servers using nested TUN devices. The user composes a "chain" from existing profiles (each profile = one link), selects it, and clicks Connect. The client establishes the first tunnel (idnet0) to Server-A normally, then brings up a second tunnel (idnet1) to Server-B whose sockets are bound to idnet0. All application traffic exits through the last link. On any link failure the entire chain is torn down and reconnected from scratch. Proxy mode is removed entirely from the desktop client as part of this work; only split and full-tunnel modes remain.

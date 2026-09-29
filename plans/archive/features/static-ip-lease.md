@@ -1,10 +1,13 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-09-24
+completed: 2026-09-24 (b6be180)
 ---
 
 # Static IP Lease (Persistent IP Assignment)
+
+## Status: Completed (2026-09-24 — b6be180)
 
 ## Summary
 

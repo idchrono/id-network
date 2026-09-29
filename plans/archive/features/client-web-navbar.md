@@ -1,8 +1,8 @@
 ---
 type: feature
-status: done
+status: completed
 created: 2026-09-26
-completed: 2026-09-26
+completed: 2026-09-26 (d8cce2a)
 ---
 
 # Client Web UI: NavBar + Page Split (Connection / Routing / Firewall / Logs)

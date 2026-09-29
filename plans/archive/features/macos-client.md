@@ -1,7 +1,8 @@
 ---
 type: feature
-status: done
+status: completed
 created: 2026-09-26
+completed: 2026-09-26 (817b6c5)
 ---
 
 # macOS Client (IdNet.Mac)

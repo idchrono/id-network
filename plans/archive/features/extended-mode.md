@@ -1,8 +1,8 @@
 ---
 type: feature
-status: done
+status: completed
 created: 2026-09-21
-completed: 2026-09-24
+completed: 2026-09-24 (4cbe8ae)
 ---
 
 # Extended Mode
