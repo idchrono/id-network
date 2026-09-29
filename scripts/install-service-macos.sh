@@ -164,6 +164,9 @@ if $DRY_RUN; then printf '%s\n' "$PLIST_CONTENT" | sed 's/^/    /'; else printf 
 if ! $DRY_RUN; then chmod 0644 "$PLIST"; chown root:wheel "$PLIST" 2>/dev/null || true; fi
 
 launchctl_start() {
+  # Re-running updates the service in place: a daemon left loaded by an earlier install would make both
+  # bootstrap and legacy load fail, so unload it first — then re-register with the updated plist + binary.
+  if launchctl bootout "system/$UNIT" >/dev/null 2>&1; then echo "-- ${UNIT} was already running — restarting with the new binary/plist"; fi
   # modern (Big Sur+) first, legacy as fallback
   if launchctl bootstrap "system" "$PLIST" 2>/dev/null; then return 0; fi
   launchctl load -w "$PLIST"
