@@ -12,7 +12,7 @@ Field guide for debugging live deployments of this mesh VPN system. Everything h
 
 - **Control plane**: one sealed TCP connection client → server (`--tcp` port). Carries registration, directory/presence updates, `DnsPolicy`, `SelectGateway`. Has its own reconnect loop; "control=up" in stats means this link is alive.
 - **Data plane**: UDP P2P between members (handshake per peer pair), with relay fallback through the server's UDP port when no direct path exists. IP packets are encapsulated as `UdpType.Data` frames addressed to a specific peer; internet-bound traffic goes to the currently picked gateway (`PickExitPeer`: preferred → anchored → first available).
-- **Full tunnel**: all IPv4 routed via utun (macOS: two /1 default routes + one `-host` escape route for the server IP only; Linux: cgroup v2 + nftables socket marking protects idnet's own sockets). Consequence on macOS: *every* locally-originated internet packet — including the mesh UDP socket's own datagrams to peer endpoints — enters utun and gets encapsulated by whatever gateway is currently active. This drives FM4.
+- **Full tunnel**: all IPv4 routed via utun (macOS: two /1 default routes + one `-host` escape route for the server IP only; Linux: fwmark policy routing — table 200 holds `default via <tun>` and an `fwmark … lookup main` rule keeps idnet's own marked control/data sockets out of it). Consequence on macOS: *every* locally-originated internet packet — including the mesh UDP socket's own datagrams to peer endpoints — enters utun and gets encapsulated by whatever gateway is currently active. This drives FM4.
 - **Exit nodes / gateways**: members registered with exit capability (`--exit-node`). The server's built-in one has a loopback endpoint (127.0.0.1) on the server host, so frames to it always travel via relay — immune to direct-path problems. Remote exit nodes have public endpoints and are subject to NAT/firewall behavior.
 - **Mesh DNS**: each client runs a local resolver; `*.idnet` zone is claimed per-domain (macOS: `/etc/resolver/idnet`; Linux: redirect chain) pointing at the gateway's overlay IP for foreign-name forwarding.
 
@@ -58,7 +58,7 @@ Run in order; stop as soon as a failure mode matches.
 
 ### FM2 — Full tunnel ON, control link dies ~45 s later (self-DoS)
 **Signature**: full-tunnel setup succeeds, everything works briefly, then "control: no reply ... reconnecting" and it never recovers while the /1 routes stay installed.
-**Root cause class**: the per-server `-host` escape route was not installed (e.g., physical gateway unresolvable — macOS `route -n get` output is indented; parsers must trim), so idnet's own control traffic got swallowed by its own tunnel. Current code refuses to install /1 routes without a resolvable gateway and falls back to split mode instead.
+**Root cause class**: the per-server `-host` escape route was not installed (e.g., physical gateway unresolvable — macOS `route -n get` output is indented; parsers must trim), so idnet's own control traffic got swallowed by its own tunnel. Current code refuses to install /1 routes without a resolvable gateway and keeps the tunnel up with only mesh traffic routed instead (log: "could not enable full-tunnel routing …").
 **Regression watch**: any change touching full-tunnel route setup — verify the escape host-route exists (`route -n get <server-ip>` shows the physical gateway, not utun) before declaring success.
 
 ### FM3 — "Connected" over a dead data plane (reconnect arm-race)

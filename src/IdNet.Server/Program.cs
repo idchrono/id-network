@@ -41,9 +41,9 @@ const string Usage = """
       (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
        IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
 
-       Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
-     any member gets internet with `idnet-client-linux --config FILE --full-tunnel`. Full tunnel needs an advertised
-     gateway in the mesh.
+        Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
+      any member gets internet with `idnet-client-linux --config FILE` (every client connection is full tunnel). Full
+      tunnel needs an advertised gateway in the mesh.
     """;
 
 // This is the SERVER binary: with no arguments it just serves (service installs may be env-driven instead). The bare flags
@@ -128,7 +128,7 @@ int Serve(string[] a)
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
     // Exit-node mode: the server also joins its own mesh as an advertised gateway (own identity + TUN), so members can
-    // route ALL traffic through this host with `up --full-tunnel` — no separate gateway process needed. Needs root/CAP_NET_ADMIN.
+    // route ALL traffic through this host with `idnet-client-linux --config FILE` — no separate gateway process needed. Needs root/CAP_NET_ADMIN.
     LinuxTun? gwTun = null; MeshNode? gwNode = null;
     IdNet.Server.Web.WebServer? web = null; IPAddress? overlayIp = null;
     if (exitNode)

@@ -556,7 +556,7 @@ async function doConnect() {
   const active = state.activeId;
   if (!active) return;
   try {
-    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active, fullTunnel: true }) });
+    await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active }) });
   } catch (e) { toast(e.message, true); }
 }
 

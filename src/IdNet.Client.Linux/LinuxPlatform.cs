@@ -5,10 +5,9 @@ using IdNet.Core.Tun;
 namespace IdNet.Client.Linux;
 
 /// <summary>The Linux OS layer of <see cref="ClientHost"/>: a <see cref="LinuxTun"/> device via
-/// <c>/dev/net/tun</c>, <c>ip</c> addressing and policy routing, iptables MASQUERADE for the exit-node role and the
-/// full extended mode (per-app cgroup marking + per-domain DNS interception). Everything here needs root or
-/// CAP_NET_ADMIN — exactly what the binary already required. No behavioural change: each member forwards to the
-/// helper the engine used to call directly.</summary>
+/// <c>/dev/net/tun</c>, <c>ip</c> addressing and full-tunnel policy routing, iptables MASQUERADE for the exit-node
+/// role. Everything here needs root or CAP_NET_ADMIN — exactly what the binary already required. No behavioural
+/// change: each member forwards to the helper the engine used to call directly.</summary>
 public sealed class LinuxPlatform : IClientPlatform
 {
     public string Name => "Linux";
@@ -28,10 +27,6 @@ public sealed class LinuxPlatform : IClientPlatform
     public string? ExitNodeUnsupported => null;
 
     public void SetupExitNodeNat() => ExitNode.SetupNat();
-
-    public string? ExtendedModeUnsupported => null;
-
-    public IExtendedModeRuntime CreateExtendedMode(Action<string> log) => new LinuxExtendedMode(log);
 
     public void CleanupRouting() => NetConfig.CleanupRouting();
 }

@@ -7,7 +7,7 @@ using IdNet.Client.Linux;
 // config — nothing else to set up (the tray skips itself when there is no display).
 //
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
-// shared with the macOS client; this project is the Linux layer — LinuxPlatform, extended mode and the tray.
+// shared with the macOS client; this project is the Linux layer — LinuxPlatform and the tray.
 
 const string Usage = """
     idnet-client-linux — idnet mesh client for Linux (web UI + optional tray)
@@ -34,9 +34,8 @@ const string Usage = """
                          single-use: this fetch burns it on the server.
       --web [PORT]       embedded web UI (default port 8788, binds 127.0.0.1); --web off disables it
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
-      --web-token TOKEN  UI token (default: generated and printed on start)
-        --full-tunnel      with --config: route ALL of this host's traffic through the mesh's exit node
-        --stealth          with --config: force anti-DPI obfuscation on
+       --web-token TOKEN  UI token (default: generated and printed on start)
+         --stealth          with --config: force anti-DPI obfuscation on
        --exit-node        with --config: run this device as an EXIT NODE — it advertises internet exit to the
                           network and enables forwarding + MASQUERADE for the overlay range, so other devices'
                           traffic can leave the mesh through it (the network's routing rules in the server UI

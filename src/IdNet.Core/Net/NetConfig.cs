@@ -91,58 +91,12 @@ public static class NetConfig
         RunIpcQuiet($"route flush table {Rt.Table}");
     }
 
-    /// <summary>Extended mode: policy routing for per-app and per-domain mesh routing. Sets up the base proxy
-    /// routing (fwmark rule + tunnel table) plus nftables scaffolding for app-pid and domain-ip marking.
-    /// <paramref name="localSubnets"/> are CIDRs that must stay on the physical interface (LAN bypass).</summary>
-    public static void SetupExtendedRouting(string iface, IReadOnlyList<string>? localSubnets = null)
-    {
-        if (!OperatingSystem.IsLinux()) return;
-        TeardownExtendedRouting(localSubnets);
-        RunIpc($"route replace 100.64.0.0/16 dev {iface} table {Rt.Table}");
-        RunIpc($"route replace default dev {iface} table {Rt.Table}");
-        if (localSubnets is not null)
-        {
-            foreach (var cidr in localSubnets)
-            {
-                var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
-                try { RunIpc($"rule add to {trimmed} priority {Rt.PrioMarked - 1} lookup main"); }
-                catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"local subnet bypass failed for {trimmed}: {ex.Message}"); }
-            }
-        }
-        RunIpc($"rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main");
-        RunIpc($"rule add fwmark {AppRouting.Mark}/0xffffffff priority {Rt.PrioTunnel} lookup {Rt.Table}");
-        AppRouting.SetupAppMarking();
-        AppRouting.SetupDomainIpSet();
-    }
-
-    public static void TeardownExtendedRouting(IReadOnlyList<string>? localSubnets = null)
-    {
-        if (!OperatingSystem.IsLinux()) return;
-        AppRouting.RemoveDnsRedirect();
-        AppRouting.FlushDomainIps();
-        AppRouting.TeardownAppMarking();
-        RunIpcQuiet($"rule del fwmark {AppRouting.Mark}/0xffffffff priority {Rt.PrioTunnel}");
-        RunIpcQuiet($"rule del priority {Rt.PrioMarked}");
-        if (localSubnets is not null)
-        {
-            foreach (var cidr in localSubnets)
-            {
-                var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
-                RunIpcQuiet($"rule del to {trimmed} priority {Rt.PrioMarked - 1}");
-            }
-        }
-        RunIpcQuiet($"route flush table {Rt.Table}");
-    }
-
     /// <summary>Crash recovery: remove full-tunnel rules/table and the DNS-redirection chain left behind (also
     /// used as systemd ExecStopPost / launchd recovery). No server IP is known here, so on macOS this flushes the
     /// /1 defaults only.</summary>
     public static void CleanupRouting()
     {
         TeardownFullTunnel();
-        TeardownExtendedRouting();
         DnsRedirect.Remove(); // Linux-only, best effort (no-op elsewhere)
         if (OperatingSystem.IsMacOS()) MacNetConfig.RemoveResolver(); // the mesh zone goes back to the system resolver
     }

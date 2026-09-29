@@ -50,7 +50,6 @@ public sealed class ClientWebServer : IAsyncDisposable
         RoutingEndpoints.Map(_app, o);
         ImportEndpoints.Map(_app, o);
         StatsLogEndpoints.Map(_app, o);
-        ExtendedModeEndpoints.Map(_app, o);
         PeersEndpoints.Map(_app, o);
         EventsEndpoint.Map(_app, o);
 

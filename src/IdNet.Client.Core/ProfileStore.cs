@@ -3,14 +3,8 @@ using IdNet.Core.Coordination;
 
 namespace IdNet.Client;
 
-/// <summary>The connection mode, chosen separately from the profile: <see cref="Split"/> routes only mesh traffic
-/// through the TUN, <see cref="Full"/> routes everything through the mesh's advertised exit node. It is persisted as
-/// the last-selected value (next to the active profile) — never inside a profile.</summary>
-public enum ConnMode { Split, Full, Extended }
-
 /// <summary>A saved server configuration the user can name, edit and switch between. Field-for-field the
-/// Android client's <c>Profile</c> (minus the Android-only per-app allowlist, which has no Linux equivalent,
-/// and minus the mode — full tunnel is a connection-time selection, see <see cref="ConnMode"/>),
+/// Android client's <c>Profile</c> (minus the Android-only per-app allowlist, which has no Linux equivalent),
 /// plus a stable <see cref="Id"/> the web API addresses it by.</summary>
 public sealed record Profile
 {
@@ -54,28 +48,20 @@ public sealed record Profile
 
 /// <summary>Named profiles persisted as one JSON file at <c>~/.config/idnet/profiles.json</c> (same shape the
 /// Android client keeps in SharedPreferences, flattened into one object), plus the last UI selection —
-/// the active profile and the connection mode. The web-UI one-time
-/// config is credential material (it carries the device's private key) — the store file is created 0600 for
-/// the same reason.</summary>
+/// the active profile. The web-UI one-time config is credential material (it carries the device's private key)
+/// — the store file is created 0600 for the same reason.</summary>
 public static class ProfileStore
 {
-    private sealed record FileShape(List<Profile> Profiles, string? Active, string? Mode);
+    // Old files may still carry a "Mode" field ("split"/"full"/"extended") from when the mode was selectable —
+    // it no longer exists (every connection is full tunnel), so the deserializer ignores it and the next save drops it.
+    private sealed record FileShape(List<Profile> Profiles, string? Active);
 
     public static string DefaultPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "profiles.json");
 
-    /// <summary>The wire name of a <see cref="ConnMode"/> as stored in the file / sent by the web UI.</summary>
-    internal static string ModeName(ConnMode mode) => mode == ConnMode.Full ? "full" : mode == ConnMode.Extended ? "extended" : "split";
-
-    /// <summary>Parse a stored/selected mode; anything unknown (or a pre-mode file) reads as split.</summary>
-    internal static ConnMode ParseMode(string? mode) =>
-        string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase) ? ConnMode.Full
-        : string.Equals(mode, "extended", StringComparison.OrdinalIgnoreCase) ? ConnMode.Extended
-        : ConnMode.Split;
-
     /// <summary>Load the stored profiles and selection; a missing/corrupt file yields a single empty profile (the Droid behaviour,
     /// so the UI always has something to select).</summary>
-    public static (List<Profile> Profiles, string? ActiveId, ConnMode Mode) Load(string? path = null)
+    public static (List<Profile> Profiles, string? ActiveId) Load(string? path = null)
     {
         path ??= DefaultPath;
         FileShape? shape = null;
@@ -86,14 +72,14 @@ public static class ProfileStore
         var list = (shape?.Profiles is { Count: > 0 } p ? p : []).ToList();
         if (list.Count == 0) list.Add(new Profile());
         var active = shape?.Active is string a && list.Any(p => p.Id == a) ? a : list[0].Id;
-        return (list, active, ParseMode(shape?.Mode));
+        return (list, active);
     }
 
-    public static void Save(List<Profile> profiles, string? activeId, ConnMode mode, string? path = null)
+    public static void Save(List<Profile> profiles, string? activeId, string? path = null)
     {
         path ??= DefaultPath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(profiles, activeId, ModeName(mode)), new JsonSerializerOptions { WriteIndented = false }));
+        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(profiles, activeId), new JsonSerializerOptions { WriteIndented = false }));
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid())
             try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
     }

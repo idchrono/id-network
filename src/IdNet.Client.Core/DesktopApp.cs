@@ -16,7 +16,6 @@ public sealed class DesktopApp
     private readonly string _profilesPath;
     private List<Profile> _profiles;
     private string? _activeId; // the last-selected connection target (profile id)
-    private ConnMode _mode = ConnMode.Split; // the last-selected mode (chosen separately from the profile)
 
     public Engine Engine { get; }
 
@@ -28,10 +27,6 @@ public sealed class DesktopApp
     /// every session the engine starts through its policy. Null path = <c>~/.config/idnet/access-rules.json</c>.</summary>
     public AccessRuleStore AccessRules { get; }
 
-    /// <summary>The extended-mode rule bookkeeping (domain rules): CRUD + persistence. The engine re-reads the file
-    /// from disk at connect time.</summary>
-    public ExtendedRules ExtendedRules { get; }
-
     /// <summary>The machine-local routing settings (LAN-bypass subnets) — not part of a profile, because they have no
     /// server-side meaning: read once per connect by <see cref="RequestConnect"/>.</summary>
     public RoutingSettings Routing { get; }
@@ -39,17 +34,16 @@ public sealed class DesktopApp
     /// <param name="platform">The OS layer the tunnel engine drives. Defaults to <see cref="NoClientPlatform"/> —
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
-    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? domainRulesPath = null, string? accessRulesPath = null,
+    public DesktopApp(string? profilesPath = null, string? statsPath = null, string? accessRulesPath = null,
         string? routingPath = null, IClientPlatform? platform = null)
     {
         Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
-        (_profiles, _activeId, _mode) = ProfileStore.Load(_profilesPath);
+        (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         var routingFile = routingPath ?? RoutingSettings.DefaultPath;
         if (!File.Exists(routingFile)) // one-time: rescue the per-profile LocalSubnets a pre-move profiles.json still carries
             RoutingSettings.SeedFromLegacyProfiles(_profilesPath, routingFile);
         Routing = new RoutingSettings(routingFile);
-        ExtendedRules = new ExtendedRules(domainRulesPath);
         AccessRules = new AccessRuleStore(accessRulesPath);
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
         Engine.StateChanged += () => StateChanged?.Invoke();
@@ -82,7 +76,6 @@ public sealed class DesktopApp
             state = e.State.ToString().ToLowerInvariant(),
             status = e.Status,
             profile = e.ProfileLabel,
-            fullTunnel = e.FullTunnel,
             stealth = e.Stealth,
             exitNode = e.ExitNode,
             overlayIp = e.OverlayIp?.ToString(),
@@ -94,8 +87,6 @@ public sealed class DesktopApp
             platform = new
             {
                 name = e.Platform.Name,
-                extendedMode = e.Platform.ExtendedModeUnsupported is null,
-                extendedModeReason = e.Platform.ExtendedModeUnsupported,
                 exitNode = e.Platform.ExitNodeUnsupported is null,
                 exitNodeReason = e.Platform.ExitNodeUnsupported,
             },
@@ -129,13 +120,12 @@ public sealed class DesktopApp
 
     public object GetProfiles()
     {
-        lock (_gate) return new { profiles = _profiles.ToList(), activeId = _activeId, mode = ProfileStore.ModeName(_mode) };
+        lock (_gate) return new { profiles = _profiles.ToList(), activeId = _activeId };
     }
 
-    /// <summary>Persist the UI's selection: which profile to connect with next (null keeps the current one) and the
-    /// connection mode. The mode cannot be changed while the tunnel is active — disconnect first. Returns an error
+    /// <summary>Persist the UI's selection: which profile to connect with next (null keeps the current one). Returns an error
     /// message or null when persisted.</summary>
-    public string? SetSelection(string? profileId, ConnMode mode)
+    public string? SetSelection(string? profileId)
     {
         lock (_gate)
         {
@@ -143,12 +133,9 @@ public sealed class DesktopApp
             {
                 if (_profiles.All(p => p.Id != profileId))
                     return $"unknown profile '{profileId}'";
+                _activeId = profileId;
             }
-            if (mode != _mode && Engine.State != TunnelState.Idle)
-                return "the mode cannot be changed while the tunnel is active — disconnect first";
-            if (profileId is not null && profileId.Length > 0) _activeId = profileId;
-            _mode = mode;
-            ProfileStore.Save(_profiles, _activeId, _mode, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _profilesPath);
             return null;
         }
     }
@@ -181,7 +168,7 @@ public sealed class DesktopApp
                 result = p;
             }
             if (_activeId is null || !_profiles.Any(x => x.Id == _activeId)) _activeId = result.Id;
-            ProfileStore.Save(_profiles, _activeId, _mode, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _profilesPath);
             return result;
         }
     }
@@ -198,7 +185,7 @@ public sealed class DesktopApp
             _profiles.RemoveAt(i);
             if (_profiles.Count == 0) _profiles.Add(new Profile());
             if (_activeId == id) _activeId = _profiles[0].Id;
-            ProfileStore.Save(_profiles, _activeId, _mode, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _profilesPath);
             AppLog.Add($"profile '{name}' deleted");
             return true;
         }
@@ -236,7 +223,7 @@ public sealed class DesktopApp
                 result = imported;
             }
             _activeId = result.Id;
-            ProfileStore.Save(_profiles, _activeId, _mode, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _profilesPath);
         }
         AppLog.Add($"imported config '{result.Name}' (server {cfg.Server}, network '{cfg.Network}')");
         return result;
@@ -252,18 +239,13 @@ public sealed class DesktopApp
         return ImportConfig(cfg.ToJson());
     }
 
-    /// <summary>Connect using the active (or given) profile.
-    /// <paramref name="fullTunnelOverride"/> is a mode chosen explicitly for this connection; absent = the
-    /// persisted mode. Returns an error message or null when connecting.</summary>
-    public string? RequestConnect(string? profileId, bool? fullTunnelOverride = null)
+    /// <summary>Connect using the active (or given) profile. Every connection is full tunnel — all traffic routes
+    /// through the mesh's advertised exit node. Returns an error message or null when connecting.</summary>
+    public string? RequestConnect(string? profileId = null)
     {
         string? target;
-        ConnMode mode;
         lock (_gate)
-        {
             target = profileId is null || profileId.Length == 0 ? _activeId : profileId;
-            mode = _mode;
-        }
         if (target is null || target.Length == 0)
             return "no profile available";
 
@@ -272,15 +254,12 @@ public sealed class DesktopApp
             p = _profiles.FirstOrDefault(x => x.Id == target);
         if (p is null)
             return $"unknown profile '{target}'";
-        var extended = mode == ConnMode.Extended;
-        var full = fullTunnelOverride ?? (!extended && mode == ConnMode.Full);
-        return RequestConnect(p, full, extended);
+        return RequestConnect(p);
     }
 
-    /// <summary>Connect using the given profile in the given mode. A started connection persists the
-    /// selection (target + mode), so a reopened UI — or the tray's connect — restores it. Returns an error
-    /// message or null when connecting.</summary>
-    public string? RequestConnect(Profile p, bool fullTunnel, bool extendedMode = false)
+    /// <summary>Connect using the given profile. A started connection persists the selection, so a reopened UI — or
+    /// the tray's connect — restores it. Returns an error message or null when connecting.</summary>
+    public string? RequestConnect(Profile p)
     {
         if (string.IsNullOrWhiteSpace(p.Host))
             return $"profile '{p.Name}' has no server host — edit it first";
@@ -296,22 +275,21 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            fullTunnel, p.Stealth, ExitNode, Routing.LocalSubnets, extendedMode));
+            Stealth: p.Stealth, ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets));
         if (err is null)
-            PersistSelection(p.Id, extendedMode ? ConnMode.Extended : fullTunnel ? ConnMode.Full : ConnMode.Split);
+            PersistSelection(p.Id);
         return err;
     }
 
-    /// <summary>Persist the last-used selection (target + mode) so a reopened UI — or the tray's connect —
-    /// restores it. A no-op when nothing changed.</summary>
-    private void PersistSelection(string targetId, ConnMode mode)
+    /// <summary>Persist the last-used selection so a reopened UI — or the tray's connect — restores it. A no-op when
+    /// nothing changed.</summary>
+    private void PersistSelection(string targetId)
     {
         lock (_gate)
         {
-            if (ReferenceEquals(_activeId, targetId) && _mode == mode) return;
+            if (ReferenceEquals(_activeId, targetId)) return;
             _activeId = targetId;
-            _mode = mode;
-            ProfileStore.Save(_profiles, _activeId, _mode, _profilesPath);
+            ProfileStore.Save(_profiles, _activeId, _profilesPath);
         }
     }
 
@@ -323,12 +301,6 @@ public sealed class DesktopApp
         });
 
     public string? GetActiveProfileId() { lock (_gate) return _activeId; }
-
-    // ---- Extended mode: dns cache ----------------------------------------------------------
-
-    /// <summary>The live extended-mode DNS cache — resolved include-domain IPs with their TTLs. Empty when no
-    /// session is up or the interceptor never started (no policy / no enabled rules).</summary>
-    public IReadOnlyList<DnsCacheEntry> GetDnsCache() => Engine.ExtendedDnsCache?.Values.ToList() ?? [];
 
     // ---- Per-peer access control (plan mesh-inter-device-access) ---------------------------
 

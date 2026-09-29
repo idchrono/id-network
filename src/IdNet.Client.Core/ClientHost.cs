@@ -130,9 +130,7 @@ public static class ClientHost
             if (opts.Stealth)
                 profile = app.UpsertProfile(profile with { Stealth = true });
 
-            // --full-tunnel picks the mode for this connection (and persists it as the selected mode); the profile
-            // itself no longer carries a mode.
-            var err = app.RequestConnect(profile, fullTunnel: opts.FullTunnel);
+            var err = app.RequestConnect(profile);
             if (err is not null)
             {
                 // Stay up: the web UI can fix the profile (bad PSK/host) and retry without restarting the service.

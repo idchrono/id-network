@@ -8,7 +8,8 @@ namespace IdNet.Client.Web;
 /// coded against the local <see cref="DesktopApp"/>.</summary>
 internal static class TunnelEndpoints
 {
-    private sealed record ConnectBody(string? ProfileId, bool? FullTunnel);
+    // Old UIs may still send a "fullTunnel" field — it no longer exists (every connection is full tunnel), so it is ignored.
+    private sealed record ConnectBody(string? ProfileId);
     private sealed record SelectGatewayBody(string? NodeIdHex);
 
     public static void Map(WebApplication app, WebOptions o)
@@ -35,7 +36,7 @@ internal static class TunnelEndpoints
         {
             if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             var body = await ctx.Request.ReadFromJsonAsync<ConnectBody>(ApiResults.Json);
-            var err = o.App.RequestConnect(body?.ProfileId, body?.FullTunnel);
+            var err = o.App.RequestConnect(body?.ProfileId);
             return err is null ? ApiResults.Ok(ctx, new { ok = true }, StatusCodes.Status202Accepted) : ApiResults.Err(ctx, err, StatusCodes.Status409Conflict);
         });
 

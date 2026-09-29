@@ -19,13 +19,14 @@ public enum TunnelState { Idle, Connecting, Connected }
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
-    bool FullTunnel, bool Stealth, bool ExitNode = false,
-    IReadOnlyList<string>? LocalSubnets = null, bool ExtendedMode = false,
+    bool Stealth, bool ExitNode = false,
+    IReadOnlyList<string>? LocalSubnets = null,
     string? PreferredExitNodeId = null);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
-/// address the interface, optional full-tunnel policy routing, overlay-IP reassignment watch, teardown on stop),
-/// wrapped as a state machine the web UI and tray can drive. Reuses IdNet.Core verbatim — no protocol code lives here.</summary>
+/// address the interface, full-tunnel policy routing — every connection routes all traffic through the mesh's exit
+/// node — overlay-IP reassignment watch, teardown on stop), wrapped as a state machine the web UI and tray can drive.
+/// Reuses IdNet.Core verbatim — no protocol code lives here.</summary>
 public sealed class Engine
 {
     private sealed class Session
@@ -41,8 +42,6 @@ public sealed class Engine
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
-        public IExtendedModeRuntime? Extended; // extended mode: the platform's per-app + per-domain runtime
-        public bool ExtendedRoutingUp;         // its policy routing is installed (teardown must undo it)
 
         /// <summary>What the platform needs to install or remove this session's routing.</summary>
         public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets);
@@ -53,7 +52,7 @@ public sealed class Engine
     private readonly IClientPlatform _platform;
     private Session? _session;
 
-    /// <param name="platform">The OS layer (TUN, routing, system DNS, extended mode) — the ONLY place this engine
+    /// <param name="platform">The OS layer (TUN, routing, system DNS redirect) — the ONLY place this engine
     /// touches the kernel, so the same lifecycle runs unchanged on every supported platform.</param>
     public Engine(IClientPlatform platform) => _platform = platform;
 
@@ -109,7 +108,6 @@ public sealed class Engine
     public TunnelState State { get; private set; } = TunnelState.Idle;
     public string Status { get; private set; } = "idle";
     public string? ProfileLabel => _session?.Params.ProfileLabel;
-    public bool FullTunnel => _session?.Params.FullTunnel ?? false;
     public bool Stealth => _session?.Params.Stealth ?? false;
     public bool ExitNode => _session?.Params.ExitNode ?? false;
     public IPAddress? OverlayIp => _session?.Node.OverlayIp;
@@ -165,10 +163,6 @@ public sealed class Engine
         return null;
     }
 
-    /// <summary>The extended-mode DNS interceptor's TTL-tracked cache of resolved include-domain IPs (null when no
-    /// session or the interceptor is not running) — the /api/dns-cache debug surface.</summary>
-    public IReadOnlyDictionary<string, DnsCacheEntry>? ExtendedDnsCache => _session?.Extended?.DnsCache;
-
     /// <summary>Start joining. Returns a human-readable error (state stays Idle) or null once the session is running
     /// (state Connecting — it flips to Connected on its own once the server hands out the overlay IP). All fallible
     /// work (DNS, keys, TUN) happens OUTSIDE the state lock; the lock only swaps the session. A user Connect supersedes an armed auto-reconnect loop.</summary>
@@ -176,9 +170,7 @@ public sealed class Engine
 
     private string? ConnectCore(ConnectParams p)
     {
-        // Platform refusals come FIRST: a mode this OS cannot do is a 409 with a reason, never a half-up tunnel.
-        if (p.ExtendedMode && _platform.ExtendedModeUnsupported is { } noExt)
-            return $"extended mode (per-app / per-domain routing) is not supported on {_platform.Name}: {noExt}";
+        // Platform refusals come FIRST: a role this OS cannot do is a 409 with a reason, never a half-up tunnel.
         if (p.ExitNode && _platform.ExitNodeUnsupported is { } noExit)
             return $"exit-node mode is not supported on {_platform.Name}: {noExit}";
 
@@ -208,7 +200,7 @@ public sealed class Engine
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
                 tcpEp, udpEp,
                 AdvertiseGateway: p.ExitNode,
-                FullTunnel: p.FullTunnel, Stealth: p.Stealth,
+                FullTunnel: true, Stealth: p.Stealth, // every desktop connection is full tunnel
                 Diag: m => AppLog.Add($"[diag] {m}"),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
@@ -247,11 +239,11 @@ public sealed class Engine
             State = TunnelState.Connecting;
             Status = $"connecting to {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})…";
             AppLog.Add($"connect: profile '{p.ProfileLabel}' -> {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})" +
-                (p.FullTunnel ? " · full tunnel" : "") + (p.Stealth ? " · stealth" : "") +
+                " · full tunnel" + (p.Stealth ? " · stealth" : "") +
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
             FireStateChanged();
-            SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, p.FullTunnel, p.Stealth));
+            SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, true, p.Stealth));
             _ = Task.Run(() => PumpAsync(session));
             return null;
         }
@@ -352,15 +344,6 @@ public sealed class Engine
                 AppLog.Add($"local dns: could not apply the DNS policy: {ex.Message} — continuing without it (the tunnel stays up)");
             }
 
-            // Extended mode keeps its DNS-dependent services in step with the policy: a late-arriving endpoint
-            // activates domain rules that were skipped at connect; an updated one re-points the mesh upstream.
-            // Under _dnsGate, so this cannot race the resolver rebuild above or the teardown's dispose below.
-            if (s.Extended is { } ext)
-            {
-                try { ext.OnDnsPolicy(ep); }
-                catch { /* best effort — the tunnel and its routing are already up */ }
-            }
-
             FireStateChanged(); // the UI surfaces the resolver port + status
         }
     }
@@ -410,45 +393,19 @@ public sealed class Engine
             AppLog.Add(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}): " +
                 string.Join(", ", peers.Select(x => $"{(string.IsNullOrEmpty(x.Name) ? x.NodeIdHex[..Math.Min(8, x.NodeIdHex.Length)] : x.Name)} {x.OverlayIp}")));
 
-            if (s.Params.FullTunnel)
+            try
             {
-                try
-                {
-                    _platform.SetupFullTunnel(s.Routing);
-                    AppLog.Add(s.Node.HasGateway
-                        ? "full-tunnel ON: default route via exit gateway"
-                        : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");
-                    if (s.Params.LocalSubnets is { Count: > 0 } ls)
-                        AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
-                }
-                catch (Exception ex)
-                {
-                    _platform.TeardownFullTunnel(s.Routing);
-                    AppLog.Add($"could not enable full tunnel: {ex.Message} (tunnel kept up in split mode)");
-                }
+                _platform.SetupFullTunnel(s.Routing);
+                AppLog.Add(s.Node.HasGateway
+                    ? "full-tunnel ON: default route via exit gateway"
+                    : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");
+                if (s.Params.LocalSubnets is { Count: > 0 } ls)
+                    AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
             }
-
-            if (s.Params.ExtendedMode)
+            catch (Exception ex)
             {
-                var ext = _platform.CreateExtendedMode(m => AppLog.Add($"[ext] {m}"));
-                try
-                {
-                    ext.SetupRouting(s.Tun.Name, s.Params.LocalSubnets);
-                    s.Extended = ext;
-                    s.ExtendedRoutingUp = true;
-                    // BEFORE EnsureLocalDns on purpose: the extended DNS redirect must precede the generic
-                    // system-DNS one so marked :53 queries reach the interceptor first.
-                    ext.Start(s.Node.Dns);
-                    AppLog.Add("extended mode ON: per-app and per-domain routing enabled");
-                }
-                catch (Exception ex)
-                {
-                    ext.TeardownRouting(s.Params.LocalSubnets);
-                    try { ext.Dispose(); } catch { /* nothing started */ }
-                    s.Extended = null;
-                    s.ExtendedRoutingUp = false;
-                    AppLog.Add($"could not enable extended mode: {ex.Message} (tunnel kept up without extended routing)");
-                }
+                _platform.TeardownFullTunnel(s.Routing);
+                AppLog.Add($"could not enable full-tunnel routing: {ex.Message} (the tunnel stays up without it — only mesh traffic is routed)");
             }
 
             EnsureLocalDns(s, s.Node.Dns); // the registration already seeded the policy (null = zone-only resolver)
@@ -630,26 +587,20 @@ public sealed class Engine
     {
         if (s.TornDown) return;
         s.TornDown = true;
-        bool wasFullTunnel = s.Params.FullTunnel;
         var routing = s.Routing; // captured before the session fields are cleared — the platform needs the server/overlay IPs
-        var localSubnets = s.Params.LocalSubnets;
         lock (_gate) if (ReferenceEquals(_session, s)) _session = null;
         // Session stats BEFORE the node dies: the counters are final and the node object is still ours.
         SessionEnded?.Invoke(new SessionEndInfo(finalStatus, s.Node.GetTrafficStats()));
         try
         {
             s.Cts.Cancel();
-            var extended = s.Extended;
-            s.Extended = null;
-            try { extended?.Dispose(); } catch { /* best effort */ }
             // Synchronously, under _dnsGate: an in-flight policy hot-swap (OnDnsPolicyChanged -> EnsureLocalDns)
             // must not rebuild the resolver after teardown, and this dispose must not race its rebuild.
             lock (_dnsGate)
             {
                 if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
             }
-            if (wasFullTunnel) _platform.TeardownFullTunnel(routing);
-            if (s.ExtendedRoutingUp) extended?.TeardownRouting(localSubnets);
+            _platform.TeardownFullTunnel(routing); // idempotent + best-effort on the platform side
             try
             {
                 s.Node.LinkLost -= ForwardLinkLost;

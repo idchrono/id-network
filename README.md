@@ -36,8 +36,8 @@ Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
 | `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding) + exit node. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service.sh server`, or one-SSH via `scripts/deploy-server.sh`). |
 | `src/IdNet.Client.Core` | **the client application, OS-neutral** — profiles, the tunnel `Engine`, stats, per-peer access rules, the one-shot CLI and the embedded local web UI + SPA. Everything that differs per OS sits behind one seam, `IClientPlatform`, so the desktop clients cannot drift apart. |
-| `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-client-linux` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables/nftables routing, exit-node NAT, extended mode (per-app + per-domain) and the tray icon. `idnet://` deep link + single instance. |
-| `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No tray, no exit-node role, no extended mode (refused with a reason in the UI). See [knowledge-base/macos-client.md](knowledge-base/macos-client.md). |
+| `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-client-linux` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables routing, exit-node NAT and the tray icon. Every connection is full tunnel (all traffic via the mesh's advertised exit node). `idnet://` deep link + single instance. |
+| `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No tray; no exit-node role (refused with a reason in the UI). See [knowledge-base/macos-client.md](knowledge-base/macos-client.md). |
 | `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
 
 All of them are self-contained single-file binaries (`scripts/build.sh`; the macOS one cross-compiles for
@@ -137,7 +137,7 @@ idnet-client-linux
 # web ui : http://127.0.0.1:8788/?token=<printed at startup>
 
 # or straight from a one-time join link (what a service does) — fetches + burns it, imports, auto-connects:
-idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'   # --full-tunnel works too
+idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'   # every connection is full tunnel
 # (…or from a saved config FILE: --config office.json)
 
 # headless: no DISPLAY/WAYLAND_DISPLAY -> the tray is skipped automatically; --no-tray forces it off
@@ -150,7 +150,7 @@ instance imports into its profile list — it never yanks a live session; the im
 A second instance without a URL exits with a clear "already running" error instead of a TUN/port clash.
 
 The web UI (bound to **127.0.0.1**, token printed at startup — `--web-token` to pin, `--web off` to disable,
-`--web-host` to expose) has: connection card (profile + full-tunnel switch + connect/disconnect), profile manager
+`--web-host` to expose) has: connection card (profile + connect/disconnect; every connection is full tunnel), profile manager
 (import a join link or a config file, rename, delete — identity fields come from the config only), live device list,
 log tail. Profiles live in `~/.config/idnet/profiles.json` (mode 600) — a profile is a credential (node key + network PSK).
 Needs root or `CAP_NET_ADMIN` (`setcap cap_net_admin+ep artifacts/idnet-client-linux`); as a systemd service, root.
@@ -171,7 +171,7 @@ sudo ./idnet-client-mac --config 'http://vps.example.com:8787/join/AbC…'   # j
 # web ui : http://127.0.0.1:8788/?token=<printed at startup>
 
 # or unattended, as a root launchd LaunchDaemon (RunAtLoad + KeepAlive, logs in /var/log/idnet-client-mac.*.log):
-sudo scripts/install-service-macos.sh --config /etc/idnet/office.json [--full-tunnel]
+sudo scripts/install-service-macos.sh --config /etc/idnet/office.json
 sudo scripts/install-service-macos.sh --remove
 ```
 
@@ -185,8 +185,8 @@ do, in full: [knowledge-base/macos-client.md](knowledge-base/macos-client.md).
 - **Mesh DNS**: while connected, `*.idnet` resolves through the client's local resolver via
   `/etc/resolver/idnet` (removed on disconnect). Other names keep the system's DNS path — macOS has no way to
   redirect all of :53 to a non-53 port the way the Linux client's iptables chain does.
-- **Not available**: `--exit-node` (no iptables MASQUERADE) and extended mode (no cgroup v2 / nftables). Both are
-  refused with that reason, and the web UI greys the "extended" radio out instead of pretending.
+- **Not available**: `--exit-node` (no iptables MASQUERADE) — it is refused with a reason shown in the web UI's
+  state payload (`platform.exitNodeReason`) instead of silently doing nothing.
 - **No `idnet://` deep link** (it needs a `.app` bundle) and no menu-bar item — use `--config URL` or the join
   page's "Download config (.json)".
 
@@ -286,8 +286,8 @@ The simplest setup makes **the server itself** the internet exit — one process
 # PSK via ./idnet-psk.hex or --psk-file PATH)
 ./scripts/deploy-server.sh vps --exit-node        # or locally: sudo scripts/install-service.sh server --exit-node
 
-# any member: send everything through it (needs root/CAP_NET_ADMIN) — from its one-time join link (or a config FILE):
-sudo idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…' --full-tunnel
+# any member sends everything through it by default (needs root/CAP_NET_ADMIN) — from its one-time join link (or a config FILE):
+sudo idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'
 ```
 
 How it works & caveats:

@@ -36,17 +36,15 @@ const string Usage = """
                          fetch burns it on the server.
       --web [PORT]       embedded web UI (default port 8788, binds 127.0.0.1); --web off disables it
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
-      --web-token TOKEN  UI token (default: generated and printed on start)
-      --full-tunnel      with --config: route ALL of this host's traffic through the mesh's exit node. macOS has
-                         no fwmark, so this is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the
-                         client's own traffic to the server on the physical interface.
-      --stealth          with --config: force anti-DPI obfuscation on
+       --web-token TOKEN  UI token (default: generated and printed on start)
+       --stealth          with --config: force anti-DPI obfuscation on
       -v, --version      print the version and exit
       -h, --help         show this help
 
-    Not available on macOS (the web UI says so too): --exit-node (no iptables MASQUERADE) and extended mode
-    (no cgroup v2 / nftables) — split and full tunnel both work. While connected, *.idnet resolves through the
-    client's local resolver; all other names keep the system DNS path.
+    Not available on macOS (the web UI says so too): --exit-node (no iptables MASQUERADE). Every connection is full
+    tunnel — macOS has no fwmark, so it is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the client's
+    own traffic to the server on the physical interface. While connected, *.idnet resolves through the client's local
+    resolver; all other names keep the system DNS path.
 
     Needs root (creates a utun, edits routes, writes /etc/resolver): run with sudo, or install it as a launchd
     LaunchDaemon (scripts/install-service-macos.sh).

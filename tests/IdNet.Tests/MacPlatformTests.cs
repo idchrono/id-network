@@ -26,35 +26,13 @@ public class MacPlatformTests
     }
 
     [Fact]
-    public void Extended_Mode_Is_Refused_With_A_Reason()
-    {
-        Assert.NotNull(Platform.ExtendedModeUnsupported);
-        Assert.Contains("cgroup", Platform.ExtendedModeUnsupported);
-        Assert.Throws<PlatformNotSupportedException>(() => Platform.CreateExtendedMode(_ => { }));
-    }
-
-    [Fact]
-    public void Connect_In_Extended_Mode_Is_Refused_Before_Any_Kernel_Call()
-    {
-        var app = NewApp(out _);
-        var profile = ValidProfile(app);
-
-        var err = app.RequestConnect(profile, fullTunnel: false, extendedMode: true);
-
-        Assert.NotNull(err);
-        Assert.Contains("extended mode", err);
-        Assert.Contains("macOS", err);
-        Assert.Equal(TunnelState.Idle, app.Engine.State); // nothing was started
-    }
-
-    [Fact]
     public void Connect_As_An_Exit_Node_Is_Refused_Before_Any_Kernel_Call()
     {
         var app = NewApp(out _);
         app.ExitNode = true;
         var profile = ValidProfile(app);
 
-        var err = app.RequestConnect(profile, fullTunnel: false);
+        var err = app.RequestConnect(profile);
 
         Assert.NotNull(err);
         Assert.Contains("exit-node", err);
@@ -104,9 +82,7 @@ public class MacPlatformTests
         var platform = JsonSerializer.SerializeToElement(app.GetState()).GetProperty("platform");
 
         Assert.Equal("macOS", platform.GetProperty("name").GetString());
-        Assert.False(platform.GetProperty("extendedMode").GetBoolean());
         Assert.False(platform.GetProperty("exitNode").GetBoolean());
-        Assert.Contains("cgroup", platform.GetProperty("extendedModeReason").GetString());
     }
 
     // ---- helpers -------------------------------------------------------------------------------
@@ -114,8 +90,7 @@ public class MacPlatformTests
     private static DesktopApp NewApp(out string profilesPath)
     {
         profilesPath = TempPath();
-        return new DesktopApp(profilesPath, statsPath: TempPath(), domainRulesPath: TempPath(),
-            accessRulesPath: TempPath(), platform: new MacPlatform());
+        return new DesktopApp(profilesPath, statsPath: TempPath(), accessRulesPath: TempPath(), platform: new MacPlatform());
     }
 
     /// <summary>A profile that passes every credential check, so a refusal can only come from the platform.</summary>

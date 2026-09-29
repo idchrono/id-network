@@ -110,7 +110,7 @@ public class RoutingSettingsTests
             File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","LocalSubnets":["10.20.30.0/24"]}],"Active":"p1"}""");
 
             var app = new DesktopApp(profilesPath: profiles, statsPath: TempPath("stats"),
-                domainRulesPath: TempPath("rules"), accessRulesPath: TempPath("access"), routingPath: routing);
+                accessRulesPath: TempPath("access"), routingPath: routing);
             try
             {
                 Assert.Equal(new[] { "10.20.30.0/24" }, app.Routing.LocalSubnets); // the machine's LAN bypass survived the upgrade

@@ -14,8 +14,8 @@ namespace IdNet.Client.Mac;
 ///   <c>0.0.0.0/1 + 128.0.0.0/1</c> split (all of IPv4 without touching the real default route) plus a host
 ///   route for the server out the physical gateway, which is Darwin's answer to the Linux fwmark escape — hence
 ///   the server and overlay addresses this platform insists on.</item>
- /// <item>Exit node and extended mode — refused by name: both are iptables/nftables + cgroup features with no
- ///   Darwin equivalent, so the shared web UI can say so instead of silently doing nothing.</item>
+  /// <item>Exit node — refused by name: it is an iptables MASQUERADE feature with no Darwin equivalent, so the
+  ///   shared web UI can say so instead of silently doing nothing.</item>
  /// </list>
  /// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
  /// LaunchDaemon.</summary>
@@ -46,11 +46,6 @@ public sealed class MacPlatform : IClientPlatform
         "it needs iptables MASQUERADE for the overlay range, which macOS has no equivalent of — run the exit node on the Linux server or a Linux member";
 
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(ExitNodeUnsupported);
-
-    public string? ExtendedModeUnsupported =>
-        "per-app routing needs cgroup v2 + nftables socket marking and per-domain routing needs an nftables IP set — macOS has neither; use split or full tunnel";
-
-    public IExtendedModeRuntime CreateExtendedMode(Action<string> log) => throw new PlatformNotSupportedException(ExtendedModeUnsupported);
 
     public void CleanupRouting() => NetConfig.CleanupRouting();
 }

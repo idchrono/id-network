@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy the idnet desktop CLIENT to a remote host over SSH as a full-tunnel mesh member.
 # No container: builds the standalone binary HERE (scripts/build.sh), rsyncs it to the target and
-# installs a systemd unit there via scripts/install-service.sh desktop --full-tunnel — no .NET needed
+# installs a systemd unit there via scripts/install-service.sh desktop (every connection is full tunnel) — no .NET needed
 # on the target.
 #
 #   scripts/deploy-client-node.sh [options] <user@host>     # or an ssh-config alias
@@ -190,10 +190,9 @@ deploy() {
   local remote_cmd=(bash "$REMOTE_DIR/install-service.sh" desktop \
                     --bin "$REMOTE_DIR/idnet-client-linux" \
                     --config "$REMOTE_CONFIG" \
-                    --full-tunnel \
                     --web "$WEB_PORT")
   [[ -n "$WEB_TOKEN" ]] && remote_cmd+=(--web-token '"$t"')
-  echo "-- installing systemd unit on the target (role=desktop + full-tunnel$([[ -n "$WEB_TOKEN" ]] && echo ' + web token'))"
+  echo "-- installing systemd unit on the target (role=desktop, full tunnel by default$([[ -n "$WEB_TOKEN" ]] && echo ' + web token'))"
   if $DRY_RUN; then
     if [[ -n "$WEB_TOKEN" ]]; then echo "+ ssh $TARGET 'read -r t; ${remote_cmd[*]}'   (web token via stdin)"
     else echo "+ ssh $TARGET $SUDO ${remote_cmd[*]}"; fi

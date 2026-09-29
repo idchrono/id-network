@@ -18,7 +18,6 @@ CONFIG=""                                 # REQUIRED: web-UI-generated client co
 WEB_PORT=""                               # web UI port; empty = default 8788; "off" = disabled
 WEB_HOST=""                               # web UI bind address (default 127.0.0.1)
 WEB_TOKEN=""                              # UI token; empty = generated + printed to the console log on start
-FULL_TUNNEL=false
 STEALTH=false
 DRY_RUN=false
 REMOVE=false
@@ -32,9 +31,10 @@ Options:
   --prefix DIR      install dir for the binary (default /usr/local/bin)
   --web [PORT]      embedded web UI (default on, 127.0.0.1:8788); --web off disables it
   --web-host HOST   web UI bind address (default 127.0.0.1)
-  --web-token CODE  UI token (default: generated and printed to the console log on start)
-  --full-tunnel     route ALL of this host's traffic through the mesh's advertised exit node
-  --stealth         force anti-DPI obfuscation on
+   --web-token CODE  UI token (default: generated and printed to the console log on start)
+   --stealth         force anti-DPI obfuscation on
+
+Every connection routes ALL of this host's traffic through the mesh's advertised exit node (full tunnel).
   -n, --dry-run     print what would happen; make no changes and need no root
       --remove      stop/disable/remove the LaunchDaemon (add --purge-data to also delete secrets/state)
       --purge-data  with --remove: delete /etc/idnet and client state under ~/.config/idnet too
@@ -43,7 +43,6 @@ Options:
 Examples:
   sudo scripts/install-service-macos.sh --config 'http://vps.example.com:8787/join/AbC…'
   sudo scripts/install-service-macos.sh --config /etc/idnet/office.json
-  sudo scripts/install-service-macos.sh --config /etc/idnet/office.json --full-tunnel
   sudo scripts/install-service-macos.sh --remove
 USAGE
 }
@@ -58,7 +57,6 @@ while [[ $# -gt 0 ]]; do
     --web)        if [[ "${2:-}" == off ]]; then WEB_PORT=off; shift 2; elif [[ "${2:-}" =~ ^[0-9]+$ ]]; then WEB_PORT="$2"; shift 2; else shift; fi ;;
     --web-host)   WEB_HOST="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
-    --full-tunnel) FULL_TUNNEL=true; shift ;;
     --stealth)    STEALTH=true; shift ;;
     -n|--dry-run) DRY_RUN=true; shift ;;
     --remove)     REMOVE=true; shift ;;
@@ -116,7 +114,6 @@ INSTALLED_BIN="$PREFIX/idnet-client-mac"
 
 # ---- program arguments -----------------------------------------------------------------
 ARGS=("$INSTALLED_BIN" "--config" "$CONFIG")
-$FULL_TUNNEL && ARGS+=("--full-tunnel")
 $STEALTH && ARGS+=("--stealth")
 if [[ "$WEB_PORT" != off ]]; then
   [[ -n "$WEB_PORT" ]] && ARGS+=("--web" "$WEB_PORT") || ARGS+=("--web")
