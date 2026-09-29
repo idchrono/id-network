@@ -201,7 +201,8 @@ public sealed class Engine
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
                 tcpEp, udpEp,
                 AdvertiseGateway: p.ExitNode,
-                FullTunnel: true, Stealth: p.Stealth, // every desktop connection is full tunnel
+                // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
+                FullTunnel: !p.ExitNode, Stealth: p.Stealth, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves
                 Diag: m => AppLog.Add($"[diag] {m}"),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
@@ -240,11 +241,11 @@ public sealed class Engine
             State = TunnelState.Connecting;
             Status = $"connecting to {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})…";
             AppLog.Add($"connect: profile '{p.ProfileLabel}' -> {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})" +
-                " · full tunnel" + (p.Stealth ? " · stealth" : "") +
+                (!p.ExitNode ? " · full tunnel" : "") + (p.Stealth ? " · stealth" : "") +
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
             FireStateChanged();
-            SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, true, p.Stealth));
+            SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, !p.ExitNode, p.Stealth));
             _ = Task.Run(() => PumpAsync(session));
             return null;
         }
@@ -394,19 +395,22 @@ public sealed class Engine
             AppLog.Add(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}): " +
                 string.Join(", ", peers.Select(x => $"{(string.IsNullOrEmpty(x.Name) ? x.NodeIdHex[..Math.Min(8, x.NodeIdHex.Length)] : x.Name)} {x.OverlayIp}")));
 
-            try
+            if (!s.Params.ExitNode) // an exit-node forwards other members' packets out its physical NIC; a default route via this TUN would capture those forwarded packets and loop them back into the mesh (its own PickExitPeer) instead of letting NAT send them out
             {
-                _platform.SetupFullTunnel(s.Routing);
-                AppLog.Add(s.Node.HasGateway
-                    ? "full-tunnel ON: default route via exit gateway"
-                    : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");
-                if (s.Params.LocalSubnets is { Count: > 0 } ls)
-                    AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
-            }
-            catch (Exception ex)
-            {
-                _platform.TeardownFullTunnel(s.Routing);
-                AppLog.Add($"could not enable full-tunnel routing: {ex.Message} (the tunnel stays up without it — only mesh traffic is routed)");
+                try
+                {
+                    _platform.SetupFullTunnel(s.Routing);
+                    AppLog.Add(s.Node.HasGateway
+                        ? "full-tunnel ON: default route via exit gateway"
+                        : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");
+                    if (s.Params.LocalSubnets is { Count: > 0 } ls)
+                        AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
+                }
+                catch (Exception ex)
+                {
+                    _platform.TeardownFullTunnel(s.Routing);
+                    AppLog.Add($"could not enable full-tunnel routing: {ex.Message} (the tunnel stays up without it — only mesh traffic is routed)");
+                }
             }
 
             EnsureLocalDns(s, s.Node.Dns); // the registration already seeded the policy (null = zone-only resolver)

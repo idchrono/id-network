@@ -32,8 +32,8 @@ with three front doors.
 
 No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
 exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →
-`ip addr/route` on the TUN → full-tunnel policy routing (**every** desktop connection routes all traffic through
-the mesh's advertised exit node; if the setup fails, the tunnel stays up with only mesh traffic routed) →
+`ip addr/route` on the TUN → full-tunnel policy routing (every **consumer** connection routes all traffic through
+the mesh's advertised exit node — except when running as an **exit-node**, which forwards other members' packets out its own WAN and must not route its host via the TUN, see [node-agent.md](./node-agent.md#exit-node--full-tunnel); if the setup fails, the tunnel stays up with only mesh traffic routed) →
 overlay-IP reassignment watch (a server restart resets its allocator; the interface is reconfigured when the IP
 changes) → teardown on stop (full-tunnel rules removed, TUN closed). The TUN/routing helpers were factored out of
 the CLI into **`IdNet.Core/NetConfig.cs`** so `idnet` and `idnet-client-linux` share one implementation (table 200,
@@ -73,7 +73,7 @@ A `Profile` is field-for-field the Android client's (minus the Android-only per-
 equivalent) plus a stable `Id` the API addresses it by:
 
 - **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `Stealth`. **No mode field** — every
-  connection is full tunnel, unconditionally; old files with a per-profile `FullTunnel` key load fine (ignored) and
+  consumer connection is full tunnel (the exit-node role excepted); old files with a per-profile `FullTunnel` key load fine (ignored) and
   the key is dropped on the next save.
   No DNS fields (plan server-controlled-dns — the server is the DNS authority; old profiles with `dns`/`doh*`
   keys are ignored on load and dropped on the next save; see [the DNS section](#dns-plan-server-controlled-dns)).
