@@ -165,7 +165,8 @@ initial connect it **stays up** — the web UI can fix the profile (bad PSK/host
 (restart-on-exit, like systemd `Restart=always`), `ProgramArguments = [idnet-client-mac, --config, FILE, …]`,
 `ExitTimeOut 10` (graceful SIGTERM teardown), and console logs to `/var/log/idnet-client-mac.{out,err}.log`. It uses the
 `artifacts/idnet-client-mac` binary (osx-arm64 only), building it first if absent. `--remove` boots the daemon out and
-removes the plist.
+removes the plist. Re-running with `--config` updates in place: a daemon left loaded by an earlier install is booted out
+first, then re-registered against the updated plist + freshly installed binary (on fresh installs that bootout is a no-op).
 
 The `idnet://` URL scheme is **not** wired on macOS: it needs a `.app` bundle (Info.plist `CFBundleURLTypes`), and
 `idnet-client-mac` is a plain binary + launchd. Mac users use the join page's "Download config (.json)" fallback or
