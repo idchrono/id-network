@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build the standalone idnet binaries: idnet-server (coordination + relay + web UI) and idnet-client-linux
 # (the Linux client: local-web-UI desktop app, also a headless service) for Linux, plus idnet-client-mac (the
-# macOS client, osx-arm64) which cross-compiles from any host.
+# macOS client, osx-arm64) and idnet-client-win.exe (the Windows 10/11 x64 client — ONE single file; wintun.dll is
+# fetched from wintun.net at build time and embedded in the exe, self-extracted on first run), both of which
+# cross-compile from any host.
 # Output is self-contained single-file — no .NET install needed on target.
 # The build version (YYYY.MM.DD.HHMMSS) is stamped inside each binary via InformationalVersion,
 # not in the file name. Additionally builds the Android client APK when its toolchain is
@@ -14,6 +16,7 @@ DOTNET="${DOTNET:-$(command -v dotnet || true)}"
 SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"              # -> idnet-server (coordination + relay + web UI)
 DESKTOP_PROJ="src/IdNet.Client.Linux/IdNet.Client.Linux.csproj"  # -> idnet-client-linux (the Linux client: local web UI; also a headless service)
 MAC_PROJ="src/IdNet.Client.Mac/IdNet.Client.Mac.csproj"           # -> idnet-client-mac (macOS client: utun + web UI; also a headless launchd service)
+WIN_PROJ="src/IdNet.Client.Windows/IdNet.Client.Windows.csproj"   # -> idnet-client-win.exe (Windows 10/11 x64 client: Wintun TUN + web UI; one single file, wintun.dll embedded)
 ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
 CONFIG="Release"
 OUT="$REPO_ROOT/artifacts"
@@ -24,6 +27,7 @@ COMPRESS=true              # single-file compression; disable with --no-compress
 RID="${RUNTIME_ID:-}"      # target platform; auto-detected when empty
 ANDROID=auto               # auto | on | off
 MACOS=on                   # on | off — cross-compile the macOS client (osx-arm64 only); needs no special toolchain
+WINDOWS=on                 # on | off — cross-compile the Windows 10/11 x64 client; needs curl/wget + unzip to fetch wintun.dll
 
 usage() {
   cat <<'USAGE'
@@ -31,6 +35,7 @@ Build self-contained idnet binaries into ./artifacts/:
   idnet-server        — coordination + relay server + embedded web UI (VPS; `idnet-server --help`)
   idnet-client-linux       — the Linux mesh client: local web UI, or a headless service (`idnet-client-linux --help`)
   idnet-client-mac           — the macOS (osx-arm64, Apple Silicon) mesh client: local web UI, or a headless launchd service (utun; `idnet-client-mac --help`)
+  idnet-client-win.exe       — the Windows 10/11 x64 mesh client as ONE single file (wintun.dll embedded, self-extracted at startup): local web UI, or a headless service (`idnet-client-win --help`, run elevated)
 Also builds the Android APK (artifacts/idnet-android.apk) when an android toolchain is detected;
 use --android to make it mandatory, --no-android to skip even if available.
 
@@ -41,14 +46,15 @@ Usage: scripts/build.sh [options]
   --no-compress           Disable single-file compression (workaround for the sporadic AccessViolation in
                           compressed single-file apps on Apple Silicon until the .NET 10.0.13 runtime is used).
   --no-macos              Skip the macOS client (idnet-client-mac, osx-arm64); built by default.
+  --no-windows            Skip the Windows client (idnet-client-win.exe, win-x64); built by default.
   --android               Also build the Android APK and fail if its toolchain is missing.
   --no-android            Skip the Android APK even when a toolchain exists.
   --out DIR               Output directory (default ./artifacts).
   --version V             Pin the version string instead of using the current date.
    -h, --help              Show this help.
 
-Output files: ./artifacts/idnet-server, ./artifacts/idnet-client-linux, ./artifacts/idnet-client-mac  (version is stamped inside via
-InformationalVersion; precedence --version > $BUILD_VERSION env > $(date +%Y.%m.%d.%H%M%S))
+Output files: ./artifacts/idnet-server, ./artifacts/idnet-client-linux, ./artifacts/idnet-client-mac,
+./artifacts/idnet-client-win.exe  (version is stamped inside via InformationalVersion; precedence --version > $BUILD_VERSION env > $(date +%Y.%m.%d.%H%M%S))
 USAGE
 }
 
@@ -59,6 +65,7 @@ while [[ $# -gt 0 ]]; do
     --trim)                TRIM=true; shift ;;
     --no-compress)         COMPRESS=false; shift ;;
     --no-macos)          MACOS=off; shift ;;
+    --no-windows)        WINDOWS=off; shift ;;
     --android)           ANDROID=on; shift ;;
     --no-android)        ANDROID=off; shift ;;
     --out)               OUT="$2"; shift 2 ;;
@@ -122,6 +129,45 @@ publish_mac() { # -> $OUT/idnet-client-mac (osx-arm64 only; straight into the ar
     "${mextra[@]}"
 }
 
+WINTUN_URL="https://www.wintun.net/builds/wintun-0.14.1.zip"  # official wintun builds (the GitHub repo carries no release assets)
+
+fetch_wintun() { # -> src/IdNet.Client.Windows/wintun.dll (amd64); cached — skipped when already present
+  local dll="$REPO_ROOT/src/IdNet.Client.Windows/wintun.dll"
+  [[ -f "$dll" ]] && return 0
+  command -v unzip >/dev/null || { echo "error: 'unzip' is needed to fetch wintun.dll (or drop it at $dll yourself)" >&2; exit 1; }
+  local tmp src_dll
+  tmp="$(mktemp -d)"
+  if ! { command -v curl >/dev/null && curl -fsSL --connect-timeout 30 -o "$tmp/wintun.zip" "$WINTUN_URL"; } \
+     && ! wget -qO "$tmp/wintun.zip" "$WINTUN_URL"; then
+    rm -rf "$tmp"
+    echo "error: failed to download $WINTUN_URL (needs curl or wget + network access)" >&2; exit 1
+  fi
+  unzip -qq "$tmp/wintun.zip" -d "$tmp/extract" || { rm -rf "$tmp"; echo "error: the wintun archive is corrupt — re-run to retry the download" >&2; exit 1; }
+  # The archive is laid out bin/<arch>/wintun.dll; fall back to any amd64 wintun.dll if it ever changes.
+  src_dll="$(find "$tmp/extract" -name 'wintun.dll' | grep '/amd64/' || true)"
+  [[ -n "$src_dll" ]] || { rm -rf "$tmp"; echo "error: no bin/amd64/wintun.dll in the wintun archive — layout changed? check https://www.wintun.net/" >&2; exit 1; }
+  cp "$src_dll" "$dll" && rm -rf "$tmp"
+}
+
+publish_win() { # -> $OUT/idnet-client-win.exe (win-x64, Windows 10/11 x64) — ONE file: wintun.dll + the ASP.NET in-process handler are embedded and self-extracted at startup
+  local wextra=()
+  if [[ "$SELF_CONTAINED" == true ]]; then
+    wextra+=(--self-contained -r win-x64 \
+             -p:PublishSingleFile=true -p:EnableCompressionInSingleFile="$COMPRESS" \
+             -p:IncludeNativeLibrariesForSelfExtract=true)   # embeds the native deps (wintun.dll, aspnetcorev2_inprocess.dll) -> single file
+    [[ "$TRIM" == true ]] && wextra+=(-p:PublishTrimmed=true)
+  else
+    wextra+=(--no-self-contained -r win-x64)   # no bundle then; wintun.dll simply sits next to the exe (Content copy), as before
+  fi
+  fetch_wintun
+  echo "==> publishing $WIN_PROJ -> ${OUT}/idnet-client-win.exe (v${VERSION})"
+  "$DOTNET" publish "$WIN_PROJ" -c "$CONFIG" -o "$OUT" --nologo \
+    -p:InformationalVersion="$VERSION" \
+    -p:IncludeSourceRevisionInInformationalVersion=false \
+    -p:DebugType=none \
+    "${wextra[@]}"
+}
+
 publish_one "$SERVER_PROJ" idnet-server
 publish_one "$DESKTOP_PROJ" idnet-client-linux
 
@@ -130,11 +176,17 @@ if [[ "$MACOS" == on ]]; then
   publish_mac
 fi
 
+# ---- Windows client (cross-compiles from any host like macOS; wintun.dll fetched + embedded -> one file) --
+if [[ "$WINDOWS" == on ]]; then
+  publish_win
+fi
+
 echo "done."
 if [[ "$SELF_CONTAINED" == true ]]; then echo "standalone binaries (no .NET required on target):"; else echo "portable binaries (.NET runtime required on target):"; fi
 echo "  $OUT/idnet-server"
 echo "  $OUT/idnet-client-linux"
 if [[ "$MACOS" == on ]]; then echo "  $OUT/idnet-client-mac                  (macOS Apple Silicon, osx-arm64)"; fi
+if [[ "$WINDOWS" == on ]]; then echo "  $OUT/idnet-client-win.exe             (Windows 10/11 x64 — single file, wintun.dll embedded)"; fi
 
 # ---- Android APK ---------------------------------------------------------------------
 # Needs: `dotnet workload install android`, JDK 17, an SDK root containing platforms/android-*.
@@ -180,3 +232,4 @@ fi
 
 echo "run:   $OUT/idnet-client-linux --config FILE ...            (Linux)"
 if [[ "$MACOS" == on ]]; then echo "       $OUT/idnet-client-mac --config FILE|URL ...        (macOS; xattr -d com.apple.quarantine it after copying)"; fi
+if [[ "$WINDOWS" == on ]]; then echo "       idnet-client-win.exe --config FILE|URL ...      (Win10/11, elevated — or scripts/install-service-windows.ps1)"; fi

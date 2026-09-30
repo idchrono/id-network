@@ -8,5 +8,8 @@ TestResults/
 # build output (standalone binaries)
 artifacts/
 
+# wintun.dll is fetched into the project by scripts/build.sh / build.ps1 before publishing; never committed
+src/IdNet.Client.Windows/wintun.dll
+
 # server data dir (clients.json, networks.json — per-device keys + PSKs)
 data/

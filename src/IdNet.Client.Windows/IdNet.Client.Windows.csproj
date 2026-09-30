@@ -11,13 +11,20 @@
          TFM note: this deliberately targets plain net10.0 (inherited from Directory.Build.props) like the Mac/Linux
          clients, NOT net10.0-windows — every Windows API here is reached through P/Invoke with explicit struct
          layouts, so no Windows targeting pack or OS-specific reference assemblies are needed to build it on any host
-         (`dotnet publish -r win-x64` cross-compiles from Linux CI). wintun.dll itself ships next to the exe —
-         scripts/build.ps1 downloads it; it is not committed. -->
+          (`dotnet publish -r win-x64` cross-compiles from Linux CI). wintun.dll is fetched into this directory by
+          scripts/build.sh / build.ps1 before publishing (not committed); when present it joins the publish output, so a
+          single-file self-contained build embeds it via IncludeNativeLibrariesForSelfExtract and extracts it at startup —
+          one file on disk. Without that flag it simply sits next to the exe as before; both locations are covered by the
+          default DllImport search path (see src/IdNet.Core/Tun/WinTun.cs). -->
     <AssemblyName>idnet-client-win</AssemblyName>
     <RootNamespace>IdNet.Client.Windows</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)wintun.dll')">
+    <!-- Staged by the build scripts before publish (fetched from wintun.net, never committed). -->
+    <Content Include="wintun.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="IdNet.Tests" />
