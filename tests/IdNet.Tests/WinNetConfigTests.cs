@@ -176,6 +176,33 @@ public class WinNetConfigTests
     }
 
     [Fact]
+    public void Best_Route_Resolves_To_An_Interface_In_The_Live_Table()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var best = WinNetConfig.GetBestRoute4(IPAddress.Loopback);
+        Assert.NotNull(best);
+        Assert.NotEqual(0UL, best.Value.IfLuid.AsUlong);
+        Assert.Contains(WinNetConfig.ForwardTable4(), r => r.InterfaceLuid == best.Value.IfLuid.AsUlong);
+        Assert.Equal(IPAddress.Any, best.Value.NextHop); // loopback is on-link: no gateway
+    }
+
+    // LPCWSTR parameters need CharSet.Unicode: the DllImport default (ANSI) hands the callee single-byte text that it
+    // reads as UTF-16 — wintun created its adapter under a garbled name that way.
+    [Theory]
+    [InlineData(typeof(WinNetConfig))]
+    [InlineData(typeof(WinTun))]
+    [InlineData(typeof(WintunSys))]
+    public void String_PInvokes_Marshal_As_Utf16(Type owner)
+    {
+        var ansi = owner.GetMethods(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+            .Where(m => m.GetParameters().Any(p => p.ParameterType == typeof(string)))
+            .Where(m => m.GetCustomAttributes(typeof(DllImportAttribute), false).Cast<DllImportAttribute>().SingleOrDefault() is { CharSet: not CharSet.Unicode })
+            .Select(m => m.Name);
+        Assert.Empty(ansi);
+    }
+
+    [Fact]
     public void Live_Address_Table_Decodes_Every_Row()
     {
         if (!OperatingSystem.IsWindows()) return;

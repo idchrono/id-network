@@ -161,10 +161,8 @@ public static class WinNetConfig
         // Resolve the physical egress BEFORE flipping anything — at this point the current table still routes to the
         // internet physically. (GetBestRoute returns dwNextHop=0 for directly-connected destinations; that is correct.)
         var best = GetBestRoute4(serverIp) ?? throw new InvalidOperationException($"could not resolve a physical route for {serverIp}");
-        if (ConvertInterfaceIndexToLuid(best.ForwardingIfIndex, out var physLuid) != 0)
-            throw new Exception($"cannot map the egress interface ({best.ForwardingIfIndex}) to an LUID: error={Marshal.GetLastWin32Error()}");
 
-        foreach (var entry in FullTunnelRoutes(tunIf, physLuid, serverIp, best.NextHop, localSubnets))
+        foreach (var entry in FullTunnelRoutes(tunIf, best.IfLuid, serverIp, best.NextHop, localSubnets))
             InstallRoute(entry);
     }
 
@@ -231,21 +229,15 @@ public static class WinNetConfig
     }
 
     /// <summary>The current best route to <paramref name="dest"/> in the live table — the physical egress we carve the
-    /// server back out with. Null when unresolvable.</summary>
-    internal static (IPAddress NextHop, uint ForwardingIfIndex)? GetBestRoute4(IPAddress dest)
+    /// server back out with (next hop 0.0.0.0 = directly connected). GetBestRoute2 works on the same ROW2/SOCKADDR_INET
+    /// layouts as the rest of this file and hands back the egress LUID directly. Null when unresolvable.</summary>
+    internal static (IPAddress NextHop, NetLuid IfLuid)? GetBestRoute4(IPAddress dest)
     {
-        var row = new MibIpForwardRow(); // classic v4 row — addresses are LITTLE-ENDIAN host order per iphlpapi.h
-        if (GetBestRoute(EncodeLe(dest), 0, out row) != 0) return null;
-        return (DecodeLe(row.NextHop), row.ForwardingIfIndex);
+        var sa = new SockaddrInet();
+        sa.SetAddress(dest);
+        if (GetBestRoute2(IntPtr.Zero, 0, IntPtr.Zero, ref sa, 0, out var row, out _) != 0) return null;
+        return (row.NextHop.Address() ?? IPAddress.Any, NetLuid.FromUlong(row.InterfaceLuid));
     }
-
-    private static uint EncodeLe(IPAddress ip) // MIB_IPFORWARDROW encodes IPv4 little-endian (host order on x86/arm64)
-    {
-        var b = ip.GetAddressBytes(); // big-endian array -> reverse into a host-order u32
-        return (uint)((b[3] << 24) | (b[2] << 16) | (b[1] << 8) | b[0]);
-    }
-
-    private static IPAddress DecodeLe(uint v) => new([unchecked((byte)(v >> 24)), unchecked((byte)(v >> 16)), unchecked((byte)(v >> 8)), (byte)v]);
 
     /// <summary>NETIO_STATUS success is ERROR_SUCCESS(0); anything else IS the Win32 error code.</summary>
     private static void Check(uint status, string what)
@@ -266,8 +258,8 @@ public static class WinNetConfig
     [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint DeleteIpForwardEntry2(ref MibIpForwardRow2 row);
     [DllImport("iphlpapi.dll")] private static extern void InitializeIpForwardEntry(ref MibIpForwardRow2 row);
 
-    [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint GetBestRoute(uint destAddr, uint sourceAddr, out MibIpForwardRow bestRoute);
-    [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint ConvertInterfaceIndexToLuid(uint ifIndex, out NetLuid luid);
+    // InterfaceLuid / SourceAddress are optional pointers: IntPtr.Zero = "any interface, OS-chosen source".
+    [DllImport("iphlpapi.dll")] private static extern uint GetBestRoute2(IntPtr interfaceLuid, uint interfaceIndex, IntPtr sourceAddress, ref SockaddrInet destinationAddress, uint addressSortOptions, out MibIpForwardRow2 bestRoute, out SockaddrInet bestSourceAddress);
 
     [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint GetUnicastIpAddressTable(uint family, out IntPtr table);
     [DllImport("iphlpapi.dll")] private static extern void InitializeIpInterfaceEntry(ref MibIpInterfaceRow row);
@@ -403,18 +395,5 @@ public static class WinNetConfig
         private byte _roTx, _roRx;           // NL_INTERFACE_OFFLOAD_ROD: one-byte bitfield structs (nldef.h), NOT enums
         [MarshalAs(UnmanagedType.U1)] public bool DisableDefaultRoutes;    // @166
         private byte _t1;                // trailing pad -> sizeof == 168 (multiple of the LUID's alignment 8)
-    }
-
-    /// <summary>MIB_IPFORWARDROW — the classic v4 route row GetBestRoute fills. Addresses are little-endian host order.</summary>
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct MibIpForwardRow
-    {
-        public uint DestAddr;                // @0..3   (little-endian encoded IPv4)
-        public uint Mask;                    // @4..7   (little-endian encoded mask)
-        public byte Metric;                  // @8
-        private byte _p1, _p2, _p3; // -> u32 aligns to 4
-        public uint ForwardingIfIndex;       // @12..15
-        public uint NextHop;                 // @16..19 (little-endian encoded; 0 == directly connected)
-        public uint Type;                    // @20..23 (route type: RTT_STATIC=3, RTT_DYNAMIC=4)
     }
 }
