@@ -114,8 +114,10 @@ idnet-client-win --config 'http://vps.example.com:8787/join/AbC…'       # one-
 
 `--config` (a bare positional works too) is the whole setup — same as Linux/macOS. `scripts/install-service-windows.ps1
 --Config FILE|URL` installs it: a **LocalSystem** service (`New-Service`, auto-start; LocalSystem is elevated, which Wintun
-+ routing require), binary copied to `C:\Program Files\idnet\` with `wintun.dll` beside it. Re-running updates in place
-(stop + delete first — no-op on fresh machines); `-Remove` stops and deletes the service (`-PurgeData` also removes
++ routing require), binary copied to `C:\Program Files\idnet\` with `wintun.dll` beside it. The service definition carries no
+arguments — the installer generates a `run.ps1` entrypoint in that dir (the client args as single-quoted literals, so join-link
+URLs with `&`/`%` never touch SCM binPath quoting) and points the service at `powershell.exe -File run.ps1`; re-running regenerates it.
+Re-running updates in place (stop + delete first — no-op on fresh machines); `-Remove` stops and deletes the service (`-PurgeData` also removes
 LocalSystem's state dir). Its console output goes nowhere by default (no journal) — run from an elevated terminal once to
 see the web UI token, or pass `--web-token`.
 
