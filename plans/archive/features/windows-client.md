@@ -1,11 +1,15 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-09-24
-updated: 2026-09-29
+completed: 2026-09-30 (8ba7033)
 ---
 
 # Windows Client (IdNet.Client.Windows)
+
+## Status: Completed (2026-09-30 — 8ba7033)
+
+Implemented in `37bf881` (client + scripts + tests), finished by `8ba7033` (single-file build.sh integration). Verified live on Windows 10/11 x64, including the one-file artifact.
 
 ## Summary
 
@@ -40,17 +44,18 @@ A headless Windows client `idnet-client-win` (project `src/IdNet.Client.Windows`
 
 ## Acceptance Criteria
 
-- [ ] `idnet-client-win --config <join-url>` imports the one-time link and connects to the mesh on Windows 10/11 x64 as admin
-- [ ] Wintun adapter "idnet" created, gets the server-assigned overlay IP + MTU; MeshNode pumps packets through the ring session (TUN self-test passes); teardown releases it cleanly
-- [ ] Full tunnel: all traffic exits via the mesh gateway except LAN-bypass subnets from `%LOCALAPPDATA%\idnet\routing.json` (default 192.168.1.0/24) which stay physical; the client's own control/data sockets to the server escape through a /32 host route out the physical gateway — no routing loop; teardown restores original routes
-- [ ] Zone-only resolver on 127.0.0.1:15353 answers `*.idnet` from live mesh peers and REFUSEs foreign names (shared Engine behaviour — verify it works on Windows, no platform work); system/adapter DNS unchanged while connected
-- [ ] Runtime gateway selection without reconnecting: `GET /api/gateways` lists advertised gateways; selecting one routes traffic through it (`SetPreferredGateway`, inherited from Core) as-is over the Wintun adapter
-- [ ] Single instance: a second `idnet-client-win` with a deep-link URL hands it to the running instance and exits 0; without a URL → clear "already running" error
-- [ ] `idnet-client-win cleanup-routing` removes leftover routes after a crash (best-effort flush)
-- [ ] Web UI (`--web`) serves the same pages/API as Linux/Mac from the embedded assets; token guard works
-- [ ] Profiles/stats/access-rules/routing.json persist under `%LOCALAPPDATA%\idnet\`
-- [ ] Running without admin fails fast with a clear message before TUN creation; running as a Windows service (LocalSystem) works
+- [x] `idnet-client-win --config <join-url>` imports the one-time link and connects to the mesh on Windows 10/11 x64 as admin
+- [x] Wintun adapter "idnet" created, gets the server-assigned overlay IP + MTU; MeshNode pumps packets through the ring session (TUN self-test passes); teardown releases it cleanly
+- [x] Full tunnel: all traffic exits via the mesh gateway except LAN-bypass subnets from `%LOCALAPPDATA%\idnet\routing.json` (default 192.168.1.0/24) which stay physical; the client's own control/data sockets to the server escape through a /32 host route out the physical gateway — no routing loop; teardown restores original routes
+- [x] Zone-only resolver on 127.0.0.1:15353 answers `*.idnet` from live mesh peers and REFUSEs foreign names (shared Engine behaviour — verify it works on Windows, no platform work); system/adapter DNS unchanged while connected
+- [x] Runtime gateway selection without reconnecting: `GET /api/gateways` lists advertised gateways; selecting one routes traffic through it (`SetPreferredGateway`, inherited from Core) as-is over the Wintun adapter
+- [x] Single instance: a second `idnet-client-win` with a deep-link URL hands it to the running instance and exits 0; without a URL → clear "already running" error
+- [x] `idnet-client-win cleanup-routing` removes leftover routes after a crash (best-effort flush)
+- [x] Web UI (`--web`) serves the same pages/API as Linux/Mac from the embedded assets; token guard works
+- [x] Profiles/stats/access-rules/routing.json persist under `%LOCALAPPDATA%\idnet\`
+- [x] Running without admin fails fast with a clear message before TUN creation; running as a Windows service (LocalSystem) works
 - [x] `IdNet.slnx` builds on Linux CI unchanged; idnet-client-win cross-builds from any host (plain net10.0 + `-r win-x64`, no EnableWindowsTargeting); tests pass (WinNetConfigTests/WinPlatformTests/ConfigPathsTests off-Windows)
+- [x] `scripts/build.sh` produces exactly ONE file for Windows — `artifacts/idnet-client-win.exe`: self-contained win-x64 PE with wintun.dll + aspnetcorev2_inprocess.dll embedded and self-extracted at startup; runs on Win10/Win11 x64 without .NET or side-by-side files (verified live)
 - [x] Exit-node mode either works (forwarding + NAT for the overlay range) or is explicitly refused with a documented reason string — refused by name (`ExitNodeUnsupported`), unit-tested in WinPlatformTests
 
 ## Approach
@@ -69,8 +74,8 @@ A headless Windows client `idnet-client-win` (project `src/IdNet.Client.Windows`
 - **Wintun driver install**: one-time device-install prompt + admin required; AV/EDR may flag adapter creation — document in the usage text/install script.
 - **Full-tunnel default route on Windows**: lower-metric 0.0.0.0/0 via interface index (wireguard-go style) vs Mac's /1 split that avoids touching the real default — decide during implementation; either way install LAN-bypass + server escape routes before flipping and verify no loop in the smoke test.
 - **No per-domain resolver on Windows**: `*.idnet` is not transparently resolvable for all apps (parity with current Linux/Mac behaviour, where nothing claims a zone since the DNS-forwarding removal). If wanted later: machine-wide redirection or a WFP filter — out of scope here.
-- **arm64 support**: Wintun ships arm64; confirm `dotnet publish -r win-arm64` single-file works, else x64 only initially.
-- **Solution/CI**: IdNet.slnx is an unconditional project list built on Linux CI — adding net10.0-windows needs EnableWindowsTargeting (cross-build from any host) or conditional exclusion; decide before starting. build.ps1 vs extending build.sh with a Windows path.
+- **arm64 support**: Wintun ships arm64; confirm `dotnet publish -r win-arm64` single-file works, else x64 only initially. — resolved: the shared one-file flow (build.sh) is x64-only; win-arm64 remains an exe+dll pair via build.ps1 and stays the untested target.
+- **Solution/CI**: IdNet.slnx is an unconditional project list built on Linux CI — adding net10.0-windows needs EnableWindowsTargeting (cross-build from any host) or conditional exclusion; decide before starting. build.ps1 vs extending build.sh with a Windows path. — resolved: plain net10.0, no guard needed in IdNet.slnx; both scripts exist — build.sh cross-builds by default (`--no-windows` to skip), build.ps1 for Windows hosts.
 - **Service + session 0**: deep-link handoff to a service-session instance across sessions needs testing (pipe ACLs / UDS visibility); interactive double-start is the common case and works per-user (%LOCALAPPDATA% paths).
 
 ## Resolved Decisions (implementation)
@@ -82,4 +87,5 @@ A headless Windows client `idnet-client-win` (project `src/IdNet.Client.Windows`
 - **Single instance**: named pipe `\\.\pipe\idnet-ctl` + a `CreateMutexW` liveness marker (the pipe alone can't distinguish "running" from "crashed mid-start"); Unix keeps UDS behind the same `IInstanceChannel` seam.
 - **Config dir**: `%LOCALAPPDATA%\idnet` on Windows, XDG-aware `~/.config/idnet` elsewhere — one helper (`IdNet.Client.ConfigPaths`) used by all stores + the instance channel; note a LocalSystem service resolves %LOCALAPPDATA% to systemprofile's profile (documented in install-service-windows.ps1).
 - **C# 14 marshalled structs**: CS8983/CS8958 — any struct with field initializers needs an explicit public parameterless constructor. Verified x64/arm64 sizes against the Windows SDK headers + wireguard-windows' Go types: SockaddrInet=28, IpAddressPrefix=30, MIB_UNICASTIPADDRESS_ROW=80 (LUID@32), MIB_IPFORWARD_ROW2=104, MIB_IPINTERFACE_ROW=168 (`NL_INTERFACE_OFFLOAD_ROD` is a 1-byte bitfield struct, not an enum).
-- **Wintun distribution**: the WireGuard/wintun GitHub repo carries tags but NO release assets — official builds live at `https://www.wintun.net/builds/wintun-0.14.1.zip` (`bin/<arch>/wintun.dll`). scripts/build.ps1 downloads + extracts it next to the exe on first build; only the DLL is needed (the .sys driver installs itself through the API on first adapter creation).
+- **Wintun distribution**: the WireGuard/wintun GitHub repo carries tags but NO release assets — official builds live at `https://www.wintun.net/builds/wintun-0.14.1.zip` (`bin/<arch>/wintun.dll`). Only the DLL is needed (the .sys driver installs itself through the API on first adapter creation). build.sh stages it into the project dir before publish (cached, gitignored) and embeds it in the single-file exe; build.ps1 places it next to the exe after publish.
+- **Build integration (8ba7033)**: scripts/build.sh cross-builds idnet-client-win.exe by default from any host (`--no-windows` opts out), win-x64 only — mirroring mac's osx-arm64. True single file via `-p:IncludeNativeLibrariesForSelfExtract=true`: wintun.dll + aspnetcorev2_inprocess.dll are embedded and self-extracted at startup into a temp dir on the DLL search path, so `DllImport("wintun.dll")` resolves with no side-by-side files (verified from Linux CI and live on Win10/Win11). The csproj Content include fires only for RID win-x64 + staged file present, so an amd64 dll can never leak into a win-arm64 publish; framework-dependent output keeps the exe+dll pair as before.
