@@ -15,7 +15,6 @@
 |---------|-------------|----------|
 | [Mesh Inter-Device Access](features/mesh-inter-device-access.md) | Enable seamless SSH/RDP/arbitrary TCP access between mesh peers via overlay IP and `*.idnet` DNS on Desktop and Android. Includes peer list UI, CLI, and optional per-peer access control. No protocol changes — leverages existing P2P transport. | None |
 | [LAN Access Through Exit Node](features/exit-node-lan-access.md) | Let mesh devices reach the physical LAN behind an exit node (e.g. a VM running `idnet-client-linux --exit-node`): manual subnet declaration, directory propagation, destination-aware exit selection for full-tunnel Linux clients. v1 = Linux desktop + full tunnel only; split-mode routes and other platforms deferred to v2. | None — additive optional protocol fields; single-gateway path already works via full tunnel today |
-| [Windows Client](features/windows-client.md) | Headless `idnet-client-win` (`src/IdNet.Client.Windows`) with the Linux/macOS clients' base logic — profiles, join links, connect/disconnect, full tunnel + LAN bypass, exit-node selection, embedded web UI, single instance, deep links — on a Wintun adapter with IP Helper P/Invoke routing. No GUI, no system DNS redirection (zone-only resolver like Linux/Mac). Built on the shared `IdNet.Client.Core`. | None — `IdNet.Client.Core` + `IClientPlatform` now exist (macos-client); exit-node NAT on Windows may be refused initially |
 
 ## Tasks
 
@@ -50,3 +49,4 @@
 | [Client Exit-Node Selection](archive/features/client-exit-node-selection.md) | feature | 2026-09-25 (f639c64, 83338ba) |
 | [Client Web UI: NavBar + Page Split](archive/features/client-web-navbar.md) | feature | 2026-09-26 (d8cce2a) |
 | [macOS Client](archive/features/macos-client.md) | feature | 2026-09-26 (817b6c5) |
+| [Windows Client](archive/features/windows-client.md) | feature | 2026-09-30 (8ba7033) |

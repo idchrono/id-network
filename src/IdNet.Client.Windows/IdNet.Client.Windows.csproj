@@ -11,19 +11,21 @@
          TFM note: this deliberately targets plain net10.0 (inherited from Directory.Build.props) like the Mac/Linux
          clients, NOT net10.0-windows — every Windows API here is reached through P/Invoke with explicit struct
          layouts, so no Windows targeting pack or OS-specific reference assemblies are needed to build it on any host
-          (`dotnet publish -r win-x64` cross-compiles from Linux CI). wintun.dll is fetched into this directory by
-          scripts/build.sh / build.ps1 before publishing (not committed); when present it joins the publish output, so a
-          single-file self-contained build embeds it via IncludeNativeLibrariesForSelfExtract and extracts it at startup —
-          one file on disk. Without that flag it simply sits next to the exe as before; both locations are covered by the
-          default DllImport search path (see src/IdNet.Core/Tun/WinTun.cs). -->
+           (`dotnet publish -r win-x64` cross-compiles from Linux CI). wintun.dll is staged into this directory by
+          scripts/build.sh before publishing (not committed); for RID win-x64 it then joins the output — embedded in a
+          single-file self-contained build via IncludeNativeLibrariesForSelfExtract and extracted at startup (one file on
+          disk), or simply copied next to the exe otherwise. The Content include is gated on RID == win-x64 so an amd64 dll
+          can never leak into a win-arm64 publish; scripts/build.ps1 places its own copy beside the published exe instead.
+          Both locations are covered by the default DllImport search path (see src/IdNet.Core/Tun/WinTun.cs). -->
     <AssemblyName>idnet-client-win</AssemblyName>
     <RootNamespace>IdNet.Client.Windows</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />
   </ItemGroup>
-  <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)wintun.dll')">
-    <!-- Staged by the build scripts before publish (fetched from wintun.net, never committed). -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64' and Exists('$(MSBuildThisFileDirectory)wintun.dll')">
+    <!-- win-x64 only + staged file present: an amd64 dll must never leak into a win-arm64 or RID-less publish.
+         Staged by scripts/build.sh before publish (fetched from wintun.net, never committed). -->
     <Content Include="wintun.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

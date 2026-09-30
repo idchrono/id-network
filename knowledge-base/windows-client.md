@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: current
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-09-30T09:05:00Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-09-30T14:17:52Z }
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -127,12 +127,19 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
 
 - **Cross-builds from any host**: the project targets plain `net10.0` (no OS-specific managed APIs) and is published with
   `-r win-x64 --self-contained -p:PublishSingleFile=true` — no `EnableWindowsTargeting`, so `IdNet.slnx` builds on Linux CI
-  unchanged. `scripts/build.ps1` does exactly that into `artifacts/` (version stamped inside via InformationalVersion, same
-  convention as build.sh).
+  unchanged. `scripts/build.sh` does this by default from any host (`--no-windows` opts out) and produces exactly ONE file,
+  `artifacts/idnet-client-win.exe`: with `-p:IncludeNativeLibrariesForSelfExtract=true`, wintun.dll (and the ASP.NET Core
+  in-process handler's native lib) are embedded in the PE and self-extracted at startup into a temp dir on the DLL search
+  path, so `DllImport("wintun.dll")` resolves with no side-by-side files. Version stamped inside via InformationalVersion,
+  same convention as build.ps1.
+- **Windows hosts / arm64**: `scripts/build.ps1` publishes an exe+dll pair (self-contained by default; `-FrameworkDependent`
+  for portable output) and supports `-Runtime win-arm64`; it downloads the right wintun.dll arch next to the published exe
+  after publish. The csproj Content include fires only for RID `win-x64` with a staged file present, so build.sh's amd64 dll
+  can never leak into an arm64 or framework-dependent (RID-less) publish — those keep the exe+dll pair as before.
 - **wintun.dll comes from wintun.net**: the WireGuard/wintun GitHub repo carries tags but *no release assets* — official
-  builds live at `https://www.wintun.net/builds/wintun-0.14.1.zip` (`bin/<arch>/wintun.dll`). build.ps1 downloads + extracts
-  it next to the exe on first use (cached afterwards). Only the DLL is needed; the driver `.sys` installs itself through the
-  API on first adapter creation.
+  builds live at `https://www.wintun.net/builds/wintun-0.14.1.zip` (`bin/<arch>/wintun.dll`). build.sh stages it into
+  `src/IdNet.Client.Windows/` before publish (cached, gitignored); build.ps1 places it next to the exe after publish. Only
+  the DLL is needed; the driver `.sys` installs itself through the API on first adapter creation.
 
 ## Known pitfalls
 
@@ -153,4 +160,5 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
 - Member-only: joins and full-tunnels its own traffic (every connection); it does not act as a mesh exit gateway —
   `--exit-node` is refused with that reason and `state.exitNode` stays `false`.
 - No per-domain resolver redirection on Windows (`*.idnet` only via the local zone-only resolver) — see [Mesh DNS](#mesh-dns).
-- arm64: Wintun ships it and build.ps1 supports `-Runtime win-arm64`, but x64 is the tested target.
+- arm64: Wintun ships it and build.ps1 supports `-Runtime win-arm64`, but x64 is the tested target; the one-file artifact
+  from build.sh is win-x64 only (mirrors mac's osx-arm64-only default).
