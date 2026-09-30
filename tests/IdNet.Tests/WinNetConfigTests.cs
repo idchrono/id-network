@@ -130,6 +130,62 @@ public class WinNetConfigTests
     public void Iphlpapi_Row_Fields_Sit_At_The_Native_Offsets(Type row, string field, int offset) =>
         Assert.Equal(offset, (int)Marshal.OffsetOf(row, field));
 
+    // Export names are case-sensitive: a typo ("UnicastIPAddress" vs "UnicastIpAddress") only surfaces as an
+    // EntryPointNotFoundException mid-connect. System DLLs only — wintun.dll is not in the test output.
+    [Theory]
+    [InlineData(typeof(WinNetConfig))]
+    [InlineData(typeof(WinTun))]
+    public void Every_System_PInvoke_Resolves_To_A_Real_Export(Type owner)
+    {
+        if (!OperatingSystem.IsWindows()) return; // the exports only exist on Windows
+
+        var imports = owner.GetMethods(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+            .Select(m => (Method: m, Import: m.GetCustomAttributes(typeof(DllImportAttribute), false).Cast<DllImportAttribute>().SingleOrDefault()))
+            .Where(x => x.Import is not null && x.Import.Value != "wintun.dll")
+            .ToList();
+        Assert.NotEmpty(imports);
+
+        var missing = imports
+            .Where(x => !NativeLibrary.TryGetExport(NativeLibrary.Load(x.Import!.Value), x.Import.EntryPoint ?? x.Method.Name, out _))
+            .Select(x => $"{x.Import!.Value}!{x.Import.EntryPoint ?? x.Method.Name}");
+        Assert.Empty(missing);
+    }
+
+    [Fact]
+    public void Sockaddr_Puts_The_Ipv4_Address_After_The_Port()
+    {
+        var sa = new WinNetConfig.SockaddrInet();
+        sa.SetAddress(IPAddress.Parse("100.64.0.8"));
+
+        Assert.Equal(2, sa.Family);
+        Assert.Equal(new byte[] { 0, 0, 100, 64, 0, 8 }, sa._rest[..6]); // port 0, then s_addr in network order (sockaddr offset 4)
+        Assert.Equal(IPAddress.Parse("100.64.0.8"), sa.Address());
+    }
+
+    // Reads the host's live tables (no elevation needed): with a wrong row stride only row 0 decodes and the rest is
+    // garbage — which silently turned full-tunnel teardown into a no-op.
+    [Fact]
+    public void Live_Route_Table_Decodes_Every_Row()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var rows = WinNetConfig.ForwardTable4();
+        Assert.NotEmpty(rows);
+        Assert.All(rows, r => { Assert.Equal(2, r.DestinationPrefix.Prefix.Family); Assert.InRange(r.DestinationPrefix.PrefixLength, 0, 32); Assert.NotEqual(0UL, r.InterfaceLuid); });
+        Assert.Contains(rows, r => r.DestinationPrefix.PrefixLength == 8 && IPAddress.Parse("127.0.0.0").Equals(r.DestinationPrefix.Prefix.Address()));
+    }
+
+    [Fact]
+    public void Live_Address_Table_Decodes_Every_Row()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var rows = WinNetConfig.UnicastTable4();
+        Assert.NotEmpty(rows);
+        Assert.All(rows, r => { Assert.Equal(2, r.Address.Family); Assert.InRange(r.OnLinkPrefixLength, 0, 32); Assert.NotEqual(0UL, r.InterfaceLuid); });
+        Assert.Contains(rows, r => IPAddress.Loopback.Equals(r.Address.Address()));
+    }
+
     [Fact]
     public void The_Tunnel_Mtu_Keeps_Encapsulation_Headroom() =>
         Assert.Equal(1400, WinNetConfig.TunnelMtu); // same as Linux/Mac: mesh packets are UDP-encapsulated + handshake overhead
