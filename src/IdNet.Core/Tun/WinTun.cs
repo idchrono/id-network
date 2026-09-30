@@ -68,7 +68,8 @@ public sealed class WinTun : ITun
 {
     // ---- wintun constants (wintun.h 0.14.x + winerror.h) -------------------------------------------
     private const uint RingCapacity = 0x80_0000;   // 8 MiB session ring — wireguard-go's value; power of two, in range
-    private const int ErrorNotFound = 2;           // ERROR_FILE_NOT_FOUND: no adapter with that name yet -> create one
+    private const int ErrorFileNotFound = 2;       // ERROR_FILE_NOT_FOUND: no adapter with that name yet -> create one
+    private const int ErrorNotFound = 1168;        // ERROR_NOT_FOUND: what wintun 0.14's WintunOpenAdapter actually returns for a missing adapter
     private const int ErrorAccessDenied = 5;       // not elevated (or the driver install was blocked)
     private const int ErrorNoMoreItems = 259;      // receive ring exhausted — wait on the read event and retry
     private const int ErrorHandleEof = 38;         // adapter terminating -> exit cleanly
@@ -104,7 +105,7 @@ public sealed class WinTun : ITun
         if (adapter == IntPtr.Zero)
         {
             int err = Marshal.GetLastWin32Error();
-            if (err != ErrorNotFound && err != ErrorAccessDenied)
+            if (err != ErrorNotFound && err != ErrorFileNotFound && err != ErrorAccessDenied)
                 throw new TunException(err, $"cannot open the '{name}' Wintun adapter: {Describe(err)}");
             // Not there yet (or not elevated enough to even enumerate it): create. This installs wintun.sys from the
             // DLL's resources on first use — a one-time device-install prompt may appear; admin is required.

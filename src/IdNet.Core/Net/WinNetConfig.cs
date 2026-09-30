@@ -115,6 +115,7 @@ public static class WinNetConfig
         row.InterfaceLuid = luid.AsUlong;
         Check(GetIpInterfaceEntry(ref row), "GetIpInterfaceEntry");
 
+        row.SitePrefixLength = 0;        // Get reports 64 even for IPv4, but Set rejects anything but 0 there (ERROR_INVALID_PARAMETER)
         row.NlMtu = TunnelMtu;
         row.RouterDiscoveryBehavior = 0; // RNDISABLED: no IPv6 router discovery on the tunnel interface (wireguard sets this too)
         row.DadTransmits = 0;            // our address is static — skip DAD entirely (wireguard does this too)
@@ -272,6 +273,8 @@ public static class WinNetConfig
     [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint SetIpInterfaceEntry(ref MibIpInterfaceRow row);
 
     // ---- marshalled structs (x64/arm64 layouts per netioapi.h; explicit pads keep them deterministic) --------
+    // Every BOOLEAN is ONE byte: the ByValArray fields make these rows non-blittable, and the marshaller's default for
+    // bool is the 4-byte Win32 BOOL — hence [MarshalAs(U1)] on each. WinNetConfigTests pins sizes and offsets.
 
     /// <summary>SOCKADDR_INET as used for IPv4: family(2)+port(2, network order)+s_addr(4, NETWORK byte order)+zero[8]
     /// = 16 bytes, padded to the union's 28 (sockaddr_in6 size). Alignment 2.</summary>
@@ -312,7 +315,7 @@ public static class WinNetConfig
         public uint ValidLifetime;           // @52..55
         public uint PreferredLifetime;       // @56..59
         public byte OnLinkPrefixLength;      // @60
-        public bool SkipAsSource;            // @61
+        [MarshalAs(UnmanagedType.U1)] public bool SkipAsSource;            // @61
         private byte _p5, _p6;       // -> DadState (int) aligns to 4
         public int DadState;                 // @64..67 (NL_DAD_STATE enum = int)
         public uint ScopeId;                 // @68..71
@@ -333,10 +336,10 @@ public static class WinNetConfig
         public uint PreferredLifetime;       // @76..79
         public uint Metric;                  // @80..83
         public uint Protocol;                // @84..87 (NL_ROUTE_PROTOCOL enum = int — offset 84 is a multiple of 4)
-        public bool Loopback;                // @88
-        public bool AutoconfigureAddress;    // @89
-        public bool Publish;                 // @90
-        public bool Immortal;                // @91
+        [MarshalAs(UnmanagedType.U1)] public bool Loopback;                // @88
+        [MarshalAs(UnmanagedType.U1)] public bool AutoconfigureAddress;    // @89
+        [MarshalAs(UnmanagedType.U1)] public bool Publish;                 // @90
+        [MarshalAs(UnmanagedType.U1)] public bool Immortal;                // @91
         public uint Age;                     // @92..95 (offset 92 is a multiple of 4)
         public uint Origin;                  // @96..99 (NL_ROUTE_ORIGIN enum = int)
         private byte _t1, _t2, _t3, _t4; // trailing pad -> sizeof == 104 (multiple of the LUID's alignment 8)
@@ -355,15 +358,15 @@ public static class WinNetConfig
         public ulong InterfaceIdentifier;    // @24..31
         public uint MinRouterAdvertisementInterval;   // @32..35
         public uint MaxRouterAdvertisementInterval;   // @36..39
-        public bool AdvertisingEnabled;      // @40
-        public bool ForwardingEnabled;       // @41
-        public bool WeakHostSend;            // @42
-        public bool WeakHostReceive;         // @43
-        public bool UseAutomaticMetric;      // @44
-        public bool UseNeighborUnreachabilityDetection;  // @45
-        public bool ManagedAddressConfigurationSupported; // @46
-        public bool OtherStatefulConfigurationSupported;  // @47
-        public bool AdvertiseDefaultRoute;   // @48
+        [MarshalAs(UnmanagedType.U1)] public bool AdvertisingEnabled;      // @40
+        [MarshalAs(UnmanagedType.U1)] public bool ForwardingEnabled;       // @41
+        [MarshalAs(UnmanagedType.U1)] public bool WeakHostSend;            // @42
+        [MarshalAs(UnmanagedType.U1)] public bool WeakHostReceive;         // @43
+        [MarshalAs(UnmanagedType.U1)] public bool UseAutomaticMetric;      // @44
+        [MarshalAs(UnmanagedType.U1)] public bool UseNeighborUnreachabilityDetection;  // @45
+        [MarshalAs(UnmanagedType.U1)] public bool ManagedAddressConfigurationSupported; // @46
+        [MarshalAs(UnmanagedType.U1)] public bool OtherStatefulConfigurationSupported;  // @47
+        [MarshalAs(UnmanagedType.U1)] public bool AdvertiseDefaultRoute;   // @48
         private byte _p7, _p8, _p9; // -> RouterDiscoveryBehavior (int) aligns to 4
         public uint RouterDiscoveryBehavior; // @52..55 (NL_ROUTER_DISCOVERY_BEHAVIOR enum = int)
         public uint DadTransmits;            // @56..59
@@ -380,14 +383,14 @@ public static class WinNetConfig
         public uint SitePrefixLength;        // @144..147
         public uint Metric;                  // @148..151
         public uint NlMtu;                   // @152..155
-        public bool Connected;               // @156
-        public bool SupportsWakeUpPatterns;  // @157
-        public bool SupportsNeighborDiscovery; // @158
-        public bool SupportsRouterDiscovery; // @159 (offset 160 is a multiple of 4 -> no pad)
+        [MarshalAs(UnmanagedType.U1)] public bool Connected;               // @156
+        [MarshalAs(UnmanagedType.U1)] public bool SupportsWakeUpPatterns;  // @157
+        [MarshalAs(UnmanagedType.U1)] public bool SupportsNeighborDiscovery; // @158
+        [MarshalAs(UnmanagedType.U1)] public bool SupportsRouterDiscovery; // @159 (offset 160 is a multiple of 4 -> no pad)
         public uint ReachableTime;           // @160..163
         private byte _roTx, _roRx;           // NL_INTERFACE_OFFLOAD_ROD: one-byte bitfield structs (nldef.h), NOT enums
-        public bool DisableDefaultRoutes;    // @166
-        private byte _t1;                // trailing pad -> sizeof == 172 (multiple of the LUID's alignment 8)
+        [MarshalAs(UnmanagedType.U1)] public bool DisableDefaultRoutes;    // @166
+        private byte _t1;                // trailing pad -> sizeof == 168 (multiple of the LUID's alignment 8)
     }
 
     /// <summary>MIB_IPFORWARDROW — the classic v4 route row GetBestRoute fills. Addresses are little-endian host order.</summary>
