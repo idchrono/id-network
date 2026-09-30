@@ -125,9 +125,8 @@ public static class WinNetConfig
     private static void AddAddress(NetLuid luid, IPAddress ip, int prefixLength)
     {
         var row = new MibUnicastIpAddressRow();
-        InitializeUnicastIPAddressEntry(ref row); // OS defaults (wireguard's Init())
-        row.Address.Family = AfInet;
-        Buffer.BlockCopy(ip.GetAddressBytes(), 0, row.Address._rest, 0, 4); // s_addr at sockaddr offset 4 — GetAddressBytes is already network order
+        InitializeUnicastIpAddressEntry(ref row); // OS defaults (wireguard's Init())
+        row.Address.SetAddress(ip);
         row.InterfaceLuid = luid.AsUlong;
         row.OnLinkPrefixLength = (byte)prefixLength;
         row.ValidLifetime = uint.MaxValue;   // wireguard's values: infinite lifetimes, DAD preferred
@@ -140,18 +139,12 @@ public static class WinNetConfig
     {
         try
         {
-            if (GetUnicastIpAddressTable(AfInet, out var tablePtr) != 0 || tablePtr == IntPtr.Zero) return;
-            try
+            foreach (var r in UnicastTable4())
             {
-                var count = Marshal.ReadInt32(tablePtr); // MIB_UNICASTIPADDRESS_TABLE: NumEntries + rows at offset 8 (row alignment is 8)
-                for (var i = 0; i < count; i++)
-                {
-                    var row = Marshal.PtrToStructure<MibUnicastIpAddressRow>(tablePtr + IntPtr.Size * (i + 1));
-                    if (row.InterfaceLuid != luid.AsUlong) continue;
-                    DeleteUnicastIpAddressEntry(ref row); // matches on address+LUID — OnLinkPrefixLength is ignored by the API
-                }
+                if (r.InterfaceLuid != luid.AsUlong) continue;
+                var row = r;
+                DeleteUnicastIpAddressEntry(ref row); // matches on address+LUID — OnLinkPrefixLength is ignored by the API
             }
-            finally { FreeMibTablePointer(tablePtr); }
         }
         catch { /* best effort */ }
     }
@@ -181,11 +174,10 @@ public static class WinNetConfig
         InitializeIpForwardEntry(ref row); // OS defaults: Protocol etc. (wireguard's Init())
         row.InterfaceLuid = e.IfLuid;
         if (!TryParseCidr(e.DestCidr, out var destAddr, out var prefixLength)) throw new Exception($"bad route destination '{e.DestCidr}'");
-        row.DestinationPrefix.Prefix.Family = AfInet;
-        Buffer.BlockCopy(destAddr.GetAddressBytes(), 0, row.DestinationPrefix.Prefix._rest, 0, 4);
+        row.DestinationPrefix.Prefix.SetAddress(destAddr);
         row.DestinationPrefix.PrefixLength = (byte)prefixLength;
-        row.NextHop.Family = AfInet; // 0.0.0.0 next hop on the tunnel interface = "no gateway" — the driver takes whole packets
-        Buffer.BlockCopy(e.NextHop.GetAddressBytes(), 0, row.NextHop._rest, 0, 4);
+        // 0.0.0.0 next hop on the tunnel interface = "no gateway" — the driver takes whole packets
+        row.NextHop.SetAddress(e.NextHop);
         row.Metric = e.Metric;       // 0: the /1 halves win by prefix length, not metric
         Check(CreateIpForwardEntry2(ref row), "CreateIpForwardEntry2");
     }
@@ -214,18 +206,28 @@ public static class WinNetConfig
 
     // ---- table enumeration + helpers ---------------------------------------------------------------------------
 
-    private static List<MibIpForwardRow2> ForwardTable4()
+    /// <summary>The live IPv4 route table (read-only — no elevation needed).</summary>
+    internal static List<MibIpForwardRow2> ForwardTable4() =>
+        GetIpForwardTable2(AfInet, out var tablePtr) != 0 || tablePtr == IntPtr.Zero ? [] : ReadMibTable<MibIpForwardRow2>(tablePtr);
+
+    /// <summary>The live IPv4 unicast address table (read-only — no elevation needed).</summary>
+    internal static List<MibUnicastIpAddressRow> UnicastTable4() =>
+        GetUnicastIpAddressTable(AfInet, out var tablePtr) != 0 || tablePtr == IntPtr.Zero ? [] : ReadMibTable<MibUnicastIpAddressRow>(tablePtr);
+
+    /// <summary>Copy out a MIB_*_TABLE and free it: ULONG NumEntries, then the rows from offset 8 (every row here
+    /// aligns to 8), each <c>sizeof(row)</c> apart.</summary>
+    private static List<T> ReadMibTable<T>(IntPtr tablePtr) where T : struct
     {
-        if (GetIpForwardTable2(AfInet, out var tablePtr) != 0 || tablePtr == IntPtr.Zero) return [];
         try
         {
-            var count = Marshal.ReadInt32(tablePtr); // MIB_IPFORWARD_TABLE2: NumEntries + rows at offset 8 (row alignment is 8)
-            var rows = new List<MibIpForwardRow2>(count);
+            var count = Marshal.ReadInt32(tablePtr);
+            var size = Marshal.SizeOf<T>();
+            var rows = new List<T>(count);
             for (var i = 0; i < count; i++)
-                rows.Add(Marshal.PtrToStructure<MibIpForwardRow2>(tablePtr + IntPtr.Size * (i + 1)));
+                rows.Add(Marshal.PtrToStructure<T>(tablePtr + 8 + i * size));
             return rows;
         }
-        finally { FreeMibTablePointer(tablePtr); }
+        finally { FreeMibTable(tablePtr); }
     }
 
     /// <summary>The current best route to <paramref name="dest"/> in the live table — the physical egress we carve the
@@ -255,10 +257,10 @@ public static class WinNetConfig
 
     [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint CreateUnicastIpAddressEntry(ref MibUnicastIpAddressRow row);
     [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint DeleteUnicastIpAddressEntry(ref MibUnicastIpAddressRow row);
-    [DllImport("iphlpapi.dll")] private static extern void InitializeUnicastIPAddressEntry(ref MibUnicastIpAddressRow row);
+    [DllImport("iphlpapi.dll")] private static extern void InitializeUnicastIpAddressEntry(ref MibUnicastIpAddressRow row);
 
-    [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint GetIpForwardTable2(uint family, out IntPtr table); // caller frees with FreeMibTablePointer
-    [DllImport("iphlpapi.dll")] private static extern void FreeMibTablePointer(IntPtr table);
+    [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint GetIpForwardTable2(uint family, out IntPtr table); // caller frees with FreeMibTable
+    [DllImport("iphlpapi.dll")] private static extern void FreeMibTable(IntPtr table);
 
     [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint CreateIpForwardEntry2(ref MibIpForwardRow2 row);
     [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint DeleteIpForwardEntry2(ref MibIpForwardRow2 row);
@@ -289,7 +291,17 @@ public static class WinNetConfig
         public SockaddrInet() { }
 
         /// <summary>The IPv4 address carried by this sockaddr (null for a non-IPv4 family).</summary>
-        internal IPAddress? Address() => Family == AfInet ? new IPAddress([_rest[0], _rest[1], _rest[2], _rest[3]]) : null;
+        internal IPAddress? Address() => Family == AfInet ? new IPAddress(_rest.AsSpan(AddrOffset, 4)) : null;
+
+        /// <summary>Make this an AF_INET sockaddr for <paramref name="ip"/> (port 0). GetAddressBytes is already network order.</summary>
+        internal void SetAddress(IPAddress ip)
+        {
+            Family = AfInet;
+            Array.Clear(_rest);
+            ip.GetAddressBytes().CopyTo(_rest, AddrOffset);
+        }
+
+        private const int AddrOffset = 2; // s_addr sits at sockaddr offset 4 = after family(2) + port(2) -> index 2 in _rest
     }
 
     /// <summary>IP_ADDRESS_PREFIX: SOCKADDR_INET(28) + UINT8 PrefixLength, padded to alignment 2 -> 30 bytes.</summary>
