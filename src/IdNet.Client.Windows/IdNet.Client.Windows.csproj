@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Windows client (idnet-client-win): the Win32 platform layer of IdNet.Client.Core — a Wintun TUN adapter
+         (the pre-signed driver from the WireGuard project, installed through wintun.dll on first use) and IP Helper
+         API routing. Profiles, the tunnel engine, the CLI and the web UI are shared with the Linux/Mac clients, so
+         the binaries only differ where the operating system does. The same binary doubles as a headless Windows
+         service: started with a config argument (a join link or saved file) it connects immediately — nothing else to
+         set up (scripts/install-service-windows.ps1 installs it).
+
+         TFM note: this deliberately targets plain net10.0 (inherited from Directory.Build.props) like the Mac/Linux
+         clients, NOT net10.0-windows — every Windows API here is reached through P/Invoke with explicit struct
+         layouts, so no Windows targeting pack or OS-specific reference assemblies are needed to build it on any host
+         (`dotnet publish -r win-x64` cross-compiles from Linux CI). wintun.dll itself ships next to the exe —
+         scripts/build.ps1 downloads it; it is not committed. -->
+    <AssemblyName>idnet-client-win</AssemblyName>
+    <RootNamespace>IdNet.Client.Windows</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="IdNet.Tests" />
+  </ItemGroup>
+</Project>

@@ -56,8 +56,7 @@ public static class ProfileStore
     // it no longer exists (every connection is full tunnel), so the deserializer ignores it and the next save drops it.
     private sealed record FileShape(List<Profile> Profiles, string? Active);
 
-    public static string DefaultPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "profiles.json");
+    public static string DefaultPath => ConfigPaths.File("profiles.json");
 
     /// <summary>Load the stored profiles and selection; a missing/corrupt file yields a single empty profile (the Droid behaviour,
     /// so the UI always has something to select).</summary>

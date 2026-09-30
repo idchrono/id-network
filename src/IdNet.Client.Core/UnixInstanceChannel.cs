@@ -3,46 +3,33 @@ using System.Text;
 
 namespace IdNet.Client;
 
-/// <summary>Single-instance control socket (plan join-links, deep-link phase). The <c>idnet://</c> URL-scheme
-/// handler spawns a SECOND process, so exactly one process may own the app: the owner binds
-/// <c>~/.config/idnet/ctl.sock</c>, and a second process that carries a URL (deep link / <c>--config URL</c>)
-/// sends it over the socket and exits 0 (the running instance imports it); a second process without a URL
-/// exits with a clear "already running" error instead of the old TUN/port clash. Protocol: one UTF-8 line
-/// (the URL, ≤ 4 KB) per connection, no reply. The socket is unlinked on clean shutdown; a crash leaves at
-/// most a stale file, which the next start probes (a live listener accepts the probe) and replaces.</summary>
-public sealed class InstanceSocket : IDisposable
+/// <summary>The Unix half of the single-instance control channel: an AF_UNIX stream socket at
+/// <c>~/.config/idnet/ctl.sock</c> (honoring XDG_CONFIG_HOME). The owner binds it, and a second process that carries
+/// a URL sends it over the socket and exits 0. The socket is unlinked on clean shutdown; a crash leaves at most a
+/// stale file, which the next start probes (a live listener accepts the probe) and replaces.</summary>
+public sealed class UnixInstanceChannel : IInstanceChannel
 {
-    public const int MaxUrlBytes = 4096;
-
     private readonly object _gate = new();
     private Socket? _listener;
 
+    /// <summary>The socket path this channel owns/probes (<see cref="DefaultSocketPath"/> by default).</summary>
     public string SocketPath { get; }
 
-    /// <summary>True when THIS process owns the instance (bound the socket).</summary>
+    /// <inheritdoc />
     public bool OwnsInstance { get; private set; }
 
-    /// <summary>Raised on the owning process when a second process hands a URL. The owner fetches + imports it
-    /// (never auto-connects — a hand-off must not yank a live session).</summary>
+    /// <inheritdoc />
     public event Action<string>? UrlReceived;
 
-    public InstanceSocket(string? socketPath = null)
+    public UnixInstanceChannel(string? socketPath = null)
     {
         SocketPath = socketPath ?? DefaultSocketPath();
     }
 
     /// <summary><c>~/.config/idnet/ctl.sock</c> (honors XDG_CONFIG_HOME).</summary>
-    public static string DefaultSocketPath()
-    {
-        var configHome = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        var baseDir = string.IsNullOrWhiteSpace(configHome)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config")
-            : configHome;
-        return Path.Combine(baseDir, "idnet", "ctl.sock");
-    }
+    public static string DefaultSocketPath() => ConfigPaths.File("ctl.sock");
 
-    /// <summary>Attempts to become the owner. Idempotent: a live instance wins, a stale socket (crashed
-    /// instance — nothing answers the probe) is replaced.</summary>
+    /// <inheritdoc />
     public void TryBind()
     {
         lock (_gate)
@@ -63,18 +50,21 @@ public sealed class InstanceSocket : IDisposable
         }
     }
 
-    /// <summary>Sends a URL to the running instance (the second process's hand-off). Throws when no instance
-    /// is listening (the caller then reports "not running").</summary>
-    public static void SendUrl(string socketPath, string url)
+    /// <inheritdoc />
+    public void SendUrl(string url) => SendUrl(SocketPath, url);
+
+    /// <summary>Sends a URL over an AF_UNIX control socket at <paramref name="socketPath"/> (the second process's
+    /// hand-off). Throws when no instance is listening.</summary>
+    internal static void SendUrl(string socketPath, string url)
     {
-        if (url.Length > MaxUrlBytes) throw new ArgumentException($"url is too long to hand off (max {MaxUrlBytes} chars)");
+        if (url.Length > InstanceChannels.MaxUrlBytes) throw new ArgumentException($"url is too long to hand off (max {InstanceChannels.MaxUrlBytes} chars)");
         using var client = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         client.ConnectAsync(new UnixDomainSocketEndPoint(socketPath)).Wait(cts.Token);
         client.SendAsync(Encoding.UTF8.GetBytes(url + "\n"), SocketFlags.None).Wait(cts.Token);
     }
 
-    /// <summary>Stops the listener and unlinks the socket (best effort — the next start re-probes either way).</summary>
+    /// <inheritdoc />
     public void Dispose()
     {
         lock (_gate)
@@ -114,9 +104,9 @@ public sealed class InstanceSocket : IDisposable
         {
             try
             {
-                var buf = new byte[MaxUrlBytes];
+                var buf = new byte[InstanceChannels.MaxUrlBytes];
                 var n = await conn.ReceiveAsync(buf, SocketFlags.None);
-                if (n is <= 0 or > MaxUrlBytes) return;
+                if (n is <= 0 or > InstanceChannels.MaxUrlBytes) return;
                 var url = Encoding.UTF8.GetString(buf, 0, n).Trim('\r', '\n');
                 if (url.Length > 0) UrlReceived?.Invoke(url);
             }

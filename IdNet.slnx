@@ -4,13 +4,16 @@
   </Folder>
   <Folder Name="/SolutionItems/Scripts/">
     <File Path="scripts\build.sh" />
+    <File Path="scripts\build.ps1" />
     <File Path="scripts\deploy-client-exit.sh" />
     <File Path="scripts\deploy-client-node.sh" />
     <File Path="scripts\deploy-desktop.sh" />
     <File Path="scripts\deploy-server.sh" />
     <File Path="scripts\install-service-macos.sh" />
     <File Path="scripts\install-service-linux.sh" />
+    <File Path="scripts\install-service-windows.ps1" />
     <File Path="scripts\url-scheme.sh" />
+    <File Path="scripts\url-scheme-windows.ps1" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/IdNet.Core/IdNet.Core.csproj" />
@@ -18,6 +21,7 @@
     <Project Path="src/IdNet.Client.Core/IdNet.Client.Core.csproj" />
     <Project Path="src/IdNet.Client.Linux/IdNet.Client.Linux.csproj" />
     <Project Path="src/IdNet.Client.Mac/IdNet.Client.Mac.csproj" />
+    <Project Path="src/IdNet.Client.Windows/IdNet.Client.Windows.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/IdNet.Tests/IdNet.Tests.csproj" />

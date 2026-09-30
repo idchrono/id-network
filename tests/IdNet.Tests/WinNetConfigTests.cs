@@ -1,0 +1,106 @@
+using System.Net;
+using Xunit;
+using IdNet.Core.Net;
+using IdNet.Core.Tun;
+
+namespace IdNet.Tests;
+
+/// <summary>The Windows routing computation (IP Helper rows) — verified off-Windows by asserting the pure route lists,
+/// since the real iphlpapi.dll calls are Win32-only. The full-tunnel design is the /1 default split on the Wintun LUID
+/// plus a per-server escape out the physical gateway and LAN-bypass routes (Windows has no SO_MARK/fwmark for
+/// loop-avoidance — same reason as macOS, different API).</summary>
+public class WinNetConfigTests
+{
+    private static readonly NetLuid Tun = new() { LowPart = 10 }; // arbitrary LUIDs: the pure functions only compare them
+    private static readonly NetLuid Phys = new() { LowPart = 20 };
+
+    [Fact]
+    public void FullTunnel_Is_The_1_Split_Plus_A_Server_Escape_Route()
+    {
+        var routes = WinNetConfig.FullTunnelRoutes(Tun, Phys, IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"), null);
+
+        Assert.Equal(3, routes.Count);
+        // Escape FIRST (on the physical egress), then the flip — a half-installed state can never capture idnet's own traffic.
+        var escape = routes[0];
+        Assert.Equal(Phys.AsUlong, escape.IfLuid);
+        Assert.Equal("203.0.113.10/32", escape.DestCidr);
+        Assert.Equal(IPAddress.Parse("192.168.1.1"), escape.NextHop);
+
+        var first = routes[1];
+        Assert.Equal(Tun.AsUlong, first.IfLuid);
+        Assert.Equal("0.0.0.0/1", first.DestCidr);
+        Assert.Equal(IPAddress.Any, first.NextHop); // no gateway: the Wintun driver takes whole packets
+
+        var second = routes[2];
+        Assert.Equal(Tun.AsUlong, second.IfLuid);
+        Assert.Equal("128.0.0.0/1", second.DestCidr);
+    }
+
+    [Fact]
+    public void FullTunnel_With_Lan_Bypass_Puts_Them_First_On_The_Physical_Egress()
+    {
+        var routes = WinNetConfig.FullTunnelRoutes(Tun, Phys, IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"), ["192.168.1.0/24", "  ", "10.0.0.0/8"]);
+
+        Assert.Equal(5, routes.Count);
+        Assert.All(routes.Take(3), r => { Assert.Equal(Phys.AsUlong, r.IfLuid); Assert.Equal(IPAddress.Parse("192.168.1.1"), r.NextHop); });
+        Assert.Equal(["192.168.1.0/24", "10.0.0.0/8", "203.0.113.10/32"], routes.Take(3).Select(r => r.DestCidr)); // blanks skipped
+        Assert.Equal(["0.0.0.0/1", "128.0.0.0/1"], routes.Skip(3).Select(r => r.DestCidr));
+    }
+
+    [Fact]
+    public void The_1_Halves_Are_Always_Ours_Regardless_Of_Interface() // crash recovery: matched by destination alone, on any LUID/gateway
+    {
+        Assert.True(WinNetConfig.IsOurRoute(IPAddress.Any, 1, null, null));
+        Assert.True(WinNetConfig.IsOurRoute(IPAddress.Parse("128.0.0.0"), 1, null, null));
+        // still ours when a full teardown (with inputs) runs — and NOT some other /1-shaped route
+        Assert.False(WinNetConfig.IsOurRoute(IPAddress.Parse("64.0.0.0"), 1, IPAddress.Parse("203.0.113.10"), null));
+    }
+
+    [Fact]
+    public void The_Escape_Matches_Only_Own_Server()
+    {
+        var server = IPAddress.Parse("203.0.113.10");
+        Assert.True(WinNetConfig.IsOurRoute(server, 32, server, null));
+        Assert.False(WinNetConfig.IsOurRoute(IPAddress.Parse("203.0.113.11"), 32, server, null)); // a different host is not ours
+        Assert.False(WinNetConfig.IsOurRoute(server, 32, IPAddress.Parse("198.51.100.7"), null)); // someone else's escape
+    }
+
+    [Theory]
+    [InlineData("192.168.1.0", "192.168.1.0/24")]   // exact network address + prefix match — what Windows installs for a bypass row
+    [InlineData("172.16.0.0", "172.16.0.0/16")]     // the /16's own route: destination is its masked network address
+    public void Lan_Bypass_Matches_The_Listed_Cidr(string destAddr, string cidr) =>
+        Assert.True(WinNetConfig.IsOurRoute(IPAddress.Parse(destAddr), NetConfig.Prefix(cidr), null, [cidr]));
+
+    [Fact]
+    public void Lan_Bypass_Does_Not_Match_A_Foreign_Route()
+    {
+        string[] subnets = ["192.168.1.0/24"];
+        Assert.False(WinNetConfig.IsOurRoute(IPAddress.Parse("172.16.0.0"), 16, null, subnets)); // different destination
+        Assert.False(WinNetConfig.IsOurRoute(IPAddress.Parse("192.168.1.5"), 32, null, subnets)); // same network, wrong prefix length
+    }
+
+    [Fact]
+    public void Non_Ipv4_Rows_Are_Never_Ours() =>
+        Assert.False(WinNetConfig.IsOurRoute(IPAddress.IPv6Any, 1, IPAddress.Parse("203.0.113.10"), ["::/0"]));
+
+    [Theory]
+    [InlineData("192.168.1.5/24", "192.168.1.0")] // masked to the network address, like a route table row would be
+    [InlineData("10.0.0.0/8", "10.0.0.0")]
+    public void TryParseCidr_Masks_To_The_Network_Address(string cidr, string expected)
+    {
+        var ok = WinNetConfig.TryParseCidr(cidr, out var addr, out _);
+        Assert.True(ok);
+        Assert.Equal(IPAddress.Parse(expected), addr);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/24")]
+    [InlineData("not-an-ip/24")]
+    public void TryParseCidr_Rejects_Garbage(string cidr) =>
+        Assert.False(WinNetConfig.TryParseCidr(cidr, out _, out _));
+
+    [Fact]
+    public void The_Tunnel_Mtu_Keeps_Encapsulation_Headroom() =>
+        Assert.Equal(1400, WinNetConfig.TunnelMtu); // same as Linux/Mac: mesh packets are UDP-encapsulated + handshake overhead
+}

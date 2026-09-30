@@ -1,0 +1,51 @@
+using IdNet.Client.App;
+using IdNet.Client.Windows;
+
+// idnet-client-win — the idnet mesh client for Windows (the idnet-client-linux / idnet-client-mac analogue): profiles,
+// one-time join-link/config import, connect/disconnect and a local web UI. The TUN is a Wintun adapter (pre-signed
+// driver from the WireGuard project), routing is IP Helper API P/Invoke — every connection is full tunnel: the classic
+// 0.0.0.0/1 + 128.0.0.0/1 split on the adapter plus a host escape that keeps this client's own traffic to the server
+// on the physical interface (Windows has no fwmark). The same binary doubles as a headless Windows service:
+// `idnet-client-win --config FILE|URL` joins straight from it — nothing else to set up
+// (scripts/install-service-windows.ps1 installs it; scripts/url-scheme-windows.ps1 makes idnet:// join links clickable).
+//
+// Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
+// shared byte-for-byte with the Linux/Mac clients; this project is just the Win32 layer (WinPlatform).
+
+const string Usage = """
+    idnet-client-win — idnet mesh client for Windows (web UI, or a headless service)
+
+      idnet-client-win                            start: profiles + web UI; connect from the browser
+      idnet-client-win --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
+                                           connect immediately — service mode (nothing else to configure); a bare
+                                           argument works too, which is how the idnet:// URL scheme hands it over
+      idnet-client-win cleanup-routing            remove the full-tunnel /1 routes left behind by a killed process
+                                           (crash recovery; run elevated)
+      idnet-client-win peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
+    [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token printed at start)
+      idnet-client-win access-rules …             manage per-peer allow/block rules (%LOCALAPPDATA%\idnet\access-rules.json):
+        list                               show the current rules
+        add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
+                                           hot-reloads this file automatically
+        remove <ruleId|nodeId>             drop one rule by id — or every rule for that node
+
+    Options:
+      --config FILE|URL  a one-time join link (http://…/join/…) from the server's web UI, or a saved config
+                         FILE (offline fallback); a bare argument works too. The link is single-use: this
+                         fetch burns it on the server.
+      --web [PORT]       embedded web UI (default port 8788, binds 127.0.0.1); --web off disables it
+      --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
+       --web-token TOKEN  UI token (default: generated and printed on start)
+       --stealth          with --config: force anti-DPI obfuscation on
+      -v, --version      print the version and exit
+      -h, --help         show this help
+
+    Not available on Windows (the web UI says so too): --exit-node (no iptables MASQUERADE equivalent). Every
+    connection is full tunnel — 0.0.0.0/1 + 128.0.0.0/1 through the Wintun adapter, with a host route that keeps this
+    client's own traffic to the server on the physical interface and LAN-bypass subnets from routing.json staying out.
+
+    Needs elevation (creates/opens the Wintun adapter, edits routes): run from an administrator terminal, or install
+    it as a service (scripts/install-service-windows.ps1). State lives under %LOCALAPPDATA%\idnet\.
+    """;
+
+return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-win", Usage, new WinPlatform()));

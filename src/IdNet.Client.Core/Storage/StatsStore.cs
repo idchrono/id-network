@@ -112,9 +112,9 @@ public sealed class StatsStore : IDisposable
             }, null, tick, tick);
     }
 
-    /// <summary>Next to the profile store: <c>~/.config/idnet/stats.json</c> (no secrets in it, but 0600 by convention).</summary>
-    public static string DefaultPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "stats.json");
+    /// <summary>Next to the profile store: <c>stats.json</c> in the client state dir (<see cref="ConfigPaths.Directory"/>;
+    /// no secrets in it, but 0600 by convention).</summary>
+    public static string DefaultPath => ConfigPaths.File("stats.json");
 
     /// <summary>The active session's counters — null when idle. Called on the sampler thread.</summary>
     public void SetCounterSource(Func<TrafficStats?> counters)

@@ -1,0 +1,156 @@
+---
+type: Component
+title: Windows client (idnet-client-win)
+description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
+tags: [windows, client]
+status: current
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-09-30T09:05:00Z }
+---
+
+# Windows client (`idnet-client-win`) — architecture
+
+The `IdNet.Client.Linux` / `IdNet.Client.Mac` analogue for Windows: one self-contained binary (**`idnet-client-win.exe`**,
+`src/IdNet.Client.Windows`) that reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `ClientConfig`)
+**and** the whole client application — profiles, tunnel engine, CLI, web UI — from
+[`src/IdNet.Client.Core`](desktop-client.md). What this project contains is the Win32 platform layer and a
+`Program.cs`: ~150 lines. That is the point of the split — the Linux, macOS and Windows clients cannot drift in anything
+but the operating system.
+
+## Where the code lives
+
+| concern | lives in | notes |
+|---|---|---|
+| protocol, crypto, `MeshNode`, `DnsServer`, `ClientConfig` | `IdNet.Core` | identical on every client |
+| Wintun adapter (P/Invoke), IP Helper routing rows | `IdNet.Core` (`Tun/WinTun.cs`, `Net/WinNetConfig.cs`) | pure Win32 glue, unit-tested off-Windows through the route-list builders and refusal paths |
+| profiles, `Engine` state machine, stats, access rules, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-client-linux` / `-mac` |
+| the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
+| single-instance channel (named pipe) | `IdNet.Client.Core` (`WinInstanceChannel`, behind `IInstanceChannel`) | Unix keeps its UDS implementation in the same file family |
+| client state dir resolution | `IdNet.Client.Core` (`ConfigPaths`) | `%LOCALAPPDATA%\idnet` on Windows, XDG-aware `~/.config/idnet` elsewhere — one helper for all stores + the instance channel |
+| `WinPlatform` + `Program.cs` (usage text, binary name) | `src/IdNet.Client.Windows` | the entire Windows-specific surface |
+
+`ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-win", Usage, new WinPlatform()))` **is** the program:
+one-shot commands (`cleanup-routing`, `peers`, `access-rules …`), single instance, service mode, web UI and shutdown all
+come from the shared host.
+
+## The platform layer (`WinPlatform`)
+
+| member | Windows |
+|---|---|
+| `CreateTun()` | elevation check first (actionable message — AV/EDR driver-blocks surface as the same access-denied), then a **Wintun** adapter named "idnet" via `wintun.dll` (see below); an existing adapter is reused, so a crash leaves nothing to clean up beyond its routes |
+| `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet |
+| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — every desktop connection is full tunnel, so this runs on every connect; teardown matches routes by destination and never throws |
+| `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
+| `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) |
+
+Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
+`platform.exitNodeReason`, so the shared SPA can explain itself instead of silently doing nothing. `WinPlatform.SetupFullTunnel`
+likewise refuses (before any kernel call) when the resolved server IP is missing — Windows has no SO_MARK/fwmark exemption,
+so without it there is no loop-avoidance escape route and a full tunnel would cut off its own server.
+
+## The TUN device (`WinTun`)
+
+Windows has no `/dev/net/tun`; the TUN equivalent is **Wintun** — WireGuard's pre-signed layer-3 driver, deployed as
+`wintun.dll` next to the executable (the default `DllImport` search path covers that). No kernel development: on first
+adapter creation the DLL installs its own `.sys` through the API. The lifecycle mirrors wireguard-go exactly:
+
+1. `WintunOpenAdapter("idnet")`, falling back to `WintunCreateAdapter(name, "TUN", fixed-GUID)` — reuse-first, so a crash
+   never strands an adapter and re-runs are idempotent.
+2. `WintunStartSession(adapter, capacity)` → the **session ring buffer** is the data path: read with
+   `ReceivePacket` (wait on its event), write with `AllocateSendPacket`/`SendPacket`; a full ring drops silently
+   (`ERROR_BUFFER_OVERFLOW`) rather than blocking the mesh.
+3. Dispose ends the session and closes the adapter — nothing else to tear down.
+
+**Interface identity is read off the open handle, not looked up by name**: `WintunGetAdapterLUID` gives the LUID that all
+routing rows install on. This matters because .NET 10 changed `NetworkInterface.Id` from an int to a string — there is no
+managed path from adapter name → numeric ifindex/LUID anymore, so any design that resolved "idnet" through managed
+networking would be dead on arrival (wireguard-go's open-handle approach sidesteps it entirely).
+
+## Routing (`WinNetConfig`)
+
+IP Helper API P/Invoke — atomic row operations, no console parsing. The full-tunnel shape is the **macOS pattern**, not
+wireguard-go's lower-metric 0.0.0.0/0: all of IPv4 as a `/1` split on the Wintun LUID (`CreateIpForwardEntry2` for
+`0.0.0.0/1` + `128.0.0.0/1`, next hop "no gateway" — the driver takes whole packets), which wins by prefix length alone, so
+**no interface-metric manipulation is needed at all**. Installed in this order:
+
+1. **LAN-bypass rows first** (from machine-local `routing.json`): each CIDR stays on the physical egress out its gateway.
+2. **The per-server escape**: a `/32` host route for the resolved server IP out the physical default gateway — idnet's own
+   control/data traffic must stay on the wire, because Windows has no SO_MARK/fwmark to exempt it (same reason macOS needs
+   this). A half-installed state can never capture its own traffic: the escape exists before either /1 lands.
+3. **The `/1` flip** last.
+
+Teardown is a **stateless matcher**, not an undo log (`IsOurRoute`): both `/1` halves are always ours (nothing else in the
+world installs that pair), and escape/bypass rows match by exact destination+prefix — so it works even after a crash, with
+no saved state. `cleanup-routing` is just this flush with no inputs.
+
+The marshalled structs (`MIB_IPFORWARD_ROW2`, `MIB_UNICASTIPADDRESS_ROW`, `MIB_IPINTERFACE_ROW`, …) are laid out field-for-field
+against the Windows SDK headers and wireguard-windows' Go types; verified x64/arm64 sizes: SockaddrInet=28, IpAddressPrefix=30,
+unicast row=80 (LUID@32), forward row 2=104, interface row=**168**. Two traps that cost real time — see [Known pitfalls](#known-pitfalls).
+
+## Mesh DNS
+
+None on the platform side: parity with Linux/Mac after the DNS-forwarding removal. The shared Engine's zone-only resolver
+(`127.0.0.1:15353`) answers `*.idnet` from live mesh peers and REFUSEs foreign names; system/adapter DNS stays untouched —
+there is no `/etc/resolver` equivalent on Windows, and machine-wide redirection (WFP filter) is deliberately out of scope.
+
+## Configuration storage & single instance
+
+All per-machine state lives under **`%LOCALAPPDATA%\idnet\`** (`profiles.json`, `routing.json`, `access-rules.json`,
+`stats.json`) — resolved by the shared `ConfigPaths` helper (XDG-aware `~/.config/idnet` on Unix). A profile is credential
+material, same as everywhere else. Note: a **LocalSystem service resolves `%LOCALAPPDATA%` to**
+`C:\Windows\System32\config\systemprofile\AppData\Local\idnet` — that's where the service instance keeps its state (the
+install script documents it; `-PurgeData` removes it).
+
+Single instance is behind one seam, `IInstanceChannel`: Unix binds a UDS (`~/.config/idnet/ctl.sock`, unchanged), Windows
+listens on the named pipe **`\\.\pipe\idnet-ctl`** plus a `CreateMutexW` liveness marker — the pipe alone can't distinguish
+"running" from "crashed mid-start", so the mutex is what makes double-start detection reliable. A second instance with an
+`idnet://join?url=…` URL hands it to the running one and exits 0; without a URL it fails with a clear "already running".
+
+## Service mode (LocalSystem)
+
+```
+idnet-client-win --config C:\idnet\office.json [--stealth] [--web off]
+idnet-client-win --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
+```
+
+`--config` (a bare positional works too) is the whole setup — same as Linux/macOS. `scripts/install-service-windows.ps1
+--Config FILE|URL` installs it: a **LocalSystem** service (`New-Service`, auto-start; LocalSystem is elevated, which Wintun
++ routing require), binary copied to `C:\Program Files\idnet\` with `wintun.dll` beside it. Re-running updates in place
+(stop + delete first — no-op on fresh machines); `-Remove` stops and deletes the service (`-PurgeData` also removes
+LocalSystem's state dir). Its console output goes nowhere by default (no journal) — run from an elevated terminal once to
+see the web UI token, or pass `--web-token`.
+
+The **`idnet://` URL scheme IS wired on Windows** (unlike macOS): `scripts/url-scheme-windows.ps1` writes
+`HKCU:\Software\Classes\idnet` per user (`(URL Protocol)` + a `command` default of `"exe" "%1"` — no admin needed), so the
+join page's "Open in idnet app" button works; `-Remove` unregisters.
+
+## Build & deploy
+
+- **Cross-builds from any host**: the project targets plain `net10.0` (no OS-specific managed APIs) and is published with
+  `-r win-x64 --self-contained -p:PublishSingleFile=true` — no `EnableWindowsTargeting`, so `IdNet.slnx` builds on Linux CI
+  unchanged. `scripts/build.ps1` does exactly that into `artifacts/` (version stamped inside via InformationalVersion, same
+  convention as build.sh).
+- **wintun.dll comes from wintun.net**: the WireGuard/wintun GitHub repo carries tags but *no release assets* — official
+  builds live at `https://www.wintun.net/builds/wintun-0.14.1.zip` (`bin/<arch>/wintun.dll`). build.ps1 downloads + extracts
+  it next to the exe on first use (cached afterwards). Only the DLL is needed; the driver `.sys` installs itself through the
+  API on first adapter creation.
+
+## Known pitfalls
+
+- **C# 14 struct rules break marshalled structs silently** (`WinNetConfig`, hit during implementation): CS8983 — a struct
+  with field initializers must declare an explicit constructor; CS8958 — its parameterless one must be public. The fix is a
+  `public SockaddrInet() { }`-style ctor plus dropping redundant scalar pad initializers (CLR natural alignment already pads).
+- **`NL_INTERFACE_OFFLOAD_ROD` is not an enum**: it's a bitfield struct of eight `BOOLEAN : 1` members — one byte, align 1.
+  Modelling it as a C-style enum (4 bytes) shifts every later field in `MIB_IPINTERFACE_ROW` and corrupts the row at runtime;
+  wireguard-windows' Go type (`uint8`) is the reference for what it really is.
+- **.NET 10 changed `NetworkInterface.Id` to a string** — any name→ifindex/LUID lookup through managed networking stopped
+  working in that upgrade; read identity off the open Wintun handle instead (see [The TUN device](#the-tun-device-wintun)).
+
+## MVP limits
+
+- **Needs elevation** (creating/opening a Wintun adapter, editing routes): run from an administrator terminal or as the
+  LocalSystem service. A non-elevated start fails fast with that message before any kernel call; AV/EDR driver-blocks look
+  identical to access-denied and are called out in the same message.
+- Member-only: joins and full-tunnels its own traffic (every connection); it does not act as a mesh exit gateway —
+  `--exit-node` is refused with that reason and `state.exitNode` stays `false`.
+- No per-domain resolver redirection on Windows (`*.idnet` only via the local zone-only resolver) — see [Mesh DNS](#mesh-dns).
+- arm64: Wintun ships it and build.ps1 supports `-Runtime win-arm64`, but x64 is the tested target.
