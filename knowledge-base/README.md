@@ -20,7 +20,7 @@ src/IdNet.Core/     Crypto.cs Noise.cs CipherState.cs Identity.cs Wire.cs Contro
 src/IdNet.Server/   Program.cs   # -> idnet-server: serve (env-driven, no-args) + embedded web UI + DNS + exit node. Linux.
                       DnsStore.cs DnsController.cs   # the mesh's DNS: dns.json persistence + the runtime listener
 src/IdNet.Server/Web/  WebServer.cs static/   # embedded web UI (Kestrel) + static SPA, token-gated
-src/IdNet.Client.Core/  AppLog.cs DeepLink.cs InstanceSocket.cs   # process-wide log, idnet:// parsing, single-instance socket
+src/IdNet.Client.Core/  AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs   # process-wide log, idnet:// parsing, state dir (%LOCALAPPDATA%|~/.config/idnet), single-instance channel (UDS | named pipe)
                      App/DesktopApp.cs ClientHost.cs   # orchestrator + binary host (one-shot commands, service mode, web UI)
                      Tunnel/Engine.cs   # tunnel engine state machine (+ ConnectParams/TunnelState)
                      Storage/ProfileStore.cs StatsStore.cs AccessRuleStore.cs RoutingSettings.cs   # ~/.config/idnet persistence
@@ -31,6 +31,7 @@ src/IdNet.Client.Core/  AppLog.cs DeepLink.cs InstanceSocket.cs   # process-wide
                           LinuxPlatform.cs   # IClientPlatform impl: TUN, ip routing, iptables MASQUERADE
                           ExtendedMode/   # cgroup app marking + :53 DNS interception + domain rules (LinuxExtendedMode et al.)
  src/IdNet.Client.Mac/  Program.cs MacPlatform.cs   # -> idnet-client-mac (the macOS client): utun + ifconfig/route + /etc/resolver; no extended mode/tray by design, so nothing to group beyond the seam impl
+ src/IdNet.Client.Windows/  Program.cs WinPlatform.cs   # -> idnet-client-win.exe (the Windows client): Wintun TUN + IP Helper routing (/1 split + escape); plain net10.0, cross-builds from any host; exit node refused by name
 tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegrationTests.cs RegistryContractTests.cs
                       NetworkStoreTests.cs ClientStoreTests.cs PerClientKeyTests.cs MultiNetworkTests.cs DnsServerTests.cs
                         DnsIntegrationTests.cs MultiNetworkDataPlaneTests.cs WebApiTests.cs ClientConfigTests.cs
@@ -38,6 +39,7 @@ tests/IdNet.Tests/  HandshakeTests.cs IntegrationTests.cs ClientSplitIntegration
                         MacTunFramingTests.cs MacNetConfigTests.cs MacPlatformTests.cs ControlClient.cs (shared test helper)
 scripts/              build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh deploy-desktop.sh
                       deploy-client-exit.sh deploy-client-node.sh url-scheme.sh
+                      build.ps1 install-service-windows.ps1 url-scheme-windows.ps1   # Windows client: cross-build (+wintun.dll from wintun.net), LocalSystem service, idnet:// registry scheme
 ```
 
 ## Quick start

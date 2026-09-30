@@ -19,6 +19,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [Coordination server](server.md) — VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS, data-dir backups
 * [Linux desktop client](desktop-client.md) — Profiles, embedded web UI, service mode, full-tunnel connections (all traffic via the mesh's advertised exit node), runtime exit-node selection, local DNS resolver
 * [macOS client](macos-client.md) — The same client on Darwin: utun TUN, ifconfig/route full tunnel (/1 default split + escape route), `/etc/resolver` mesh DNS, launchd service; shares `IdNet.Client.Core` with the Linux client and refuses the exit-node role by name
+* [Windows client](windows-client.md) — The same client on Windows: Wintun TUN (pre-signed driver via wintun.dll), IP Helper API full tunnel (/1 split + server escape, LUID from the open handle), LocalSystem service mode, `idnet://` registry scheme; cross-builds from any host as plain net10.0
 * [Android client](android-client.md) — .NET for Android client with platform-specific TUN, exit-node selection, server-controlled DNS via in-place VpnService rebuilds, in-session auto-reconnect with dead-on-arrival detection and a TUN liveness self-test, one-time join-link flow
 
 ## Usage
