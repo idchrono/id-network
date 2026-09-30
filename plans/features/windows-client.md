@@ -50,8 +50,8 @@ A headless Windows client `idnet-client-win` (project `src/IdNet.Client.Windows`
 - [ ] Web UI (`--web`) serves the same pages/API as Linux/Mac from the embedded assets; token guard works
 - [ ] Profiles/stats/access-rules/routing.json persist under `%LOCALAPPDATA%\idnet\`
 - [ ] Running without admin fails fast with a clear message before TUN creation; running as a Windows service (LocalSystem) works
-- [ ] `IdNet.slnx` builds on Linux CI unchanged; idnet-client-win builds on Windows (and/or cross-builds via EnableWindowsTargeting); tests pass
-- [ ] Exit-node mode either works (forwarding + NAT for the overlay range) or is explicitly refused with a documented reason string
+- [x] `IdNet.slnx` builds on Linux CI unchanged; idnet-client-win cross-builds from any host (plain net10.0 + `-r win-x64`, no EnableWindowsTargeting); tests pass (WinNetConfigTests/WinPlatformTests/ConfigPathsTests off-Windows)
+- [x] Exit-node mode either works (forwarding + NAT for the overlay range) or is explicitly refused with a documented reason string — refused by name (`ExitNodeUnsupported`), unit-tested in WinPlatformTests
 
 ## Approach
 
@@ -72,3 +72,14 @@ A headless Windows client `idnet-client-win` (project `src/IdNet.Client.Windows`
 - **arm64 support**: Wintun ships arm64; confirm `dotnet publish -r win-arm64` single-file works, else x64 only initially.
 - **Solution/CI**: IdNet.slnx is an unconditional project list built on Linux CI — adding net10.0-windows needs EnableWindowsTargeting (cross-build from any host) or conditional exclusion; decide before starting. build.ps1 vs extending build.sh with a Windows path.
 - **Service + session 0**: deep-link handoff to a service-session instance across sessions needs testing (pipe ACLs / UDS visibility); interactive double-start is the common case and works per-user (%LOCALAPPDATA% paths).
+
+## Resolved Decisions (implementation)
+
+- **TFM / cross-build**: plain `net10.0` inherited from Directory.Build.props — NOT `net10.0-windows`. The Windows project has no OS-specific managed APIs, so it builds and tests on Linux CI unchanged; the win-x64 binary comes out of `-r win-x64 --self-contained -p:PublishSingleFile=true` (verified from a Linux host). No EnableWindowsTargeting needed anywhere in IdNet.slnx.
+- **Interface identity**: .NET 10 changed `NetworkInterface.Id` to a string, so there is no managed path from adapter name → numeric ifindex/LUID. WinPlatform therefore keeps its own `WinTun` reference and reads the LUID off the open handle (`WintunGetAdapterLUID`, wireguard-go's approach); every routing entry point takes a `NetLuid` directly (no name lookup at all).
+- **Full-tunnel shape**: the macOS /1 split + per-server escape, not wireguard-go's lower-metric 0.0.0.0/0 — wins by prefix length alone, so no interface-metric manipulation and nothing to restore on teardown beyond deleting our own rows (matched statelessly: both /1 halves are always ours; escape/bypass match destination+prefix).
+- **Exit node**: refused by name (`ExitNodeUnsupported` = "needs iptables MASQUERADE…") — the HNetCfg/ICS route was not attempted, per the plan's fallback.
+- **Single instance**: named pipe `\\.\pipe\idnet-ctl` + a `CreateMutexW` liveness marker (the pipe alone can't distinguish "running" from "crashed mid-start"); Unix keeps UDS behind the same `IInstanceChannel` seam.
+- **Config dir**: `%LOCALAPPDATA%\idnet` on Windows, XDG-aware `~/.config/idnet` elsewhere — one helper (`IdNet.Client.ConfigPaths`) used by all stores + the instance channel; note a LocalSystem service resolves %LOCALAPPDATA% to systemprofile's profile (documented in install-service-windows.ps1).
+- **C# 14 marshalled structs**: CS8983/CS8958 — any struct with field initializers needs an explicit public parameterless constructor. Verified x64/arm64 sizes against the Windows SDK headers + wireguard-windows' Go types: SockaddrInet=28, IpAddressPrefix=30, MIB_UNICASTIPADDRESS_ROW=80 (LUID@32), MIB_IPFORWARD_ROW2=104, MIB_IPINTERFACE_ROW=168 (`NL_INTERFACE_OFFLOAD_ROD` is a 1-byte bitfield struct, not an enum).
+- **Wintun distribution**: the WireGuard/wintun GitHub repo carries tags but NO release assets — official builds live at `https://www.wintun.net/builds/wintun-0.14.1.zip` (`bin/<arch>/wintun.dll`). scripts/build.ps1 downloads + extracts it next to the exe on first build; only the DLL is needed (the .sys driver installs itself through the API on first adapter creation).

@@ -17,8 +17,7 @@ public sealed class RoutingSettings
     /// <summary>The default LAN — the seed value profiles used to carry, so a fresh install behaves exactly as before.</summary>
     public const string DefaultLan = "192.168.1.0/24";
 
-    public static string DefaultPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "routing.json");
+    public static string DefaultPath => ConfigPaths.File("routing.json");
 
     public RoutingSettings(string? path = null)
     {

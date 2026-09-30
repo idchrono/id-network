@@ -18,9 +18,10 @@ public sealed class AccessRuleStore : IDisposable
     /// <summary>The live policy handed to every MeshNode — the TUN path reads it on every packet.</summary>
     public PeerAccessPolicy Policy { get; }
 
-    /// <summary><c>~/.config/idnet/access-rules.json</c>, next to profiles/stats (no secrets in it, but 0600 by convention).</summary>
-    public static string DefaultPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet", "access-rules.json");
+    /// <summary><c>access-rules.json</c> in the client state dir (<see cref="ConfigPaths.Directory"/> —
+    /// <c>%LOCALAPPDATA%\idnet</c> on Windows, <c>~/.config/idnet</c> elsewhere), next to profiles/stats (no secrets
+    /// in it, but 0600 by convention).</summary>
+    public static string DefaultPath => ConfigPaths.File("access-rules.json");
 
     /// <param name="path">Override for tests; null = the default location.</param>
     public AccessRuleStore(string? path = null)

@@ -14,10 +14,10 @@ namespace IdNet.Client.App;
 public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatform Platform);
 
 /// <summary>The client binary itself, minus the operating system: one-shot commands, the single-instance control
-/// socket and its <c>idnet://</c> hand-off, service mode (<c>--config FILE|URL</c>), the embedded web UI, signal
-/// handling and shutdown. Every platform client (<c>idnet-client-linux</c>, <c>idnet-client-mac</c>) is a
-/// <see cref="IClientPlatform"/> implementation plus a <c>Program.cs</c> that calls this — so the two binaries
-/// cannot drift in anything but the OS layer.</summary>
+/// channel (<see cref="InstanceChannels"/>) and its <c>idnet://</c> hand-off, service mode (<c>--config FILE|URL</c>),
+/// the embedded web UI, signal handling and shutdown. Every platform client (<c>idnet-client-linux</c>,
+/// <c>idnet-client-mac</c>, <c>idnet-client-win</c>) is a <see cref="IClientPlatform"/> implementation plus a
+/// <c>Program.cs</c> that calls this — so the binaries cannot drift in anything but the OS layer.</summary>
 public static class ClientHost
 {
     public static async Task<int> RunAsync(string[] args, ClientHostOptions o)
@@ -57,10 +57,11 @@ public static class ClientHost
 
         // ---- single instance (plan join-links) ---------------------------------------------------------------
         // The idnet:// URL-scheme handler spawns a second process, so exactly one process may own the app: the owner
-        // binds the control socket. A second process that carries a URL (deep link / --config URL) hands it off over
-        // the socket and exits 0 (the running instance imports it — never auto-connects, it must not yank a live
-        // session); a second process without a URL exits with a clear error instead of a TUN/port clash.
-        var instance = new InstanceSocket();
+        // binds its control channel (AF_UNIX socket on Unix, named pipe + mutex on Windows — InstanceChannels picks).
+        // A second process that carries a URL (deep link / --config URL) hands it off over the channel and exits 0
+        // (the running instance imports it — never auto-connects, it must not yank a live session); a second process
+        // without a URL exits with a clear error instead of an adapter/port clash.
+        var instance = InstanceChannels.Create();
         instance.TryBind();
         if (!instance.OwnsInstance)
         {
@@ -68,7 +69,7 @@ public static class ClientHost
             {
                 try
                 {
-                    InstanceSocket.SendUrl(instance.SocketPath, opts.ConfigPath);
+                    instance.SendUrl(opts.ConfigPath);
                     Console.WriteLine($"profile import handed to the running {o.Binary} instance (it shows up in that web ui's log)");
                     return 0;
                 }
