@@ -9,11 +9,12 @@ internal static class WintunSys
 {
     private const string Lib = "wintun.dll";
 
-    // Adapter lifecycle. Names are wide strings (LPCWSTR). Closing a handle obtained from CreateAdapter REMOVES the
-    // adapter; closing one from OpenAdapter only releases it — so an existing "idnet" adapter survives clean shutdowns.
-    [DllImport(Lib, SetLastError = true)] internal static extern IntPtr WintunCreateAdapter(string name, string tunnelType, IntPtr requestedGuid);
+    // Adapter lifecycle. Names are wide strings (LPCWSTR) — hence CharSet.Unicode: the DllImport default is ANSI, which
+    // hands wintun single-byte text it then reads as UTF-16 garbage. Closing a handle obtained from CreateAdapter
+    // REMOVES the adapter; closing one from OpenAdapter only releases it — so an existing "idnet" adapter survives clean shutdowns.
+    [DllImport(Lib, SetLastError = true, CharSet = CharSet.Unicode)] internal static extern IntPtr WintunCreateAdapter(string name, string tunnelType, IntPtr requestedGuid);
 
-    [DllImport(Lib, SetLastError = true)] internal static extern IntPtr WintunOpenAdapter(string name);
+    [DllImport(Lib, SetLastError = true, CharSet = CharSet.Unicode)] internal static extern IntPtr WintunOpenAdapter(string name);
 
     [DllImport(Lib)] internal static extern void WintunCloseAdapter(IntPtr adapter);
 
