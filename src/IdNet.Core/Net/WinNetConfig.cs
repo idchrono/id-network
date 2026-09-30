@@ -271,7 +271,8 @@ public static class WinNetConfig
     // bool is the 4-byte Win32 BOOL — hence [MarshalAs(U1)] on each. WinNetConfigTests pins sizes and offsets.
 
     /// <summary>SOCKADDR_INET as used for IPv4: family(2)+port(2, network order)+s_addr(4, NETWORK byte order)+zero[8]
-    /// = 16 bytes, padded to the union's 28 (sockaddr_in6 size). Alignment 2.</summary>
+    /// = 16 bytes, padded to the union's 28 (sockaddr_in6 size). NATIVE alignment is 4 (sockaddr_in6 carries ULONGs),
+    /// but this managed mirror only aligns to 2 — every struct embedding it pads explicitly to the native offsets.</summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct SockaddrInet
     {
@@ -296,13 +297,14 @@ public static class WinNetConfig
         private const int AddrOffset = 2; // s_addr sits at sockaddr offset 4 = after family(2) + port(2) -> index 2 in _rest
     }
 
-    /// <summary>IP_ADDRESS_PREFIX: SOCKADDR_INET(28) + UINT8 PrefixLength, padded to alignment 2 -> 30 bytes.</summary>
+    /// <summary>IP_ADDRESS_PREFIX: SOCKADDR_INET(28) + UINT8 PrefixLength, padded to SOCKADDR_INET's alignment 4 -> 32
+    /// bytes (verified against a live GetBestRoute2 row: the next field starts at +32).</summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct IpAddressPrefix
     {
         public SockaddrInet Prefix;
         public byte PrefixLength;
-        private byte _pad; // trailing pad: C rounds the struct up to its alignment (2) -> sizeof == 30
+        private byte _pad1, _pad2, _pad3; // trailing pad: C rounds the struct up to its alignment (4) -> sizeof == 32
     }
 
     /// <summary>MIB_UNICASTIPADDRESS_ROW — x64 layout. LUID is a raw u64 here because NET_LUID's union carries an
@@ -326,27 +328,27 @@ public static class WinNetConfig
         public long CreationTimeStamp;       // @72..79 (LARGE_INTEGER, i64 aligns to 8 -> offset 72 is a multiple of 8)
     }
 
-    /// <summary>MIB_IPFORWARD_ROW2 — x64 layout. sizeof == 104: the trailing pad rounds up to the LUID's alignment 8.</summary>
+    /// <summary>MIB_IPFORWARD_ROW2 — x64 layout, offsets verified byte-for-byte against a live GetBestRoute2 row.
+    /// sizeof == 104 (already a multiple of the LUID's alignment 8 — no trailing pad).</summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct MibIpForwardRow2
     {
         public ulong InterfaceLuid;          // @0..7   (align 8, offset 0)
         public uint InterfaceIndex;          // @8..11
-        public IpAddressPrefix DestinationPrefix; // @12..41 (30 bytes, align 2 — offset 12 is even)
-        public SockaddrInet NextHop;         // @42..69 (align 2 — offset 42 is even)
-        public byte SitePrefixLength;        // @70
-        private byte _p1;                // -> ValidLifetime (u32) aligns to 4
-        public uint ValidLifetime;           // @72..75
-        public uint PreferredLifetime;       // @76..79
-        public uint Metric;                  // @80..83
-        public uint Protocol;                // @84..87 (NL_ROUTE_PROTOCOL enum = int — offset 84 is a multiple of 4)
-        [MarshalAs(UnmanagedType.U1)] public bool Loopback;                // @88
-        [MarshalAs(UnmanagedType.U1)] public bool AutoconfigureAddress;    // @89
-        [MarshalAs(UnmanagedType.U1)] public bool Publish;                 // @90
-        [MarshalAs(UnmanagedType.U1)] public bool Immortal;                // @91
-        public uint Age;                     // @92..95 (offset 92 is a multiple of 4)
-        public uint Origin;                  // @96..99 (NL_ROUTE_ORIGIN enum = int)
-        private byte _t1, _t2, _t3, _t4; // trailing pad -> sizeof == 104 (multiple of the LUID's alignment 8)
+        public IpAddressPrefix DestinationPrefix; // @12..43 (32 bytes, align 4)
+        public SockaddrInet NextHop;         // @44..71 (align 4 — offset 44 is a multiple of 4)
+        public byte SitePrefixLength;        // @72
+        private byte _p1, _p2, _p3;          // -> ValidLifetime (u32) aligns to 4
+        public uint ValidLifetime;           // @76..79
+        public uint PreferredLifetime;       // @80..83
+        public uint Metric;                  // @84..87
+        public uint Protocol;                // @88..91 (NL_ROUTE_PROTOCOL enum = int)
+        [MarshalAs(UnmanagedType.U1)] public bool Loopback;                // @92
+        [MarshalAs(UnmanagedType.U1)] public bool AutoconfigureAddress;    // @93
+        [MarshalAs(UnmanagedType.U1)] public bool Publish;                 // @94
+        [MarshalAs(UnmanagedType.U1)] public bool Immortal;                // @95
+        public uint Age;                     // @96..99
+        public uint Origin;                  // @100..103 (NL_ROUTE_ORIGIN enum = int)
     }
 
     /// <summary>MIB_IPINTERFACE_ROW — x64 layout. NL_INTERFACE_OFFLOAD_ROD is a one-byte bitfield struct in nldef.h,

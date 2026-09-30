@@ -101,11 +101,12 @@ public class WinNetConfigTests
     public void TryParseCidr_Rejects_Garbage(string cidr) =>
         Assert.False(WinNetConfig.TryParseCidr(cidr, out _, out _));
 
-    // Marshalled layouts vs netioapi.h (x64/arm64). A drift here makes the Set*/Create* calls fail with
+    // Marshalled layouts vs netioapi.h (x64/arm64), MIB_IPFORWARD_ROW2 cross-checked against a raw GetBestRoute2 dump
+    // (SOCKADDR_INET aligns to 4, so IP_ADDRESS_PREFIX is 32 bytes). A drift here makes the Set*/Create* calls fail with
     // ERROR_INVALID_PARAMETER(87): BOOLEAN is ONE byte, while the marshaller's default for bool is the 4-byte Win32 BOOL.
     [Theory]
     [InlineData(typeof(WinNetConfig.SockaddrInet), 28)]
-    [InlineData(typeof(WinNetConfig.IpAddressPrefix), 30)]
+    [InlineData(typeof(WinNetConfig.IpAddressPrefix), 32)]
     [InlineData(typeof(WinNetConfig.MibUnicastIpAddressRow), 80)]
     [InlineData(typeof(WinNetConfig.MibIpForwardRow2), 104)]
     [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), 168)]
@@ -123,10 +124,14 @@ public class WinNetConfigTests
     [InlineData(typeof(WinNetConfig.MibUnicastIpAddressRow), "SkipAsSource", 61)]
     [InlineData(typeof(WinNetConfig.MibUnicastIpAddressRow), "DadState", 64)]
     [InlineData(typeof(WinNetConfig.MibUnicastIpAddressRow), "CreationTimeStamp", 72)]
-    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Metric", 80)]
-    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Loopback", 88)]
-    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Age", 92)]
-    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Origin", 96)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "DestinationPrefix", 12)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "NextHop", 44)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "SitePrefixLength", 72)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "ValidLifetime", 76)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Metric", 84)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Loopback", 92)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Age", 96)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Origin", 100)]
     public void Iphlpapi_Row_Fields_Sit_At_The_Native_Offsets(Type row, string field, int offset) =>
         Assert.Equal(offset, (int)Marshal.OffsetOf(row, field));
 
@@ -185,6 +190,48 @@ public class WinNetConfigTests
         Assert.NotEqual(0UL, best.Value.IfLuid.AsUlong);
         Assert.Contains(WinNetConfig.ForwardTable4(), r => r.InterfaceLuid == best.Value.IfLuid.AsUlong);
         Assert.Equal(IPAddress.Any, best.Value.NextHop); // loopback is on-link: no gateway
+    }
+
+    // The bytes CreateIpForwardEntry2 actually reads, laid out as a live GetBestRoute2 row showed them: getting NextHop
+    // two bytes early made Windows read family 0 (AF_UNSPEC) and install the server escape as an on-link /32 with metric 256.
+    [Fact]
+    public void Forward_Row_Marshals_NextHop_And_Metric_At_The_Native_Offsets()
+    {
+        var row = new WinNetConfig.MibIpForwardRow2
+        {
+            DestinationPrefix = new WinNetConfig.IpAddressPrefix { Prefix = new WinNetConfig.SockaddrInet(), PrefixLength = 32 },
+            NextHop = new WinNetConfig.SockaddrInet(),
+            Metric = 7,
+        };
+        row.DestinationPrefix.Prefix.SetAddress(IPAddress.Parse("138.16.166.242"));
+        row.NextHop.SetAddress(IPAddress.Parse("10.10.92.1"));
+
+        var bytes = new byte[Marshal.SizeOf<WinNetConfig.MibIpForwardRow2>()];
+        var mem = Marshal.AllocHGlobal(bytes.Length);
+        try { Marshal.StructureToPtr(row, mem, false); Marshal.Copy(mem, bytes, 0, bytes.Length); }
+        finally { Marshal.FreeHGlobal(mem); }
+
+        Assert.Equal(new byte[] { 2, 0, 0, 0, 138, 16, 166, 242 }, bytes[12..20]); // DestinationPrefix.Prefix: family, port, s_addr
+        Assert.Equal(32, bytes[40]);                                                  // DestinationPrefix.PrefixLength
+        Assert.Equal(new byte[] { 2, 0, 0, 0, 10, 10, 92, 1 }, bytes[44..52]);        // NextHop: family, port, s_addr
+        Assert.Equal(7u, BitConverter.ToUInt32(bytes, 84));                          // Metric
+    }
+
+    // The server escape route is installed with exactly this next hop: 0.0.0.0 here would make Windows ARP for the
+    // server on the LAN (an on-link /32) and black-hole the control link the moment full tunnel comes up.
+    [Fact]
+    public void Best_Route_To_The_Internet_Carries_The_Default_Gateway()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var dflt = WinNetConfig.ForwardTable4()
+            .Where(r => r.DestinationPrefix.PrefixLength == 0 && r.NextHop.Address() is { } nh && !nh.Equals(IPAddress.Any))
+            .OrderBy(r => r.Metric).FirstOrDefault();
+        if (dflt.NextHop._rest is null) return; // no default gateway on this host — nothing to compare
+
+        var best = WinNetConfig.GetBestRoute4(IPAddress.Parse("198.51.100.1")); // TEST-NET-2: routed via the default, never on-link
+        Assert.NotNull(best);
+        Assert.NotEqual(IPAddress.Any, best.Value.NextHop);
+        Assert.Contains(WinNetConfig.ForwardTable4(), r => r.InterfaceLuid == best.Value.IfLuid.AsUlong && best.Value.NextHop.Equals(r.NextHop.Address()));
     }
 
     // LPCWSTR parameters need CharSet.Unicode: the DllImport default (ANSI) hands the callee single-byte text that it

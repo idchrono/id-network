@@ -188,6 +188,9 @@ public sealed class MeshNode : IAsyncDisposable
         NodeIdHex = Identity.Display(kp.Id);
         _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1")); // parse always; sealing is gated by Options.Stealth
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
+        // Windows reports an ICMP port-unreachable for an earlier send as WSAECONNRESET on the NEXT receive — on a socket
+        // that talks to many peers that is noise, not a failure. SIO_UDP_CONNRESET off makes it behave like Linux/macOS.
+        if (OperatingSystem.IsWindows()) _udp.Client.IOControl(unchecked((int)0x9800000C) /* SIO_UDP_CONNRESET */, [0, 0, 0, 0], null);
         var marked = _opt.FullTunnel && OperatingSystem.IsLinux() && TryMark(_udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN)
         var protectedFromTun = _opt.ProtectSocket?.Invoke(_udp.Client) ?? false;           // Android: VpnService.protect keeps our traffic out of the TUN
         _directSendsBypassTunnel = !_opt.FullTunnel || marked || protectedFromTun;
@@ -572,6 +575,14 @@ public sealed class MeshNode : IAsyncDisposable
             try { r = await _udp.ReceiveAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
+            catch (SocketException e) when (!ct.IsCancellationRequested)
+            {
+                // This loop runs fire-and-forget: letting a socket error escape would end ALL receives silently (the
+                // symptom: every handshake "went unanswered"). Log it, back off briefly so a persistent error can't spin, go on.
+                Diag?.Invoke($"udp: receive failed ({e.SocketErrorCode}: {e.Message}) — loop continues");
+                try { await Task.Delay(100, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+                continue;
+            }
 
             try // a single malformed or foreign packet must never kill the receive loop — log and keep going
             {
