@@ -47,12 +47,10 @@ public sealed class IdNetVpnService : VpnService
     private NetworkCallback? _netCb;
     private ConnectionConfig? _activeCfg;
 
-    private readonly SemaphoreSlim _dnsRebuildGate = new(1, 1);
-
     // Every session transition (teardown + connect) runs under this single gate, so a user Connect can never race the auto-reconnect loop's in-flight attempt on _cts/_node/_deferred. Held only for the duration of the transition — not while a healthy session is up.
     private readonly SemaphoreSlim _transitionGate = new(1);
 
-    // Liveness wrapper around the live AndroidTun (null until established) — see StartTunSelfTest; swapped with it on DNS rebuilds, nulled on teardown.
+    // Liveness wrapper around the live AndroidTun (null until established) — see StartTunSelfTest; nulled on teardown.
     private volatile TunSelfTest? _tunProbe;
 
     // In-session auto-reconnect (plan auto-reconnect): a live tunnel can die without user action — the system tears the VPN fd away on Wi-Fi↔LTE handover / airplane mode, and a server restart reassigns overlay IPs. The loop below rebuilds the session with the same config, bounded by MeshNode.MaxReconnectAttempts so a permanently broken setup ends in a visible "press Connect" state instead of retrying forever.
@@ -138,13 +136,13 @@ public sealed class IdNetVpnService : VpnService
             if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true);
             AddLocalSubnetBypass(builder, cfg);
 
+            // No explicit resolver — same behaviour as the desktop clients: name resolution uses the phone's default
+            // resolvers and those :53 packets flow through the full tunnel via PickExitPeer, so DNS follows the
+            // selected exit node automatically. The server's DnsPolicy endpoint (the gateway's overlay IP) is NOT a
+            // listener anything serves — pointing AddDnsServer at it made every lookup fail once a specific gateway
+            // was chosen. It stays informational only here.
             if (_node.Dns is { } dnsEp)
-            {
-                builder.AddDnsServer(dnsEp.Ip);
-                if (!cfg.FullTunnel && !IsOverlay(IPAddress.Parse(dnsEp.Ip))) builder.AddRoute($"{dnsEp.Ip}", 32);
-                AppLog.Add($"dns: phone resolver -> {dnsEp.Ip}:{dnsEp.Port} (served by the gateway)" +
-                    (dnsEp.Port == 53 ? "" : " — NOTE: Android can only query UDP/53, so a non-53 port will not resolve"));
-            }
+                AppLog.Add($"dns: policy says {dnsEp.Ip}:{dnsEp.Port} — informational only; resolvers ride the tunnel via the active gateway");
 
             if (cfg.AllowedApps is { Count: > 0 })
                 foreach (var pkg in cfg.AllowedApps)
@@ -205,55 +203,9 @@ public sealed class IdNetVpnService : VpnService
 
     private void OnDnsPolicyChanged(DnsEndpoint? dns)
     {
-        AppLog.Add(dns is null
-            ? "dns: policy cleared — rebuilding tunnel without DNS"
-            : $"dns: policy changed to {dns.Ip}:{dns.Port} — rebuilding tunnel with new DNS");
-        _ = Task.Run(() => RebuildTunnelForDnsAsync(dns));
-    }
-
-    private async Task RebuildTunnelForDnsAsync(DnsEndpoint? dns)
-    {
-        if (!await _dnsRebuildGate.WaitAsync(0).ConfigureAwait(false))
-        {
-            AppLog.Add("dns: rebuild already in progress — skipping");
-            return;
-        }
-        try
-        {
-            if (_cts is null || _deferred is null) return;
-            await RebuildSingleTunnelForDnsAsync(dns).ConfigureAwait(false);
-        }
-        catch (Exception ex) { AppLog.Add($"dns: tunnel rebuild failed: {ex.Message}"); }
-        finally { _dnsRebuildGate.Release(); }
-    }
-
-    private Task RebuildSingleTunnelForDnsAsync(DnsEndpoint? dns)
-    {
-        var cfg = _activeCfg ?? throw new InvalidOperationException("no active config for DNS rebuild");
-        var ip = _node?.OverlayIp ?? throw new InvalidOperationException("no overlay IP for DNS rebuild");
-        AppLog.Add("dns: rebuilding VPN interface…");
-        var builder = new Builder(this)!;
-        builder.SetSession("idnet")
-            .AddAddress($"{ip}", 16)
-            .AddRoute("100.64.0.0", 16);
-        if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true);
-        AddLocalSubnetBypass(builder, cfg);
-        if (dns is not null)
-        {
-            builder.AddDnsServer(dns.Ip);
-            if (!cfg.FullTunnel && !IsOverlay(IPAddress.Parse(dns.Ip))) builder.AddRoute($"{dns.Ip}", 32);
-        }
-        if (cfg.AllowedApps is { Count: > 0 })
-            foreach (var pkg in cfg.AllowedApps)
-                try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Add($"skipping app {pkg}: {ex.Message}"); }
-        var pfd = builder.Establish();
-        if (pfd is null) { AppLog.Add("dns: VpnService.Builder established nothing during rebuild"); return Task.CompletedTask; }
-        _tunProbe = new TunSelfTest(new AndroidTun(pfd, "idnet")); // keep the liveness wrapper in place across hot-swaps — DeferredTun.Swap disposes the old inner (and its probe) for us
-        _deferred.Swap(_tunProbe);
-        AppLog.Add(dns is null
-            ? "dns: tunnel rebuilt — no DNS server configured"
-            : $"dns: tunnel rebuilt — resolver -> {dns.Ip}:{dns.Port}");
-        return Task.CompletedTask;
+        // Log only. The policy endpoint is not used for resolution on Android (see ConnectAsync): name queries ride
+        // the full tunnel via PickExitPeer, so a gateway selection changes egress live — no tunnel rebuild needed.
+        AppLog.Add(dns is null ? "dns: policy cleared" : $"dns: policy changed to {dns.Ip}:{dns.Port} (informational only)");
     }
 
     /// <summary>The full-tunnel LAN bypass (a machine-local setting, not per profile): each configured CIDR becomes a
@@ -281,8 +233,6 @@ public sealed class IdNetVpnService : VpnService
             return $"{ex.Message} — server not reachable: check it is running, the port is forwarded through NAT/firewall, and your carrier allows inbound connections";
         return ex.Message;
     }
-
-    private static bool IsOverlay(System.Net.IPAddress a) => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && a.GetAddressBytes() is [100, 64, ..];
 
     private static bool IsPrivateLan(System.Net.IPAddress a) =>
         a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && new byte[] { 10, 127 } .Contains(a.GetAddressBytes()[0]) ||

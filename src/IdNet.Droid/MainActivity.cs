@@ -31,7 +31,8 @@ public sealed class MainActivity : Activity
     private Spinner _gatewaySpinner = null!;
     private TextView _gatewayLabel = null!;
     private LinearLayout _gatewayRow = null!;
-    private bool _gatewaySwitching;
+    private List<string> _gatewayIds = [];
+    private List<string> _gatewayNames = [];
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -74,25 +75,7 @@ public sealed class MainActivity : Activity
         _gatewayRow.AddView(_gatewayLabel, Lp(LinearLayout.LayoutParams.MatchParent));
         _gatewaySpinner = new Spinner(this);
         _gatewayRow.AddView(_gatewaySpinner, Lp(LinearLayout.LayoutParams.MatchParent));
-        _gatewaySpinner.ItemSelected += (_, e) =>
-        {
-            if (_gatewaySwitching || e.Position < 0) return;
-            var settings = ProfileStore.LoadConnectionSettings(this);
-            string? nodeIdHex = null;
-            if (e.Position > 0)
-            {
-                var item = _gatewaySpinner.GetItemAtPosition(e.Position)?.ToString();
-                if (item is not null)
-                {
-                    var sep = item.LastIndexOf(" (");
-                    if (sep > 0) nodeIdHex = item[..sep];
-                }
-            }
-                        ProfileStore.SaveConnectionSettings(this, settings with { PreferredExitNodeId = nodeIdHex });
-            _gatewayLabel.Text = nodeIdHex is null ? "Exit node: auto" : $"Exit node: {nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}";
-            AppLog.Add(nodeIdHex is null ? "gateway: preference cleared (auto)" : $"gateway: selected {nodeIdHex}");
-            IdNetVpnService.ActiveNode?.SetPreferredGateway(nodeIdHex);
-        };
+        _gatewaySpinner.ItemSelected += OnGatewayItemSelected;
         var gwLp = Lp(LinearLayout.LayoutParams.MatchParent); gwLp.TopMargin = 8;
         form.AddView(_gatewayRow, gwLp);
         _gatewayRow.Visibility = ViewStates.Gone;
@@ -161,6 +144,26 @@ public sealed class MainActivity : Activity
         UpdateUi();
     }
 
+    // Position 0 is "auto"; item i (i >= 1) maps to gateway index i-1 in _gatewayIds.
+    private void OnGatewayItemSelected(object? sender, AdapterView.ItemSelectedEventArgs e)
+    {
+        // Swapping the adapter posts an async ItemSelected(0); ignore stale events that no longer match
+        // the current selection (same guard pattern as the profile spinner above).
+        if (_gatewaySpinner.SelectedItemPosition != e.Position) return;
+        var settings = ProfileStore.LoadConnectionSettings(this);
+        string? nodeIdHex = null;
+        string name = "auto";
+        if (e.Position > 0 && e.Position <= _gatewayIds.Count)
+        {
+            nodeIdHex = _gatewayIds[e.Position - 1];
+            name = _gatewayNames[e.Position - 1];
+        }
+        ProfileStore.SaveConnectionSettings(this, settings with { PreferredExitNodeId = nodeIdHex });
+        _gatewayLabel.Text = nodeIdHex is null ? "Exit node: auto" : $"Exit node: {name}";
+        AppLog.Add(nodeIdHex is null ? "gateway: preference cleared (auto)" : $"gateway: selected {nodeIdHex}");
+        IdNetVpnService.ActiveNode?.SetPreferredGateway(nodeIdHex);
+    }
+
     private void OnTunnelState() => RunOnUiThread(UpdateUi);
 
     private void UpdateUi()
@@ -184,41 +187,34 @@ public sealed class MainActivity : Activity
         if (up && gateways.Count > 0)
         {
             _gatewayRow.Visibility = ViewStates.Visible;
-            if (!_gatewaySwitching)
+            // Rebuild the adapter only when the gateway set changed — every swap posts an async ItemSelected(0).
+            if (_gatewayIds.Count != gateways.Count || !gateways.All(g => _gatewayIds.Contains(g.NodeIdHex)))
             {
                 var items = new List<string> { "auto (first available)" };
+                _gatewayIds = [];
+                _gatewayNames = [];
                 foreach (var g in gateways)
+                {
+                    _gatewayIds.Add(g.NodeIdHex);
+                    _gatewayNames.Add(g.Name);
                     items.Add($"{g.Name}{(g.OverlayIp is not null ? $", {g.OverlayIp}" : "")} ({g.NodeIdHex})");
+                }
                 var gwAdapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, items);
                 gwAdapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
-                _gatewaySwitching = true;
                 _gatewaySpinner.Adapter = gwAdapter;
-                var settings = ProfileStore.LoadConnectionSettings(this);
-                var preferred = settings.PreferredExitNodeId;
-                if (preferred is not null)
-                {
-                    var matched = false;
-                    for (int i = 1; i < items.Count; i++)
-                        if (items[i].StartsWith(preferred)) { _gatewaySpinner.SetSelection(i); matched = true; break; }
-                    if (!matched) _gatewaySpinner.SetSelection(0);
-                }
-                else
-                {
-                    var activeGw = node?.ActiveGatewayNodeId;
-                    if (activeGw is not null)
-                    {
-                        var matched = false;
-                        for (int i = 1; i < items.Count; i++)
-                            if (items[i].StartsWith(activeGw)) { _gatewaySpinner.SetSelection(i); matched = true; break; }
-                        if (!matched) _gatewaySpinner.SetSelection(0);
-                    }
-                    else _gatewaySpinner.SetSelection(0);
-                }
-                _gatewaySwitching = false;
-                _gatewayLabel.Text = preferred is not null
-                    ? $"Exit node: {preferred[..Math.Min(8, preferred.Length)]}"
-                    : "Exit node: auto";
             }
+
+            // Mirror the saved preference only: "auto" stays auto until the user explicitly picks a gateway.
+            int sel = 0;
+            string? gwLabel = null;
+            var settings = ProfileStore.LoadConnectionSettings(this);
+            if (settings.PreferredExitNodeId is { } preferred)
+            {
+                var i = _gatewayIds.IndexOf(preferred);
+                if (i >= 0) { sel = i + 1; gwLabel = _gatewayNames[i]; }
+            }
+            _gatewaySpinner.SetSelection(sel);
+            _gatewayLabel.Text = gwLabel is null ? "Exit node: auto" : $"Exit node: {gwLabel}";
         }
         else
         {
