@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.InteropServices;
 using Xunit;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
@@ -99,6 +100,35 @@ public class WinNetConfigTests
     [InlineData("not-an-ip/24")]
     public void TryParseCidr_Rejects_Garbage(string cidr) =>
         Assert.False(WinNetConfig.TryParseCidr(cidr, out _, out _));
+
+    // Marshalled layouts vs netioapi.h (x64/arm64). A drift here makes the Set*/Create* calls fail with
+    // ERROR_INVALID_PARAMETER(87): BOOLEAN is ONE byte, while the marshaller's default for bool is the 4-byte Win32 BOOL.
+    [Theory]
+    [InlineData(typeof(WinNetConfig.SockaddrInet), 28)]
+    [InlineData(typeof(WinNetConfig.IpAddressPrefix), 30)]
+    [InlineData(typeof(WinNetConfig.MibUnicastIpAddressRow), 80)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), 104)]
+    [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), 168)]
+    public void Iphlpapi_Rows_Marshal_To_The_Native_Size(Type row, int size) =>
+        Assert.Equal(size, Marshal.SizeOf(row));
+
+    [Theory]
+    [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), "RouterDiscoveryBehavior", 52)]
+    [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), "DadTransmits", 56)]
+    [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), "SitePrefixLength", 144)]
+    [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), "NlMtu", 152)]
+    [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), "ReachableTime", 160)]
+    [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), "DisableDefaultRoutes", 166)]
+    [InlineData(typeof(WinNetConfig.MibUnicastIpAddressRow), "OnLinkPrefixLength", 60)]
+    [InlineData(typeof(WinNetConfig.MibUnicastIpAddressRow), "SkipAsSource", 61)]
+    [InlineData(typeof(WinNetConfig.MibUnicastIpAddressRow), "DadState", 64)]
+    [InlineData(typeof(WinNetConfig.MibUnicastIpAddressRow), "CreationTimeStamp", 72)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Metric", 80)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Loopback", 88)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Age", 92)]
+    [InlineData(typeof(WinNetConfig.MibIpForwardRow2), "Origin", 96)]
+    public void Iphlpapi_Row_Fields_Sit_At_The_Native_Offsets(Type row, string field, int offset) =>
+        Assert.Equal(offset, (int)Marshal.OffsetOf(row, field));
 
     [Fact]
     public void The_Tunnel_Mtu_Keeps_Encapsulation_Headroom() =>
