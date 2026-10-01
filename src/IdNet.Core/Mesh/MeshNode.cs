@@ -97,6 +97,13 @@ public sealed class MeshNode : IAsyncDisposable
     private static readonly TimeSpan PingInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan DeadLinkTimeout = TimeSpan.FromSeconds(60); // ~3 missed pings + margin
 
+    /// <summary>Budget for one heartbeat WRITE. A stalled TCP send (buffer full, peer not ACKing, no RST arriving)
+    /// would otherwise block the supervisor inside ControlWriteAsync forever — and with it BOTH the heartbeat AND the
+    /// DeadLinkTimeout check that runs after it on this same task: pings stop reaching the server (which then reaps us
+    /// as "silent") while we never notice, until something hard-fails the socket. Bounding the write keeps the
+    /// liveness check running no matter how wedged the send path is.</summary>
+    private static readonly TimeSpan PingWriteTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>A handshake with no reply for this long is abandoned and re-initiated on the next packet — a lost
     /// HsInit/HsReply datagram must not wedge the peer in Pending forever (its OutQueue would grow drop-oldest).</summary>
     private static readonly TimeSpan HandshakeRetryAfter = TimeSpan.FromSeconds(8);
@@ -851,10 +858,13 @@ public sealed class MeshNode : IAsyncDisposable
                     {
                         // Idle interval elapsed: heartbeat out, and check whether replies have stopped coming back.
                         bool pingFailed = false;
-                        try { await ControlWriteAsync(new ControlPing(), CancellationToken.None).ConfigureAwait(false); }
-                        catch (Exception e) when (e is IOException or ObjectDisposedException) { pingFailed = true; }
+                        using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        pingCts.CancelAfter(PingWriteTimeout); // a stalled write must not starve the liveness check below — see PingWriteTimeout
+                        try { await ControlWriteAsync(new ControlPing(), pingCts.Token).ConfigureAwait(false); }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down, not a link problem
+                        catch (Exception e) { pingFailed = true; Diag?.Invoke($"control: ping write failed ({e.GetType().Name}: {e.Message})"); }
 
-                        if (pingFailed) { NoteLinkLost("link-dead", "ping write failed — the socket is gone"); Diag?.Invoke("control: ping write failed — link is dead, reconnecting"); break; } // dead link -> reconnect below
+                        if (pingFailed) { NoteLinkLost("link-dead", "ping write failed — the socket is gone or stalled"); Diag?.Invoke("control: ping write failed — link is dead, reconnecting"); break; } // dead link -> reconnect below
                         if (DateTime.UtcNow.Ticks - Volatile.Read(ref _lastControlActivityUtcTicks) >= DeadLinkTimeout.Ticks) { NoteLinkLost("no-reply", $"no control reply for {(int)DeadLinkTimeout.TotalSeconds}s (half-open link)"); Diag?.Invoke($"control: no reply for {(int)DeadLinkTimeout.TotalSeconds}s — treating as half-open, reconnecting"); break; }
                         continue; // pendingRead stays in flight across the ping
                     }
@@ -866,47 +876,52 @@ public sealed class MeshNode : IAsyncDisposable
                     if (msg is null) { NoteLinkLost("server-closed", "server closed the control connection (clean EOF)"); Diag?.Invoke("control: server closed the connection (clean EOF), reconnecting"); break; }
 
                     Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
-                    switch (msg)
+                    try // this task is fire-and-forget: an unhandled fault here would kill ALL of control-plane liveness silently — no more pings, so the server reaps us as "silent" and nothing ever reconnects. A bad frame or a throwing handler must cost one clean reconnect, never the loop itself.
                     {
-                        case PeerJoined j:
-                            bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                            UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion);
-                            if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
-                            if (j.Peer.Gateway) FireGatewaySelectionChanged();
-                            break;
+                        switch (msg)
+                        {
+                            case PeerJoined j:
+                                bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
+                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion);
+                                if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
+                                if (j.Peer.Gateway) FireGatewaySelectionChanged();
+                                break;
 
-                        case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
-                            if (gone.OverlayIp is not null) _ipToNode.TryRemove(gone.OverlayIp, out _);
-                            _gateways.TryRemove(left.NodeIdHex, out _);
-                            if (_gatewayNodeId == left.NodeIdHex)
-                            {
-                                _gatewayNodeId = null;
-                                foreach (var gw in _gateways.Values) { _gatewayNodeId = gw.NodeIdHex; break; }
-                            }
-                            if (_preferredGatewayNodeId == left.NodeIdHex)
-                            {
-                                _preferredGatewayNodeId = null;
-                                Diag?.Invoke($"gateway: preferred exit-node {left.NodeIdHex} left — preference cleared");
-                            }
-                            PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
-                            if (gone.IsGateway) FireGatewaySelectionChanged();
-                            break;
+                            case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
+                                if (gone.OverlayIp is not null) _ipToNode.TryRemove(gone.OverlayIp, out _);
+                                _gateways.TryRemove(left.NodeIdHex, out _);
+                                if (_gatewayNodeId == left.NodeIdHex)
+                                {
+                                    _gatewayNodeId = null;
+                                    foreach (var gw in _gateways.Values) { _gatewayNodeId = gw.NodeIdHex; break; }
+                                }
+                                if (_preferredGatewayNodeId == left.NodeIdHex)
+                                {
+                                    _preferredGatewayNodeId = null;
+                                    Diag?.Invoke($"gateway: preferred exit-node {left.NodeIdHex} left — preference cleared");
+                                }
+                                PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
+                                if (gone.IsGateway) FireGatewaySelectionChanged();
+                                break;
 
-                        case DnsPolicy dp:
-                            SetDnsPolicy(dp.Dns);
-                            break;
+                            case DnsPolicy dp:
+                                SetDnsPolicy(dp.Dns);
+                                break;
 
-                        case ControlUnknown uk:
-                            Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");
-                            break;
+                            case ControlUnknown uk:
+                                Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");
+                                break;
 
-                        case PunchHint h when _peers.TryGetValue(h.FromNodeIdHex, out var peer):
-                            foreach (var e in h.Endpoints) peer.AddEndpoint(ParseEp(e));
-                            await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
-                            break;
+                            case PunchHint h when _peers.TryGetValue(h.FromNodeIdHex, out var peer):
+                                foreach (var e in h.Endpoints) peer.AddEndpoint(ParseEp(e));
+                                await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
+                                break;
 
-                        case ControlPong: break; // liveness clock already refreshed above
+                            case ControlPong: break; // liveness clock already refreshed above
+                        }
                     }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down mid-handling — not a link problem
+                    catch (Exception e) { NoteLinkLost("bad-frame", $"{e.GetType().Name}: {e.Message}"); Diag?.Invoke($"control: frame handling failed ({e.GetType().Name}: {e.Message}) — reconnecting for a clean directory snapshot"); break; }
 
                     pendingRead = StartPendingRead(liveStream, ct); // next frame only after consuming this one
                 }
