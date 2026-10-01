@@ -15,6 +15,7 @@
 |---------|-------------|----------|
 | [Mesh Inter-Device Access](features/mesh-inter-device-access.md) | Enable seamless SSH/RDP/arbitrary TCP access between mesh peers via overlay IP and `*.idnet` DNS on Desktop and Android. Includes peer list UI, CLI, and optional per-peer access control. No protocol changes — leverages existing P2P transport. | None |
 | [LAN Access Through Exit Node](features/exit-node-lan-access.md) | Let mesh devices reach the physical LAN behind an exit node (e.g. a VM running `idnet-client-linux --exit-node`): manual subnet declaration, directory propagation, destination-aware exit selection for full-tunnel Linux clients. v1 = Linux desktop + full tunnel only; split-mode routes and other platforms deferred to v2. | None — additive optional protocol fields; single-gateway path already works via full tunnel today |
+| [Per-Domain Exit-Node Routing](features/exit-node-domain-rules.md) | Route internet traffic through different exit-nodes by destination domain: persisted default exit-node + ordered regex rules in `routing.json` (hot-reloaded, web UI + CLI), enforced via an IP→domain map fed by an opt-in local DNS forwarding resolver. v1 = Linux desktop; no protocol/server changes. | Coordinate `OnTunPacketAsync` selection precedence with LAN Access Through Exit Node when it lands; decide rules-present vs explicit flag for enabling DNS observation before implementation |
 
 ## Tasks
 
