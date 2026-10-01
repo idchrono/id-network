@@ -265,6 +265,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             }
         }
         catch (IOException e) { _diag?.Invoke($"tcp: {remote} reset — {e.Message}"); } // connection reset mid-session
+        catch (ObjectDisposedException) { /* torn down out-of-band by a presence reap, eviction or shutdown; the finally block cleans up */ }
+        catch (OperationCanceledException) { /* server shutting down while this read was pending */ }
         finally
         {
             // Only evict if this connection is still the member's live one: a reconnecting node rebinds ControlConn to its
