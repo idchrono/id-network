@@ -201,6 +201,110 @@ public class IntegrationTests
         finally { conn.Dispose(); }
     }
 
+    /// <summary>Regression for "a node leaves and never comes back until idnet-server is restarted": when the presence
+    /// reaper evicts a silent member it must CLOSE that control connection too. Without the close, the server's read loop
+    /// keeps answering pings on a session that no longer exists (the HandleControlAsync <c>self</c> local outlives the
+    /// eviction), so a client whose reverse path still works never notices — its liveness clock stays fresh on zombie
+    /// Pongs and nothing ever triggers a reconnect; only restarting the server forced the EOF. With the socket closed,
+    /// every reap is self-healing: the node observes clean EOF, reconnects and re-registers on its own.</summary>
+    [Fact]
+    public async Task Reaped_Member_Sees_Eof_And_Reconnects_Without_Server_Restart()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        // 500 ms presence timeout: the reaper evicts long before the node's first heartbeat (15 s cadence), so a healthy,
+        // connected node is guaranteed to be reaped — and must heal itself without any outside intervention.
+        await using var fx = MeshServerFixture.Create(Psk, presenceTimeout: TimeSpan.FromMilliseconds(500));
+        var server = fx.Server;
+
+        var presences = new List<MeshPresence>();
+        server.PresenceChanged += p => { lock (presences) presences.Add(p); };
+
+        var (tunA, _) = LoopbackTun.CreatePair();
+        await using var node = fx.Node(tunA);
+        var lostTcs = new TaskCompletionSource<ControlLinkLost>(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.LinkLost += d => { if (d.Reason == "server-closed") lostTcs.TrySetResult(d); };
+        var restoredTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.LinkRestored += _ => restoredTcs.TrySetResult(true);
+
+        await node.StartAsync(cts.Token);
+        Assert.NotNull(node.OverlayIp);
+        await WaitUntilAsync(() => { lock (presences) return presences.Any(p => p.Joined && p.NodeIdHex == node.NodeIdHex); });
+
+        // The reaper evicts the silent member while its socket is still open...
+        await WaitUntilAsync(() => { lock (presences) return presences.Any(p => !p.Joined && p.NodeIdHex == node.NodeIdHex); }, 10_000);
+
+        // ...and that eviction must reach us as a clean EOF — pre-fix the connection stayed open and this never fired.
+        var lost = await lostTcs.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+        Assert.Equal("server-closed", lost.Reason);
+
+        // The node re-registers on its own: no server restart, no ForceReconnect — the second join proves it.
+        await restoredTcs.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+        await WaitUntilAsync(() => { lock (presences) return presences.Count(p => p.Joined && p.NodeIdHex == node.NodeIdHex) >= 2; }, 10_000);
+    }
+
+    /// <summary>Regression for a silently dead control loop: ControlSupervisorAsync runs fire-and-forget, so an unhandled
+    /// exception while handling a directory frame used to kill it without trace — no more pings (the server then reaps us
+    /// as "silent") and nothing ever reconnects. A malformed PeerJoined must cost one clean reconnect instead of the loop.</summary>
+    [Fact]
+    public async Task Malformed_Directory_Frame_Reconnects_Instead_Of_Killing_Control_Loop()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        // Minimal fake control server: answers every Register with a Registered, then pushes one malformed PeerJoined
+        // (invalid hex pubkey) and keeps serving — so the node's post-fault reconnect lands on connection #2.
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        int connections = 0;
+        _ = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                TcpClient c;
+                try { c = await listener.AcceptTcpClientAsync(cts.Token); } catch (OperationCanceledException) { return; }
+                Interlocked.Increment(ref connections);
+                _ = Task.Run(async () => // serve each connection independently: a dead one must not block the next reconnect
+                {
+                    try
+                    {
+                        var s = c.GetStream();
+                        await ControlFraming.ReadAsync(s, cts.Token); // Register — identity is irrelevant to the fake
+                        await ControlFraming.WriteAsync(s, new Registered { AssignedIp = "10.64.9.2", Peers = [], ServerVersion = AppVersion.Current }, cts.Token);
+                        await Task.Delay(50, cts.Token); // let the client settle its registration before poisoning it
+                        await ControlFraming.WriteAsync(s, new PeerJoined { Peer = new PeerEntry { NodeIdHex = "ab" + new string('c', 30), PubKeyHex = "zz-not-hex", OverlayIp = "10.64.9.9" } }, cts.Token);
+                        await Task.Delay(Timeout.Infinite, cts.Token); // hold until the node (correctly) drops it or we cancel
+                    }
+                    catch { /* client dropped the connection — expected after the bad frame */ }
+                    finally { try { c.Dispose(); } catch { } }
+                });
+            }
+        }, CancellationToken.None);
+
+        var kp = KeyPair.Generate();
+        using var dummyUdp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)); // data-plane endpoint; this test never sends UDP
+        await using var node = new MeshNode(kp, Psk, LoopbackTun.CreatePair().A, new MeshNode.Options(
+            ServerControlTcp: new IPEndPoint(IPAddress.Loopback, port),
+            ServerUdp: (IPEndPoint)dummyUdp.Client.LocalEndPoint!,
+            NetworkId: "default", Name: "badframe"));
+
+        var lostTcs = new TaskCompletionSource<ControlLinkLost>(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.LinkLost += d => { if (d.Reason == "bad-frame") lostTcs.TrySetResult(d); };
+
+        try
+        {
+            await node.StartAsync(cts.Token); // registers against the fake server
+            Assert.NotNull(node.OverlayIp);
+
+            // The malformed frame must surface as a link loss with that reason — pre-fix it killed the task silently and this never fired...
+            var lost = await lostTcs.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+            Assert.Contains("FormatException", lost.Detail, StringComparison.OrdinalIgnoreCase);
+
+            // ...and a second accepted connection proves the supervisor re-dialed instead of dying.
+            await WaitUntilAsync(() => Volatile.Read(ref connections) >= 2, 15_000);
+        }
+        finally { cts.Cancel(); } // stop the fake's accept loop and its held connections early; the timeout above is the backstop
+    }
+
     [Fact]
     public async Task Stealth_Mode_End_To_End_And_Mixed_Mode()
     {

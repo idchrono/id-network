@@ -616,7 +616,12 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     }
 
     /// <summary>Drops members whose control heartbeat went silent (a blackholed NAT never delivers a FIN, so the
-    /// read loop would hang forever otherwise). Eviction reuses the normal departure path: directory update + event.</summary>
+    /// read loop would hang forever otherwise). Eviction reuses the normal departure path: directory update + event.
+    /// The evicted member's control connection is CLOSED too — without that its HandleControlAsync keeps running with
+    /// <c>self</c> still bound and answers pings on a session that no longer exists, so a client whose reverse path
+    /// still works never notices the eviction (its liveness clock stays fresh on zombie Pongs) and sits "connected"
+    /// but invisible until something hard-fails the socket — in practice only a server restart. Closing turns every
+    /// reap into an immediate EOF: the client's supervisor reconnects and re-registers instead.</summary>
     private async Task PresenceReaperAsync(CancellationToken ct)
     {
         var period = TimeSpan.FromMilliseconds(Math.Max(200, _presenceTimeout.TotalMilliseconds / 3)); // tests shrink the timeout; production stays at a calm ~15 s sweep
@@ -624,11 +629,16 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         {
             try { await Task.Delay(period, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
 
-            List<(Net Net, string Id)> stale = [];
+            List<(Net Net, string Id, TcpClient? Conn)> stale = [];
             lock (_gate)
                 foreach (var n in _nets.Values)
-                    stale.AddRange(n.Members.Values.Where(m => DateTime.UtcNow - m.LastSeenUtc > _presenceTimeout).Select(m => (n, m.NodeIdHex)));
-            foreach (var (net, id) in stale) RemoveMember(net, id); // also closes nothing here — the member's own read loop exits when its dead socket finally errors out
+                    stale.AddRange(n.Members.Values.Where(m => DateTime.UtcNow - m.LastSeenUtc > _presenceTimeout).Select(m => (n, m.NodeIdHex, m.ControlConn)));
+            foreach (var (net, id, conn) in stale)
+            {
+                RemoveMember(net, id); // directory update + events
+                try { conn?.Dispose(); } catch { /* already gone */ } // force the evicted client to observe EOF and re-register — see summary above
+                _diag?.Invoke($"presence: node={id[..Math.Min(8, id.Length)]} silent for over {_presenceTimeout.TotalSeconds:0}s — evicted, control connection closed");
+            }
         }
     }
 
