@@ -19,9 +19,17 @@ public sealed class IpDomainMap : IDisposable
 
     private sealed record Entry(string Domain, long ExpiresAtUtcTicks);
 
+    /// <summary>One resolver observation as it arrived (verification aid: "did the site I just opened get seen?"). Newest first.</summary>
+    public sealed record Observation(string Domain, string FirstIp, DateTime AtUtc);
+
+    /// <summary>How many recent observations to keep for display — a ring, not history.</summary>
+    public const int RecentLimit = 10;
+
     private readonly ConcurrentDictionary<IPAddress, List<Entry>> _map = new();
     private readonly Timer _sweeper;
     private readonly int _minTtl, _maxTtl;
+    private readonly object _recentGate = new();
+    private readonly List<Observation> _recent = []; // newest first, capped at RecentLimit — display only, never consulted for routing
 
     /// <param name="minTtlSeconds">Clamp floor for recorded TTLs (tests shrink it).</param>
     /// <param name="maxTtlSeconds">Clamp cap for recorded TTLs.</param>
@@ -39,6 +47,12 @@ public sealed class IpDomainMap : IDisposable
     {
         var domain = (name ?? "").TrimEnd('.').ToLowerInvariant();
         if (domain.Length == 0 || ips.Count == 0) return;
+
+        lock (_recentGate) // the observation ring: newest first so the UI shows what just happened
+        {
+            _recent.Insert(0, new Observation(domain, ips.First().ToString(), DateTime.UtcNow)); // non-empty: guarded above
+            if (_recent.Count > RecentLimit) _recent.RemoveAt(_recent.Count - 1);
+        }
 
         var expiry = DateTime.UtcNow.AddSeconds(Math.Clamp(ttlSeconds, _minTtl, _maxTtl)).Ticks;
         foreach (var ip in ips)
@@ -71,6 +85,31 @@ public sealed class IpDomainMap : IDisposable
             var names = new string[list.Count];
             for (var i = 0; i < list.Count; i++) names[i] = list[i].Domain;
             return names;
+        }
+    }
+
+    /// <summary>The most recent resolver observations, newest first (capped at <see cref="RecentLimit"/>). Display-only:
+    /// proves to a user that their machine's DNS answers are actually being observed while rules are active.</summary>
+    public IReadOnlyList<Observation> Recent
+    {
+        get { lock (_recentGate) return _recent.ToList(); }
+    }
+
+    /// <summary>The number of LIVE (unexpired) name→IP mappings currently steering traffic — 0 means the observation is
+    /// either not running or nothing has resolved yet. Counts lazily-expired entries out, like every other read.</summary>
+    public int LiveNameCount
+    {
+        get
+        {
+            var now = DateTime.UtcNow.Ticks;
+            var n = 0;
+            foreach (var kv in _map)
+                lock (kv.Value)
+                {
+                    RemoveExpired(kv.Value, now);
+                    n += kv.Value.Count;
+                }
+            return n;
         }
     }
 

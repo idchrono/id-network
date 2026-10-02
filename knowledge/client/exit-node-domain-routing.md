@@ -27,6 +27,16 @@ sources:
 
 With several gateways in the mesh (e.g. an RU node and a EU node), let one full-tunnel client leave through different exit-nodes by destination domain — `*.ru` out the RU node, everything else out a persisted default. Settings are machine-local ([routing.json](/knowledge/client/routing-settings.md)), editable from web UI or CLI (`exit-rules …`), and hot-reloaded into live sessions without reconnect.
 
+# Verification indicators
+
+The Routing page shows a live "DNS observation" panel (refreshed on the 1 Hz stats frame, `StatsSnapshot.Dns` ← `Engine.DnsStatus`) so you can see the pipeline actually working:
+
+- **green** — forwarding resolver up AND system DNS redirected through it (`IDNETDNS` chain installed): answers are being captured.
+- **amber** — resolver forwards but nothing is sent to it (the redirection step failed) — the half that fails silently; check the log for the install line.
+- **gray** — zone-only mode: no active rules, so observation is deliberately off.
+
+Plus counters (`forwarded / failed / mapped names`, upstreams asked) and a newest-first ring of the last 10 observations (`domain → ip · Ns ago`) from `IpDomainMap.Recent`/`LiveNameCount`. The smoking-gun check: open a site matching a rule — its name appears in that list within seconds, and traffic for it leaves via the rule's gateway (per-gateway bytes are already visible on the Connection page).
+
 # Master switch
 
 One checkbox (web UI) / `exit-rules enable|disable` (CLI) toggles the whole feature, persisted as top-level `"ExitRulesEnabled"` in routing.json. **Off keeps stored rules/default but ignores them**: the shared policy is emptied (`RuleCount == 0`, no candidates), so both the pick path and DNS observation fall back to legacy behavior with zero engine changes; re-enabling restores exactly what was stored. A missing key reads as ON (pre-toggle files keep working). Editing rules while disabled does NOT activate it — the switch is the only way in.

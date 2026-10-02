@@ -186,6 +186,37 @@ public sealed class Engine
         get { var s = _session; return s?.Node.ActiveGatewayNodeId; }
     }
 
+    /// <summary>Live DNS-observation status for verification (plan exit-node-domain-rules): whether the local resolver is
+    /// forwarding, whether system DNS was actually redirected through it, which upstreams it asks, how many answers have
+    /// flowed in so far, and what names were observed most recently. Null when idle or no resolver runs.</summary>
+    public sealed record DnsObservationStatus(
+        int Port, string Mode, bool RedirectInstalled, IReadOnlyList<string> Upstreams,
+        long ForwardedQueries, long FailedForwards, long AnsweredLocal,
+        int MappedNames, IReadOnlyList<IpDomainMap.Observation> Recent);
+
+    /// <summary>The live DNS-observation status (null when idle or the resolver is not running) — feeds the 1 Hz stats
+    /// frame so the UI can show "is it actually observing?" without a dedicated endpoint.</summary>
+    public DnsObservationStatus? DnsStatus
+    {
+        get
+        {
+            Session? s;
+            lock (_gate) s = _session;
+            if (s is null || s.TornDown || s.Dns is not { } dns) return null;
+            var c = dns.Counters;
+            return new DnsObservationStatus(
+                Port: dns.Port,
+                Mode: s.DnsIsForwarding ? "forwarding" : "zone-only",
+                RedirectInstalled: s.DnsRedirectInstalled,
+                Upstreams: (s.DnsUpstreams ?? []).Select(e => e.ToString()).ToList(),
+                ForwardedQueries: c.Forwarded,
+                FailedForwards: c.Failed,
+                AnsweredLocal: c.AnsweredLocal,
+                MappedNames: s.Domains?.LiveNameCount ?? 0,
+                Recent: s.Domains?.Recent ?? []);
+        }
+    }
+
     /// <summary>Select a preferred exit-node at runtime without reconnecting. Pass null to clear preference (auto-pick).
     /// Returns an error message or null on success.</summary>
     public string? SelectGateway(string? nodeIdHex)

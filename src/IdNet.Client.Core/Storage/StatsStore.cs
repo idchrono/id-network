@@ -40,7 +40,8 @@ public sealed record StatsSnapshot(
     StatsSessionLive? Session,
     StatsCumulative Cumulative,
     IReadOnlyList<StatsDrop> Drops,
-    IReadOnlyList<StatsSessionRecord> Sessions);
+    IReadOnlyList<StatsSessionRecord> Sessions,
+    Engine.DnsObservationStatus? Dns = null); // live DNS-observation status (plan exit-node-domain-rules) — verification indicators at 1 Hz
 
 /// <summary>The desktop client's traffic/drop statistics: samples the active session's counters once per second,
 /// keeps a 6-second sliding window for the current speed, accumulates the lifetime totals, records control-link
@@ -71,6 +72,7 @@ public sealed class StatsStore : IDisposable
     private bool _disposed;
 
     private Func<TrafficStats?>? _counters; // the active session's node (null when idle) — set via SetCounterSource
+    private Func<Engine.DnsObservationStatus?>? _dns; // the live DNS-observation status (null when idle) — set via SetDnsSource
 
     // The speed window: a ring of (txBytes, rxBytes, clockMs) — one sample per tick.
     private readonly long[] _winTx = new long[WindowSamples];
@@ -120,6 +122,12 @@ public sealed class StatsStore : IDisposable
     public void SetCounterSource(Func<TrafficStats?> counters)
     {
         lock (_gate) _counters = counters;
+    }
+
+    /// <summary>The live DNS-observation status (plan exit-node-domain-rules) — null when idle. Called on the sampler thread.</summary>
+    public void SetDnsSource(Func<Engine.DnsObservationStatus?> dns)
+    {
+        lock (_gate) _dns = dns;
     }
 
     // ---- session lifecycle (from the Engine) -------------------------------------------
@@ -262,7 +270,8 @@ public sealed class StatsStore : IDisposable
                     cur.UdpRxBytes - _sessionBase.UdpRxBytes,
                     DropsLocked(cur));
             }
-            return new StatsSnapshot(txBps, rxBps, live, CumulativeLocked(), _drops.ToList(), _sessions.ToList());
+            var dns = _dns?.Invoke(); // the active session's DNS-observation status (null when idle) — verification indicators at 1 Hz
+            return new StatsSnapshot(txBps, rxBps, live, CumulativeLocked(), _drops.ToList(), _sessions.ToList(), dns);
         }
     }
 

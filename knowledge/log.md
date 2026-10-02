@@ -4,6 +4,7 @@ Newest first.
 
 ## 2026-10-02
 
+- **Updated** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — live DNS-observation panel (green/amber/gray + counters + recent observations ring via `StatsSnapshot.Dns`).
 - **Updated** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — master switch (`ExitRulesEnabled`, off = stored but ignored), read-only default mirroring the Connection-page pick, gateway `<select>` with device names.
 - **Updated** [client/routing-settings](/knowledge/client/routing-settings.md) — new top-level `ExitRulesEnabled` key (missing = on).
 - **Created** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — per-domain exit rules + default, hot-reloaded; DNS observation opt-in while ≥1 rule exists (commit `4f3e0b5`).

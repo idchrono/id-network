@@ -131,6 +131,12 @@
       </table>
       <p id="exit-rules-empty" class="dim">no rules — all traffic uses the default.</p>
 
+      <div id="dns-obs" class="hidden" style="margin-top:12px;padding:10px 12px;border:1px solid var(--line,#3a3f4b);border-radius:8px;font-size:13px">
+        <div><span id="dns-obs-dot"></span> <strong id="dns-obs-head"></strong></div>
+        <div class="dim mono" id="dns-obs-counters"></div>
+        <div class="mono dim" id="dns-obs-recent" style="margin-top:6px;white-space:pre-line"></div>
+      </div>
+
       <p class="dim hint">Rules match this machine's DNS answers (the client observes its own resolver while at least one rule exists) and steer full-tunnel traffic to that exit-node; unmatched traffic falls through to the default, then auto-pick. A gateway that is offline simply never matches — traffic continues via the next candidate. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied live without reconnect; the CLI's <code>exit-rules</code> command edits the same file.</p>
     </section>
 

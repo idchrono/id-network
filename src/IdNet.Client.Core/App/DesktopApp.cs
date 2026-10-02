@@ -57,6 +57,7 @@ public sealed class DesktopApp
 
         Stats = new StatsStore(statsPath);
         Stats.SetCounterSource(() => Engine.Traffic);
+        Stats.SetDnsSource(() => Engine.DnsStatus); // DNS-observation verification indicators ride the 1 Hz stats frame (plan exit-node-domain-rules)
         Engine.SessionStarted += Stats.BeginSession;
         Engine.SessionEnded += e => Stats.EndSession(e.Reason, e.Traffic);
         Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);

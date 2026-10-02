@@ -477,6 +477,42 @@ function renderStats(s) {
       </tr>`
     )
     .join("");
+
+  renderDnsObs(s.dns); // DNS-observation verification indicators (plan exit-node-domain-rules), refreshed at 1 Hz with the frame
+}
+
+// The "is it actually observing?" panel on the Routing page: whether system DNS is captured through the local resolver,
+// which upstreams answers come from, how many names are mapped right now, and what was observed most recently.
+function renderDnsObs(d) {
+  const box = $("#dns-obs");
+  if (!box) return; // not on this page build — nothing to do
+  if (!d) { box.classList.add("hidden"); return; } // no session / resolver not running
+  box.classList.remove("hidden");
+
+  let color, head;
+  if (d.mode === "forwarding" && d.redirectInstalled) {
+    color = "var(--accent)";
+    head = `observing — system DNS captured via local resolver :${d.port}` + (d.forwardedQueries > 0 ? "" : " · no answers seen yet");
+  } else if (d.mode === "forwarding") {
+    color = "var(--warn)"; // the plumbing half that can silently fail: forwarding up, but nothing is being sent to it
+    head = "resolver forwards, but system DNS is NOT redirected through it — check the log for the IDNETDNS install step";
+  } else {
+    color = "var(--dim)"; // zone-only resolver: no active rules, so there is deliberately nothing to observe
+    head = `not observing — no active rules (zone-only resolver :${d.port})`;
+  }
+  $("#dns-obs-dot").style.cssText = `display:inline-block;width:8px;height:8px;border-radius:50%;background:${color}`;
+  $("#dns-obs-head").textContent = head;
+
+  const ups = (d.upstreams || []).join(", ");
+  $("#dns-obs-counters").textContent =
+    `forwarded ${d.forwardedQueries} · failed ${d.failedForwards} · mapped names ${d.mappedNames}` + (ups ? ` · via ${ups}` : "");
+
+  const now = Date.now(); // newest first; the ring is capped server-side at IpDomainMap.RecentLimit
+  $("#dns-obs-recent").textContent =
+    (d.recent || []).slice(0, 5).map((r) => {
+      const age = Math.max(0, Math.round((now - new Date(r.atUtc).getTime()) / 1000));
+      return `${r.domain} → ${r.firstIp} · ${age}s ago`;
+    }).join("\n") || "(no observations yet)";
 }
 
 // ---- log --------------------------------------------------------------------------------

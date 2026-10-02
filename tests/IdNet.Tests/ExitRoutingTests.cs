@@ -161,4 +161,31 @@ public class IpDomainMapTests
         Thread.Sleep(2_500);              // well past the raw TTL...
         Assert.Single(m.DomainsFor(One)); // ...but inside the floored one: still live at ~2.5 s < 5 s
     }
+
+    [Fact]
+    public void Recent_Keeps_Newest_First_And_Caps_At_Limit()
+    {
+        using var m = new IpDomainMap();
+        for (var i = 0; i < IpDomainMap.RecentLimit + 5; i++) // overflow the ring on purpose
+            m.Record($"site{i}.example", [IPAddress.Parse("1.2.3." + (i % 4))], 60);
+
+        var recent = m.Recent;
+        Assert.Equal(IpDomainMap.RecentLimit, recent.Count);                    // capped — a display ring, not history
+        Assert.Equal($"site{IpDomainMap.RecentLimit + 4}.example", recent[0].Domain); // newest first: the last answer recorded
+        Assert.Equal("1.2.3." + ((IpDomainMap.RecentLimit + 4) % 4), recent[0].FirstIp);
+    }
+
+    [Fact]
+    public void LiveNameCount_Counts_Only_Live_Mappings()
+    {
+        using var m = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 60); // a one-second floor so the test can age entries out fast
+        Assert.Equal(0, m.LiveNameCount);
+
+        m.Record("live.example", [One], 30);            // stays live for half a minute...
+        m.Record("dead.example", [IPAddress.Parse("8.8.4.4")], 1); // ...this one expires almost immediately (TTL floor)
+
+        Assert.Equal(2, m.LiveNameCount);
+        Thread.Sleep(1_150);
+        Assert.Equal(1, m.LiveNameCount); // the short-TTL name aged out; only what still steers traffic is counted
+    }
 }

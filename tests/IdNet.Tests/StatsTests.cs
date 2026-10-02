@@ -243,4 +243,22 @@ public class StatsTests : IDisposable
         store.Tick(); // live tick while the session runs
         Assert.Equal(2, fired);
     }
+
+    [Fact]
+    public void Snapshot_Carries_The_Dns_Observation_Status_From_Its_Source()
+    {
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero);
+        Assert.Null(store.Snapshot().Dns); // no source wired — nothing to show
+
+        Engine.DnsObservationStatus? status = null;
+        store.SetDnsSource(() => status);
+        Assert.Null(store.Snapshot().Dns); // a session whose resolver is not running reports nothing either
+
+        status = new(15353, "forwarding", true, ["9.9.9.9:53"], 42, 0, 7, 3, []);
+        var snap = store.Snapshot(); // the verification indicators ride every snapshot (the SSE frame pushes them at 1 Hz)
+        Assert.NotNull(snap.Dns);
+        Assert.Equal("forwarding", snap.Dns!.Mode);
+        Assert.True(snap.Dns.RedirectInstalled);
+        Assert.Equal(42, snap.Dns.ForwardedQueries);
+    }
 }
