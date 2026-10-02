@@ -1,15 +1,15 @@
 using System.Diagnostics;
+using IdNet.Core.Mesh;
 
 namespace IdNet.Core.Net;
 
-/// <summary>System-DNS redirection for the desktop client (plan server-controlled-dns): a named nat chain
-/// <see cref="Chain"/> that REDIRECTs the host's own DNS traffic (udp/tcp 53) to the local resolver
-/// (<c>127.0.0.1:&lt;localPort&gt;</c>), so the machine uses the server-controlled mesh DNS without any
-/// resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed while the server's
-/// DNS policy is active (any tunnel mode), removed on disconnect and by crash recovery (<c>cleanup-routing</c>).
-/// The leading <c>-d &lt;overlay space&gt; -j RETURN</c> is loop avoidance: the local resolver's OWN upstream
-/// queries go to the gateway's overlay IP and must pass through un-redirected, or every foreign query would
-/// bounce back into the resolver forever. The command lists are pure and testable, like
+/// <summary>System-DNS redirection for the desktop client: a named nat chain <see cref="Chain"/> that REDIRECTs the
+/// host's own DNS traffic (udp/tcp 53) to the local resolver (<c>127.0.0.1:&lt;localPort&gt;</c>) without any resolv.conf
+/// surgery — robust against NetworkManager / systemd-resolved churn. Two loop-avoidance RETURNs lead the chain: marked
+/// sockets (idnet's own, <see cref="MeshNode.SocketMark"/> — including the forwarding resolver's upstream socket) and the
+/// overlay space must pass through un-redirected, or every foreign query would bounce back into this machine forever.
+/// Installed while per-domain exit-routing rules are active (plan exit-node-domain-rules), removed on disconnect and by
+/// crash recovery (<c>cleanup-routing</c>). The command lists are pure and testable, like
 /// <see cref="NetConfig.ProxyRoutingCommands"/>; only the jump rules and the create are conditional (idempotent).</summary>
 public static class DnsRedirect
 {
@@ -37,10 +37,13 @@ public static class DnsRedirect
     }
 
     /// <summary>The ordered iptables argument strings that fill <see cref="Chain"/> (exposed for tests; no execution).
-    /// The chain is flushed first, so re-installing over a stale/crashed run converges on the same rules.</summary>
+    /// The chain is flushed first, so re-installing over a stale/crashed run converges on the same rules. The leading mark
+    /// rule lets idnet's OWN marked sockets (<see cref="MeshNode.SocketMark"/>, incl. the resolver's upstream socket) pass
+    /// un-redirected — without it every forwarded query would bounce back into this machine's own DNS.</summary>
     internal static IReadOnlyList<string> InstallCommands(int localPort) =>
     [
         $"-t nat -F {Chain}",
+        $"-t nat -A {Chain} -m mark --mark 0x{MeshNode.SocketMark:x}/0xffffffff -j RETURN", // marked sockets escape redirection (see class docs)
         $"-t nat -A {Chain} -d {ExitNode.OverlaySpace} -j RETURN", // loop avoidance (see class docs)
         $"-t nat -A {Chain} -p udp --dport 53 -j REDIRECT --to-ports {localPort}",
         $"-t nat -A {Chain} -p tcp --dport 53 -j REDIRECT --to-ports {localPort}",

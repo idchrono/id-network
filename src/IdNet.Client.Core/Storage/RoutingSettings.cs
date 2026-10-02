@@ -1,35 +1,69 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using IdNet.Client.Tunnel;
 
 namespace IdNet.Client.Storage;
 
 /// <summary>The machine-local routing settings: what shapes how THIS device routes traffic while connected but has no
 /// server-side meaning — so it is deliberately NOT part of a profile (a saved *server* configuration) and can only be
-/// configured locally. Persisted as one JSON object at <c>~/.config/idnet/routing.json</c>, next to profiles.json.
-/// Currently holds the LAN-bypass subnets: CIDRs that must stay on the physical interface even in full-tunnel /
-/// full-tunnel routing (LAN, printer, NAS…). Read once per connect by <see cref="DesktopApp"/>.</summary>
-public sealed class RoutingSettings
+/// configured locally. Persisted as one JSON object at <c>~/.config/idnet/routing.json</c>, next to profiles.json: the
+/// LAN-bypass subnets (CIDRs that must stay on the physical interface even in full-tunnel mode — LAN, printer, NAS…)
+/// and the per-domain exit-node routing block (<see cref="ExitRules"/> + <see cref="DefaultExitNodeId"/>, plan
+/// exit-node-domain-rules). Hot-reloaded through a FileSystemWatcher when edited externally (the CLI's
+/// <c>exit-rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped in place so live
+/// sessions see edits on their next packet without reconnect. Memory is authoritative: a failed or partial disk read
+/// keeps the last good state.</summary>
+public sealed class RoutingSettings : IDisposable
 {
     private readonly object _gate = new();
-    private List<string> _localSubnets;
     private readonly string _path;
+    private List<string> _localSubnets;
+    private string? _defaultExitNode;
+    private List<ExitNodeRule> _exitRules;
+    private FileSystemWatcher? _watcher;
 
     /// <summary>The default LAN — the seed value profiles used to carry, so a fresh install behaves exactly as before.</summary>
     public const string DefaultLan = "192.168.1.0/24";
 
+    /// <summary>User-local ReDoS guard: patterns longer than this are rejected at save (plan exit-node-domain-rules).</summary>
+    public const int MaxPatternLength = 512;
+
     public static string DefaultPath => ConfigPaths.File("routing.json");
+
+    /// <summary>The live compiled policy handed to every session the engine starts — the TUN path reads it on every
+    /// packet, so a hot reload takes effect without reconnect (same shared-object pattern as AccessRuleStore).</summary>
+    public ExitRoutingPolicy Policy { get; } = new();
 
     public RoutingSettings(string? path = null)
     {
         _path = path ?? DefaultPath;
-        _localSubnets = Load(_path);
+        var dir = Path.GetDirectoryName(_path);
+        if (dir is not null) try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
+        (_localSubnets, _defaultExitNode, _exitRules) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        Policy.Set(_defaultExitNode, _exitRules.ToList());
+        StartWatcher();
     }
 
-    private sealed record FileShape(List<string>? LocalSubnets);
+    private sealed record FileShape(
+        List<string>? LocalSubnets,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes);
+
+    /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule is
+    /// set — pre-feature files (and machines that never configure this) keep their exact old shape.</summary>
+    private sealed record ExitNodesBlock(
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Default,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<ExitNodeRule>? Rules);
 
     /// <summary>The CIDRs that must bypass the tunnel (LAN, printer, NAS…). A missing/corrupt file falls back to
     /// <see cref="DefaultLan"/>; an explicit list — even empty ("route everything through the mesh") — is respected.</summary>
     public IReadOnlyList<string> LocalSubnets { get { lock (_gate) return _localSubnets; } }
+
+    /// <summary>The persisted default exit-node (fallback when no rule matches), or null = auto-pick as before this feature.</summary>
+    public string? DefaultExitNodeId { get { lock (_gate) return _defaultExitNode; } }
+
+    /// <summary>The per-domain rules in file order — first matching rule wins. A copy, safe to iterate off this object.</summary>
+    public IReadOnlyList<ExitNodeRule> ExitRules { get { lock (_gate) return _exitRules.ToList(); } }
 
     /// <summary>Replaces the whole list and persists it. Entries are trimmed, empties dropped (a bad CIDR is kept —
     /// the kernel rejects it per-entry at connect time with a logged warning, same as before this setting moved).</summary>
@@ -37,27 +71,203 @@ public sealed class RoutingSettings
     {
         var clean = new List<string>((subnets ?? []).Select(s => s.Trim()).Where(s => s.Length > 0));
         lock (_gate) _localSubnets = clean;
-        Save(_path, clean);
+        PersistLocked();
     }
 
-    public static List<string> Load(string path)
+    /// <summary>Bulk-replaces the exit-node block (the web UI's save path): validates every pattern and gateway first,
+    /// so a bad edit never reaches disk or the live policy. Returns an error message or null when persisted.</summary>
+    public string? SetExitNodes(string? defaultGateway, IEnumerable<ExitNodeRule> rules)
     {
-        if (!File.Exists(path)) return [DefaultLan];
+        var ruleList = (rules ?? []).ToList();
+        var err = Validate(defaultGateway, ruleList);
+        if (err is not null) return err;
+
+        lock (_gate)
+        {
+            _defaultExitNode = CleanId(defaultGateway);
+            // New rows arrive without an id (the UI mints nothing): give them one so remove-by-id stays unambiguous.
+            _exitRules = [.. ruleList.Select(r => r with
+                { Id = string.IsNullOrWhiteSpace(r.Id) ? Guid.NewGuid().ToString("N") : r.Id.Trim(), Pattern = r.Pattern.Trim() })];
+            PersistLocked();
+            Policy.Set(_defaultExitNode, _exitRules.ToList()); // swap BEFORE returning: a packet racing this call already sees the new policy
+        }
+        return null;
+    }
+
+    /// <summary>Adds one rule (the CLI's path), inserting before <paramref name="beforeId"/> when given. Returns an
+    /// error message or null when persisted.</summary>
+    public string? AddExitRule(string gateway, string pattern, string? beforeId = null)
+    {
+        var err = Validate(null, [new ExitNodeRule("", pattern, gateway)]); // the id is minted below — validate shape only
+        if (err is not null) return err;
+
+        lock (_gate)
+        {
+            var rule = new ExitNodeRule(Guid.NewGuid().ToString("N"), pattern.Trim(), gateway.Trim());
+            var at = string.IsNullOrWhiteSpace(beforeId) ? _exitRules.Count : _exitRules.FindIndex(r => r.Id == beforeId);
+            if (at < 0) return $"no such rule id '{beforeId}'";
+            _exitRules.Insert(at, rule);
+            PersistLocked();
+            Policy.Set(_defaultExitNode, _exitRules.ToList());
+        }
+        return null;
+    }
+
+    /// <summary>Removes a rule by its id — or every rule with that exact pattern (the CLI form). True when anything was removed.</summary>
+    public bool RemoveExitRule(string idOrPattern)
+    {
+        if (string.IsNullOrWhiteSpace(idOrPattern)) return false;
+        lock (_gate)
+        {
+            var key = idOrPattern.Trim();
+            var before = _exitRules.Count;
+            _exitRules.RemoveAll(r => r.Id == key || r.Pattern == key);
+            if (_exitRules.Count == before) return false;
+            PersistLocked();
+            Policy.Set(_defaultExitNode, _exitRules.ToList());
+            return true;
+        }
+    }
+
+    /// <summary>Sets (or clears with null/empty) the persisted default exit-node. Returns an error message or null when persisted.</summary>
+    public string? SetDefaultExitNode(string? nodeIdHex)
+    {
+        var err = Validate(nodeIdHex, []);
+        if (err is not null) return err;
+
+        lock (_gate)
+        {
+            _defaultExitNode = CleanId(nodeIdHex);
+            PersistLocked();
+            Policy.Set(_defaultExitNode, _exitRules.ToList());
+        }
+        return null;
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            try { _watcher?.Dispose(); } catch { /* shutting down anyway */ }
+            _watcher = null;
+        }
+    }
+
+    // ---- internals ------------------------------------------------------------------------
+
+    /// <summary>Re-reads the file after an external edit (the watcher's debounced callback). A failed read — a partial
+    /// write in flight, permissions — keeps the last good state.</summary>
+    private void ReloadFromDisk()
+    {
+        lock (_gate)
+        {
+            var fresh = TryLoadAll(_path);
+            if (fresh is null) return; // corrupt/partial — keep what we have
+            _localSubnets = fresh.Value.Subnets;
+            _defaultExitNode = fresh.Value.Default;
+            _exitRules = fresh.Value.Rules;
+            Policy.Set(_defaultExitNode, _exitRules.ToList());
+        }
+    }
+
+    /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults.</summary>
+    private static (List<string> Subnets, string? Default, List<ExitNodeRule> Rules)? TryLoadAll(string path)
+    {
+        if (!File.Exists(path)) return ([DefaultLan], null, []);
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
-            return shape?.LocalSubnets is not null ? new List<string>(shape.LocalSubnets) : [DefaultLan];
+            return (shape?.LocalSubnets is not null ? new List<string>(shape.LocalSubnets) : [DefaultLan],
+                CleanId(shape?.ExitNodes?.Default),
+                shape?.ExitNodes?.Rules is { } rules && rules.Count > 0 ? new List<ExitNodeRule>(rules.Where(r => r is not null)) : []);
         }
-        catch (JsonException) { return [DefaultLan]; }
+        catch (Exception) { return null; } // corrupt/partial/unreadable — the caller keeps what it has
     }
 
+    /// <summary>Load with defaults on any failure — first start and the static API.</summary>
+    private static (List<string>, string?, List<ExitNodeRule>) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], null, []);
+
+    public static List<string> Load(string path) => LoadAll(path).Item1;
+
+    /// <summary>Persists the subnets while preserving whatever exit-node block is already on disk (read-modify-write —
+    /// only the first-start migration calls this, but it must never wipe a configured policy).</summary>
     public static void Save(string path, List<string> localSubnets)
     {
+        var existing = TryLoadAll(path); // null when corrupt: nothing worth preserving over what we are told to write
+        WriteFile(path, new FileShape(localSubnets, BuildBlock(existing?.Default ?? null, existing?.Rules.Count > 0 ? existing!.Value.Rules : [])));
+    }
+
+    /// <summary>Atomic tmp+move so an external reader (the CLI, a hand edit) never sees a half-written file.</summary>
+    private void PersistLocked()
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(_path);
+            if (dir is not null) Directory.CreateDirectory(dir);
+            WriteFile(_path, new FileShape(new List<string>(_localSubnets), BuildBlock(_defaultExitNode, _exitRules)));
+        }
+        catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
+    }
+
+    private static ExitNodesBlock? BuildBlock(string? defaultGateway, IReadOnlyList<ExitNodeRule> rules) =>
+        string.IsNullOrEmpty(defaultGateway) && rules.Count == 0 ? null : new ExitNodesBlock(CleanId(defaultGateway), [.. rules]);
+
+    /// <summary>The one writer: tmp+move (rename is atomic on POSIX) + the conventional 0600 mode.</summary>
+    private static void WriteFile(string path, FileShape shape)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(localSubnets), new JsonSerializerOptions { WriteIndented = false }));
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(shape));
+        File.Move(tmp, path, overwrite: true);
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
             try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
     }
+
+    /// <summary>Save-time validation: patterns must be non-empty, within the length cap and compilable; gateways must
+    /// not be empty. Node ids cannot be checked against a live mesh here (the client may be offline), so "unknown" is
+    /// enforced as "non-empty" — an id that names no gateway simply never matches one at pick time.</summary>
+    internal static string? Validate(string? defaultGateway, IReadOnlyList<ExitNodeRule> rules)
+    {
+        if (defaultGateway is not null && CleanId(defaultGateway) is null) return "the default exit-node must be a non-empty node id";
+        for (var i = 0; i < rules.Count; i++)
+        {
+            var r = rules[i];
+            var pattern = r?.Pattern.Trim() ?? "";
+            if (pattern.Length == 0) return $"rule #{i + 1}: the pattern must not be empty";
+            if (pattern.Length > MaxPatternLength) return $"rule #{i + 1}: the pattern is longer than {MaxPatternLength} characters";
+            try { new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
+            catch (ArgumentException ex) { return $"rule #{i + 1}: bad regex '{pattern}': {ex.Message}"; }
+            if ((r?.Gateway.Trim() ?? "").Length == 0) return $"rule #{i + 1}: the gateway must be a non-empty node id";
+        }
+        return null;
+    }
+
+    private static string? CleanId(string? nodeIdHex) =>
+        nodeIdHex is { Length: > 0 } ? (nodeIdHex.Trim().Length > 0 ? nodeIdHex.Trim() : null) : null;
+
+    private void StartWatcher()
+    {
+        var dir = Path.GetDirectoryName(_path);
+        if (dir is null || !Directory.Exists(dir)) return; // nothing to watch yet — saves create it, and a later reload picks up external edits anyway
+        try
+        {
+            _watcher = new FileSystemWatcher(dir, Path.GetFileName(_path))
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName,
+            };
+            // All three: editors write in place (Changed), create the file fresh (Created), or save via temp+rename —
+            // which is also how THIS store persists, so Renamed must be watched to survive our own writes.
+            _watcher.Changed += OnFileEvent;
+            _watcher.Created += OnFileEvent;
+            _watcher.Renamed += OnFileEvent;
+            _watcher.EnableRaisingEvents = true;
+        }
+        catch { /* watching is best-effort — the settings still apply, they just need a reconnect to pick up external edits */ }
+    }
+
+    private void OnFileEvent(object sender, FileSystemEventArgs e) =>
+        // Debounce: one save fires several events (and our own atomic move fires Renamed+Created); settle before re-reading.
+        _ = Task.Delay(TimeSpan.FromMilliseconds(150)).ContinueWith(_ => ReloadFromDisk());
 
     /// <summary>One-time migration for the move out of profiles: a pre-move <c>profiles.json</c> still carries a
     /// per-profile <c>LocalSubnets</c>. When no routing file exists yet, seed it with the order-preserving deduped UNION

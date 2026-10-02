@@ -9,6 +9,8 @@ const state = {
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
   localSubnets: [],
+  exitDefault: "",
+  exitRules: [], // [{id, pattern, gateway}] — per-domain exit-node routing (plan exit-node-domain-rules)
   accessRules: [],
   gateways: [],
   activeGateway: null,
@@ -131,9 +133,10 @@ function renderProfiles() {
     .join("");
 }
 
-// The Routing page is always visible; local subnets are persisted settings.
+// The Routing page is always visible; local subnets + exit-node rules are persisted settings.
 function renderRoutingPage() {
   renderLocalSubnets();
+  renderExitRouting();
 }
 
 // Local subnets: machine-local routing settings (~/.config/idnet/routing.json), not per profile — they apply to
@@ -144,11 +147,43 @@ function renderLocalSubnets() {
   el.value = state.localSubnets.join(", ");
 }
 
+// Exit-node routing: regex rules + default, same store file. Rows are editable in place — nothing is persisted until
+// save (new rows get their ids server-side). The gateway pickers offer the currently advertised gateways as a datalist;
+// pasting any node id works too (an unknown one simply never matches at pick time).
+function gwOptions() {
+  return (state.st.gateways || [])
+    .map((g) => `<option value="${esc(g.nodeId)}">${esc((g.name ? g.name + " — " : "") + String(g.nodeId).slice(0, 8))}</option>`)
+    .join("");
+}
+
+function renderExitRouting() {
+  const def = $("#exit-default");
+  if (!def) return;
+  def.value = state.exitDefault || "";
+  const list = $("#exit-gateways");
+  if (list) list.innerHTML = gwOptions();
+
+  const tbody = $("#exit-rules tbody");
+  $("#exit-rules-empty").style.display = state.exitRules.length ? "none" : "";
+  tbody.innerHTML = state.exitRules
+    .map(
+      (r, i) => `<tr>
+        <td><input class="er-pattern mono" data-i="${i}" value="${esc(r.pattern)}" placeholder="example\\.ru|mail\\." spellcheck="false"></td>
+        <td><input class="er-gateway mono" list="exit-gateways" value="${esc(r.gateway)}" placeholder="(pick a gateway)" spellcheck="false"></td>
+        <td class="row-actions"><button data-exit-del="${i}" class="danger">delete</button></td>
+      </tr>`
+    )
+    .join("");
+}
+
 async function refreshRoutingSettings() {
   try {
     const data = await api("/api/routing");
     state.localSubnets = data.localSubnets || [];
+    state.exitDefault = (data.exitNodes && data.exitNodes.default) || "";
+    state.exitRules = (data.exitNodes && data.exitNodes.rules) || [];
     renderLocalSubnets();
+    renderExitRouting();
   } catch {}
 }
 
@@ -650,6 +685,34 @@ if (saveLocalSubnetsBtn) saveLocalSubnetsBtn.onclick = async () => {
     await api("/api/routing", { method: "PUT", body: JSON.stringify({ localSubnets: list }) });
     state.localSubnets = list;
     toast("local subnets saved");
+  } catch (e) { toast(e.message, true); }
+};
+
+// ---- routing: exit nodes ---------------------------------------------------------------------
+const addExitRuleBtn = $("#add-exit-rule");
+if (addExitRuleBtn) addExitRuleBtn.onclick = () => {
+  state.exitRules.push({ id: "", pattern: "", gateway: state.activeGateway || "" }); // prefill with the active one when there is a live pick
+  renderExitRouting();
+};
+
+$("#exit-rules").addEventListener("click", (e) => {
+  const i = e.target.dataset.exitDel;
+  if (i == null) return;
+  state.exitRules.splice(Number(i), 1); // unsaved edit — no confirm, nothing persisted yet
+  renderExitRouting();
+});
+
+const saveExitNodesBtn = $("#save-exit-nodes");
+if (saveExitNodesBtn) saveExitNodesBtn.onclick = async () => {
+  const rules = [...document.querySelectorAll("#exit-rules tbody tr")].map((tr, i) => ({
+    id: state.exitRules[i] ? state.exitRules[i].id : "", // new rows carry no id — the store mints one on save
+    pattern: tr.querySelector(".er-pattern").value.trim(),
+    gateway: tr.querySelector(".er-gateway").value.trim(),
+  }));
+  try {
+    await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitNodes: { default: $("#exit-default").value.trim() || null, rules } }) });
+    toast("exit-node routing saved — applies to the live session without reconnect");
+    await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids
   } catch (e) { toast(e.message, true); }
 };
 

@@ -262,6 +262,7 @@ public sealed class DnsServer : IAsyncDisposable
     private readonly UdpClient? _directUpstream;
     private readonly TimeSpan _forwardTimeout;
     private readonly DohClient? _doh;
+    private readonly Action<string, IReadOnlyList<IPAddress>, int>? _onForwardedAnswer;
 
     // Query accounting for the admin status block (plan server-controlled-dns): the hot path increments, the
     // management plane samples via <see cref="Counters"/>. REFUSED (no upstreams configured) is an intentional
@@ -292,10 +293,14 @@ public sealed class DnsServer : IAsyncDisposable
     /// this server disposes it on <see cref="DisposeAsync"/>.</param>
     /// <param name="bind">Interface to listen on (null = any). Clients pass loopback so the local resolver is not
     /// reachable from the LAN; the server keeps the default.</param>
+    /// <param name="onForwardedAnswer">Optional observer for successful forwards that carry A records: question name,
+    /// answered IPs and their TTL in seconds (plan exit-node-domain-rules — feeds the host's IP→domain map). Zone answers
+    /// and NXDOMAIN/SERVFAIL never fire it. Null = no observation.</param>
     public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null,
         IReadOnlyList<IPEndPoint>? upstreams = null, ForwardMode forwardMode = ForwardMode.Direct,
         Func<byte[], Task<byte[]?>>? tunnelForwarder = null, int socketMark = 0,
-        TimeSpan? forwardTimeout = null, DohClient? doh = null, IPAddress? bind = null)
+        TimeSpan? forwardTimeout = null, DohClient? doh = null, IPAddress? bind = null,
+        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _diag = diag;
@@ -303,6 +308,7 @@ public sealed class DnsServer : IAsyncDisposable
         _forwardMode = forwardMode;
         _tunnelForwarder = tunnelForwarder;
         _doh = doh;
+        _onForwardedAnswer = onForwardedAnswer;
         if (forwardMode == ForwardMode.Doh && doh is null)
             throw new ArgumentNullException(nameof(doh), "ForwardMode.Doh needs a DohClient");
         _forwardTimeout = forwardTimeout ?? TimeSpan.FromSeconds(5);
@@ -375,6 +381,7 @@ public sealed class DnsServer : IAsyncDisposable
                 if (forwarded is not null)
                 {
                     Interlocked.Increment(ref _forwarded);
+                    NoteForwardedAnswer(name, forwarded); // plan exit-node-domain-rules: feed the host's IP→domain map
                     _diag?.Invoke($"dns: {name} -> upstream ({_forwardMode})");
                     try { await _udp.SendAsync(forwarded, r.RemoteEndPoint).ConfigureAwait(false); }
                     catch (SocketException) { /* responder vanished */ }
@@ -414,6 +421,31 @@ public sealed class DnsServer : IAsyncDisposable
 
         try { await _udp.SendAsync(reply, r.RemoteEndPoint).ConfigureAwait(false); }
         catch (SocketException) { /* responder vanished between receive and send — nothing to do */ }
+    }
+
+    /// <summary>Fires the host's IP→domain observer with one successful forward that carries A records — zone answers and
+    /// NXDOMAIN/SERVFAIL never fire it (plan exit-node-domain-rules). The TTL is the longest of the answered A records.
+    /// Best effort: an observer fault must not break reply delivery.</summary>
+    private void NoteForwardedAnswer(string name, byte[] response)
+    {
+        if (_onForwardedAnswer is null) return;
+        try
+        {
+            if (!DnsWire.TryParseResponse(response, out _, out var rcode, out _, out var answers)) return;
+            if (rcode != DnsWire.RcodeNoError) return; // NXDOMAIN/SERVFAIL carry no usable A data
+
+            List<IPAddress>? ips = null;
+            var ttl = 0;
+            foreach (var a in answers)
+                if (a.Type == DnsWire.TypeA && a.A is { } ip)
+                {
+                    (ips ??= []).Add(ip);
+                    ttl = Math.Max(ttl, a.Ttl); // the mapping lives as long as its longest-lived answer
+                }
+
+            if (ips is not null) _onForwardedAnswer(name, [.. ips], ttl);
+        }
+        catch { /* observer fault — reply delivery goes on */ }
     }
 
     /// <summary>Forward a raw DNS query to an upstream resolver. Direct mode: round-robin over configured

@@ -24,11 +24,16 @@ const string Usage = """
                                            behind by a killed process (crash recovery)
       idnet-client-mac peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token printed at start)
-      idnet-client-mac access-rules …             manage per-peer allow/block rules (~/.config/idnet/access-rules.json):
-        list                               show the current rules
-        add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
-                                           hot-reloads this file automatically
-        remove <ruleId|nodeId>             drop one rule by id — or every rule for that node
+       idnet-client-mac access-rules …             manage per-peer allow/block rules (~/.config/idnet/access-rules.json):
+         list                               show the current rules
+         add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
+                                            hot-reloads this file automatically
+         remove <ruleId|nodeId>             drop one rule by id — or every rule for that node
+       idnet-client-mac exit-rules …              manage per-domain exit-node routing (~/.config/idnet/routing.json):
+         list                             show the default + rules; a running instance hot-reloads this file automatically
+         add <nodeId> --pattern '…' [--before ruleId]   route matching domains through that gateway (first match wins)
+         remove <ruleId|pattern>          drop one rule by id — or every rule with that pattern
+         default set <nodeId>|clear       fallback exit-node for unmatched traffic (cleared = auto-pick as before)
 
     Options:
       --config FILE|URL  a one-time join link (http://…/join/…) from the server's web UI, or a saved config
@@ -44,7 +49,8 @@ const string Usage = """
     Not available on macOS (the web UI says so too): --exit-node (no iptables MASQUERADE). Every connection is full
     tunnel — macOS has no fwmark, so it is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the client's
     own traffic to the server on the physical interface. While connected, *.idnet resolves through the client's local
-    resolver; all other names keep the system DNS path.
+    resolver; all other names keep the system DNS path. exit-rules still stores and applies its DEFAULT here — domain
+    matching needs this machine's DNS observed (the redirection is Linux-only in v1).
 
     Needs root (creates a utun, edits routes, writes /etc/resolver): run with sudo, or install it as a launchd
     LaunchDaemon (scripts/install-service-macos.sh).

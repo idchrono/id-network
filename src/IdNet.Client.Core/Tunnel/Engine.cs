@@ -44,6 +44,13 @@ public sealed class Engine
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
 
+        // Per-domain exit routing (plan exit-node-domain-rules): the session's IP→domain observation, the upstreams its
+        // forwarding resolver asks when rules are active, and whether this session installed the system-DNS redirection.
+        public IpDomainMap? Domains;
+        public IReadOnlyList<IPEndPoint>? DnsUpstreams;
+        public bool DnsIsForwarding;      // what the CURRENT local resolver is built as (hot-swap marker)
+        public bool DnsRedirectInstalled;
+
         /// <summary>What the platform needs to install or remove this session's routing.</summary>
         public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets);
     }
@@ -105,6 +112,36 @@ public sealed class Engine
     /// Set once by the host app before connecting; null = allow all. The policy OBJECT is shared with live nodes, so a
     /// rule edit mid-session takes effect on their very next packet — only replacing the object itself waits for reconnect.</summary>
     public PeerAccessPolicy? Access { get; set; }
+
+    private ExitRoutingPolicy? _exitRouting;
+
+    /// <summary>The per-domain exit-node routing policy (plan exit-node-domain-rules): shared with every session this
+    /// engine starts — the TUN path reads it on every packet, so a hot reload takes effect without reconnect. A change
+    /// that crosses the "rules present" boundary also re-applies the live session's DNS plumbing (forwarding resolver +
+    /// system-DNS redirection) in place.</summary>
+    public ExitRoutingPolicy? ExitRouting
+    {
+        get => Volatile.Read(ref _exitRouting);
+        set
+        {
+            var old = Interlocked.Exchange(ref _exitRouting, value);
+            if (ReferenceEquals(old, value)) return;
+            try { old?.Changed -= OnExitRoutingChanged; } catch { /* never subscribed */ }
+            try { value?.Changed += OnExitRoutingChanged; } catch { /* the policy object is ours to trust */ }
+        }
+    }
+
+    /// <summary>A live edit of the exit-node settings landed (hot reload): re-apply this session's DNS plumbing so a
+    /// rules-present boundary crossing installs/removes the forwarding resolver + redirection without reconnect. The pick
+    /// path needs no help — it reads the shared policy on every packet.</summary>
+    private void OnExitRoutingChanged()
+    {
+        Session? s;
+        lock (_gate) s = _session;
+        if (s is null || s.TornDown) return; // idle, or a teardown already owns this session — nothing live to re-apply on
+        AppLog.Add("exit routing: settings changed mid-session — re-applying local DNS plumbing");
+        _ = Task.Run(() => { try { EnsureLocalDns(s, s.Node.Dns); } catch (Exception e) { AppLog.Add($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
+    }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
     public string Status { get; private set; } = "idle";
@@ -196,6 +233,13 @@ public sealed class Engine
         try
         {
             var cts = new CancellationTokenSource();
+            // Per-domain exit routing (plan exit-node-domain-rules): this session's IP→domain map plus a closure that reads
+            // the SHARED policy live — hot reloads and auto-reconnects both keep working without reseeding anything. A null
+            // delegate (no policy wired) leaves the pick path byte-identical to before this feature existed. The default is
+            // applied through this same hook on every connect/reconnect; _preferredGatewayNodeId stays untouched so a runtime
+            // UI selection remains a distinct override that clears back to rules/default.
+            var domains = new IpDomainMap();
+            Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
             // No DnsServers: the server is the DNS authority (plan server-controlled-dns) — the delivered endpoint
             // is the gateway's overlay IP, already a peer in the mesh's ip→node map.
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
@@ -206,7 +250,8 @@ public sealed class Engine
                 Diag: m => AppLog.Add($"[diag] {m}"),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
-                Access: Access)); // per-peer access rules (plan mesh-inter-device-access); null = allow all
+                Access: Access, // per-peer access rules (plan mesh-inter-device-access); null = allow all
+                GatewayCandidatesFor: candidatesFor)); // per-domain exit routing; null = no opinion
             // One handler instance, kept on the session: the DnsPolicyChanged event must be unsubscribed with the
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
             Action<DnsEndpoint?> dnsPolicyHandler = ep => OnDnsPolicyChanged(node, ep);
@@ -227,7 +272,7 @@ public sealed class Engine
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler, Domains = domains };
                     _session = session;
                 }
             }
@@ -318,32 +363,63 @@ public sealed class Engine
         _ = Task.Run(() => EnsureLocalDns(s, endpoint));
     }
 
-    /// <summary>(Re)builds the session's local DNS resolver: a zone-only <see cref="DnsServer"/> on
-    /// 127.0.0.1:<see cref="LocalDnsPort"/> that answers <c>*.idnet</c> from the live mesh peers; foreign names are
-    /// REFUSED and the system keeps its own DNS (no redirection). Best effort — a bind failure logs and continues,
-    /// never taking the tunnel down. Called from the pump thread at session start and from
-    /// <see cref="OnDnsPolicyChanged"/> (hot-swap); <c>_dnsGate</c> serializes them.</summary>
+    /// <summary>(Re)builds the session's local DNS resolver and its system-DNS redirection — desired state, not steps:
+    /// zone-only as before this feature (foreign names REFUSED, no kernel changes), UNLESS exit-routing rules are active
+    /// (<see cref="ExitRouting"/> has ≥1 rule): then it becomes a FORWARDING resolver on the same loopback port asking the
+    /// machine's own captured upstreams through a marked socket that escapes both the full-tunnel table and the redirect,
+    /// with its answers feeding <c>s.Domains</c> — and the platform installs the IDNETDNS redirection so the system DNS
+    /// flows through it (plan exit-node-domain-rules). Best effort throughout: any failure logs and continues, never taking
+    /// the tunnel down. Called from the pump thread at session start, from <see cref="OnDnsPolicyChanged"/> (hot-swap) and
+    /// from <see cref="OnExitRoutingChanged"/>; <c>_dnsGate</c> serializes them.</summary>
     private void EnsureLocalDns(Session s, DnsEndpoint? ep)
     {
         lock (_dnsGate)
         {
             if (s.Cts.IsCancellationRequested) return;
-            if (Equals(s.DnsEp, ep) && s.Dns is not null) return;
-            s.DnsEp = ep;
+
+            // An exit-node forwards other members' traffic out its physical NIC — it never full-tunnels itself, so domain
+            // routing does not apply to its local flows and the resolver stays zone-only.
+            var wantForward = !s.Params.ExitNode && ExitRouting is { RuleCount: > 0 } && s.DnsUpstreams is { Count: > 0 };
+
+            if (Equals(s.DnsEp, ep) && s.Dns is not null && s.DnsIsForwarding == wantForward) return; // nothing to do
+            var rebuilt = false;
             try
             {
                 if (s.Dns is { } old) { try { old.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
                 var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
-                var dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"), bind: IPAddress.Loopback);
+                DnsServer dns;
+                if (wantForward)
+                    // Marked upstream socket: escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN), so a
+                    // foreign query never loops back into this resolver. Answers feed the session's IP→domain map.
+                    dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: s.DnsUpstreams!, DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: IPAddress.Loopback, onForwardedAnswer: (name, ips, ttl) => s.Domains?.Record(name, ips, ttl));
+                else
+                    dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"), bind: IPAddress.Loopback);
                 dns.Start();
                 s.Dns = dns;
-                AppLog.Add($"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (foreign names REFUSED, system DNS unchanged)");
+                s.DnsEp = ep;
+                s.DnsIsForwarding = wantForward;
+                rebuilt = true;
+                AppLog.Add(wantForward
+                    ? $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names forwarded to {string.Join(", ", s.DnsUpstreams!)} (answers feed per-domain exit routing)"
+                    : $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (foreign names REFUSED, system DNS unchanged)");
             }
             catch (Exception ex)
             {
                 try { if (s.Dns is { } d) d.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ }
                 s.Dns = null;
                 AppLog.Add($"local dns: could not apply the DNS policy: {ex.Message} — continuing without it (the tunnel stays up)");
+            }
+
+            // The redirection follows the resolver's actual state, in reverse on teardown. Only installed while a live
+            // forwarding resolver exists to receive into; removed again when rules go away or the session ends.
+            if (wantForward && rebuilt && !s.DnsRedirectInstalled)
+                try { _platform.SetupDnsRedirect(LocalDnsPort); s.DnsRedirectInstalled = true; AppLog.Add("dns: system DNS redirected through the local resolver — per-domain exit routing is observing"); }
+                catch (Exception ex) { AppLog.Add($"dns: could not install system-DNS redirection: {ex.Message} — only names this machine resolves through 127.0.0.1:{LocalDnsPort} are observed; cleanup-routing removes any partial state"); }
+            else if (!wantForward && s.DnsRedirectInstalled)
+            {
+                try { _platform.TeardownDnsRedirect(); AppLog.Add("dns: system DNS redirection removed (no exit-routing rules active)"); }
+                catch (Exception ex) { AppLog.Add($"dns: could not remove system-DNS redirection: {ex.Message} — cleanup-routing will retry"); }
+                s.DnsRedirectInstalled = false;
             }
 
             FireStateChanged(); // the UI surfaces the resolver port + status
@@ -413,7 +489,11 @@ public sealed class Engine
                 }
             }
 
-            EnsureLocalDns(s, s.Node.Dns); // the registration already seeded the policy (null = zone-only resolver)
+            // Per-domain exit routing (plan exit-node-domain-rules): capture this machine's own upstreams ONCE per session —
+            // mid-session resolv.conf churn applies on the next reconnect. Null elsewhere / when unreadable → zone-only, as before.
+            s.DnsUpstreams = SystemNameservers.Capture();
+
+            EnsureLocalDns(s, s.Node.Dns); // the registration already seeded the policy (null = zone-only resolver) — forwarding + redirection only while rules are active
 
             _reconAttempts = 0; // plan auto-reconnect: only a session that reached Connected resets the re-establishment budget — sessions that die before this cannot mint fresh windows
             State = TunnelState.Connected;
@@ -599,12 +679,20 @@ public sealed class Engine
         try
         {
             s.Cts.Cancel();
-            // Synchronously, under _dnsGate: an in-flight policy hot-swap (OnDnsPolicyChanged -> EnsureLocalDns)
-            // must not rebuild the resolver after teardown, and this dispose must not race its rebuild.
+            // Synchronously, under _dnsGate: an in-flight policy hot-swap (OnDnsPolicyChanged / OnExitRoutingChanged ->
+            // EnsureLocalDns) must not rebuild the resolver or reinstall the redirection after teardown — and both removals
+            // happen here so they cannot race a re-apply. The cancellation above is what makes a racing EnsureLocalDns bail out.
             lock (_dnsGate)
             {
                 if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
+                if (s.DnsRedirectInstalled)
+                {
+                    try { _platform.TeardownDnsRedirect(); AppLog.Add("dns: system DNS redirection removed"); }
+                    catch { /* best effort — cleanup-routing retries on the next start */ }
+                    s.DnsRedirectInstalled = false;
+                }
             }
+            try { s.Domains?.Dispose(); } catch { /* already gone */ } // per-session IP→domain map (plan exit-node-domain-rules)
             _platform.TeardownFullTunnel(routing); // idempotent + best-effort on the platform side
             try
             {

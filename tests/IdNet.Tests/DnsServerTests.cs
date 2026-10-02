@@ -161,4 +161,68 @@ public class DnsServerTests
         var s = DnsServer.NormalizeName(new string('x', 64));
         Assert.Equal(63, s.Length);
     }
+
+    // ---- forwarded-answer observation (plan exit-node-domain-rules) ------------------------------
+
+    /// <summary>A minimal fake upstream: answers every A query with one fixed record — enough to exercise the
+    /// forwarding path and its observer without a real resolver.</summary>
+    private sealed class FakeUpstream : IAsyncDisposable
+    {
+        public readonly UdpClient Client = new(new IPEndPoint(IPAddress.Loopback, 0));
+        public int Port => ((IPEndPoint)Client.Client.LocalEndPoint!).Port;
+
+        public FakeUpstream() => _ = Task.Run(Loop);
+
+        private async Task Loop()
+        {
+            while (true)
+            {
+                try
+                {
+                    var recv = await Client.ReceiveAsync();
+                    if (!DnsWire.TryParseQuery(recv.Buffer, out var id, out var name, out var qtype, out _)) continue;
+                    if (qtype != DnsWire.TypeA) continue; // the observer only cares about A answers anyway
+                    var resp = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 42, IPAddress.Parse("93.184.216.34"));
+                    await Client.SendAsync(resp, resp.Length, recv.RemoteEndPoint);
+                }
+                catch { return; } // the client went away — dispose is on us
+            }
+        }
+
+        public ValueTask DisposeAsync() { Client.Dispose(); return ValueTask.CompletedTask; }
+    }
+
+    [Fact]
+    public async Task Forwarded_A_Answers_Fire_The_Observer_Zone_Hits_Never_Do()
+    {
+        var (reg, _) = StartFixture();
+        await using var upstream = new FakeUpstream();
+
+        object gate = new(); // the observer fires from the resolver thread; readers below take this lock too
+        List<(string Name, IPAddress[] Ips, int Ttl)>? seen = null; // the observer's view — what feeds an IpDomainMap
+        var dns = new DnsServer(reg, 0, upstreams: [new IPEndPoint(IPAddress.Loopback, upstream.Port)],
+            onForwardedAnswer: (name, ips, ttl) => { lock (gate) { seen ??= []; seen.Add((name, [.. ips], ttl)); } });
+        dns.Start();
+        await using var _dns = dns;
+
+        // A foreign name is forwarded — and the observer sees exactly what was answered.
+        var (rcode, answers) = Query(dns, "www.example.com");
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(answers).A);
+
+        await ControlClient.WaitUntilAsync(() => { lock (gate) return seen is { Count: > 0 }; }, CancellationToken.None, timeoutMs: 5_000);
+        var hit = Assert.Single(seen!); // safe to read after the wait settled it — no further appends are in flight for this name
+        Assert.Equal("www.example.com", hit.Name); // the question name as asked (the map normalizes it)
+        Assert.Equal(new[] { IPAddress.Parse("93.184.216.34") }, hit.Ips);
+        Assert.Equal(42, hit.Ttl);
+
+        // Zone answers and zone NXDOMAIN are LOCAL — they must never fire the observer (no mesh name enters the map).
+        Query(dns, "alice.work.idnet");
+        Query(dns, "ghost.work.idnet");
+        await Task.Delay(300); // give a spurious callback time to arrive before we count
+        lock (gate) Assert.Single(seen!);
+
+        var c = dns.Counters;
+        Assert.Equal(1, c.Forwarded); // the observation rides on successful forwards only
+    }
 }

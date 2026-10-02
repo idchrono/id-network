@@ -31,8 +31,9 @@ public sealed class DesktopApp
     /// every session the engine starts through its policy. Null path = <c>~/.config/idnet/access-rules.json</c>.</summary>
     public AccessRuleStore AccessRules { get; }
 
-    /// <summary>The machine-local routing settings (LAN-bypass subnets) — not part of a profile, because they have no
-    /// server-side meaning: read once per connect by <see cref="RequestConnect"/>.</summary>
+    /// <summary>The machine-local routing settings (LAN-bypass subnets + exit-node rules/default, plan
+    /// exit-node-domain-rules) — not part of a profile, because they have no server-side meaning. File-backed and
+    /// hot-reloaded; the engine shares its policy object so edits apply to the live session without reconnect.</summary>
     public RoutingSettings Routing { get; }
 
     /// <param name="platform">The OS layer the tunnel engine drives. Defaults to <see cref="NoClientPlatform"/> —
@@ -50,6 +51,7 @@ public sealed class DesktopApp
         Routing = new RoutingSettings(routingFile);
         AccessRules = new AccessRuleStore(accessRulesPath);
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
+        Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules): hot reloads reach the live session, incl. DNS-plumbing re-apply
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
 
@@ -319,6 +321,6 @@ public sealed class DesktopApp
     /// <summary>Sets the action of one rule (the peer panel's allow/block switch). Returns the updated rule or null when unknown.</summary>
     public PeerAccessRule? SetAccessRuleAction(string id, PeerAccessAction to) => AccessRules.SetAction(id, to);
 
-    /// <summary>Stops the access-rules file watcher — everything else here is process-lifetime state.</summary>
-    public void Dispose() => AccessRules.Dispose();
+    /// <summary>Stops both settings-file watchers (access rules + routing) — everything else here is process-lifetime state.</summary>
+    public void Dispose() { AccessRules.Dispose(); Routing.Dispose(); }
 }

@@ -63,6 +63,13 @@ public sealed class WinPlatform : IClientPlatform
 
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(ExitNodeUnsupported);
 
+    /// <summary>Refused by name (v1 is Linux-only): the redirection needs a WFP callout, which has no equivalent of the
+    /// iptables chain this feature installs. Per-domain exit routing therefore observes nothing on Windows — only the
+    /// persisted default applies; settings and the Core hook are shared so v2 lands as platform code alone.</summary>
+    public void SetupDnsRedirect(int localPort) => throw new PlatformNotSupportedException("system DNS redirection needs a WFP callout, which is not implemented in v1 (Linux-only for now) — per-domain exit routing observes nothing on Windows");
+
+    public void TeardownDnsRedirect() { } // never installed here — best-effort by contract
+
     public void CleanupRouting() => WinNetConfig.CleanupRouting(); // best effort: flushes the /1 halves a killed process left behind (matched by destination — always ours)
 
     /// <summary>The LUID of our own adapter, or an actionable error when this platform instance never created one

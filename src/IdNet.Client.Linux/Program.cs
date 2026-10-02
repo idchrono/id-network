@@ -25,8 +25,13 @@ const string Usage = """
         idnet-client-linux access-rules …           manage per-peer allow/block rules (~/.config/idnet/access-rules.json):
           list                                 show the current rules
           add <nodeId> allow|block [--ports]   e.g. --ports 22,80-90 (default: all ports); a running instance
-                                               hot-reloads this file automatically
+                                                hot-reloads this file automatically
           remove <ruleId|nodeId>               drop one rule by id — or every rule for that node
+        idnet-client-linux exit-rules …            manage per-domain exit-node routing (~/.config/idnet/routing.json):
+          list                                 show the default + rules; a running instance hot-reloads this file automatically
+          add <nodeId> --pattern '…' [--before ruleId]   route matching domains through that gateway (first match wins)
+          remove <ruleId|pattern>              drop one rule by id — or every rule with that pattern
+          default set <nodeId>|clear           fallback exit-node for unmatched traffic (cleared = auto-pick as before)
 
     Options:
       --config FILE|URL  a one-time join link (http://…/join/…) from the server's web UI, or a saved config

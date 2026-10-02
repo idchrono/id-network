@@ -29,5 +29,11 @@ public sealed class LinuxPlatform : IClientPlatform
 
     public void SetupExitNodeNat() => ExitNode.SetupNat();
 
+    /// <summary>The IDNETDNS nat chain (plan exit-node-domain-rules): the host's udp/tcp 53 → local resolver, with a mark
+    /// exclusion so idnet's own marked sockets escape it. Needs CAP_NET_ADMIN — throws on failure, as the interface says.</summary>
+    public void SetupDnsRedirect(int localPort) => DnsRedirect.Install(localPort);
+
+    public void TeardownDnsRedirect() => DnsRedirect.Remove(); // best effort by contract; cleanup-routing covers crashes too
+
     public void CleanupRouting() => NetConfig.CleanupRouting();
 }

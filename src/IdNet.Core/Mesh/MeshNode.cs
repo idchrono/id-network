@@ -34,10 +34,15 @@ public sealed class MeshNode : IAsyncDisposable
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so here this can stay null.</param>
     /// <param name="Access">Optional per-peer access rules (plan mesh-inter-device-access): consulted for every packet whose
     /// destination resolves to a known peer; blocked packets are dropped silently and counted in DropAccessBlocked. Null = allow all.</param>
+    /// <param name="GatewayCandidatesFor">Optional per-destination exit-node candidates (plan exit-node-domain-rules): the host's
+    /// closure maps the destination IP to its observed domains and returns matching policy gateways in priority order — first
+    /// consulted after a runtime preference, before the anchored/first-available tail. Called with null when no destination is
+    /// known (the "which gateway is active" state read). Null delegate or empty result = no opinion: behavior stays byte-identical
+    /// to before this feature.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
-        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null);
+        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -383,7 +388,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
         else if (_opt.FullTunnel || isDns)
         {
-            peer = PickExitPeer();
+            peer = PickExitPeer(ip); // the policy's rule for this destination (plan exit-node-domain-rules), when one exists
             if (peer is null)
             {
                 if (isDns)
@@ -438,16 +443,33 @@ public sealed class MeshNode : IAsyncDisposable
         _exitTraffic[peer.NodeIdHex] = t with { RxBytes = t.RxBytes + bytes };
     }
 
-    /// <summary>Pick the exit peer for internet-bound traffic: preferred gateway (if set and alive) → anchored
-    /// gateway → first available → null. The preferred gateway is set via <see cref="SetPreferredGateway"/> or
+    /// <summary>Pick the exit peer for internet-bound traffic: preferred gateway (if set and still advertising) → first
+    /// policy candidate that is currently an advertised exit node (<see cref="Options.GatewayCandidatesFor"/>, plan
+    /// exit-node-domain-rules — null when no destination IP is known, e.g. the "which gateway is active" state read) →
+    /// anchored gateway → first available → null. The preferred gateway is set via <see cref="SetPreferredGateway"/> or
     /// <see cref="Options.PreferredGatewayNodeId"/>.</summary>
-    private Peer? PickExitPeer()
+    private Peer? PickExitPeer(IPAddress? destinationIp = null)
     {
         var preferred = _preferredGatewayNodeId;
-        if (preferred is not null && _peers.TryGetValue(preferred, out var pref) && pref.IsGateway) return pref;
-        if (_gatewayNodeId is not null && _peers.TryGetValue(_gatewayNodeId, out var anchor) && anchor.IsGateway) return anchor;
+        if (preferred is not null && TryGetAdvertisedGateway(preferred, out var pref)) return pref;
+
+        // A dead candidate falls through to the next one — a rule whose gateway left must not blackhole its domains.
+        if (_opt.GatewayCandidatesFor is { } candidates)
+            foreach (var id in candidates(destinationIp))
+                if (TryGetAdvertisedGateway(id, out var p)) return p;
+
+        if (_gatewayNodeId is not null && TryGetAdvertisedGateway(_gatewayNodeId, out var anchor)) return anchor;
         foreach (var p in _gateways.Values) return p;
         return null;
+    }
+
+    /// <summary>True when the node is a CURRENTLY advertised exit gateway — directory membership plus the live flag, so a
+    /// left or demoted peer stops being picked on its very next packet.</summary>
+    private bool TryGetAdvertisedGateway(string nodeIdHex, out Peer? peer)
+    {
+        var hit = _peers.TryGetValue(nodeIdHex, out var p);
+        peer = hit && p!.IsGateway ? p : null;
+        return peer is not null;
     }
 
     /// <summary>Sets the preferred exit-node at runtime without reconnecting. Pass null to clear the preference
@@ -469,7 +491,9 @@ public sealed class MeshNode : IAsyncDisposable
     public IReadOnlyList<MeshPeer> GetAvailableGateways() =>
         _gateways.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), true, p.ClientVersion ?? "")).ToList();
 
-    /// <summary>The node id of the currently selected gateway (preferred if set and alive, else auto-picked), or null when none.</summary>
+    /// <summary>The node id of the currently selected gateway — preferred if set and still advertising, then the policy's
+    /// default (plan exit-node-domain-rules), else anchored/first available — or null when none. No destination IP is known
+    /// here, so per-domain rules do not apply: this reports what UNMAPPED traffic leaves through.</summary>
     public string? ActiveGatewayNodeId => PickExitPeer()?.NodeIdHex;
 
     private void FireGatewaySelectionChanged()

@@ -1,0 +1,81 @@
+using IdNet.Client.Storage;
+
+namespace IdNet.Client.Cli;
+
+/// <summary>The one-shot <c>exit-rules</c> command (plan exit-node-domain-rules): manages the per-domain exit-node rules and default in the shared routing file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms, so no reconnect is needed.</summary>
+internal static class ExitRulesCommand
+{
+    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear";
+
+    public static int Run(string[] args, string binary)
+    {
+        if (args.Length < 2) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
+        using var store = new RoutingSettings(); // default path — a running instance watches this file and hot-reloads
+
+        switch (args[1])
+        {
+            case "list": {
+                Console.WriteLine($"default exit-node: {(store.DefaultExitNodeId is null ? "(auto-pick)" : store.DefaultExitNodeId)}");
+                var rules = store.ExitRules;
+                if (rules.Count == 0) { Console.WriteLine("no rules — all traffic uses the default."); return 0; }
+                CliOutput.PrintTable(new[] { "ID", "PATTERN", "GATEWAY" },
+                    rules.Select(r => new[] { r.Id[..8], r.Pattern, r.Gateway }).ToArray());
+                return 0;
+            }
+
+            case "add": {
+                if (args.Length < 3) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
+                string? pattern = null, beforeId = null;
+                for (var i = 3; i < args.Length; i++)
+                    switch (args[i])
+                    {
+                        case "--pattern" when ++i < args.Length: pattern = args[i]; break;
+                        case "--before" when ++i < args.Length: beforeId = args[i]; break;
+                        default: Console.Error.WriteLine($"error: unknown flag '{args[i]}'"); return 2;
+                    }
+                if (string.IsNullOrWhiteSpace(pattern)) { Console.Error.WriteLine("error: --pattern is required (a regex matched against the destination domain)"); return 2; }
+
+                var err = store.AddExitRule(args[2], pattern, beforeId); // validates + persists; a running instance picks it up automatically
+                if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
+                Console.WriteLine($"added rule for '{pattern}' → gateway {args[2]} — a running instance picks this up without reconnect");
+                return 0;
+            }
+
+            case "remove": {
+                if (args.Length < 3) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
+                var removed = store.RemoveExitRule(args[2]); // by rule id, or every rule with that exact pattern
+                Console.WriteLine(removed ? $"removed rule(s) matching '{args[2]}'" : $"no rule matches '{args[2]}'");
+                return removed ? 0 : 1;
+            }
+
+            case "default": {
+                if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} exit-rules default set <nodeId>|clear"); return 2; }
+                switch (args[2])
+                {
+                    case "set" when args.Length >= 4: {
+                        var err = store.SetDefaultExitNode(args[3]); // validates non-empty; a running instance picks it up automatically
+                        if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
+                        Console.WriteLine($"default exit-node set to {args[3]} — unmatched traffic now leaves through it");
+                        return 0;
+                    }
+                    case "set":
+                        Console.Error.WriteLine("usage: exit-rules default set <nodeId>");
+                        return 2;
+                    case "clear": {
+                        var err = store.SetDefaultExitNode(null);
+                        if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
+                        Console.WriteLine("default exit-node cleared — unmatched traffic auto-picks as before this feature");
+                        return 0;
+                    }
+                    default:
+                        Console.Error.WriteLine($"usage: {binary} exit-rules default set <nodeId>|clear");
+                        return 2;
+                }
+            }
+
+            default:
+                Console.Error.WriteLine(Usage.Replace("{binary}", binary));
+                return 2;
+        }
+    }
+}

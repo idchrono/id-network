@@ -1,0 +1,90 @@
+using System.Text.RegularExpressions;
+
+namespace IdNet.Client.Tunnel;
+
+/// <summary>One per-domain exit-node routing rule (plan exit-node-domain-rules): traffic whose destination domain
+/// matches <see cref="Pattern"/> leaves through the gateway <see cref="Gateway"/>. Rules are evaluated in file
+/// order — for one IP mapped from several domains, the FIRST matching rule by file order wins across all its names.</summary>
+public sealed record ExitNodeRule(string Id, string Pattern, string Gateway);
+
+/// <summary>The compiled exit-node routing policy shared with every live session (plan exit-node-domain-rules):
+/// precompiled regexes in file order plus the persisted default gateway. Hosts swap in a new snapshot when the
+/// settings change — hot reload from the web UI or CLI; readers on the TUN path always see one consistent immutable
+/// snapshot, exactly like <see cref="IdNet.Core.Mesh.PeerAccessPolicy"/>. An empty policy (no rules and no default)
+/// expresses NO opinion: candidates come back empty and routing falls through to the legacy anchor/auto-pick.</summary>
+public sealed class ExitRoutingPolicy
+{
+    /// <summary>A rule in its compiled form: pattern + target gateway.</summary>
+    private readonly record struct CompiledRule(Regex Pattern, string Gateway);
+
+    /// <summary>An immutable compiled snapshot — a reference type so the field can be volatile (atomic swap for readers).
+    /// The fingerprint is what makes Set() able to tell "same content" apart from "changed": arrays compare by reference.</summary>
+    private sealed record Snapshot(CompiledRule[] Rules, string? Default, string Fingerprint);
+
+    private volatile Snapshot _snapshot;
+
+    public ExitRoutingPolicy(string? defaultGateway = null, IEnumerable<ExitNodeRule>? rules = null) =>
+        _snapshot = Compile(defaultGateway, rules ?? []);
+
+    /// <summary>Raised after a swap that actually changed the content (an equivalent re-set is silent). Subscribers must
+    /// marshal — it fires from whichever thread saved/edited the settings.</summary>
+    public event Action? Changed;
+
+    /// <summary>The persisted fallback gateway (null = none — auto-pick when no rule matches).</summary>
+    public string? Default { get { var s = Volatile.Read(ref _snapshot); return s.Default; } }
+
+    /// <summary>How many regex rules are active. ≥1 is what turns on client-side DNS observation (the local resolver
+    /// starts forwarding and the system-DNS redirection installs) — a bare default never does.</summary>
+    public int RuleCount { get { var s = Volatile.Read(ref _snapshot); return s.Rules.Length; } }
+
+    /// <summary>Swaps in a new policy. Atomic for readers; takes effect on the very next packet / state read. An equivalent
+    /// re-set (same default + same patterns/gateways in order) is a no-op — <see cref="Changed"/> fires only on real change,
+    /// so hot reloads never churn live plumbing over an unchanged file. Throws <see cref="ArgumentException"/> when a pattern
+    /// does not compile — callers validate before calling, this is the backstop.</summary>
+    public void Set(string? defaultGateway, IEnumerable<ExitNodeRule> rules)
+    {
+        var next = Compile(defaultGateway, rules);
+        if (next.Fingerprint == Volatile.Read(ref _snapshot).Fingerprint) return; // unchanged — no swap, no event
+        Volatile.Write(ref _snapshot, next);
+        Changed?.Invoke();
+    }
+
+    /// <summary>The ordered gateway candidates for one destination: matching rules' gateways in file order (deduped),
+    /// then the default last. Empty = no opinion — a null/empty domain set only yields the default; an empty policy
+    /// yields nothing at all.</summary>
+    public IReadOnlyList<string> Candidates(IReadOnlyCollection<string>? domains)
+    {
+        var s = Volatile.Read(ref _snapshot);
+        if (s.Rules.Length == 0 && s.Default is null) return [];
+
+        var result = new List<string>(s.Rules.Length + (s.Default is null ? 0 : 1));
+        foreach (var r in s.Rules)
+            if (domains is { Count: > 0 } && MatchesAny(r.Pattern, domains)) AddUnique(result, r.Gateway);
+        if (s.Default is not null) AddUnique(result, s.Default);
+        return result;
+    }
+
+    private static bool MatchesAny(Regex pattern, IReadOnlyCollection<string> domains) =>
+        domains.Any(d => pattern.IsMatch(d));
+
+    private static void AddUnique(List<string> list, string gateway)
+    {
+        for (var i = 0; i < list.Count; i++) if (list[i] == gateway) return;
+        list.Add(gateway);
+    }
+
+    /// <summary>Compiles the raw rules into an immutable snapshot. Patterns are case-insensitive and culture-
+    /// invariant — DNS names never carry casing or locale meaning.</summary>
+    private static Snapshot Compile(string? defaultGateway, IEnumerable<ExitNodeRule> rules)
+    {
+        var compiled = new List<CompiledRule>();
+        foreach (var r in rules)
+            try { compiled.Add(new CompiledRule(new Regex(r.Pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), r.Gateway)); }
+            catch (ArgumentException ex) { throw new ArgumentException($"rule '{r.Id}': bad pattern '{r.Pattern}': {ex.Message}", nameof(rules)); }
+
+        // Content identity for the no-op check: default + every rule's raw pattern and gateway, in order. Rule ids are
+        // deliberately excluded — a re-save that mints fresh ids over identical content is not a change.
+        var fp = (defaultGateway ?? "") + "\u0001" + string.Join("\u0002", rules.Select(r => r.Pattern + "\u0003" + r.Gateway));
+        return new Snapshot([.. compiled], defaultGateway, fp);
+    }
+}

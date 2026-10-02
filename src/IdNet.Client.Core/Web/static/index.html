@@ -111,6 +111,28 @@
       <p class="dim hint">Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations never enters the tunnel — it stays on this machine's physical interface even in full-tunnel mode. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied at connect time.</p>
     </section>
 
+    <section class="card-block">
+      <h2>Exit nodes</h2>
+      <div class="net-head">
+        <span class="dim">Per-domain exit-node routing — regex rules + default (first matching rule wins)</span>
+        <span class="spacer"></span>
+        <button id="add-exit-rule" class="ghost">+ add rule</button>
+        <button id="save-exit-nodes" class="primary">save</button>
+      </div>
+
+      <label for="exit-default" class="dim">default exit-node <span>(fallback when no rule matches — empty = auto-pick as before)</span></label>
+      <input id="exit-default" list="exit-gateways" placeholder="(auto)" spellcheck="false">
+      <datalist id="exit-gateways"></datalist>
+
+      <table id="exit-rules">
+        <thead><tr><th style="width:42%">pattern (regex, case-insensitive)</th><th>gateway</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="exit-rules-empty" class="dim">no rules — all traffic uses the default.</p>
+
+      <p class="dim hint">Rules match this machine's DNS answers (the client observes its own resolver while at least one rule exists) and steer full-tunnel traffic to that exit-node; unmatched traffic falls through to the default, then auto-pick. A gateway that is offline simply never matches — traffic continues via the next candidate. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied live without reconnect; the CLI's <code>exit-rules</code> command edits the same file.</p>
+    </section>
+
   </div>
 
   <div id="page-firewall" class="single page hidden">

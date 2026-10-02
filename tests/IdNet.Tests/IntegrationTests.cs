@@ -39,6 +39,16 @@ public class IntegrationTests
         }
     }
 
+    /// <summary>Collects the FakeIpv4 payload markers a gateway's TUN sees — per-gateway egress accounting for the
+    /// exit-routing tests (plan exit-node-domain-rules).</summary>
+    private sealed class EgressCollector {
+        private readonly object _gate = new();
+        private readonly List<string> _markers = [];
+
+        public void Record(string marker) { lock (_gate) _markers.Add(marker); }
+        public bool Has(string marker) { lock (_gate) return _markers.Contains(marker); }
+    }
+
     private static async Task RunDeliveryScenarioAsync(bool forceRelay)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -493,6 +503,74 @@ public class IntegrationTests
 
         var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
+
+    [Fact]
+    public async Task Per_Domain_Rules_Steer_Full_Tunnel_Egress_To_Matching_Gateways()
+    {
+        // Plan exit-node-domain-rules, end to end at the mesh level: two advertised gateways + a full-tunnel client whose
+        // GatewayCandidatesFor closure reads an ExitRoutingPolicy over a pre-populated IP→domain map (what the local
+        // forwarding resolver feeds in production). Mapped traffic must leave through the rule's gateway; unmapped and
+        // dead-rule-gateway traffic falls through to the default.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        static async Task<(MeshNode Node, ITun Obs, EgressCollector Col)> StartGatewayAsync(MeshServerFixture f, CancellationToken ct)
+        {
+            var (tunGw, obsGw) = LoopbackTun.CreatePair();
+            var col = new EgressCollector();
+            _ = obsGw.RunAsync((pkt, len, _) => { col.Record(System.Text.Encoding.UTF8.GetString(pkt.AsSpan(20, Math.Max(0, len - 20)))); return ValueTask.CompletedTask; }, ct); // the FakeIpv4 payload marker
+            var node = f.Node(tunGw, with: o => o with { AdvertiseGateway = true });
+            await node.StartAsync(ct);
+            return (node, obsGw, col);
+        }
+
+        var (gw1, _, col1) = await StartGatewayAsync(fx, cts.Token); // the default exit
+        var (gw2, _, col2) = await StartGatewayAsync(fx, cts.Token); // where *.ru should leave
+
+        const string DeadId = "0000000000000000deadbeef00000000"; // a rule gateway that never registers — must fall through
+        var domains = new IdNet.Client.Tunnel.IpDomainMap();
+        domains.Record("example.ru", [IPAddress.Parse("93.184.216.34")], 60);   // mapped to the RU domain...
+        domains.Record("dead.example", [IPAddress.Parse("93.184.216.35")], 60); // ...and one whose rule names a dead gateway
+
+        var policy = new IdNet.Client.Tunnel.ExitRoutingPolicy(gw1.NodeIdHex,
+            [new IdNet.Client.Tunnel.ExitNodeRule("r-dead", "dead\\.example$", DeadId),   // first in file order — but its gateway is gone
+             new IdNet.Client.Tunnel.ExitNodeRule("r-ru", "example\\.ru$", gw2.NodeIdHex)]);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)), // the Engine's closure shape
+        });
+
+        await client.StartAsync(cts.Token);
+        // Both gateways must be in the client's directory before any pick can resolve them.
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, timeoutMs: 8_000);
+
+        async Task<string?> AwaitMarkerAsync(EgressCollector col, string marker)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(8);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (col.Has(marker)) return marker;
+                await Task.Delay(50);
+            }
+            return null;
+        }
+
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "mapped-ru")); // rule r-ru -> gw2, NOT the default
+        Assert.Equal("mapped-ru", await AwaitMarkerAsync(col2, "mapped-ru"));
+
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.35"), "dead-rule")); // r-dead's gateway is gone -> falls through to the default gw1
+        Assert.Equal("dead-rule", await AwaitMarkerAsync(col1, "dead-rule"));
+
+        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped"));    // no rule matches at all -> the default gw1
+        Assert.Equal("unmapped", await AwaitMarkerAsync(col1, "unmapped"));
+
+        // And none of it leaked to the wrong gateway:
+        Assert.False(col2.Has("dead-rule"));
+        Assert.False(col2.Has("unmapped"));
     }
 
     [Fact]

@@ -120,4 +120,186 @@ public class RoutingSettingsTests
         }
         finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
     }
+
+    // ---- exit-node routing block (plan exit-node-domain-rules) ---------------------------------
+
+    [Fact]
+    public void ExitNodes_Roundtrip_Preserves_Default_And_Rule_Order()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.DefaultExitNodeId); // a fresh file has no opinion yet
+            Assert.Equal(0, r.Policy.RuleCount);
+
+            var err = r.SetExitNodes("gw-aaaa", [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-bbbb"), new IdNet.Client.Tunnel.ExitNodeRule("", "mail\\.", "gw-cccc")]);
+            Assert.Null(err);
+            Assert.Equal("gw-aaaa", r.DefaultExitNodeId);
+
+            using var reloaded = new RoutingSettings(path); // a fresh process sees the same policy, in order
+            Assert.Equal("gw-aaaa", reloaded.DefaultExitNodeId);
+            Assert.Equal(2, reloaded.Policy.RuleCount);
+            Assert.Equal(new[] { "example\\.ru$", "mail\\." }, reloaded.ExitRules.Select(x => x.Pattern));
+            Assert.Equal(new[] { "gw-bbbb", "gw-cccc" }, reloaded.ExitRules.Select(x => x.Gateway));
+            Assert.All(reloaded.ExitRules, x => Assert.False(string.IsNullOrEmpty(x.Id))); // ids were minted for the id-less rows
+
+            var raw = File.ReadAllText(path);
+            Assert.Contains("\"LocalSubnets\":[\"192.168.1.0/24\"]", raw); // subnets survive a policy save (read-modify-write)
+            Assert.Contains("\"ExitNodes\"", raw);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Legacy_File_Without_An_ExitBlock_Stays_In_Its_Old_Shape()
+    {
+        var path = TempPath();
+        try
+        {
+            // A pre-feature file: only the subnets key. Loading it must not invent a policy...
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"]}""");
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.Equal(new[] { "10.9.8.0/24" }, r.LocalSubnets);
+                Assert.Null(r.DefaultExitNodeId);
+                Assert.Empty(r.ExitRules);
+                Assert.Empty(r.Policy.Candidates(["example.ru"])); // no opinion at all — legacy pick path untouched
+            }
+
+            // ...and a subnets-only save must not start writing an empty ExitNodes block (upgrade keeps the old shape).
+            new RoutingSettings(path).SetLocalSubnets(["10.9.8.0/24", "172.16.0.0/12"]);
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("ExitNodes", raw);
+
+            // Clearing an empty policy is likewise a no-op on the file shape (the UI's first save of nothing).
+            new RoutingSettings(path).SetExitNodes(null, []);
+            Assert.DoesNotContain("ExitNodes", File.ReadAllText(path));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void SetExitNodes_Rejects_Bad_Regex_Empty_Gateway_And_Oversized_Patterns()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetDefaultExitNode("gw-1")); // a valid default persists first
+
+            var badRegex = r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "(unclosed", "gw-bbbb")]);
+            Assert.Contains("bad regex", badRegex);
+
+            var emptyGateway = r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "  ")]);
+            Assert.Contains("gateway must be a non-empty node id", emptyGateway);
+
+            var tooLong = r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", new string('a', RoutingSettings.MaxPatternLength + 1), "gw-bbbb")]);
+            Assert.Contains($"longer than {RoutingSettings.MaxPatternLength}", tooLong);
+
+            var badDefault = r.SetExitNodes("   ", []);
+            Assert.NotNull(badDefault); // a whitespace default is not an id
+
+            // Rejections never touch disk or the live policy:
+            Assert.Equal("gw-1", r.DefaultExitNodeId);
+            Assert.Equal(0, r.Policy.RuleCount);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void AddRemove_ExitRules_Manage_Order_And_Minted_Ids()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.AddExitRule("gw-1", "one\\."));
+            var secondErr = r.AddExitRule("gw-2", "two\\.");
+            Assert.Null(secondErr);
+
+            // Insert before the first rule — order is priority (first matching rule wins).
+            Assert.Null(r.AddExitRule("gw-0", "zero\\.", beforeId: r.ExitRules[0].Id));
+            Assert.Equal(new[] { "zero\\.", "one\\.", "two\\." }, r.ExitRules.Select(x => x.Pattern));
+
+            var ids = r.ExitRules.Select(x => x.Id).ToList();
+            Assert.Equal(3, ids.Distinct().Count()); // minted uniquely per rule
+
+            Assert.True(r.RemoveExitRule(ids[1])); // by id — drops exactly "one\\."
+            Assert.Equal(new[] { "zero\\.", "two\\." }, r.ExitRules.Select(x => x.Pattern));
+
+            Assert.False(r.RemoveExitRule("no-such-id"));
+            Assert.True(r.RemoveExitRule("two\\.")); // or every rule with that exact pattern
+            Assert.Single(r.ExitRules);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void SetDefaultExitNode_Sets_Clears_And_Validates()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetDefaultExitNode("gw-1"));
+            Assert.Equal("gw-1", r.DefaultExitNodeId);
+
+            Assert.NotNull(r.SetDefaultExitNode("   ")); // whitespace is not an id
+            Assert.Equal("gw-1", r.DefaultExitNodeId); // unchanged by the rejected write
+
+            Assert.Null(r.SetDefaultExitNode(null));
+            Assert.Null(r.DefaultExitNodeId);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task External_File_Edit_Hot_Reloads_The_Shared_Policy()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetExitNodes("gw-1", []));
+
+            var changed = 0;
+            r.Policy.Changed += () => Interlocked.Increment(ref changed);
+
+            // An external writer (the CLI, a hand edit) rewrites the file — atomic tmp+move like any editor.
+            File.WriteAllText(path + ".tmp", """{"LocalSubnets":["192.168.1.0/24"],"ExitNodes":{"Default":"gw-2","Rules":[{"Id":"r1","Pattern":"example\\\\.ru$","Gateway":"gw-3"}]}}""");
+            File.Move(path + ".tmp", path, overwrite: true);
+
+            var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
+            while (r.DefaultExitNodeId != "gw-2" && r.Policy.RuleCount == 0 && DateTime.UtcNow < deadline) await Task.Delay(50);
+
+            Assert.Equal("gw-2", r.DefaultExitNodeId); // the live store picked up the external edit...
+            Assert.Single(r.ExitRules);                 // ...without a reconnect or re-read by anyone else
+            Assert.True(changed >= 1, "the shared policy must fire Changed on an external edit");
+
+            // A corrupt rewrite keeps the last good state (a partial write in flight).
+            File.WriteAllText(path, "{ not json at all");
+            await Task.Delay(700);
+            Assert.Equal("gw-2", r.DefaultExitNodeId);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Static_Save_Preserves_An_Existing_ExitBlock()
+    {
+        var path = TempPath();
+        try
+        {
+            using (var r = new RoutingSettings(path)) Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-2")]));
+
+            // The first-start migration's writer must not wipe a configured policy.
+            RoutingSettings.Save(path, ["10.0.0.0/8"]);
+
+            using var reloaded = new RoutingSettings(path);
+            Assert.Equal(new[] { "10.0.0.0/8" }, reloaded.LocalSubnets);
+            Assert.Equal("gw-1", reloaded.DefaultExitNodeId); // the policy survived a subnets-only static save
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
 }

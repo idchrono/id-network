@@ -41,6 +41,8 @@ public static class ClientHost
 
             case "peers": return await PeersCommand.RunAsync(args, o.Binary);
             case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
+            // Per-domain exit-node routing (plan exit-node-domain-rules): edits the shared routing file — a running instance hot-reloads it.
+            case "exit-rules": return ExitRulesCommand.Run(args, o.Binary);
 
             case "-h":
             case "--help":
