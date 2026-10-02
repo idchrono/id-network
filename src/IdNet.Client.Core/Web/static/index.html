@@ -120,9 +120,10 @@
         <button id="save-exit-nodes" class="primary">save</button>
       </div>
 
-      <label for="exit-default" class="dim">default exit-node <span>(fallback when no rule matches — empty = auto-pick as before)</span></label>
-      <input id="exit-default" list="exit-gateways" placeholder="(auto)" spellcheck="false">
-      <datalist id="exit-gateways"></datalist>
+      <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" id="exit-enabled"> per-domain exit routing <span class="dim">(off = rules are kept but ignored, no DNS observation — applies immediately)</span></label>
+
+      <label for="exit-default" class="dim">default exit-node <span>(follows your pick on the Connection page — stored here when you save)</span></label>
+      <input id="exit-default" readonly placeholder="(auto-pick)" spellcheck="false">
 
       <table id="exit-rules">
         <thead><tr><th style="width:42%">pattern (regex, case-insensitive)</th><th>gateway</th><th></th></tr></thead>

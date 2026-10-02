@@ -33,6 +33,7 @@ const string Usage = """
          add <nodeId> --pattern '…' [--before ruleId]   route matching domains through that gateway (first match wins)
          remove <ruleId|pattern>          drop one rule by id — or every rule with that pattern
          default set <nodeId>|clear       fallback exit-node for unmatched traffic (cleared = auto-pick as before)
+         enable|disable                   master switch: off keeps the settings but ignores them (no DNS observation either)
 
     Options:
       --config FILE|URL  a one-time join link (http://…/join/…) from the server's web UI, or a saved config

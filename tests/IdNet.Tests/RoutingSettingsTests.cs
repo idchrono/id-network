@@ -302,4 +302,47 @@ public class RoutingSettingsTests
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
+
+    [Fact]
+    public void Master_Switch_Toggles_The_Policy_Without_Losing_Stored_Settings()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.True(r.ExitRoutingEnabled); // a missing key reads as ON — pre-toggle files keep working
+
+            Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-2")]));
+            Assert.Equal(1, r.Policy.RuleCount); // on: the policy is live...
+            Assert.Contains("gw-2", r.Policy.Candidates(["example.ru"]));
+
+            var changed = 0;
+            r.Policy.Changed += () => Interlocked.Increment(ref changed);
+
+            Assert.Null(r.SetExitRoutingEnabled(false)); // off: stored but IGNORED — no opinion at all, so the pick path and DNS observation both fall back
+            Assert.Equal(0, r.Policy.RuleCount);
+            Assert.Empty(r.Policy.Candidates(["example.ru"]));
+            Assert.Single(r.ExitRules);                  // ...but the settings themselves are kept for re-enable...
+            Assert.Equal("gw-1", r.DefaultExitNodeId);   // ...and a fresh process sees the same off state:
+            using (var reloaded = new RoutingSettings(path)) { Assert.False(reloaded.ExitRoutingEnabled); Assert.Empty(reloaded.Policy.Candidates(["example.ru"])); }
+            Assert.Contains("\"ExitRulesEnabled\":false", File.ReadAllText(path));
+
+            // Editing rules while disabled must not activate the feature (the switch is the only way in)...
+            Assert.Null(r.AddExitRule("gw-3", "other\\."));
+            Assert.Equal(0, r.Policy.RuleCount);
+
+            // ...and re-enabling restores exactly what was stored — with a Changed for the live session to react to.
+            Assert.True(changed >= 1, "disabling must fire Changed so the engine tears down DNS observation");
+            var before = changed;
+            Assert.Null(r.SetExitRoutingEnabled(true));
+            Assert.Equal(2, r.ExitRules.Count);
+            Assert.Contains("gw-3", r.Policy.Candidates(["other.net"]));
+            Assert.True(changed > before, "re-enabling must fire Changed so the engine re-applies its DNS plumbing");
+
+            using var final = new RoutingSettings(path); // and it survives a restart in the on state
+            Assert.True(final.ExitRoutingEnabled);
+            Assert.Equal(2, final.Policy.RuleCount);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
 }

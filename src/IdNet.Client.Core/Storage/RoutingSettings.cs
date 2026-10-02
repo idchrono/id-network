@@ -19,6 +19,7 @@ public sealed class RoutingSettings : IDisposable
     private readonly object _gate = new();
     private readonly string _path;
     private List<string> _localSubnets;
+    private bool? _exitEnabled; // null = never set on this machine — treated as ON, so pre-toggle files keep working
     private string? _defaultExitNode;
     private List<ExitNodeRule> _exitRules;
     private FileSystemWatcher? _watcher;
@@ -40,13 +41,39 @@ public sealed class RoutingSettings : IDisposable
         _path = path ?? DefaultPath;
         var dir = Path.GetDirectoryName(_path);
         if (dir is not null) try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
-        (_localSubnets, _defaultExitNode, _exitRules) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
-        Policy.Set(_defaultExitNode, _exitRules.ToList());
+        (_localSubnets, _exitEnabled, _defaultExitNode, _exitRules) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        ApplyPolicyLocked();
         StartWatcher();
+    }
+
+    /// <summary>The master switch for per-domain exit routing: when off, stored rules/default are KEPT but ignored — no rule
+    /// matching and no DNS observation. A missing key (pre-toggle files) reads as on.</summary>
+    public bool ExitRoutingEnabled { get { lock (_gate) return _exitEnabled ?? true; } }
+
+    /// <summary>Toggles the master switch and re-applies the shared policy in place — off empties it (the pick path falls back
+    /// to legacy behavior, the engine tears down DNS observation), on restores whatever is stored. Returns null when persisted.</summary>
+    public string? SetExitRoutingEnabled(bool enabled)
+    {
+        lock (_gate)
+        {
+            _exitEnabled = enabled;
+            PersistLocked();
+            ApplyPolicyLocked(); // fingerprint no-op check inside — an unchanged state fires nothing
+        }
+        return null;
+    }
+
+    /// <summary>Swaps the shared policy to match current state: stored default+rules when enabled, EMPTY when disabled. Called with
+    /// <c>_gate</c> held from every mutation and reload.</summary>
+    private void ApplyPolicyLocked()
+    {
+        if (_exitEnabled ?? true) Policy.Set(_defaultExitNode, _exitRules.ToList());
+        else Policy.Set(null, []); // disabled: no opinion at all — the pick path AND DNS observation both fall back to legacy behavior
     }
 
     private sealed record FileShape(
         List<string>? LocalSubnets,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ExitRulesEnabled,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes);
 
     /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule is
@@ -89,7 +116,7 @@ public sealed class RoutingSettings : IDisposable
             _exitRules = [.. ruleList.Select(r => r with
                 { Id = string.IsNullOrWhiteSpace(r.Id) ? Guid.NewGuid().ToString("N") : r.Id.Trim(), Pattern = r.Pattern.Trim() })];
             PersistLocked();
-            Policy.Set(_defaultExitNode, _exitRules.ToList()); // swap BEFORE returning: a packet racing this call already sees the new policy
+            ApplyPolicyLocked(); // swap BEFORE returning: a packet racing this call already sees the new policy (or its absence, when disabled)
         }
         return null;
     }
@@ -108,7 +135,7 @@ public sealed class RoutingSettings : IDisposable
             if (at < 0) return $"no such rule id '{beforeId}'";
             _exitRules.Insert(at, rule);
             PersistLocked();
-            Policy.Set(_defaultExitNode, _exitRules.ToList());
+            ApplyPolicyLocked(); // stored even while disabled — the master switch decides whether it applies
         }
         return null;
     }
@@ -121,11 +148,11 @@ public sealed class RoutingSettings : IDisposable
         {
             var key = idOrPattern.Trim();
             var before = _exitRules.Count;
-            _exitRules.RemoveAll(r => r.Id == key || r.Pattern == key);
-            if (_exitRules.Count == before) return false;
-            PersistLocked();
-            Policy.Set(_defaultExitNode, _exitRules.ToList());
-            return true;
+                _exitRules.RemoveAll(r => r.Id == key || r.Pattern == key);
+                if (_exitRules.Count == before) return false;
+                PersistLocked();
+                ApplyPolicyLocked();
+                return true;
         }
     }
 
@@ -139,7 +166,7 @@ public sealed class RoutingSettings : IDisposable
         {
             _defaultExitNode = CleanId(nodeIdHex);
             PersistLocked();
-            Policy.Set(_defaultExitNode, _exitRules.ToList());
+            ApplyPolicyLocked();
         }
         return null;
     }
@@ -164,20 +191,22 @@ public sealed class RoutingSettings : IDisposable
             var fresh = TryLoadAll(_path);
             if (fresh is null) return; // corrupt/partial — keep what we have
             _localSubnets = fresh.Value.Subnets;
+            _exitEnabled = fresh.Value.Enabled;
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
-            Policy.Set(_defaultExitNode, _exitRules.ToList());
+            ApplyPolicyLocked();
         }
     }
 
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults.</summary>
-    private static (List<string> Subnets, string? Default, List<ExitNodeRule> Rules)? TryLoadAll(string path)
+    private static (List<string> Subnets, bool? Enabled, string? Default, List<ExitNodeRule> Rules)? TryLoadAll(string path)
     {
-        if (!File.Exists(path)) return ([DefaultLan], null, []);
+        if (!File.Exists(path)) return ([DefaultLan], null, null, []);
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
             return (shape?.LocalSubnets is not null ? new List<string>(shape.LocalSubnets) : [DefaultLan],
+                shape?.ExitRulesEnabled,
                 CleanId(shape?.ExitNodes?.Default),
                 shape?.ExitNodes?.Rules is { } rules && rules.Count > 0 ? new List<ExitNodeRule>(rules.Where(r => r is not null)) : []);
         }
@@ -185,16 +214,16 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
-    private static (List<string>, string?, List<ExitNodeRule>) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], null, []);
+    private static (List<string>, bool?, string?, List<ExitNodeRule>) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], null, null, []);
 
     public static List<string> Load(string path) => LoadAll(path).Item1;
 
-    /// <summary>Persists the subnets while preserving whatever exit-node block is already on disk (read-modify-write —
-    /// only the first-start migration calls this, but it must never wipe a configured policy).</summary>
+    /// <summary>Persists the subnets while preserving whatever exit-node block and master switch are already on disk
+    /// (read-modify-write — only the first-start migration calls this, but it must never wipe a configured policy).</summary>
     public static void Save(string path, List<string> localSubnets)
     {
         var existing = TryLoadAll(path); // null when corrupt: nothing worth preserving over what we are told to write
-        WriteFile(path, new FileShape(localSubnets, BuildBlock(existing?.Default ?? null, existing?.Rules.Count > 0 ? existing!.Value.Rules : [])));
+        WriteFile(path, new FileShape(localSubnets, existing?.Enabled, BuildBlock(existing?.Default ?? null, existing?.Rules.Count > 0 ? existing!.Value.Rules : [])));
     }
 
     /// <summary>Atomic tmp+move so an external reader (the CLI, a hand edit) never sees a half-written file.</summary>
@@ -204,7 +233,7 @@ public sealed class RoutingSettings : IDisposable
         {
             var dir = Path.GetDirectoryName(_path);
             if (dir is not null) Directory.CreateDirectory(dir);
-            WriteFile(_path, new FileShape(new List<string>(_localSubnets), BuildBlock(_defaultExitNode, _exitRules)));
+            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _exitEnabled, BuildBlock(_defaultExitNode, _exitRules)));
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }

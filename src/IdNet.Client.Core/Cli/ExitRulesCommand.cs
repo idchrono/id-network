@@ -5,7 +5,7 @@ namespace IdNet.Client.Cli;
 /// <summary>The one-shot <c>exit-rules</c> command (plan exit-node-domain-rules): manages the per-domain exit-node rules and default in the shared routing file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms, so no reconnect is needed.</summary>
 internal static class ExitRulesCommand
 {
-    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear";
+    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear | enable|disable";
 
     public static int Run(string[] args, string binary)
     {
@@ -15,6 +15,7 @@ internal static class ExitRulesCommand
         switch (args[1])
         {
             case "list": {
+                if (!store.ExitRoutingEnabled) Console.WriteLine("(feature DISABLED — the settings below are kept but not applied; 'exit-rules enable' turns it back on)");
                 Console.WriteLine($"default exit-node: {(store.DefaultExitNodeId is null ? "(auto-pick)" : store.DefaultExitNodeId)}");
                 var rules = store.ExitRules;
                 if (rules.Count == 0) { Console.WriteLine("no rules — all traffic uses the default."); return 0; }
@@ -71,6 +72,18 @@ internal static class ExitRulesCommand
                         Console.Error.WriteLine($"usage: {binary} exit-rules default set <nodeId>|clear");
                         return 2;
                 }
+            }
+
+            case "enable": {
+                store.SetExitRoutingEnabled(true); // a running instance picks this up automatically (hot reload)
+                Console.WriteLine("per-domain exit routing enabled — stored rules/default apply again");
+                return 0;
+            }
+
+            case "disable": {
+                store.SetExitRoutingEnabled(false); // rules/default are KEPT, just ignored until re-enabled
+                Console.WriteLine("per-domain exit routing disabled — stored settings kept but ignored (no rule matching, no DNS observation)");
+                return 0;
             }
 
             default:

@@ -12,9 +12,10 @@ internal static class RoutingEndpoints
 {
     private sealed record ExitRuleDto(string? Id, string? Pattern, string? Gateway);
 
-    /// <summary>The PUT body. Both blocks are optional and independent: a missing block is left untouched; an exitNodes
-    /// object with no rules key means "no change", while `rules: []` clears the list (the UI's save sends both).</summary>
-    private sealed record RoutingBody(string[]? LocalSubnets, ExitNodesDto? ExitNodes);
+    /// <summary>The PUT body. All three fields are optional and independent: a missing one is left untouched; an exitNodes
+    /// object with no rules key means "no change", while `rules: []` clears the list (the UI's save sends them all).
+    /// <c>exitRulesEnabled</c> is the feature's master switch — it can be flipped alone, without touching rules/default.</summary>
+    private sealed record RoutingBody(string[]? LocalSubnets, bool? ExitRulesEnabled, ExitNodesDto? ExitNodes);
 
     private sealed record ExitNodesDto(string? Default, List<ExitRuleDto>? Rules);
 
@@ -23,6 +24,7 @@ internal static class RoutingEndpoints
         app.MapGet("/api/routing", (HttpContext ctx) => ApiResults.Authorized(ctx, o.Token) ? ApiResults.Ok(ctx, new
             {
                 localSubnets = o.App.Routing.LocalSubnets,
+                exitRulesEnabled = o.App.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
                 exitNodes = new
                 {
                     @default = o.App.Routing.DefaultExitNodeId, // 'default' is a C# keyword — the serialized key stays plain
@@ -38,10 +40,11 @@ internal static class RoutingEndpoints
 
             // Validate the exit block BEFORE applying anything: a bad regex must not half-save. The store re-validates on write — this just fails early with one message.
             var rules = b.ExitNodes?.Rules is { } rs ? rs.Select(r => new ExitNodeRule(r.Id ?? "", r.Pattern ?? "", r.Gateway ?? "")).ToList() : null;
-            if (b.ExitNodes is not null && RoutingSettings.Validate(b.ExitNodes.Default, rules) is { } verr) return ApiResults.Err(ctx, verr, StatusCodes.Status400BadRequest);
+            if (b.ExitNodes is not null && RoutingSettings.Validate(b.ExitNodes.Default, rules ?? []) is { } verr) return ApiResults.Err(ctx, verr, StatusCodes.Status400BadRequest); // absent rules key = "no change", validated as empty
 
             if (b.LocalSubnets is not null) o.App.Routing.SetLocalSubnets(b.LocalSubnets);
             if (rules is not null && b.ExitNodes is { } en) o.App.Routing.SetExitNodes(en.Default, rules); // no-op re-validation after the check above
+            if (b.ExitRulesEnabled is { } enabled) o.App.Routing.SetExitRoutingEnabled(enabled); // master switch — independent of the block above
             return ApiResults.Ok(ctx, new { ok = true });
         });
     }

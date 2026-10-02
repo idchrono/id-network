@@ -9,6 +9,7 @@ const state = {
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
   localSubnets: [],
+  exitEnabled: true, // master switch for the whole feature; a pre-toggle file reads as on
   exitDefault: "",
   exitRules: [], // [{id, pattern, gateway}] — per-domain exit-node routing (plan exit-node-domain-rules)
   accessRules: [],
@@ -147,29 +148,45 @@ function renderLocalSubnets() {
   el.value = state.localSubnets.join(", ");
 }
 
-// Exit-node routing: regex rules + default, same store file. Rows are editable in place — nothing is persisted until
-// save (new rows get their ids server-side). The gateway pickers offer the currently advertised gateways as a datalist;
-// pasting any node id works too (an unknown one simply never matches at pick time).
-function gwOptions() {
-  return (state.st.gateways || [])
-    .map((g) => `<option value="${esc(g.nodeId)}">${esc((g.name ? g.name + " — " : "") + String(g.nodeId).slice(0, 8))}</option>`)
-    .join("");
+// Exit-node routing: master switch + regex rules, same store file. Rows are editable in place — nothing is persisted
+// until save (new rows get their ids server-side). The default is NOT an independent setting here: it mirrors the exit-
+// node picked on the Connection page and gets stored when you save. Gateway pickers are selects over device names, like
+// the Connection panel; already-configured gateways stay selectable even while offline.
+function gatewayLabel(nodeId) {
+  const g = (state.st.gateways || []).find((x) => x.nodeId === nodeId);
+  return g ? (g.name || String(nodeId).slice(0, 8)) : String(nodeId).slice(0, 12) + "…"; // unknown id: short form
+}
+
+function gwOptionsHtml(selected) {
+  const ids = [...(state.st.gateways || []).map((g) => g.nodeId)];
+  for (const r of state.exitRules) if (!ids.includes(r.gateway)) ids.push(r.gateway); // keep saved rows renderable offline
+  if (state.exitDefault && !ids.includes(state.exitDefault)) ids.push(state.exitDefault);
+  return ids.map((id) => `<option value="${esc(id)}"${id === selected ? " selected" : ""}>${esc(gatewayLabel(id))}</option>`).join("");
+}
+
+// The default field is a live mirror of the Connection page's pick (SSE keeps it fresh), with the persisted value as
+// fallback — e.g. one set via CLI or stored by an earlier save while nothing is selected right now.
+function renderExitDefault() {
+  const el = $("#exit-default");
+  if (!el) return;
+  const id = state.activeGateway || state.exitDefault;
+  el.value = id ? gatewayLabel(id) : "";
+  el.title = id ? `node ${id}` : "no exit-node selected on the Connection page — unmatched traffic auto-picks";
 }
 
 function renderExitRouting() {
-  const def = $("#exit-default");
-  if (!def) return;
-  def.value = state.exitDefault || "";
-  const list = $("#exit-gateways");
-  if (list) list.innerHTML = gwOptions();
-
   const tbody = $("#exit-rules tbody");
+  if (!tbody) return;
+  renderExitDefault();
+  const cb = $("#exit-enabled");
+  if (cb) cb.checked = state.exitEnabled;
+
   $("#exit-rules-empty").style.display = state.exitRules.length ? "none" : "";
   tbody.innerHTML = state.exitRules
     .map(
       (r, i) => `<tr>
         <td><input class="er-pattern mono" data-i="${i}" value="${esc(r.pattern)}" placeholder="example\\.ru|mail\\." spellcheck="false"></td>
-        <td><input class="er-gateway mono" list="exit-gateways" value="${esc(r.gateway)}" placeholder="(pick a gateway)" spellcheck="false"></td>
+        <td><select class="er-gateway">${gwOptionsHtml(r.gateway)}</select></td>
         <td class="row-actions"><button data-exit-del="${i}" class="danger">delete</button></td>
       </tr>`
     )
@@ -180,6 +197,7 @@ async function refreshRoutingSettings() {
   try {
     const data = await api("/api/routing");
     state.localSubnets = data.localSubnets || [];
+    state.exitEnabled = data.exitRulesEnabled !== false; // missing key (old file) reads as on, like the store does
     state.exitDefault = (data.exitNodes && data.exitNodes.default) || "";
     state.exitRules = (data.exitNodes && data.exitNodes.rules) || [];
     renderLocalSubnets();
@@ -297,6 +315,8 @@ function renderGatewayPanel() {
     status.textContent = "";
   }
   $("#gateways-empty").style.display = gateways.length ? "none" : "";
+
+  renderExitDefault(); // the Routing page's default field mirrors this pick — keep it live (rows are left alone: they may hold unsaved edits)
 }
 
 // ---- access rules ---------------------------------------------------------------------------
@@ -702,15 +722,28 @@ $("#exit-rules").addEventListener("click", (e) => {
   renderExitRouting();
 });
 
+// The master switch applies immediately on its own (one click flips the feature live — rules are kept but ignored when off).
+const exitEnabledCb = $("#exit-enabled");
+if (exitEnabledCb) exitEnabledCb.onchange = async () => {
+  try {
+    await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitRulesEnabled: exitEnabledCb.checked }) });
+    state.exitEnabled = exitEnabledCb.checked;
+    toast(exitEnabledCb.checked ? "per-domain exit routing enabled" : "per-domain exit routing disabled — rules are kept but ignored");
+  } catch (e) {
+    exitEnabledCb.checked = !exitEnabledCb.checked; // revert the box on failure so it never lies about state
+    toast(e.message, true);
+  }
+};
+
 const saveExitNodesBtn = $("#save-exit-nodes");
 if (saveExitNodesBtn) saveExitNodesBtn.onclick = async () => {
   const rules = [...document.querySelectorAll("#exit-rules tbody tr")].map((tr, i) => ({
     id: state.exitRules[i] ? state.exitRules[i].id : "", // new rows carry no id — the store mints one on save
     pattern: tr.querySelector(".er-pattern").value.trim(),
-    gateway: tr.querySelector(".er-gateway").value.trim(),
+    gateway: tr.querySelector(".er-gateway").value,
   }));
   try {
-    await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitNodes: { default: $("#exit-default").value.trim() || null, rules } }) });
+    await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitRulesEnabled: state.exitEnabled, exitNodes: { default: state.activeGateway || state.exitDefault || null, rules } }) }); // the default is stored from the Connection page's pick — not editable here
     toast("exit-node routing saved — applies to the live session without reconnect");
     await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids
   } catch (e) { toast(e.message, true); }

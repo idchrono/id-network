@@ -1,0 +1,53 @@
+---
+type: Domain
+title: Exit-node domain routing (per-domain exit rules)
+description: Steer full-tunnel egress to different gateways by destination domain — user regex rules plus a persisted default, hot-reloaded without reconnect.
+tags: [client, tunnel, dns, gateway]
+status: stable
+generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-02T07:13:03Z }
+sources:
+  - id: plan
+    resource: plans/features/exit-node-domain-rules.md
+    title: Feature plan (v1 scope + acceptance criteria)
+  - id: policy
+    resource: src/IdNet.Client.Core/Tunnel/ExitRoutingPolicy.cs
+    title: Compiled shared policy + candidate ordering
+  - id: map
+    resource: src/IdNet.Client.Core/Tunnel/IpDomainMap.cs
+    title: Per-session IP→domain observation map (TTL-bounded)
+  - id: pick
+    resource: src/IdNet.Core/Mesh/MeshNode.cs
+    title: PickExitPeer candidate walk + Options.GatewayCandidatesFor hook
+  - id: engine
+    resource: src/IdNet.Client.Core/Tunnel/Engine.cs
+    title: Session wiring, DNS-plumbing desired state, hot-swap re-apply
+---
+
+# Purpose
+
+With several gateways in the mesh (e.g. an RU node and a EU node), let one full-tunnel client leave through different exit-nodes by destination domain — `*.ru` out the RU node, everything else out a persisted default. Settings are machine-local ([routing.json](/knowledge/client/routing-settings.md)), editable from web UI or CLI (`exit-rules …`), and hot-reloaded into live sessions without reconnect.
+
+# Master switch
+
+One checkbox (web UI) / `exit-rules enable|disable` (CLI) toggles the whole feature, persisted as top-level `"ExitRulesEnabled"` in routing.json. **Off keeps stored rules/default but ignores them**: the shared policy is emptied (`RuleCount == 0`, no candidates), so both the pick path and DNS observation fall back to legacy behavior with zero engine changes; re-enabling restores exactly what was stored. A missing key reads as ON (pre-toggle files keep working). Editing rules while disabled does NOT activate it — the switch is the only way in.
+
+# How it works
+
+The mesh only ever sees IPs; domains enter through **client-side DNS observation**, which is opt-in per machine:
+
+1. **Pick path (always on).** `MeshNode.PickExitPeer(destinationIp)` walks, in order: preferred gateway → policy candidates for that IP's observed domains → anchored/first available gateway. A candidate must be a *currently advertised* exit node; dead gateways fall through to the next candidate, then the default — a rule whose gateway left never blackholes its domains.
+2. **Policy.** `ExitRoutingPolicy` holds precompiled regexes (case-insensitive, culture-invariant) in file order plus the default. For one IP mapped from several names (CDN/shared addresses), every matching rule contributes its gateway in file order — first is tried first; the default trails all of them. An empty policy expresses no opinion: routing is byte-identical to pre-feature behavior.
+3. **Observation (only while ≥1 rule exists).** The Engine's local resolver switches from zone-only to a *forwarding* resolver on `127.0.0.1:<port>` asking this host's own captured upstreams (`/etc/resolv.conf`, IPv4, once per session) through the marked socket; its A answers feed an `IpDomainMap` (TTL-clamped entries, lazy expiry). The platform installs the [IDNETDNS redirection](/knowledge/core/dns-redirect.md) so system DNS actually flows through it. Removing all rules tears both down in place — no reconnect.
+4. **Hot reload.** The store's file watcher swaps a new policy snapshot into the shared object; the TUN path reads it per packet, and crossing the "rules present" boundary re-applies the live session's DNS plumbing (fingerprint comparison makes equivalent re-saves silent).
+
+# Interface
+
+- Config: `~/.config/idnet/routing.json` → top-level `"ExitRulesEnabled": bool` + `"ExitNodes": { "Default": "<nodeIdHex>", "Rules": [{ "Id", "Pattern", "Gateway" }] }`.
+- CLI: `idnet-client-linux exit-rules list | add <nodeId> --pattern '…' [--before ruleId] | remove <ruleId|pattern>` and `exit-rules default set <nodeId>|clear`, plus the master switch `enable|disable` (same file, hot-reloaded).
+- Web UI: Routing page → "Exit nodes" section — a checkbox for the master switch (applies immediately on its own), a READ-ONLY default field that mirrors the exit-node picked on the Connection page (stored when you save; not independently editable there), and rule rows whose gateway is a `<select>` over device names like the Connection panel. `/api/routing` GET/PUT carries `exitRulesEnabled` + an optional `exitNodes { default, rules }` block — each field independent, so the switch can be flipped alone.
+- Core hook: `MeshNode.Options.GatewayCandidatesFor = Func<IPAddress?, IReadOnlyList<string>?>?` (null IP ⇒ candidates for unmapped traffic = the default). The UI's Connection-page pick (`SetPreferredGateway`) still outranks everything — an explicit human choice beats stored rules.
+
+# Dependencies & scope
+
+- v1 is **Linux-only** for the DNS redirection; macOS/Windows refuse it by name (`SetupDnsRedirect` throws `PlatformNotSupportedException`) — their persisted *default* still applies, and settings/UI/CLI are shared so v2 lands as platform code alone.
+- No protocol or server changes: gateways are ordinary advertised exit nodes.
