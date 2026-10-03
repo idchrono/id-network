@@ -53,8 +53,38 @@ public interface IClientPlatform
     /// <see cref="CleanupRouting"/>.</summary>
     void TeardownDnsRedirect();
 
+    // ---- local exit node: per-destination routing (plan local-exit-node) ------------------------------------
+    // The kernel decides PER DESTINATION IP whether traffic leaves via this machine's own internet or enters the tunnel,
+    // driven by what DNS observation has seen. A platform without dynamic route management refuses by name — the engine
+    // then degrades to plain mesh routing instead of dead-ending the host's internet.
+
+    /// <summary>Why this platform cannot do per-destination local-exit routing (dynamic bypass/into-tunnel routes), or null when it can.</summary>
+    string? LocalExitUnsupported { get; }
+
+    /// <summary>The LOCAL-default session base: a full tunnel MINUS the global default-via-tunnel — everything exits directly,
+    /// only per-destination into-tunnel routes enter the mesh. Throws on failure like <see cref="SetupFullTunnel"/>.</summary>
+    void SetupLocalExitBase(TunnelRouting routing);
+
+    /// <summary>Add ONLY the global default-via-tunnel piece of a full tunnel (plus whatever loop-avoidance it needs), so a live
+    /// session can switch local-default → full-tunnel without reconnecting. Uses this instance's current session context — call only
+    /// while connected, after <see cref="SetupFullTunnel"/> or <see cref="SetupLocalExitBase"/> ran. Throws on failure.</summary>
+    void InstallGlobalTunnelDefault();
+
+    /// <summary>Remove ONLY the global default-via-tunnel piece — the reverse live switch (full-tunnel → local-default). Best effort, never throws.</summary>
+    void RemoveGlobalTunnelDefault();
+
+    /// <summary>Add a per-destination route so traffic to this IP leaves via the physical interface instead of the mesh — TUN-default mode, for domains whose rule says local. Idempotent; throws on failure (the caller retries on its next change).</summary>
+    void AddDirectRoute(IPAddress destination);
+
+    /// <summary>Add a per-destination route so traffic to this IP enters the tunnel — LOCAL-default mode, for domains whose rule names a real node. Idempotent; throws on failure.</summary>
+    void AddTunnelRoute(IPAddress destination);
+
+    /// <summary>Remove one of each (best effort, never throws) — session teardown and crash recovery go through these too.</summary>
+    void RemoveDirectRoute(IPAddress destination);
+    void RemoveTunnelRoute(IPAddress destination);
+
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: remove whatever routing/DNS state a killed
-    /// process may have left behind.</summary>
+    /// process may have left behind (incl. per-destination local-exit routes).</summary>
     void CleanupRouting();
 }
 
@@ -77,5 +107,13 @@ public sealed class NoClientPlatform : IClientPlatform
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(Reason);
     public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) => throw new PlatformNotSupportedException(Reason);
     public void TeardownDnsRedirect() { } // nothing was ever installed — best-effort by contract
+    public string? LocalExitUnsupported => Reason;
+    public void SetupLocalExitBase(TunnelRouting routing) => throw new PlatformNotSupportedException(Reason);
+    public void InstallGlobalTunnelDefault() => throw new PlatformNotSupportedException(Reason);
+    public void RemoveGlobalTunnelDefault() { } // nothing was ever installed — best-effort by contract
+    public void AddDirectRoute(IPAddress destination) => throw new PlatformNotSupportedException(Reason);
+    public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException(Reason);
+    public void RemoveDirectRoute(IPAddress destination) { }
+    public void RemoveTunnelRoute(IPAddress destination) { }
     public void CleanupRouting() { }
 }

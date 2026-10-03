@@ -36,9 +36,9 @@ internal static class ExitRulesCommand
                     }
                 if (string.IsNullOrWhiteSpace(pattern)) { Console.Error.WriteLine("error: --pattern is required (a regex matched against the destination domain)"); return 2; }
 
-                var err = store.AddExitRule(args[2], pattern, beforeId); // validates + persists; a running instance picks it up automatically
+                var err = store.AddExitRule(args[2], pattern, beforeId); // validates + persists; a running instance picks it up automatically ("local" is accepted too — plan local-exit-node)
                 if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
-                Console.WriteLine($"added rule for '{pattern}' → gateway {args[2]} — a running instance picks this up without reconnect");
+                Console.WriteLine($"added rule for '{pattern}' → gateway {(args[2] == IdNet.Client.Tunnel.Gateway.Local ? "'local' (this machine's own internet)" : args[2])} — a running instance picks this up without reconnect");
                 return 0;
             }
 
@@ -54,9 +54,11 @@ internal static class ExitRulesCommand
                 switch (args[2])
                 {
                     case "set" when args.Length >= 4: {
-                        var err = store.SetDefaultExitNode(args[3]); // validates non-empty; a running instance picks it up automatically
+                        var err = store.SetDefaultExitNode(args[3]); // validates non-empty; a running instance picks it up automatically ("local" is accepted too — plan local-exit-node)
                         if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
-                        Console.WriteLine($"default exit-node set to {args[3]} — unmatched traffic now leaves through it");
+                        Console.WriteLine(args[3] == IdNet.Client.Tunnel.Gateway.Local
+                            ? "default exit-node set to 'local' — unmatched traffic now leaves through this machine's own internet"
+                            : $"default exit-node set to {args[3]} — unmatched traffic now leaves through it");
                         return 0;
                     }
                     case "set":

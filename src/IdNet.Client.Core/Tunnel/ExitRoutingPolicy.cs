@@ -2,6 +2,15 @@ using System.Text.RegularExpressions;
 
 namespace IdNet.Client.Tunnel;
 
+/// <summary>The special gateway values a routing rule or default may name. A real exit node is addressed by its node id;
+/// these sentinels are never advertised peers — they select a ROUTING MODE instead (plan local-exit-node).</summary>
+public static class Gateway
+{
+    /// <summary>"Leave through this machine's own internet connection" — not a mesh peer at all. As a rule/default value it
+    /// carves the matching destinations out of the tunnel; as the effective default it flips the session into local-default mode.</summary>
+    public const string Local = "local";
+}
+
 /// <summary>One per-domain exit-node routing rule (plan exit-node-domain-rules): traffic whose destination domain
 /// matches <see cref="Pattern"/> leaves through the gateway <see cref="Gateway"/>. Rules are evaluated in file
 /// order — for one IP mapped from several domains, the FIRST matching rule by file order wins across all its names.</summary>
@@ -62,6 +71,18 @@ public sealed class ExitRoutingPolicy
             if (domains is { Count: > 0 } && MatchesAny(r.Pattern, domains)) AddUnique(result, r.Gateway);
         if (s.Default is not null) AddUnique(result, s.Default);
         return result;
+    }
+
+    /// <summary>The gateway of the FIRST rule matching any of these domains (file order), or null when no rule matches.
+    /// Unlike <see cref="Candidates"/> this never appends the default: per-destination intent decisions must tell a real
+    /// rule apart from the fallback (plan local-exit-node — which IPs get carved out of / into the tunnel).</summary>
+    public string? FirstRuleMatch(IReadOnlyCollection<string>? domains)
+    {
+        var s = Volatile.Read(ref _snapshot);
+        if (s.Rules.Length == 0 || domains is not { Count: > 0 }) return null;
+        foreach (var r in s.Rules)
+            if (MatchesAny(r.Pattern, domains)) return r.Gateway;
+        return null;
     }
 
     private static bool MatchesAny(Regex pattern, IReadOnlyCollection<string> domains) =>

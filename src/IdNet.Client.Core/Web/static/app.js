@@ -152,7 +152,19 @@ function renderLocalSubnets() {
 // until save (new rows get their ids server-side). The default is NOT an independent setting here: it mirrors the exit-
 // node picked on the Connection page and gets stored when you save. Gateway pickers are selects over device names, like
 // the Connection panel; already-configured gateways stay selectable even while offline.
+
+// Plan local-exit-node: "local" is a client-side sentinel meaning "this machine's own internet", not an advertised node.
+const LOCAL_EXIT = "local";
+function localExitSupported() { return state.st.platform?.localExit === true; } // the SPA asks, never assumes — Windows explains itself via platform.localExitReason
+
+// On unsupported OSes the entry stays VISIBLE but disabled with the reason in its tooltip (plan: no silent misbehavior) — a saved row that already names it must still render.
+function localOptionHtml(selected) {
+  if (!localExitSupported()) return `<option value="${LOCAL_EXIT}"${selected === LOCAL_EXIT ? " selected" : ""} disabled title="${esc(state.st.platform?.localExitReason || "not supported on this OS")}">this device (own internet) — not available here</option>`;
+  return `<option value="${LOCAL_EXIT}"${selected === LOCAL_EXIT ? " selected" : ""}>this device (own internet)</option>`;
+}
+
 function gatewayLabel(nodeId) {
+  if (nodeId === LOCAL_EXIT) return "this device (own internet)";
   const g = (state.st.gateways || []).find((x) => x.nodeId === nodeId);
   return g ? (g.name || String(nodeId).slice(0, 8)) : String(nodeId).slice(0, 12) + "…"; // unknown id: short form
 }
@@ -161,7 +173,8 @@ function gwOptionsHtml(selected) {
   const ids = [...(state.st.gateways || []).map((g) => g.nodeId)];
   for (const r of state.exitRules) if (!ids.includes(r.gateway)) ids.push(r.gateway); // keep saved rows renderable offline
   if (state.exitDefault && !ids.includes(state.exitDefault)) ids.push(state.exitDefault);
-  return ids.map((id) => `<option value="${esc(id)}"${id === selected ? " selected" : ""}>${esc(gatewayLabel(id))}</option>`).join("");
+  let html = localOptionHtml(selected); // first: it is the "no mesh" answer, listed before any node — disabled with a reason where this OS cannot do per-destination routing
+  return html + ids.filter((id) => id !== LOCAL_EXIT).map((id) => `<option value="${esc(id)}"${id === selected ? " selected" : ""}>${esc(gatewayLabel(id))}</option>`).join("");
 }
 
 // The default field is a live mirror of the Connection page's pick (SSE keeps it fresh), with the persisted value as
@@ -171,7 +184,8 @@ function renderExitDefault() {
   if (!el) return;
   const id = state.activeGateway || state.exitDefault;
   el.value = id ? gatewayLabel(id) : "";
-  el.title = id ? `node ${id}` : "no exit-node selected on the Connection page — unmatched traffic auto-picks";
+  el.title = !id ? "no exit-node selected on the Connection page — unmatched traffic auto-picks"
+    : id === LOCAL_EXIT ? "this device's own internet (local exit node)" : `node ${id}`;
 }
 
 function renderExitRouting() {
@@ -289,11 +303,12 @@ function renderGatewayPanel() {
   state.activeGateway = active;
 
   const isConnected = state.st.state === "connected";
-  panel.style.display = isConnected && gateways.length > 0 ? "" : "none";
+  // Plan local-exit-node: the panel is also where you pick "this device" — so it shows even with zero mesh gateways when this OS can do per-destination routing.
+  panel.style.display = isConnected && (gateways.length > 0 || localExitSupported()) ? "" : "none";
 
   const sel = $("#gateway-select");
-  const prev = sel.value;
   let opts = '<option value="">auto (first available)</option>';
+  opts += localOptionHtml(active); // plan local-exit-node: the sentinel, accepted by /api/gateway/select without a gateway check — disabled with its reason where this OS cannot do per-destination routing
   opts += gateways
     .map((g) => {
       const label = g.name || g.nodeId?.slice(0, 8) || g.nodeId;
@@ -302,11 +317,16 @@ function renderGatewayPanel() {
     })
     .join("");
   sel.innerHTML = opts;
-  if (active && gateways.some((g) => g.nodeId === active)) sel.value = active;
+  if (active && [...sel.options].some((o) => o.value === active)) sel.value = active; // covers real nodes AND the local sentinel
   else if (!active) sel.value = "";
 
   const status = $("#gateway-status");
-  if (active) {
+  if (active === LOCAL_EXIT) {
+    // A stale pick from another OS / an older build cannot take effect here, so say so instead of pretending.
+    status.textContent = localExitSupported()
+      ? "routing via this device's own internet — only domains sent to a mesh node enter the tunnel"
+      : `“this device” exit is not available on ${state.st.platform?.name || "this OS"} (${(state.st.platform?.localExitReason || "").trim()}) — traffic follows the mesh default`;
+  } else if (active) {
     const gw = gateways.find((g) => g.nodeId === active);
     status.textContent = `routing via ${gw ? (gw.name || gw.nodeId.slice(0, 8)) : active} (${gw?.overlayIp || "?"})`;
   } else if (gateways.length > 0) {
@@ -715,8 +735,8 @@ $("#profile-select").onchange = (e) => {
 const gatewaySel = $("#gateway-select");
 if (gatewaySel) gatewaySel.onchange = (e) => {
   const nodeIdHex = e.target.value || null;
-  api("/api/gateway/select", { method: "POST", body: JSON.stringify({ nodeIdHex }) })
-    .then(() => toast(nodeIdHex ? "exit-node selected" : "exit-node preference cleared"))
+  api("/api/gateway/select", { method: "POST", body: JSON.stringify({ nodeIdHex }) }) // the server accepts the "local" sentinel without a gateway check (plan local-exit-node)
+    .then(() => toast(nodeIdHex === LOCAL_EXIT ? "local exit node selected — this device's own internet" : nodeIdHex ? "exit-node selected" : "exit-node preference cleared"))
     .catch((err) => toast(err.message, true));
 };
 $("#profiles").addEventListener("click", (e) => {

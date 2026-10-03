@@ -1,0 +1,157 @@
+using System.Net;
+using System.Text.Json;
+using IdNet.Client;
+using IdNet.Client.Platform;
+
+namespace IdNet.Client.Tunnel;
+
+/// <summary>The dynamic per-destination routes of the local exit node (plan local-exit-node): the kernel decides, PER DESTINATION IP, whether traffic leaves through this machine's own internet or enters the tunnel — driven by what the session's DNS observation has seen and where its policy says to send it.
+/// <para/>
+/// Two modes, chosen by the EFFECTIVE default (the runtime preferred gateway when set, else the persisted one):
+/// <list type="bullet">
+/// <item><b>TUN-default</b> — a global default-via-tunnel is installed; an IP gets a bypass route only while its first matching rule says <see cref="Gateway.Local"/>.</item>
+/// <item><b>LOCAL-default</b> — no global tunnel rule at all (everything exits directly); an IP gets an into-tunnel route only while its first matching rule names a real node.</item>
+/// </list>
+/// A REAL preferred gateway dominates everything (today's pick semantics: all traffic via that node) and suppresses per-destination routes entirely. "First matching rule" is file order across ALL of the IP's live domains — the same precedence <c>PickExitPeer</c> applies, so kernel state always mirrors what the mesh would do with a packet that reaches it (a CDN address claimed by both kinds of rules follows its earliest rule).
+/// <para/>
+/// Every change source (connect, preferred-gateway switch, policy hot-reload, map <see cref="IpDomainMap.Changed"/>) funnels into one marshalled <see cref="Apply"/> that recomputes the desired sets and applies only the delta — idempotent over failures: an IP whose route add failed stays out of "applied" and is retried on the next change. The applied sets are mirrored to a state file so crash recovery (<c>cleanup-routing</c>, another process) can remove what a killed run left behind.</summary>
+public sealed class LocalExitRouter : IDisposable
+{
+    private readonly IClientPlatform _platform;
+    private readonly Func<ExitRoutingPolicy?> _policyProvider; // the shared policy, read live (hot reloads included)
+    private readonly IpDomainMap? _map;                        // null = no observation this session — nothing to route per-destination
+    private readonly Func<string?> _preferredProvider;         // the mesh node's current preferred gateway (null = auto-pick)
+    private readonly Action<string> _diag;
+    private readonly string _statePath;
+
+    private readonly object _gate = new();
+    private bool _isLocalMode;          // which base this session runs under — drives Install/RemoveGlobalTunnelDefault on a switch
+    private HashSet<IPAddress> _appliedDirect = [];  // what the kernel currently has, per our last successful apply: diff source AND state-file content
+    private HashSet<IPAddress> _appliedTunnel = [];
+
+    /// <param name="initialLocalMode">Whether the session's base install was already done in local-default mode (the engine chose it at connect time).</param>
+    public LocalExitRouter(IClientPlatform platform, Func<ExitRoutingPolicy?> policyProvider, IpDomainMap? map, Func<string?> preferredProvider, Action<string> diag, string statePath, bool initialLocalMode)
+    {
+        _platform = platform;
+        _policyProvider = policyProvider;
+        _map = map;
+        _preferredProvider = preferredProvider;
+        _diag = diag;
+        _statePath = statePath;
+        _isLocalMode = initialLocalMode;
+        if (_map is { } m) m.Changed += OnMapChanged; // fires outside the map's locks (see IpDomainMap.Record/Sweep), so re-entering it from Apply() cannot deadlock — and Dispose unsubscribes, so a torn-down session never leaks its handler onto a fresh map
+    }
+
+    private void OnMapChanged() => Apply(); // marshalled through _gate; a no-op diff is cheap (Record fires on every answer even when only an expiry moved)
+
+    /// <summary>Whether the session currently runs in local-default mode (everything direct unless carved into the tunnel).</summary>
+    public bool IsLocalDefault { get { lock (_gate) return _isLocalMode; } private set => _isLocalMode = value; }
+
+    /// <summary>(Re-)compute the desired routing from live policy + observation and apply only the delta. Called on connect, after a preferred-gateway switch, on policy hot-reload, and from the map's Changed event — all marshalled through one lock.</summary>
+    public void Apply() { lock (_gate) ApplyLocked(); }
+
+    private void ApplyLocked()
+    {
+        var policy = _policyProvider();
+        var preferred = _preferredProvider();
+
+        // A real (non-local) pick dominates everything — today's semantics: all traffic via that node, no per-destination routes.
+        var globalPickActive = preferred is not null && preferred != Gateway.Local;
+        var wantLocalMode = !globalPickActive && (preferred ?? policy?.Default) == Gateway.Local;
+
+        // Mode switch first — it changes what the per-IP sets mean below. On failure keep the old mode and skip this round: the next change retries everything.
+        if (wantLocalMode != _isLocalMode)
+        {
+            try
+            {
+                if (wantLocalMode) _platform.RemoveGlobalTunnelDefault(); // TUN → LOCAL: drop the catch-all; into-tunnel routes below take over per destination
+                else _platform.InstallGlobalTunnelDefault();              // LOCAL → TUN: restore it — order vs the sets does not matter, both converge on this same pass
+            }
+            catch (Exception e) { _diag($"could not switch the routing mode: {e.Message}"); return; }
+        }
+        IsLocalDefault = wantLocalMode;
+
+        var wantDirect = new HashSet<IPAddress>();
+        var wantTunnel = new HashSet<IPAddress>();
+        if (!globalPickActive && _map is { } map)
+            foreach (var ip in map.LiveIps())
+            {
+                var firstRule = policy?.FirstRuleMatch(map.DomainsFor(ip)); // file order across all of the IP's live domains — PickExitPeer's precedence
+                if (firstRule is null) continue; // no rule opinion → follows the mode default: tunnel in TUN-mode, direct in LOCAL-mode. Nothing to install either way.
+                if (_isLocalMode) { if (firstRule != Gateway.Local) wantTunnel.Add(ip); }   // LOCAL-default: a real-node rule carves it INTO the mesh; local = already direct
+                else if (firstRule == Gateway.Local) wantDirect.Add(ip);                     // TUN-default: only an explicit local rule carves it OUT
+            }
+
+        ApplySet(ref _appliedTunnel, wantTunnel, _platform.AddTunnelRoute, _platform.RemoveTunnelRoute, "tunnel");
+        ApplySet(ref _appliedDirect, wantDirect, _platform.AddDirectRoute, _platform.RemoveDirectRoute, "direct");
+        SaveState();
+    }
+
+    private void ApplySet(ref HashSet<IPAddress> applied, HashSet<IPAddress> wanted, Action<IPAddress> add, Action<IPAddress> remove, string what)
+    {
+        foreach (var ip in applied.Except(wanted).ToList()) { remove(ip); applied.Remove(ip); } // removes are best-effort by platform contract — drop either way; a stale route dies with cleanup-routing
+        foreach (var ip in wanted.Except(applied))
+            try { add(ip); applied.Add(ip); }   // throws on failure → stays out of "applied" and is retried on the next change
+            catch (Exception e) { _diag($"could not install a {what} route for {ip}: {e.Message}"); }
+    }
+
+    /// <summary>Session end: remove everything we installed (best effort, never throws), stop listening for map changes and clear the state file. The global rule itself is removed by TeardownFullTunnel.</summary>
+    public void Dispose()
+    {
+        if (_map is { } m) try { m.Changed -= OnMapChanged; } catch { /* already gone */ } // unsubscribe BEFORE removing routes: a racing Record must not re-apply after teardown owns the session
+        lock (_gate)
+        {
+            foreach (var ip in _appliedTunnel.ToList()) _platform.RemoveTunnelRoute(ip); // best effort — a failure must not block teardown; cleanup-routing covers the rest
+            foreach (var ip in _appliedDirect.ToList()) _platform.RemoveDirectRoute(ip);
+            _appliedTunnel = []; _appliedDirect = [];
+        }
+        DeleteStateFile(_statePath);
+    }
+
+    /// <summary>Crash recovery for <c>cleanup-routing</c> (a separate process with no live session): remove whatever a killed run left behind, per the state file. Never throws.</summary>
+    public static void CleanupLeftovers(IClientPlatform platform, string? statePath = null)
+    {
+        var path = statePath ?? ConfigPaths.File("local-exit-routes.json"); // next to routing.json — one shared file: only one session runs at a time
+        try
+        {
+            if (File.Exists(path))
+            {
+                State? loaded;
+                try { loaded = JsonSerializer.Deserialize<State>(File.ReadAllText(path)); } catch { loaded = null; } // corrupt → treat as "nothing to clean"; the file is deleted below either way
+                if (loaded is not null)
+                    foreach (var s in loaded.Tunnel) RemoveQuietly(() => platform.RemoveTunnelRoute(Parse(s)));
+                if (loaded is not null)
+                    foreach (var s in loaded.Direct) RemoveQuietly(() => platform.RemoveDirectRoute(Parse(s)));
+            }
+        }
+        catch { /* crash recovery must never throw — a stale route dies at reboot; a broken cleanup would be worse */ }
+
+        static void RemoveQuietly(Action remove) { try { remove(); } catch { /* best effort by contract */ } }
+        static IPAddress? Parse(string s) { try { return IPAddress.Parse(s); } catch { return null; } } // an unparseable entry is skipped, not fatal — and its route (if any) dies at reboot
+
+        DeleteStateFile(path);
+    }
+
+    private sealed record State(IReadOnlyList<string> Direct, IReadOnlyList<string> Tunnel); // strings: IPAddress has no stable default JSON shape across runtimes we must interoperate with on disk
+
+    /// <summary>The applied sets as JSON on disk (atomic temp+rename like the other stores) — crash recovery's only memory of what we installed.</summary>
+    private void SaveState()
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(_statePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir); // ConfigPaths does not create it on purpose; first write owns it
+            var tmp = _statePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(new State(
+                [.. _appliedDirect.Select(ip => ip.ToString())],
+                [.. _appliedTunnel.Select(ip => ip.ToString())])));
+            File.Move(tmp, _statePath, overwrite: true); // atomic on POSIX and Windows alike — a crash never leaves a half-written file
+        }
+        catch (Exception e) { _diag($"could not persist the local-exit route state: {e.Message}"); } // losing the mirror degrades only CRASH recovery; live teardown still works from memory
+    }
+
+    private static void DeleteStateFile(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { /* best effort */ }
+    }
+}

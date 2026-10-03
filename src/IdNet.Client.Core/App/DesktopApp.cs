@@ -96,6 +96,8 @@ public sealed class DesktopApp
                 name = e.Platform.Name,
                 exitNode = e.Platform.ExitNodeUnsupported is null,
                 exitNodeReason = e.Platform.ExitNodeUnsupported,
+                localExit = e.Platform.LocalExitUnsupported is null, // plan local-exit-node: can this OS do per-destination routing? The UI hides/explains the "local" option accordingly.
+                localExitReason = e.Platform.LocalExitUnsupported,
             },
             peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new

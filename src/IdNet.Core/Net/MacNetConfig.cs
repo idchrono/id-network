@@ -89,6 +89,57 @@ public static class MacNetConfig
         return list;
     }
 
+    // ---- local exit node: per-destination host routes (plan local-exit-node) ------------------------------
+    // The macOS full tunnel is a /1 split in the MAIN table — so "carve one destination out" and "send one destination
+    // into the tunnel" are both plain host routes, exactly like the server escape route.
+
+    /// <summary>The <c>route</c> arguments carving one destination OUT of the /1 split (direct exit) — TUN-default mode.</summary>
+    internal static string DirectHostRouteCommand(IPAddress ip, IPAddress physicalGw) => $"add -host {ip} {physicalGw}";
+
+    /// <summary>The <c>route</c> arguments sending one destination INTO the tunnel via the utun's overlay address (macOS 26
+    /// route(8): a gateway must be an address, not an interface name).</summary>
+    internal static string TunnelHostRouteCommand(IPAddress ip, IPAddress overlayIp) => $"add -host {ip} {overlayIp.ToString()}";
+
+    /// <summary>Add ONLY the global tunnel default — the /1 pair plus the server escape route (no SO_MARK on Darwin: without it idnet's own control link would loop into its own tunnel). The gateway must be resolved BEFORE the /1s exist, or every lookup answers with the utun itself. No interface name is needed anywhere: macOS 26 route(8) takes addresses as gateways. LAN bypass routes come with it (the /1 split would otherwise swallow them), in <see cref="FullTunnelCommands"/> order — before the /1s.</summary>
+    public static void InstallGlobalTunnelDefault(IPAddress serverIp, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null)
+    {
+        var gw = ResolveGateway(serverIp); // MUST precede the /1 install — afterwards `route get` returns the tunnel itself
+        if (gw is null) throw new InvalidOperationException($"could not resolve the physical gateway for {serverIp}");
+        RunIpcQuiet("route", $"delete -host {serverIp}"); // converge over stale state, like SetupFullTunnel's teardown-first
+        if (localSubnets is not null)
+            foreach (var cidr in localSubnets)
+            {
+                var trimmed = cidr.Trim();
+                if (trimmed.Length == 0) continue;
+                RunIpc("route", $"add -net {trimmed} {gw}"); // LAN stays physical — mirrors FullTunnelCommands' order (before the /1s)
+            }
+        RunIpc("route", $"add -host {serverIp} {gw}");
+        RunIpcQuiet("route", "delete -net 0.0.0.0/1");
+        RunIpcQuiet("route", "delete -net 128.0.0.0/1");
+        RunIpc("route", $"add -net 0.0.0.0/1 {overlayIp.ToString()}");
+        RunIpc("route", $"add -net 128.0.0.0/1 {overlayIp.ToString()}");
+    }
+
+    /// <summary>Remove ONLY the global tunnel default (best effort, never throws) — the live full-tunnel → local-default switch; session end is covered by <see cref="TeardownFullTunnel"/>.</summary>
+    public static void RemoveGlobalTunnelDefault(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
+    {
+        if (localSubnets is not null)
+            foreach (var cidr in localSubnets)
+            {
+                var trimmed = cidr.Trim();
+                if (trimmed.Length == 0) continue;
+                RunIpcQuiet("route", $"delete -net {trimmed}"); // stale ones are harmless either way — this keeps `route -n get` honest
+            }
+        RunIpcQuiet("route", "delete -net 0.0.0.0/1");
+        RunIpcQuiet("route", "delete -net 128.0.0.0/1");
+        if (serverIp is not null) RunIpcQuiet("route", $"delete -host {serverIp}"); // the escape route goes with its /1s — in local-default mode idnet's own traffic takes the physical default naturally
+    }
+
+    public static void AddDirectRoute(IPAddress ip, IPAddress physicalGw) { RunIpcQuiet("route", $"delete -host {ip}"); RunIpc("route", DirectHostRouteCommand(ip, physicalGw)); } // delete-then-add: idempotent over stale state
+    public static void RemoveDirectRoute(IPAddress ip) => RunIpcQuiet("route", $"delete -host {ip}"); // best effort by contract — the delete matches destination only
+    public static void AddTunnelRoute(IPAddress ip, IPAddress overlayIp) { RunIpcQuiet("route", $"delete -host {ip}"); RunIpc("route", TunnelHostRouteCommand(ip, overlayIp)); } // delete-then-add: idempotent over stale state
+    public static void RemoveTunnelRoute(IPAddress ip) => RunIpcQuiet("route", $"delete -host {ip}");
+
     // ---- mesh DNS (plan server-controlled-dns, macOS form) ----------------------------------------
     // macOS has no iptables, so the Linux IDNETDNS REDIRECT chain has no equivalent. What it does have is the
     // per-domain resolver directory (man 5 resolver): a file named after a domain routes THAT domain — and only

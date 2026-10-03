@@ -2,6 +2,11 @@
 
 Newest first.
 
+## 2026-10-03 (local exit node)
+
+- **Created** [client/local-exit-node](/knowledge/client/local-exit-node.md) — "local" as a first-class exit choice: `Gateway.Local` sentinel, TUN-default vs LOCAL-default session modes, per-destination ip-rule/host-route carving driven by the observation map's Changed events (LocalExitRouter), live mode switches without reconnect, state-file crash recovery via cleanup-routing; Windows v1 refuses by name.
+- **Updated** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — cross-reference to the local exit node feature (its FirstRuleMatch is the per-destination intent decision).
+
 ## 2026-10-03
 
 - **Created** [core/pf-dns-redirect](/knowledge/core/pf-dns-redirect.md) — macOS form of system-DNS redirection: one pf rdr rule in a managed /etc/pf.conf block, loop avoidance by sender (dedicated 127.0.0.2 forward source; Darwin has no SO_MARK), stub-resolver hosts only.

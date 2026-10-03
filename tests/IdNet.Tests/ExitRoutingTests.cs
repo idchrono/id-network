@@ -82,6 +82,31 @@ public class ExitRoutingPolicyTests
     [Fact]
     public void Set_Throws_On_A_Pattern_That_Does_Not_Compile() =>
         Assert.Throws<ArgumentException>(() => new ExitRoutingPolicy().Set(null, [new ExitNodeRule("r1", "(unclosed", "gw-1")]));
+
+    // ---- FirstRuleMatch (plan local-exit-node): the per-destination intent decision -------------------------
+
+    [Fact]
+    public void FirstRuleMatch_Returns_The_First_Matching_Rule_In_File_Order()
+    {
+        var p = new ExitRoutingPolicy("gw-default", [Ru, Mail]); // Ru first in file order...
+        Assert.Equal("gw-ru", p.FirstRuleMatch(["example.ru"]));                          // ...one match: its gateway...
+        Assert.Equal("gw-mail", p.FirstRuleMatch(["mail.example.com"]));                  // ...a different name matches the other rule...
+        Assert.Equal("gw-ru", p.FirstRuleMatch(["example.ru", "mail.example.com"]));      // ...and across one IP's several names, FILE order wins — same precedence PickExitPeer applies
+
+        var local = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r3", "^mail\\.", Gateway.Local)]);
+        Assert.Equal(Gateway.Local, local.FirstRuleMatch(["mail.example.com"])); // the sentinel is just another gateway value here
+    }
+
+    [Fact]
+    public void FirstRuleMatch_Never_Appends_The_Default_And_Is_Null_Without_A_Match()
+    {
+        var p = new ExitRoutingPolicy("gw-default", [Ru]);
+        Assert.Null(p.FirstRuleMatch(["other.net"]));  // no rule matches → NO OPINION (the mode default applies), never the fallback...
+        Assert.Null(p.FirstRuleMatch(null));           // ...and unmapped traffic has nothing to match at all
+
+        var bare = new ExitRoutingPolicy("gw-default"); // rules-less policy: a default alone is not a per-destination intent
+        Assert.Null(bare.FirstRuleMatch(["example.ru"]));
+    }
 }
 
 /// <summary>The per-session IP→domain observation map: TTL-clamped entries, one IP mapped from several live names,

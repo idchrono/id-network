@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using IdNet.Client;
 using IdNet.Core.Crypto;
 using IdNet.Core.Dns;
 using IdNet.Core.Mesh;
@@ -50,6 +51,9 @@ public sealed class Engine
         public IReadOnlyList<IPEndPoint>? DnsUpstreams;
         public bool DnsIsForwarding;      // what the CURRENT local resolver is built as (hot-swap marker)
         public bool DnsRedirectInstalled;
+
+        /// <summary>The per-destination local-exit router (plan local-exit-node): owns this session's bypass/into-tunnel routes. Disposed before TeardownFullTunnel.</summary>
+        public LocalExitRouter? LocalExit;
 
         /// <summary>What the platform needs to install or remove this session's routing.</summary>
         public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets);
@@ -140,7 +144,7 @@ public sealed class Engine
         lock (_gate) s = _session;
         if (s is null || s.TornDown) return; // idle, or a teardown already owns this session — nothing live to re-apply on
         AppLog.Add("exit routing: settings changed mid-session — re-applying local DNS plumbing");
-        _ = Task.Run(() => { try { EnsureLocalDns(s, s.Node.Dns); } catch (Exception e) { AppLog.Add($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
+        _ = Task.Run(() => { try { EnsureLocalDns(s, s.Node.Dns); if (s.LocalExit is { } le) le.Apply(); /* plan local-exit-node: the default may have crossed the local boundary */ } catch (Exception e) { AppLog.Add($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
     }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
@@ -224,13 +228,22 @@ public sealed class Engine
         Session? s;
         lock (_gate) s = _session;
         if (s is null) return "no active session — connect first";
-        if (nodeIdHex is not null && !s.Node.GetAvailableGateways().Any(g => g.NodeIdHex == nodeIdHex))
+
+        // Plan local-exit-node: "local" is a client-side sentinel, not an advertised node — accept it without the gateway check and keep it off the server.
+        var isLocal = nodeIdHex == Gateway.Local;
+        if (nodeIdHex is not null && !isLocal && !s.Node.GetAvailableGateways().Any(g => g.NodeIdHex == nodeIdHex))
             return $"unknown gateway '{nodeIdHex}'";
-        s.Node.SetPreferredGateway(nodeIdHex);
-        AppLog.Add(nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: selected exit-node {nodeIdHex}");
+
+        // A real pick dominates everything (all traffic via that node); "local" and auto-pick let the policy's default + rules decide. Either way the effective default may have flipped — re-derive per-destination routes on a worker thread so route commands never block this call.
+        s.Node.SetPreferredGateway(nodeIdHex, notifyServer: !isLocal);
+        AppLog.Add(isLocal ? "gateway: local exit node selected (this machine's own internet)" : nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: selected exit-node {nodeIdHex}");
+        if (s.LocalExit is { } le) _ = Task.Run(() => { try { le.Apply(); } catch (Exception e) { AppLog.Add($"local-exit: could not re-apply after the gateway change: {e.Message} — the next observation retry will pick it up"); } });
         FireStateChanged();
         return null;
     }
+
+    /// <summary>The effective exit default (plan local-exit-node): a runtime preferred gateway when set, else the persisted policy's. "local" means this machine's own internet.</summary>
+    private string? EffectiveDefault(string? preferred) => preferred ?? ExitRouting?.Default;
 
     /// <summary>Start joining. Returns a human-readable error (state stays Idle) or null once the session is running
     /// (state Connecting — it flips to Connected on its own once the server hands out the overlay IP). All fallible
@@ -504,19 +517,31 @@ public sealed class Engine
 
             if (!s.Params.ExitNode) // an exit-node forwards other members' packets out its physical NIC; a default route via this TUN would capture those forwarded packets and loop them back into the mesh (its own PickExitPeer) instead of letting NAT send them out
             {
+                var wantLocalBase = EffectiveDefault(s.Params.PreferredExitNodeId) == Gateway.Local; // plan local-exit-node: effective default "local" → everything exits directly unless carved per-destination into the tunnel
+                if (wantLocalBase && _platform.LocalExitUnsupported is { } noLe)
+                { AppLog.Add($"local exit node not supported on {_platform.Name}: {noLe} — falling back to full tunnel"); wantLocalBase = false; } // never dead-end this host's internet because the OS lacks per-destination routing
+
                 try
                 {
-                    _platform.SetupFullTunnel(s.Routing);
-                    AppLog.Add(s.Node.HasGateway
-                        ? "full-tunnel ON: default route via exit gateway"
-                        : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");
+                    if (wantLocalBase) _platform.SetupLocalExitBase(s.Routing); else _platform.SetupFullTunnel(s.Routing);
+                    AppLog.Add(wantLocalBase
+                        ? "local exit node ON: default route stays on the physical interface — only domains routed to a mesh node enter the tunnel"
+                        : s.Node.HasGateway
+                            ? "full-tunnel ON: default route via exit gateway"
+                            : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");
                     if (s.Params.LocalSubnets is { Count: > 0 } ls)
                         AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
+
+                    // Plan local-exit-node: the per-destination router takes over from here. It re-applies itself on every map change, policy hot-reload and gateway pick; created only where the platform can do it (the fallback above already ruled out unsupported ones).
+                    if (_platform.LocalExitUnsupported is null)
+                        s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Add($"local-exit: {m}"), ConfigPaths.File("local-exit-routes.json"), wantLocalBase);
+
+                    try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Add($"local-exit: initial apply failed: {e.Message} — the next observation change retries"); } // idempotent; a failure here must not kill an otherwise-good connect
                 }
                 catch (Exception ex)
                 {
-                    _platform.TeardownFullTunnel(s.Routing);
-                    AppLog.Add($"could not enable full-tunnel routing: {ex.Message} (the tunnel stays up without it — only mesh traffic is routed)");
+                    _platform.TeardownFullTunnel(s.Routing); // converges both bases: removes the global rule and flushes table 200 / the /1s
+                    AppLog.Add($"could not enable {(wantLocalBase ? "local exit node" : "full-tunnel")} routing: {ex.Message} (the tunnel stays up without it — only mesh traffic is routed)");
                 }
             }
 
@@ -723,8 +748,9 @@ public sealed class Engine
                     s.DnsRedirectInstalled = false;
                 }
             }
+            try { s.LocalExit?.Dispose(); s.LocalExit = null; } catch { /* already gone */ } // per-destination routes go BEFORE the global rule/table flush (plan local-exit-node) — and it unsubscribes from the map first, so a racing Record cannot re-apply mid-teardown
             try { s.Domains?.Dispose(); } catch { /* already gone */ } // per-session IP→domain map (plan exit-node-domain-rules)
-            _platform.TeardownFullTunnel(routing); // idempotent + best-effort on the platform side
+            _platform.TeardownFullTunnel(routing); // idempotent + best-effort on the platform side — removes whatever global rule this session's mode installed
             try
             {
                 s.Node.LinkLost -= ForwardLinkLost;

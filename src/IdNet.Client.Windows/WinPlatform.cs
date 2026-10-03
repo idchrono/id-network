@@ -70,7 +70,18 @@ public sealed class WinPlatform : IClientPlatform
 
     public void TeardownDnsRedirect() { } // never installed here — best-effort by contract
 
-    public void CleanupRouting() => WinNetConfig.CleanupRouting(); // best effort: flushes the /1 halves a killed process left behind (matched by destination — always ours)
+    /// <summary>Refused by name (v2): per-destination local-exit routing needs dynamic host-route management on the Wintun LUID — same shape as the full tunnel, not implemented yet.</summary>
+    public string? LocalExitUnsupported => "per-destination local-exit routing is not implemented in v1 (Linux/macOS only for now)";
+
+    public void SetupLocalExitBase(TunnelRouting r) => throw new PlatformNotSupportedException(LocalExitUnsupported);
+    public void InstallGlobalTunnelDefault() => throw new PlatformNotSupportedException(LocalExitUnsupported);
+    public void RemoveGlobalTunnelDefault() { } // never installed here — best-effort by contract
+    public void AddDirectRoute(IPAddress ip) => throw new PlatformNotSupportedException(LocalExitUnsupported);
+    public void AddTunnelRoute(IPAddress ip) => throw new PlatformNotSupportedException(LocalExitUnsupported);
+    public void RemoveDirectRoute(IPAddress ip) { }
+    public void RemoveTunnelRoute(IPAddress ip) { }
+
+    public void CleanupRouting() => WinNetConfig.CleanupRouting(); // best effort: flushes the /1 halves a killed process left behind (matched by destination — always ours); no local-exit state file exists on this platform
 
     /// <summary>The LUID of our own adapter, or an actionable error when this platform instance never created one
     /// (the engine always CreateTun()s first; anything else is a wiring bug worth failing loudly on).</summary>

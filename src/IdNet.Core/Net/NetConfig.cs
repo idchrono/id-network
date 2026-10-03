@@ -91,6 +91,59 @@ public static class NetConfig
         RunIpcQuiet($"route flush table {Rt.Table}");
     }
 
+    // ---- local exit node: per-destination routing (plan local-exit-node) ------------------------------------
+
+    /// <summary>The LOCAL-default session base: a full tunnel MINUS the global default-via-tunnel rule — everything exits
+    /// directly, only per-destination into-tunnel routes (<see cref="AddTunnelRoute"/>) enter the mesh. Idempotent like
+    /// <see cref="SetupFullTunnel"/> (clears any state left by a previous run first). LAN bypass rules are deliberately NOT
+    /// installed — in local-default mode everything is already direct.</summary>
+    public static void SetupLocalExitBase(string iface)
+    {
+        TeardownFullTunnel(); // converge over a crashed run — also clears a stale global rule from a previous mode
+        RunIpc($"route replace 100.64.0.0/16 dev {iface} table {Rt.Table}");
+        RunIpc($"route replace default dev {iface} table {Rt.Table}"); // the into-tunnel /32 rules point here; nothing else does (no catch-all rule)
+        RunIpc($"rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main"); // idnet's own traffic stays physical even if a global rule is added live later
+    }
+
+    /// <summary>Add ONLY the global default-via-tunnel rule — the last piece of <see cref="SetupFullTunnel"/> — so a live session can switch local-default → full tunnel without reconnecting. Idempotent: delete-then-add converges over any prior state. LAN bypass rules come with it (the catch-all would otherwise swallow them) — same priority slot as in <see cref="SetupFullTunnel"/>.</summary>
+    public static void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets = null)
+    {
+        if (localSubnets is not null)
+            foreach (var cidr in localSubnets)
+            {
+                var trimmed = cidr.Trim();
+                if (trimmed.Length == 0) continue;
+                try { RunIpc($"rule add to {trimmed} priority {Rt.PrioMarked - 1} lookup main"); }
+                catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"local subnet bypass failed for {trimmed}: {ex.Message}"); } // one bad CIDR must not block the mode switch — same tolerance as SetupFullTunnel
+            }
+        RunIpcQuiet($"rule del priority {Rt.PrioTunnel}"); // absent in the normal case — this makes 'add' converge regardless of what a crashed run left behind
+        RunIpc($"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");
+    }
+
+    /// <summary>Remove ONLY the global default-via-tunnel rule (best effort, never throws) — the live full-tunnel → local-default switch; session end is covered by <see cref="TeardownFullTunnel"/>. LAN bypass rules go with it: in local-default mode everything is already direct.</summary>
+    public static void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets = null)
+    {
+        RunIpcQuiet($"rule del priority {Rt.PrioTunnel}");
+        if (localSubnets is not null)
+            foreach (var cidr in localSubnets)
+            {
+                var trimmed = cidr.Trim();
+                if (trimmed.Length == 0) continue;
+                RunIpcQuiet($"rule del to {trimmed} priority {Rt.PrioMarked - 1}"); // stale ones are harmless either way — this keeps `ip rule` honest
+            }
+    }
+
+    /// <summary>The <c>ip</c> arguments carving one destination OUT of the tunnel (direct exit) — TUN-default mode, for domains whose rule says local. Same priority slot as LAN bypass rules: first match wins over the catch-all.</summary>
+    internal static string DirectRouteCommand(IPAddress ip) => $"rule add to {ip}/32 priority {Rt.PrioMarked - 1} lookup main";
+
+    /// <summary>The <c>ip</c> arguments sending one destination INTO the tunnel — LOCAL-default mode, for domains whose rule names a real node.</summary>
+    internal static string TunnelRouteCommand(IPAddress ip) => $"rule add to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}";
+
+    public static void AddDirectRoute(IPAddress ip) { RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioMarked - 1} lookup main"); RunIpc(DirectRouteCommand(ip)); } // delete-then-add: idempotent over stale state
+    public static void RemoveDirectRoute(IPAddress ip) => RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioMarked - 1} lookup main");
+    public static void AddTunnelRoute(IPAddress ip) { RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}"); RunIpc(TunnelRouteCommand(ip)); } // delete-then-add: idempotent over stale state
+    public static void RemoveTunnelRoute(IPAddress ip) => RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}");
+
     /// <summary>Crash recovery: remove full-tunnel rules/table and the DNS-redirection chain left behind (also
     /// used as systemd ExecStopPost / launchd recovery). No server IP is known here, so on macOS this flushes the
     /// /1 defaults only.</summary>

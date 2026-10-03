@@ -2,6 +2,7 @@ using System.Net;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 using IdNet.Client.Platform;
+using IdNet.Client.Tunnel;
 
 namespace IdNet.Client.Linux;
 
@@ -11,6 +12,9 @@ namespace IdNet.Client.Linux;
 /// change: each member forwards to the helper the engine used to call directly.</summary>
 public sealed class LinuxPlatform : IClientPlatform
 {
+    // LAN bypass CIDRs of the current session (plan local-exit-node): a live mode switch must install/remove them with the global rule.
+    private IReadOnlyList<string>? _localSubnets;
+
     public string Name => "Linux";
 
     public ITun CreateTun()
@@ -21,7 +25,7 @@ public sealed class LinuxPlatform : IClientPlatform
 
     public void ConfigureInterface(string iface, IPAddress ip, string subnet) => NetConfig.ConfigureInterface(iface, ip, subnet);
 
-    public void SetupFullTunnel(TunnelRouting r) => NetConfig.SetupFullTunnel(r.Interface, localSubnets: r.LocalSubnets);
+    public void SetupFullTunnel(TunnelRouting r) { _localSubnets = r.LocalSubnets; NetConfig.SetupFullTunnel(r.Interface, localSubnets: r.LocalSubnets); }
 
     public void TeardownFullTunnel(TunnelRouting r) => NetConfig.TeardownFullTunnel(localSubnets: r.LocalSubnets);
 
@@ -35,5 +39,15 @@ public sealed class LinuxPlatform : IClientPlatform
 
     public void TeardownDnsRedirect() => DnsRedirect.Remove(); // best effort by contract; cleanup-routing covers crashes too
 
-    public void CleanupRouting() => NetConfig.CleanupRouting();
+    /// <summary>Per-destination local-exit routing (plan local-exit-node): dynamic ip-rule management — the exact commands live in NetConfig.</summary>
+    public string? LocalExitUnsupported => null;
+    public void SetupLocalExitBase(TunnelRouting r) { _localSubnets = r.LocalSubnets; NetConfig.SetupLocalExitBase(r.Interface); } // remembers the CIDRs for a later live switch to full tunnel (see IClientPlatform docs)
+    public void InstallGlobalTunnelDefault() => NetConfig.InstallGlobalTunnelDefault(_localSubnets); // LAN bypass rules come with the catch-all — captured at setup time (see IClientPlatform docs)
+    public void RemoveGlobalTunnelDefault() => NetConfig.RemoveGlobalTunnelDefault(_localSubnets);
+    public void AddDirectRoute(IPAddress ip) => NetConfig.AddDirectRoute(ip);
+    public void AddTunnelRoute(IPAddress ip) => NetConfig.AddTunnelRoute(ip);
+    public void RemoveDirectRoute(IPAddress ip) => NetConfig.RemoveDirectRoute(ip);
+    public void RemoveTunnelRoute(IPAddress ip) => NetConfig.RemoveTunnelRoute(ip);
+
+    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node)
 }

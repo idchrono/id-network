@@ -62,14 +62,14 @@
     <section class="card-block" id="gateway-panel" style="display:none">
       <h2>Exit Node</h2>
       <div class="net-head">
-        <span class="dim">Select which exit-node to route traffic through</span>
+        <span class="dim">Select which exit-node to route traffic through — or this device itself (own internet)</span>
         <span class="spacer"></span>
       </div>
       <div class="conn-row">
         <select id="gateway-select" title="exit node"><option value="">auto (first available)</option></select>
       </div>
       <p id="gateway-status" class="dim mono"></p>
-      <p id="gateways-empty" class="dim">no exit-nodes available in the mesh.</p>
+      <p id="gateways-empty" class="dim">no exit-nodes in the mesh right now — traffic can still go out via this device's own internet.</p>
     </section>
 
     <section class="card-block">
@@ -137,7 +137,7 @@
         <div class="mono dim" id="dns-obs-recent" style="margin-top:6px;white-space:pre-line"></div>
       </div>
 
-      <p class="dim hint">Rules match this machine's DNS answers (the client observes its own resolver while at least one rule exists) and steer full-tunnel traffic to that exit-node; unmatched traffic falls through to the default, then auto-pick. A gateway that is offline simply never matches — traffic continues via the next candidate. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied live without reconnect; the CLI's <code>exit-rules</code> command edits the same file.</p>
+      <p class="dim hint">Rules match this machine's DNS answers (the client observes its own resolver while at least one rule exists) and steer traffic to that exit-node — or to "this device", which sends it out your own internet instead of the mesh; unmatched traffic falls through to the default, then auto-pick. A gateway that is offline simply never matches — traffic continues via the next candidate. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied live without reconnect; the CLI's <code>exit-rules</code> command edits the same file.</p>
     </section>
 
   </div>

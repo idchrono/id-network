@@ -63,3 +63,4 @@ The mesh only ever sees IPs; domains enter through **client-side DNS observation
 
 - The DNS redirection is **Linux + macOS**: Linux via the iptables IDNETDNS chain ([dns-redirect](/knowledge/core/dns-redirect.md)), macOS via a marker block in /etc/pf.conf ([pf form](/knowledge/core/pf-dns-redirect.md)) — on stub-resolver hosts only (the macOS norm: mDNSResponder at 127.0.0.53). Non-stub Macs and Windows refuse by name (`SetupDnsRedirect` throws) — their persisted *default* still applies, and settings/UI/CLI are shared across all three platforms.
 - No protocol or server changes: gateways are ordinary advertised exit nodes.
+- The gateway value may also be the `local` sentinel — "this machine's own internet" as an exit destination; its per-destination kernel routing is a separate feature built on this one's map + policy ([local exit node](/knowledge/client/local-exit-node.md)).

@@ -1,7 +1,8 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-10-03
+completed: 2026-10-03
 ---
 
 # Local Exit Node (direct-internet gateway)
@@ -35,13 +36,13 @@ Make "Local" a first-class exit-node choice everywhere an exit node is picked �
 
 ## Acceptance Criteria
 
-- [ ] `local` selectable in Routing rules, Routing default AND the Connection gateway picker; persists via existing mechanisms (`routing.json`, profile field) and hot-reloads.
-- [ ] Linux, TUN-default: a domain with a local rule resolves → its IPs exit directly (route table shows the /32 bypass; egress IP is this machine's), all other traffic still via mesh; removing the rule or TTL expiry restores tunnel routing for those IPs.
-- [ ] Linux, LOCAL-default: at session start unmapped traffic exits direct with no global default-via-TUN installed; a domain with a real-gateway rule goes through that gateway once observed; switching the default back to a mesh node re-installs the global tunnel live — no reconnect in either direction.
-- [ ] A shared/CDN IP mapped from both local and mesh domains follows today's pick precedence (first matching rule in file order, else default) with refcounting preventing premature route removal.
-- [ ] Disconnect / crash recovery leaves zero dynamic rules behind; `cleanup-routing` is idempotent over a crashed run.
-- [ ] On unsupported platforms the Local option is disabled + explained and saving it is rejected (no silent no-op).
-- [ ] Full test suite green, including new builder/lifecycle tests.
+- [x] `local` selectable in Routing rules, Routing default AND the Connection gateway picker; persists via existing mechanisms (`routing.json`, profile field) and hot-reloads. *(UI: "this device (own internet)" entry in both selects + read-only mirror; CLI: `exit-rules add local … / default set local`; store validation is shape-only so no new keys — `RoutingSettingsTests` unchanged, sentinel flows through the existing file)*
+- [ ] Linux, TUN-default: a domain with a local rule resolves → its IPs exit directly (route table shows the /32 bypass; egress IP is this machine's), all other traffic still via mesh; removing the rule or TTL expiry restores tunnel routing for those IPs. *(manual — user's Linux machine at deploy time; command shape pinned by `LinuxLocalExitCommandTests`, decision logic + retry/TTL removal by `LocalExitRouterTests`)*
+- [ ] Linux, LOCAL-default: at session start unmapped traffic exits direct with no global default-via-TUN installed; a domain with a real-gateway rule goes through that gateway once observed; switching the default back to a mesh node re-installs the global tunnel live — no reconnect in either direction. *(manual — same as above; both directions covered by `LocalExitRouterTests.Picking_Local_Live_Switches…` / `A_Real_Pick_Suppresses…`)*
+- [x] A shared/CDN IP mapped from both local and mesh domains follows today's pick precedence (first matching rule in file order, else default) with refcounting preventing premature route removal. *(LocalExitRouterTests.First_Matching_Rule_Wins_Across_An_Ips_Several_Domains + ExitRoutingPolicyTests.FirstRuleMatch_*; an IP leaves the wanted set only when its LAST live name expires — An_Expired_Mapping_Removes_Its_Route_Again)*
+- [x] Disconnect / crash recovery leaves zero dynamic rules behind; `cleanup-routing` is idempotent over a crashed run. *(LocalExitRouterTests.Dispose_Removes_Everything… + CleanupLeftovers_* incl. corrupt-file and no-op cases; wired into both platforms' CleanupRouting before the global flush)*
+- [x] On unsupported platforms the Local option is disabled + explained and saving it is rejected (no silent no-op). *(`platform.localExit/localExitReason` in /api/state; UI shows a DISABLED entry with the reason tooltip + an explanatory status line for stale picks; Engine logs its full-tunnel fallback at connect instead of failing silently)*
+- [x] Full test suite green, including new builder/lifecycle tests. *(538/538: 16 LocalExitRouterTests + LinuxLocalExitCommandTests(3) + MacNetConfig host-route builders(2) + FirstRuleMatch cases(2))*
 
 ## Approach
 

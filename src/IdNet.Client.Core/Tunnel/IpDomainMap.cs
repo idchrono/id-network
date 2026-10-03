@@ -25,6 +25,11 @@ public sealed class IpDomainMap : IDisposable
     /// <summary>How many recent observations to keep for display — a ring, not history.</summary>
     public const int RecentLimit = 10;
 
+    /// <summary>Raised after the LIVE set of name→IP mappings changed (a record added/refreshed an entry, or a sweep removed
+    /// one). Subscribers must marshal and stay fast — it fires from the resolver thread and the sweeper timer. Plan
+    /// local-exit-node: this is what drives the dynamic per-destination routes.</summary>
+    public event Action? Changed;
+
     private readonly ConcurrentDictionary<IPAddress, List<Entry>> _map = new();
     private readonly Timer _sweeper;
     private readonly int _minTtl, _maxTtl;
@@ -64,6 +69,7 @@ public sealed class IpDomainMap : IDisposable
                 RefreshOrAdd(list, domain, expiry);         // re-recording a name for an IP refreshes its expiry
             }
         }
+        Changed?.Invoke(); // the live set changed (or at least one entry's expiry moved) — subscribers re-derive their state; idempotent by design
     }
 
     private static void RefreshOrAdd(List<Entry> list, string domain, long expiry)
@@ -86,6 +92,21 @@ public sealed class IpDomainMap : IDisposable
             for (var i = 0; i < list.Count; i++) names[i] = list[i].Domain;
             return names;
         }
+    }
+
+    /// <summary>Every IP that currently has ≥1 live name mapping (plan local-exit-node — the universe the per-destination
+    /// route diff runs over). Entries expire lazily, like every other read here; a fully-dead IP is dropped as we go.</summary>
+    public IReadOnlyCollection<IPAddress> LiveIps()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var ips = new List<IPAddress>();
+        foreach (var kv in _map)
+            lock (kv.Value)
+            {
+                RemoveExpired(kv.Value, now); // sweep as we go — a dead IP must not steer routes
+                if (kv.Value.Count > 0) ips.Add(kv.Key); else TryRemoveIfEmpty(kv.Key);
+            }
+        return ips;
     }
 
     /// <summary>The most recent resolver observations, newest first (capped at <see cref="RecentLimit"/>). Display-only:
@@ -113,13 +134,16 @@ public sealed class IpDomainMap : IDisposable
         }
     }
 
-    /// <summary>Removes every expired entry machine-wide and the IPs left empty — also what the periodic sweeper runs.</summary>
+    /// <summary>Removes every expired entry machine-wide and the IPs left empty — also what the periodic sweeper runs.
+    /// Fires <see cref="Changed"/> only when something actually died (a quiet sweep must not churn subscribers).</summary>
     public void Sweep()
     {
         var now = DateTime.UtcNow.Ticks;
+        var removedAny = false;
         foreach (var kv in _map)
             lock (kv.Value)
-                if (RemoveExpired(kv.Value, now)) TryRemoveIfEmpty(kv.Key);
+                if (RemoveExpired(kv.Value, now)) { TryRemoveIfEmpty(kv.Key); removedAny = true; }
+        if (removedAny) Changed?.Invoke();
     }
 
     private static bool RemoveExpired(List<Entry> list, long nowTicks)

@@ -63,4 +63,14 @@ public class MacNetConfigTests
         var cmds = MacNetConfig.TeardownCommands(null);
         Assert.Equal(2, cmds.Count);
     }
+
+    // ---- local exit node: per-destination host routes (plan local-exit-node) ------------------------------
+
+    [Fact]
+    public void Direct_Host_Route_Carves_Out_Via_The_Physical_Gateway() =>
+        Assert.Equal("add -host 198.51.100.7 192.168.1.1", MacNetConfig.DirectHostRouteCommand(IPAddress.Parse("198.51.100.7"), IPAddress.Parse("192.168.1.1")));
+
+    [Fact]
+    public void Tunnel_Host_Route_Goes_Through_The_Overlay_Address_Not_An_Interface_Name() =>
+        Assert.Equal("add -host 198.51.100.7 100.64.3.4", MacNetConfig.TunnelHostRouteCommand(IPAddress.Parse("198.51.100.7"), IPAddress.Parse("100.64.3.4"))); // macOS 26 route(8): gateways are addresses
 }
