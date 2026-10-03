@@ -1,11 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Core.Coordination;
-using IdNet.Core.Crypto;
-using IdNet.Core.Mesh;
-using IdNet.Core.Net;
 using IdNet.Core.Protocol;
-using IdNet.Core.Tun;
 using IdNet.Server.Backup;
 using IdNet.Server.Net;
 using IdNet.Core;
@@ -20,30 +16,27 @@ const string Usage = """
     idnet-server — lightweight self-hosted mesh VPN, server side (Linux)
 
       idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
-                    [--data DIR] [--networks PATH] [--exit-node [--gateway-key PATH]] [--verbose] [--public-ip IP]
+                    [--data DIR] [--networks PATH] [--verbose] [--public-ip IP]
                     [--web [PORT]] [--web-token TOKEN]
 
       --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
-                               (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
-       --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
-      --networks PATH        networks.json at an explicit path (default <data>/networks.json)
-      --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1; with --exit-node it ALSO
-                               binds the gateway's overlay IP (mesh members reach it over the overlay). It never
-                               binds a public interface — that is not configurable. The admin code is printed on
-                               startup (or set via --web-token / env IDNET_WEB_TOKEN). Clients are added/revoked here.
-       --public-ip IP         pin the server's WAN address for new client configs + join links (env
-                              IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
-                              regardless, but a pin always wins — the escape hatch for VPN / CGNAT / multiple egress.
-        --exit-node            the server also joins its own mesh as an advertised gateway (needs root/CAP_NET_ADMIN)
-       --verbose              per-connection + UDP counter diagnostics ([diag] lines)
+                                (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
+        --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
+       --networks PATH        networks.json at an explicit path (default <data>/networks.json)
+       --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 only — it never binds a public
+                                or mesh interface, so admin access from outside goes through ssh -L. The admin code is
+                                printed on startup (or set via --web-token / env IDNET_WEB_TOKEN). Clients are added/revoked here.
+        --public-ip IP         pin the server's WAN address for new client configs + join links (env
+                               IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
+                               regardless, but a pin always wins — the escape hatch for VPN / CGNAT / multiple egress.
+        --verbose              per-connection + UDP counter diagnostics ([diag] lines)
 
-      Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
-      (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
-       IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_EXIT_NODE (0/1), IDNET_GATEWAY_KEY, IDNET_VERBOSE (0/1).
+       Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
+       (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
+        IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_VERBOSE (0/1).
 
-        Exit node: with --exit-node the server itself advertises the gateway and enables forwarding + MASQUERADE, so
-      any member gets internet with `idnet-client-linux --config FILE` (every client connection is full tunnel). Full
-      tunnel needs an advertised gateway in the mesh.
+         Internet exit is a CLIENT role: run `idnet-client-linux --exit-node` on any host to advertise it as the mesh's
+       gateway — the server itself never joins the mesh.
     """;
 
 // This is the SERVER binary: with no arguments it just serves (service installs may be env-driven instead). The bare flags
@@ -61,7 +54,6 @@ switch (args[0])
     case "--data":
     case "--networks":
     case "--web":
-    case "--exit-node":
     case "--public-ip":
     case "--verbose": return Serve(serveArgs);
     case "-h":
@@ -80,11 +72,9 @@ int Serve(string[] a)
     // Flags win; service installs and manual runs can set IDNET_* env vars instead.
     int tcp = GetInt(a, "--tcp", EnvInt("IDNET_TCP_PORT", 7443));
     int udp = GetInt(a, "--udp", EnvInt("IDNET_UDP_PORT", 7443));
-    bool exitNode = HasFlag(a, "--exit-node") || IsTruthyEnv("IDNET_EXIT_NODE");
-    var gwKeyPath = GetVal(a, "--gateway-key") ?? Environment.GetEnvironmentVariable("IDNET_GATEWAY_KEY") ?? "/var/lib/idnet/server-gateway-key.json";
     // The shared PSK is the default network's authorization + stealth key: every client of that network proves
-    // itself with it (the MAC), including the built-in exit node. Clients are admitted by their node key (minted in
-    // the web UI), so a fresh server can run without a PSK — a private one is minted for the default network.
+    // itself with it (the MAC). Clients are admitted by their node key (minted in the web UI), so a fresh server can
+    // run without a PSK — a private one is minted for the default network.
     byte[] psk;
     try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")) ?? MintPrivatePsk(); }
     catch (Exception ex) { Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; }
@@ -106,10 +96,6 @@ int Serve(string[] a)
         var networksPath = GetVal(a, "--networks") ?? Path.Combine(dataDir, "networks.json");
         store = new NetworkStore(networksPath, psk, tcp, udp);
         networks = store.Snapshot();
-        // The exit node must use the SAME PSK the server uses for stealth crypto. When networks.json already
-        // exists (a restart), its persisted default-network PSK wins over a freshly minted one — otherwise the
-        // gateway seals with a key the server cannot open and the registration silently drops.
-        psk = networks.First(n => n.Id == NetworkInfo.DefaultNetworkId).Psk;
     }
     catch (Exception ex) { Console.Error.WriteLine($"networks store: {ex.Message}\n" + Usage); return 2; }
 
@@ -127,13 +113,7 @@ int Serve(string[] a)
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
-    // Exit-node mode: the server also joins its own mesh as an advertised gateway (own identity + TUN), so members can
-    // route ALL traffic through this host with `idnet-client-linux --config FILE` — no separate gateway process needed. Needs root/CAP_NET_ADMIN.
-    LinuxTun? gwTun = null; MeshNode? gwNode = null;
-    IdNet.Server.Web.WebServer? web = null; IPAddress? overlayIp = null;
-    if (exitNode)
-        try { gwTun = new LinuxTun("idnetgw%d"); }
-        catch (Exception ex) { Console.Error.WriteLine($"--exit-node needs a TUN device: {ex.Message}\n(run as root or grant CAP_NET_ADMIN, or drop --exit-node)"); return 1; }
+    IdNet.Server.Web.WebServer? web = null;
 
     var verbose = HasFlag(args, "--verbose") || IsTruthyEnv("IDNET_VERBOSE"); // per-connection + UDP counter diagnostics for debugging reachability/NAT issues
     // The server's own WAN address (plan auto-server-address): pin (--public-ip / IDNET_PUBLIC_IP) > http echo >
@@ -188,32 +168,8 @@ int Serve(string[] a)
             ? $"backups  : every {bcfg.IntervalHours} h, keep {bcfg.Keep} → {backups.BackupDirectory}  (a full credential dump — managed in the web ui)"
             : $"backups  : off   (managed in the web ui)");
 
-        if (exitNode)
-        {
-            var gwKp = KeyPair.LoadOrCreate(gwKeyPath);
-            // The exit node is a per-client device like any other: its (server-generated, persisted) gateway keypair is
-            // registered in clients.json idempotently, then it registers over the control channel like a web-UI client.
-            try { clients.EnsureClient(NetworkInfo.DefaultNetworkId, "exit-node", Identity.Display(gwKp.Id), gwKp.Public.ToHex()); }
-            catch (Exception ex) { Console.Error.WriteLine($"--exit-node: cannot register the gateway as a client: {ex.Message}\n"); return 3; }
-            // Loopback endpoints: the embedded gateway talks to its own server; remote members reach it through relay.
-            // Stealth on: the gateway must hold the network PSK box to open members' sealed frames — a stealth client's
-            // HsInit/Ping arrive sealed, and with no box the receive loop drops them all (handshake never completes, no egress).
-            var opt = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, tcp), new IPEndPoint(IPAddress.Loopback, udp), AdvertiseGateway: true, Stealth: true, NetworkId: NetworkInfo.DefaultNetworkId, Name: "exit-node");
-            gwNode = new MeshNode(gwKp, psk, gwTun!, opt);
-            _ = Task.Run(() => gwNode.StartAsync(cts.Token), cts.Token);
-
-            var ip = NetConfig.WaitForOverlayIpAsync(() => gwNode.OverlayIp, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
-            if (ip is null) { Console.Error.WriteLine($"--exit-node: gateway failed to register with the server"); return 3; }
-            overlayIp = ip;
-            GatewayIface.Configure(gwTun!.Name, ip, gwNode.OverlaySubnet); // mesh route back into the TUN so return traffic gets encrypted again
-
-            try { ExitNode.SetupNat(); } catch (Exception ex) { Console.Error.WriteLine($"warning: NAT/forwarding setup incomplete: {ex.Message}"); }
-            Console.WriteLine($"exit-node ON: gateway = {gwTun.Name} ({ip}, subnet {gwNode.OverlaySubnet}), identity {Identity.Display(gwKp.Id)}; forwarding + MASQUERADE for {ExitNode.OverlaySpace} enabled.");
-        }
-
-        // Web control plane: static UI + REST + SSE over the registry contracts. The bind address is fixed —
-        // 127.0.0.1, plus the exit gateway's overlay IP (mesh-only) when the exit node is up — never a public
-        // interface.
+        // Web control plane: static UI + REST + SSE over the registry contracts. The bind address is fixed at
+        // 127.0.0.1 — it must never bind a public or mesh interface; admin access from outside goes through ssh -L.
         // The server itself is the live INetworkRegistry; the admin side is the data-dir stores (networks.json +
         // clients.json) — clients are added and revoked ONLY here (plan SPLIT).
         // --web [PORT] wins; else the env var IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787).
@@ -223,17 +179,14 @@ int Serve(string[] a)
         {
             try
             {
-                // Admin access is mesh/loopback-only and deliberately not configurable: with the exit node up the
-                // web UI binds the gateway's overlay IP (mesh members over the overlay) AND the host loopback
-                // (ssh -L); without it, loopback only. It must never bind a public interface.
-                var webHost = overlayIp?.ToString() ?? "127.0.0.1";
-                _ = IPAddress.Parse(webHost); // fail loud here, not inside Kestrel
+                // Admin access is loopback-only and deliberately not configurable: the web UI binds 127.0.0.1 (ssh -L
+                // from outside) and must never bind a public or mesh interface.
                 var token = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN")
                     ?? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(webHost, wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, Backups: backups));
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, Backups: backups));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
                 Console.WriteLine("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -251,8 +204,6 @@ int Serve(string[] a)
     finally
     {
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        gwNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // closes the gateway's control socket -> server observes departure
-        gwTun?.Dispose();
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
     return 0;

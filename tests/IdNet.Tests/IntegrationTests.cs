@@ -484,7 +484,7 @@ public class IntegrationTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = MeshServerFixture.Create(Psk);
 
-        // The gateway registers first so its advertisement is in the client's directory snapshot (like `serve --exit-node`).
+        // The gateway registers first so its advertisement is in the client's directory snapshot (as an advertised-gateway mesh member does).
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
         await using var gateway = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
 
@@ -576,8 +576,9 @@ public class IntegrationTests
     [Fact]
     public async Task Full_Tunnel_Stealth_Client_Reach_Stealth_Gateway_Via_Relay()
     {
-        // Mirrors `serve --exit-node` + a stealth client (the production regression): the gateway must hold the network
-        // PSK box or the client's sealed HsInit/Ping are dropped in its receive loop and the handshake never completes.
+        // Mirrors an exit-role client (`idnet-client-linux --exit-node`) + a stealth full-tunnel member (the production
+        // regression): the gateway must hold the network PSK box or the client's sealed HsInit/Ping are dropped in its
+        // receive loop and the handshake never completes.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = MeshServerFixture.Create(Psk);
 

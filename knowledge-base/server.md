@@ -11,7 +11,7 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:1
 
 Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI + embedded DNS. Source: `src/IdNet.Core/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
-> **Multi-network + per-client (current):** the server hosts several independent networks — the implicit base network `default` (`100.64.0.0/16`, undeletable; the built-in exit node registers into it) plus created ones (own PSK, own `/24` in `100.65.0.0/16`), persisted via `NetworkStore` (`<data>/networks.json`). Every structure below is **per network** (`Net` holds its own `Members`, leases, and subnet cursor), and all of it — directory, broadcasts, punch hints, relay, whoami — is partitioned: a keypair joins one network per server, and cross-network relay is dropped.
+> **Multi-network + per-client (current):** the server hosts several independent networks — the implicit base network `default` (`100.64.0.0/16`, undeletable) plus created ones (own PSK, own `/24` in `100.65.0.0/16`), persisted via `NetworkStore` (`<data>/networks.json`). Every structure below is **per network** (`Net` holds its own `Members`, leases, and subnet cursor), and all of it — directory, broadcasts, punch hints, relay, whoami — is partitioned: a keypair joins one network per server, and cross-network relay is dropped.
 >
 > **Clients** are managed through the web UI (`--web`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Registration admits a recorded node only if the record is not revoked, the pubkey matches, and the MAC verifies against the **network's PSK** (the config the UI generated carries that PSK). There is no per-client secret — the node key is the identity, the network PSK is the shared authorization + stealth key (stealth stays **per-network**: one `StealthBox` per network). **Every** network, `default` included, requires a record: an unrecorded keypair (or a register without a `Network` field — the removed legacy form) is refused everywhere. See [wire-protocol.md](./wire-protocol.md) and [web-api-contract.md](./web-api-contract.md). The single-network walkthrough below describes the `default` network's shape — read it as "one `Net`".
 
@@ -46,12 +46,6 @@ client can route traffic *and* DNS through whichever exit-node it picked, while 
 network-wide endpoint. The server stays stateless beyond that single field: no per-client routing happens here (the
 server never sees data-plane packets), and an unknown/cleared preference falls back to `dnsEndpoint`. See
 [node-agent.md](./node-agent.md) for the client side of the switch.
-
-**Embedded gateway PSK on restart.** When `--exit-node` runs without an explicit `--psk-file`/`--psk-hex`, a fresh
-random PSK is minted at startup — but after loading `NetworkStore`, the binary re-syncs it to the **persisted**
-default-network PSK from `networks.json`. Without that, on every restart the embedded gateway would seal its stealth
-registration with a key the server can't open: the register drops silently and the node times out waiting for an
-overlay IP (exit 3). Gateway and server must always share the same stealth key.
 
 - **TCP** (control): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`.
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.
@@ -104,7 +98,7 @@ On TCP disconnect (`HandleControlAsync` finally), the member is removed and `Pee
 
 `idnet-server` wires a **`BackupService`** (`src/IdNet.Server/BackupService.cs`) over the data dir. A backup is a
 single **tar.gz snapshot** of the whole credential-bearing data dir — `networks.json` (incl. every network's PSK),
-`clients.json`, the gateway key, `dns.json`, and the `backups.json` manifest —
+`clients.json`, `dns.json`, and the `backups.json` manifest —
 **minus the backup directory itself** (so a snapshot never nests its predecessors). It is a **full credential
 dump**: restoring it is restoring the entire server's identity, so the download is Bearer-gated and served
 `no-store`. The tar is written by the dependency-free **`TarGz`** writer (`src/IdNet.Server/TarGz.cs`, ustar

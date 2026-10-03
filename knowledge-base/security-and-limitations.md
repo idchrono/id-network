@@ -57,7 +57,7 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
 
 ### Web management UI
 
-- The UI/API is plain HTTP guarded by a **single bearer token**, and its bind address is fixed: 127.0.0.1, plus the exit gateway's overlay IP (mesh members only) when the exit node is active — there is no option to bind it to a public interface. Anyone who obtains the token can read device names + overlay IPs, revoke devices, and mint new client configs — each of which carries a **fresh private node key** plus the network PSK, i.e. full join capability for as many devices as the attacker mints. There is no rate limiting, no audit log, no per-admin sessions. A reverse proxy in front of the loopback endpoint would defeat the binding — don't.
+- The UI/API is plain HTTP guarded by a **single bearer token**, and its bind address is fixed: 127.0.0.1 loopback only (admin access from outside goes through `ssh -L`) — there is no option to bind it to a public or mesh interface. Anyone who obtains the token can read device names + overlay IPs, revoke devices, and mint new client configs — each of which carries a **fresh private node key** plus the network PSK, i.e. full join capability for as many devices as the attacker mints. There is no rate limiting, no audit log, no per-admin sessions. A reverse proxy in front of the loopback endpoint would defeat the binding — don't.
 - Prefer access over an SSH local-forward / VPN; pin the token (`--web-token` / `IDNET_WEB_TOKEN`) and treat it like a credential. Rotation = restart with a new value. Revoking a minted device is the remediation for a leaked *config*; rotating the token is the remediation for a leaked *admin code*.
 
 ### One-time join links (`/join/<token>`)

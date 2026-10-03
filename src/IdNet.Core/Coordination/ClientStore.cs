@@ -143,12 +143,12 @@ public sealed class ClientStore : IClientAdmin
         return true;
     }
 
-    /// <summary>Registers an EXISTING keypair as a client record — idempotent across restarts: the built-in exit
-    /// node (serve --exit-node) has a server-generated, persisted gateway key instead of a web-UI-minted one, and
-    /// must still register like any per-client device. Matched by node id within the network: an existing row is
-    /// returned as-is (a revoked one stays revoked — its registration is then refused as usual), otherwise a new row
-    /// is created under <paramref name="name"/>. Throws on an unknown network (KeyNotFoundException), a bad node
-    /// id, an unsafe name, or a name already taken by another active client of the network.</summary>
+    /// <summary>Registers an EXISTING keypair as a client record — one not minted through CreateClient (e.g. a device
+    /// whose identity was generated elsewhere) — idempotently across restarts, like any per-client device. Matched by
+    /// node id within the network: an existing row is returned as-is (a revoked one stays revoked — its registration
+    /// is then refused as usual), otherwise a new row is created under <paramref name="name"/>. Throws on an unknown
+    /// network (KeyNotFoundException), a bad node id, an unsafe name, or a name already taken by another active
+    /// client of the network.</summary>
     public ClientEntry EnsureClient(string networkId, string name, string nodeIdHex, string pubKeyHex)
     {
         _networkPsk(networkId); // throws KeyNotFoundException for an unknown network

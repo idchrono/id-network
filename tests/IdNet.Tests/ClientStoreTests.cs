@@ -62,8 +62,8 @@ public class ClientStoreTests
     [Fact]
     public void EnsureClient_Registers_Existing_Keypair_Idempotently()
     {
-        // The built-in exit node (serve --exit-node) has a server-generated, persisted gateway key instead of a
-        // web-UI-minted one — EnsureClient registers it like any per-client device, idempotently across restarts.
+        // An existing keypair not minted through CreateClient (e.g. generated elsewhere and persisted) is registered
+        // by EnsureClient like any per-client device, idempotently across restarts.
         var store = NewStore(null);
         var kp = KeyPair.Generate();
         var nodeId = Identity.Display(kp.Id);

@@ -32,7 +32,7 @@ public class BackupWebApiTests : IAsyncLifetime
         File.WriteAllText(Path.Combine(_dataDir, "networks.json"), """{"networks":[]}""");
         _registry.AddNetwork(new NetworkInfo(NetworkInfo.DefaultNetworkId, "Default", "100.64.0.0/16"));
         _svc = new BackupService(_dataDir);
-        _web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients, Backups: _svc));
+        _web = new WebServer(new WebOptions(0, Token, _registry, _admin, _clients, Backups: _svc));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
         return Task.CompletedTask;
@@ -73,7 +73,7 @@ public class BackupWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Routes_Are_503_When_The_Service_Is_Not_Wired()
     {
-        var bare = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients));
+        var bare = new WebServer(new WebOptions(0, Token, _registry, _admin, _clients));
         bare.Start();
         using var http = new HttpClient { BaseAddress = new Uri(bare.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
         try
@@ -178,7 +178,7 @@ public class BackupWebApiTests : IAsyncLifetime
     public async Task Post_While_A_Run_Is_In_Flight_Is_409()
     {
         var gated = new GatedBackupService(_dataDir);
-        var web = new WebServer(new WebOptions("127.0.0.1", 0, Token, _registry, _admin, _clients, Backups: gated));
+        var web = new WebServer(new WebOptions(0, Token, _registry, _admin, _clients, Backups: gated));
         web.Start();
         using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
         try

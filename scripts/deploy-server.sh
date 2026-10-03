@@ -20,7 +20,6 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET=""
-EXIT_NODE=false
 TCP_PORT=7443
 UDP_PORT=7443
 PSK_FILE=""
@@ -49,12 +48,11 @@ A legacy container deploy of the server (idnet-server.service driving docker/pod
 place — state (/var/lib/idnet) and the pinned web token survive.
 
 Options:
-  --exit-node       run the server as the internet exit gateway too (registers into the default network; runs root)
   --tcp PORT        control TCP port (default 7443)
   --udp PORT        data UDP port (default 7443)
-  --psk-file PATH   local PSK file to install as the default network's PSK (built-in exit gateway).
-                    Default: ./idnet-psk.hex if present; otherwise the target keeps its existing one or
-                    mints a private one into networks.json. An existing target PSK is never overwritten.
+  --psk-file PATH   local PSK file to install as the default network's PSK. Default: ./idnet-psk.hex if
+                    present; otherwise the target keeps its existing one or mints a private one into
+                    networks.json. An existing target PSK is never overwritten.
   --web-token CODE  admin code for the web UI (default: the legacy container deploy's pinned token, else
                     generated on the target and printed to the journal once). Sent over ssh stdin —
                     never in argv, process lists or logs.
@@ -73,7 +71,6 @@ Options:
 Examples:
   scripts/deploy-server.sh vps                          # ssh alias
   scripts/deploy-server.sh root@1.2.3.4 --tcp 7443 --udp 7443 --firewall
-  scripts/deploy-server.sh vps --exit-node
   scripts/deploy-server.sh vps --restore ./idnet-backup-2026.09.23-120000.tar.gz
   scripts/deploy-server.sh vps --remove --purge-data
 USAGE
@@ -82,7 +79,6 @@ USAGE
 # ---- argument parsing --------------------------------------------------------------
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --exit-node)  EXIT_NODE=true; shift ;;
     --tcp)        TCP_PORT="$2"; shift 2 ;;
     --udp)        UDP_PORT="$2"; shift 2 ;;
     --psk-file)   PSK_FILE="$2"; shift 2 ;;
@@ -263,12 +259,11 @@ deploy() {
 
   local remote_cmd=(bash "$REMOTE_DIR/install-service-linux.sh" server --bin "$REMOTE_DIR/idnet-server" \
                     --tcp "$TCP_PORT" --udp "$UDP_PORT")
-  $EXIT_NODE && remote_cmd+=(--exit-node)
   [[ ${#PSK_ARGS[@]} -gt 0 ]] && remote_cmd+=("${PSK_ARGS[@]}")
   # The --web-token value is injected on the target from stdin (the remote shell reads it into $t),
   # so the code itself never appears in any argv, process list or log.
   [[ -n "$WEB_TOKEN" ]] && remote_cmd+=(--web-token '"$t"')   # literal "$t": expanded by the TARGET shell
-  echo "-- installing systemd unit on the target (role=server$([[ "$EXIT_NODE" == true ]] && echo ' + exit-node')$([[ ${#PSK_ARGS[@]} -gt 0 ]] && echo ' + psk file')$([[ -n "$WEB_TOKEN" ]] && echo ' + web token'))"
+  echo "-- installing systemd unit on the target (role=server$([[ ${#PSK_ARGS[@]} -gt 0 ]] && echo ' + psk file')$([[ -n "$WEB_TOKEN" ]] && echo ' + web token'))"
   if $DRY_RUN; then
     if [[ -n "$WEB_TOKEN" ]]; then echo "+ ssh $TARGET 'read -r t; ${remote_cmd[*]}'   (web token via stdin)"
     else echo "+ ssh $TARGET $SUDO ${remote_cmd[*]}"; fi
@@ -389,11 +384,10 @@ cat <<EOF
   remove : scripts/deploy-server.sh $TARGET --remove$([[ "$PURGE_DATA" == true ]] && echo ' --purge-data')
   clients: add them in the web UI on the target's loopback — tunnel in with
             ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   ($ADMIN_NOTE)
-            (with --exit-node the web UI also binds the overlay IP, reachable by mesh members)
   ports  : open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)') — and in your CLOUD provider's firewall too; the web UI is loopback-only, never opened.
 EOF
 if [[ ${#PSK_ARGS[@]} -gt 0 ]]; then
-  echo "  PSK    : installed at $REMOTE_PSK on the target (default network + built-in exit gateway)."
+  echo "  PSK    : installed at $REMOTE_PSK on the target (the default network's PSK)."
 else
   echo "  PSK    : managed on the target — minted into networks.json when absent; clients join with configs from the web UI."
 fi

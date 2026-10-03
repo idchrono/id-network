@@ -28,9 +28,9 @@ generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-09-29T05:10:
 
 ## Exit-node selection
 
-The phone **consumes** exit-nodes advertised by other mesh members (`--exit-node` on a Linux client / the server's
-embedded gateway — see [node-agent.md](./node-agent.md)); it cannot advertise one itself (NAT from a phone is not
-supported). The chain-connection feature that preceded this was removed in its place: there are no more
+The phone **consumes** exit-nodes advertised by other mesh members (Linux clients running `--exit-node` — see
+[node-agent.md](./node-agent.md); the coordination server never joins the mesh); it cannot advertise one itself
+(NAT from a phone is not supported). The chain-connection feature that preceded this was removed in its place: there are no more
 multi-hop profiles, and only split (apps allowlist) and full tunnel remain.
 
 - **Discovery** — gateways arrive with peer updates (`Register.Gateway` flag); `MeshNode.GetAvailableGateways()`

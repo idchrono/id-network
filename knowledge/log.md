@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-10-04 (server built-in exit node removed)
+
+- **Removed** the server's embedded exit-node mode (`idnet-server --exit-node` / `IDNET_EXIT_NODE` / `--gateway-key`): the auto-created "exit-node" client in the default network, its TUN + NAT setup, and the web UI's overlay-IP bind are gone — internet exit is a CLIENT duty only (a member running `idnet-client-linux --exit-node`). The server now binds 127.0.0.1 exclusively (`WebOptions.Host` dropped; loopback-only Kestrel listen).
+- **Updated** legacy KB + README to match: [knowledge-base/server.md](../knowledge-base/server.md) (no embedded-gateway PSK section), [deploy-run.md](../knowledge-base/deploy-run.md), [node-agent.md](../knowledge-base/node-agent.md) (exit node = client role; relay note kept for FM4 context), [android-client.md](../knowledge-base/android-client.md), [security-and-limitations.md](../knowledge-base/security-and-limitations.md); `scripts/deploy-server.sh` + `install-service-linux.sh` server role no longer accept/pass `--exit-node` (desktop role keeps it; the installer now rejects it for `server`).
+- **Kept**: `IdNet.Core.Net.ExitNode.SetupNat()`/`OverlaySpace` (client exit role + DNS loop avoidance), `ClientStore.EnsureClient` (generic existing-keypair registration, still test-used — doc reworded off the removed feature).
+
 ## 2026-10-03 (local exit node)
 
 - **Created** [client/local-exit-node](/knowledge/client/local-exit-node.md) — "local" as a first-class exit choice: `Gateway.Local` sentinel, TUN-default vs LOCAL-default session modes, per-destination ip-rule/host-route carving driven by the observation map's Changed events (LocalExitRouter), live mode switches without reconnect, state-file crash recovery via cleanup-routing; Windows v1 refuses by name.

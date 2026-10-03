@@ -28,7 +28,7 @@ WEB_TOKEN=""                         # admin/UI code; empty = generated + printe
 
 # Desktop options
 CLIENT_CONFIG=""                     # web-UI-generated client config (carries the device key + network PSK)
-EXIT_NODE=false                      # the node also joins the mesh as the advertised internet exit gateway
+EXIT_NODE=false                      # desktop role: run this device as the advertised internet exit gateway for the mesh
 
 DRY_RUN=false
 REMOVE=false
@@ -54,23 +54,23 @@ Server options:
   --psk-file PATH   the default network's PSK file (optional — a fresh server without one mints a
                     private PSK and persists it in networks.json; an existing server keeps the PSK
                     already in its networks.json; generated at PATH if the file is absent)
-  --exit-node       the server also joins its own mesh as the advertised internet exit gateway
-                    (embedded gateway node; enables IP forwarding + MASQUERADE; runs as root)
 Desktop options:
    --config FILE|URL the web-UI's one-time join link (URL; fetched + burned at service start) or a
                      client config FILE (carries the device key + network PSK). Without it the client
                      starts config-less (web-UI driven); a legacy container client's /etc/idnet/client.json
                      is picked up automatically. Every desktop connection routes ALL of this host's traffic
                      through the mesh's advertised exit node (full tunnel)
+   --exit-node       run this device as an advertised internet exit gateway for the mesh (enables IP
+                     forwarding + MASQUERADE; runs as root). Internet exit is a CLIENT duty — the server
+                     itself never joins the mesh.
 
 PSK: 'server' takes no PSK by default — a fresh server mints a private one for the default network
 (persisted in networks.json) and clients join with configs minted in the web UI. Pass --psk-file to
-supply the default network's PSK explicitly (it authorizes that network + its built-in exit node).
+supply the default network's PSK explicitly (it authorizes that network).
 'desktop' needs no PSK file — its --config carries the node key + network PSK.
 
 Examples:
   sudo scripts/install-service-linux.sh server
-  sudo scripts/install-service-linux.sh server --exit-node              # VPS: coordination + internet exit in one process
   # headless desktop client (the web-UI binary running as a service; join straight from the config):
   sudo scripts/install-service-linux.sh desktop --config /etc/idnet/office.json
 USAGE
@@ -100,7 +100,7 @@ while [[ $# -gt 0 ]]; do
     --web-host)   WEB_HOST="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     --config)     CLIENT_CONFIG="$2"; shift 2 ;;
-    --exit-node)   EXIT_NODE=true; shift ;;
+    --exit-node)   if [[ "$ROLE" == server ]]; then echo "--exit-node no longer applies to the 'server' role — internet exit is a client duty (run idnet-client-linux with it)" >&2; usage; exit 2; fi; EXIT_NODE=true; shift ;;
     -h|--help)    usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage; exit 2 ;;
   esac
@@ -111,14 +111,10 @@ case "$ROLE" in
   server)  UNIT="${UNIT:-idnet-server}";  RUN_AS="${RUN_AS:-idnet}"; BIN_NAME=idnet-server ;;
   desktop) UNIT="${UNIT:-idnet-client-linux}"; RUN_AS="${RUN_AS:-root}";  BIN_NAME=idnet-client-linux ;;
 esac
-# The server's exit variant needs root (TUN + NAT) — switch the service account before any
-# user/ownership work below (the desktop exit variant already defaults to root).
-[[ "$ROLE" == server && "$EXIT_NODE" == true ]] && RUN_AS=root
 INSTALLED_BIN="$PREFIX/$BIN_NAME"
 UNIT_PATH="/etc/systemd/system/${UNIT}.service"
-# The desktop client always creates TUN devices; the server only in its exit variant — make sure the
-# kernel module loads at boot in both cases.
-if [[ "$ROLE" == desktop || ( "$ROLE" == server && "$EXIT_NODE" == true ) ]]; then
+# The desktop client always creates TUN devices — make sure the kernel module loads at boot.
+if [[ "$ROLE" == desktop ]]; then
   MODULES_LOAD=/etc/modules-load.d/idnet.conf
 else
   MODULES_LOAD=""
@@ -267,11 +263,6 @@ if [[ "$ROLE" == server && "$WEB_PORT" != off ]]; then
   [[ -n "$WEB_TOKEN" ]] && SERVER_WEB_FLAGS+=" --web-token ${WEB_TOKEN}"
 fi
 
-# Server-as-exit-node: `--exit-node` embeds the gateway (TUN + NAT) in the server process (RUN_AS
-# is already root — see the role defaults above).
-SERVER_EXTRA_FLAGS=""
-if [[ "$ROLE" == server && "$EXIT_NODE" == true ]]; then SERVER_EXTRA_FLAGS=" --exit-node"; fi
-
 FT_POST=""   # every desktop connection is full tunnel: remove policy-routing rules on stop/crash (belt-and-suspenders with the client's own teardown)
 [[ "$ROLE" == desktop ]] && FT_POST="ExecStopPost=${INSTALLED_BIN} cleanup-routing"
 
@@ -297,7 +288,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${INSTALLED_BIN} --tcp ${TCP_PORT} --udp ${UDP_PORT}${SERVER_PSK_FLAG} --data ${DATA_DIR}${SERVER_WEB_FLAGS}${SERVER_EXTRA_FLAGS}
+ExecStart=${INSTALLED_BIN} --tcp ${TCP_PORT} --udp ${UDP_PORT}${SERVER_PSK_FLAG} --data ${DATA_DIR}${SERVER_WEB_FLAGS}
 Restart=always
 RestartSec=2
 User=${RUN_AS}

@@ -9,9 +9,9 @@ using Microsoft.Extensions.Logging;
 
 namespace IdNet.Server.Web;
 
-/// <summary>Options for the embedded web control plane. Plain HTTP bound to the given host — the server passes
-/// 127.0.0.1, or the exit gateway's overlay IP when the exit node is up (the loopback is kept too, for the
-/// ssh -L admin path) — and never anything else.
+/// <summary>Options for the embedded web control plane. Plain HTTP bound to 127.0.0.1 only — it must never bind a
+/// public or mesh interface, so admin access from outside goes through ssh -L (the port is configurable; in tests
+/// pass 0 for an ephemeral one).
 /// <see cref="Clients"/> is the clients.json admin (plan SPLIT) — "Add device" / "Revoke" live here, not in the
 /// CLI; <see cref="Admin"/> is the networks.json admin; <see cref="JoinLinks"/> is the
 /// one-time join-link store (plan join-links) — the "Add device" response carries a link into it instead of the
@@ -21,7 +21,7 @@ namespace IdNet.Server.Web;
 /// tests that don't wire it, which keeps the request-Host fallback. <see cref="Backups"/> is the in-server backup
 /// service (plan container-deploy) — the <c>/api/backups*</c> endpoints manage it and its <c>Completed</c> event
 /// feeds the SSE <c>backup</c> event (null only in tests that don't wire it).</summary>
-public sealed record WebOptions(string Host, int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null);
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
@@ -39,9 +39,7 @@ public sealed class WebServer : IAsyncDisposable
         builder.Logging.ClearProviders(); // the CLI owns the console; no Kestrel noise interleaving [diag] lines
         builder.WebHost.ConfigureKestrel(k =>
         {
-            var host = IPAddress.Parse(o.Host);
-            k.Listen(host, o.Port);
-            if (!host.Equals(IPAddress.Loopback)) k.Listen(IPAddress.Loopback, o.Port); // the host loopback stays reachable (ssh -L admin path)
+            k.Listen(IPAddress.Loopback, o.Port); // loopback only — never a public or mesh interface (ssh -L is the outside path)
             k.Limits.MaxRequestBodySize = 100L * 1024 * 1024; // reasonable default for admin uploads
         });
         _app = builder.Build();

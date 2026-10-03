@@ -34,7 +34,7 @@ Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 | project | role |
 |---|---|
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
-| `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding) + exit node. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service-linux.sh server`, or one-SSH via `scripts/deploy-server.sh`). |
+| `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding). The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service-linux.sh server`, or one-SSH via `scripts/deploy-server.sh`). It never joins the mesh — internet exit is a client role. |
 | `src/IdNet.Client.Core` | **the client application, OS-neutral** — profiles, the tunnel `Engine`, stats, per-peer access rules, the one-shot CLI and the embedded local web UI + SPA. Everything that differs per OS sits behind one seam, `IClientPlatform`, so the desktop clients cannot drift apart. |
 | `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-client-linux` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables routing, exit-node NAT. Every connection is full tunnel (all traffic via the mesh's advertised exit node). `idnet://` deep link + single instance. |
 | `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No exit-node role (refused with a reason in the UI). See [knowledge-base/macos-client.md](knowledge-base/macos-client.md). |
@@ -54,17 +54,16 @@ The integration test boots a server and two agents entirely in-process (loopback
 
 ## Run — server (VPS with a public IP)
 
-The server is the standalone **`idnet-server`** binary, installed as a systemd service. The web UI binds the host's
-loopback only (plus the gateway's overlay IP in the exit variant, mesh-only) and never a public interface. It needs
+The server is the standalone **`idnet-server`** binary, installed as a systemd service. The web UI binds 127.0.0.1
+loopback only and never a public or mesh interface (admin access from outside goes through `ssh -L`). It needs
 **no shared PSK up front** — clients are minted in its admin UI, and a private PSK is generated for the implicit
-`default` network if none is supplied (its clients and the built-in exit node use it). DNS is on by default — it is
-configured in the web UI (see [DNS](#dns-server-controlled)).
+`default` network if none is supplied. DNS is on by default — it is configured in the web UI (see [DNS](#dns-server-controlled)).
 
 ```bash
 ./scripts/build.sh                        # -> artifacts/idnet-server (+ idnet-client-linux, idnet-client-mac, + Android APK)
 sudo ./scripts/install-service-linux.sh server  # systemd unit; control+data :7443, web UI http://127.0.0.1:8787/
 # opens TCP :7443 (control) and UDP :7443 (data). Open both in the firewall.
-# add --exit-node for the gateway variant (--psk-file PATH to supply the default network's PSK).
+# (--psk-file PATH supplies the default network's PSK; internet exit is a CLIENT role — see below.)
 # admin code: journalctl -u idnet-server | grep 'admin code' — then add clients in the web UI
 ```
 
@@ -190,7 +189,7 @@ do, in full: [knowledge-base/macos-client.md](knowledge-base/macos-client.md).
 ## Multiple networks on one server
 
 One server can host **several independent meshes** — each with its own PSK, device list and overlay subnet. The
-`default` network is `100.64.0.0/16` (the implicit base network — the built-in exit node registers into it); each
+`default` network is `100.64.0.0/16` (the implicit base network, undeletable); each
 created network (via the web UI) gets its own `/24` in `100.65.0.0/16`:
 
 ```
@@ -276,19 +275,18 @@ For step-by-step deployment (build → server → web UI → join → verify), s
 
 ## Exit node & full tunnel
 
-The simplest setup makes **the server itself** the internet exit — one process does coordination + egress:
+Internet exit is a **client** role: any host you trust runs the Linux client with `--exit-node` and advertises itself as the mesh's gateway (the coordination server never joins the mesh):
 
 ```bash
-# VPS: coordination server that also advertises as the gateway (runs root, /dev/net/tun, ip_forward=1;
-# PSK via ./idnet-psk.hex or --psk-file PATH)
-./scripts/deploy-server.sh vps --exit-node        # or locally: sudo scripts/install-service-linux.sh server --exit-node
+# egress VPS: an exit-role client (runs root, /dev/net/tun, ip_forward=1) — from its one-time join link (or a config FILE):
+sudo idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…' --exit-node
 
-# any member sends everything through it by default (needs root/CAP_NET_ADMIN) — from its one-time join link (or a config FILE):
-sudo idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'
+# any other member sends everything through it by default (needs root/CAP_NET_ADMIN):
+sudo idnet-client-linux --config 'http://vps.example.com:8787/join/XyZ…'
 ```
 
 How it works & caveats:
-- The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, an embedded gateway node (own identity + TUN) registers with its own server and reaches remote members through relay — forwarding + MASQUERADE are enabled automatically at startup (`net.ipv4.ip_forward=1` is persisted in `/etc/sysctl.d/90-idnet.conf`).
+- The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, forwarding + MASQUERADE are enabled automatically at startup (`net.ipv4.ip_forward=1` is persisted in `/etc/sysctl.d/90-idnet.conf`).
 - Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet-client-linux cleanup-routing`.
 - The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS rides the same model: the server serves the mesh's DNS on the gateway and delivers its endpoint to every member (see [DNS](#dns-server-controlled)), so a full-tunnel member's resolver queries — mesh zone and upstream forwarding — ride the tunnel to the exit node. No per-client DNS settings exist any more. Experimental: validated at the app layer, not against every NAT/firewall setup.
 
@@ -302,9 +300,10 @@ sudo idnet-client-linux --config gw-ru.json --exit-node
 sudo idnet-client-linux --config gw-eu.json --exit-node
 ```
 
-All full-tunnel traffic goes through the **first advertised gateway** in the directory
-(`MeshNode.PickExitPeer`) — there is no per-destination policy and no failover between exits. Extra exits show up
-in the client UIs' device list (badged `exit`) but carry no traffic while another gateway is first.
+Unmatched full-tunnel traffic goes through the **first advertised gateway** in the directory
+(`MeshNode.PickExitPeer`); clients can steer specific domains to other exits with per-domain routing rules
+(`idnet-client-linux exit-rules`, or the web UI) and pick a preferred exit at runtime. Extra exits show up
+in the client UIs' device list (badged `exit`) but carry no traffic while another gateway is first for unmatched traffic.
 
 ## Accessing mesh peers (SSH / RDP / any TCP or UDP)
 

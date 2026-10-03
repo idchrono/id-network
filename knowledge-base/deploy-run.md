@@ -42,8 +42,7 @@ scp artifacts/idnet-client-linux user@client:~/bin/    # then chmod +x there
 
 Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`). The server needs **no
 shared secret** to admit clients (they are minted in the admin UI); a PSK for the implicit `default` network is
-minted if none is supplied (the built-in exit node and that network's clients use it; it persists in
-`networks.json`, so restarts keep it).
+minted if none is supplied (that network's clients use it; it persists in `networks.json`, so restarts keep it).
 
 From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](../scripts/deploy-server.sh) takes a
 `user@host` and does the whole trip: builds the standalone binary locally for the target's architecture
@@ -52,21 +51,19 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
 
 ```bash
 ./scripts/deploy-server.sh root@1.2.3.4                      # plain server (web UI on 127.0.0.1:8787)
-./scripts/deploy-server.sh root@1.2.3.4 --exit-node          # + embedded exit gateway (root, TUN, ip_forward persisted)
 ./scripts/deploy-server.sh vps --firewall                    # also open the ports on ufw/firewalld
 ```
 
 Or locally on the VPS: `sudo scripts/install-service-linux.sh server` (`-n/--dry-run` previews; re-running updates in
-place). The unit runs as a dedicated **`idnet`** system user (non-root, no PSK file — see above); `--exit-node`
-switches it to root.
+place). The unit runs as a dedicated **`idnet`** system user (non-root, no PSK file — see above). Internet exit is a
+client duty — run an exit-role client on any host you trust (see [Exit gateway & full tunnel via services](#exit-gateway--full-tunnel-via-services) below).
 
 - The **server address** stamped into new configs and join links is auto-detected (IP-echo, then the observed
   client UDP source); pin it with `IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work
   (CGNAT, no egress).
 - The web UI **binds the host's loopback** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
-  (deliberately never public). With `--exit-node` it additionally binds the gateway's **overlay IP** (mesh-only;
-  the bind address is not configurable). The pinned admin token is the only guard; pass `--web-token CODE` to pin
-  one (sent over ssh stdin, never argv/logs), else it is generated and printed once.
+  (deliberately never public; the bind address is not configurable). The pinned admin token is the only guard; pass
+  `--web-token CODE` to pin one (sent over ssh stdin, never argv/logs), else it is generated and printed once.
 - **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
   full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing). Restore it with
   `./scripts/deploy-server.sh vps --restore idnet-backup-….tar.gz` (uploaded over ssh stdin: stop → safety-copy the
@@ -143,8 +140,7 @@ checked when the link is redeemed); the record stays for the audit trail (and it
 The server hosts several independent meshes; networks are created/renamed/deleted in the web UI (persisted to
 `<data>/networks.json`):
 
-- The implicit **`default`** network is `100.64.0.0/16` (the base network the built-in exit node registers into),
-  undeletable; its PSK is the supplied one (or a minted one).
+- The implicit **`default`** network is `100.64.0.0/16`, undeletable; its PSK is the supplied one (or a minted one).
 - Each created network gets its own PSK, its own device list, and its own `/24` in `100.65.0.0/16` (first is
   `100.65.1.0/24`).
 - A client joins the network named in its config. Isolation is enforced server-side (directory,
@@ -156,9 +152,8 @@ The server hosts several independent meshes; networks are created/renamed/delete
 Configured in the web UI's **DNS** card (persisted to `<data>/dns.json`) — the old `--dns` / `--dns-port` /
 `--dns-upstream` / `--dns-forward` serve flags are gone:
 
-- The listener binds `0.0.0.0:<port>`; default port is **53** (needs root, e.g. a systemd unit or the exit-node
-  variant) — a non-root server should pick a high port in the card (a bind failure is shown in the card's status
-  block and leaves the settings saved).
+- The listener binds `0.0.0.0:<port>`; default port is **53** (needs root) — a non-root server should pick a high
+  port in the card (a bind failure is shown in the card's status block and leaves the settings saved).
 - The zone: `<name>.<network>.idnet` → member's overlay IP (TTL 5 s; NXDOMAIN when offline). **Foreign names are
   forwarded** to the upstream — a DoH provider by default (Cloudflare/Google/AdGuard presets or a custom URL),
   falling back to an optional plain-UDP upstream, then SERVFAIL. The server is a full resolver, not just a zone.
@@ -178,8 +173,7 @@ exists: the server requires `Register.Network` on every join and a per-client `c
 network (the `default` network included), and client configs must carry `nodeKeyHex`/`clientId`/`network`
 (`ClientConfig.Parse` rejects the old form). Old deployments' devices must be re-minted through the web UI
 (**Add device**) and re-imported from the fresh join link; their old configs/profiles stop working at connect time
-with a hint to import a fresh config. The default network's PSK still exists (the built-in exit node registers into
-it), but it alone no longer admits a device.
+with a hint to import a fresh config. The default network's PSK still exists, but it alone no longer admits a device.
 
 Likewise, **containerization is removed**: `Dockerfile` / `Dockerfile.server`, `compose.yaml`, the entrypoint and
 `scripts/container.sh` are gone from the repo, along with the container deploys (`deploy-container.sh`,
@@ -250,5 +244,4 @@ device config), and support `--firewall`, `--web-port/--web-token`, `-n/--dry-ru
 `--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself
 installs idempotent MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext
 — only run it on hosts you trust. See [node-agent.md](./node-agent#exit-node--full-tunnel) for how routing and
-loop-avoidance work. (The VPS server's own exit role is `deploy-server.sh` / `install-service-linux.sh server --exit-node` —
-see section 2 above.)
+loop-avoidance work.
