@@ -18,12 +18,12 @@ public static class DnsRedirect
 
     /// <summary>Install the redirection (Linux, needs CAP_NET_ADMIN). Throws with the failing command's stderr —
     /// the caller decides to log and continue (the mesh stays up, the host keeps its own DNS).</summary>
-    public static void Install(int localPort)
+    public static void Install(int localPort, bool escapeNonLocal = false)
     {
         if (!OperatingSystem.IsLinux())
             throw new PlatformNotSupportedException("system DNS redirection needs Linux (iptables) — run it on a Linux host");
         if (RunQuiet($"-t nat -N {Chain}") != 0) { /* the chain already exists — it is flushed and refilled below */ }
-        foreach (var arguments in InstallCommands(localPort)) RunOrThrow(arguments);
+        foreach (var arguments in InstallCommands(localPort, escapeNonLocal)) RunOrThrow(arguments);
         foreach (var jump in OutputJumps())
             if (RunQuiet($"-t nat -C OUTPUT {jump}") != 0) RunOrThrow($"-t nat -A OUTPUT {jump}"); // jump once, idempotently
     }
@@ -40,14 +40,26 @@ public static class DnsRedirect
     /// The chain is flushed first, so re-installing over a stale/crashed run converges on the same rules. The leading mark
     /// rule lets idnet's OWN marked sockets (<see cref="MeshNode.SocketMark"/>, incl. the resolver's upstream socket) pass
     /// un-redirected — without it every forwarded query would bounce back into this machine's own DNS.</summary>
-    internal static IReadOnlyList<string> InstallCommands(int localPort) =>
-    [
-        $"-t nat -F {Chain}",
-        $"-t nat -A {Chain} -m mark --mark 0x{MeshNode.SocketMark:x}/0xffffffff -j RETURN", // marked sockets escape redirection (see class docs)
-        $"-t nat -A {Chain} -d {ExitNode.OverlaySpace} -j RETURN", // loop avoidance (see class docs)
-        $"-t nat -A {Chain} -p udp --dport 53 -j REDIRECT --to-ports {localPort}",
-        $"-t nat -A {Chain} -p tcp --dport 53 -j REDIRECT --to-ports {localPort}",
-    ];
+    internal static IReadOnlyList<string> InstallCommands(int localPort, bool escapeNonLocal = false) =>
+        BuildInstall(localPort, escapeNonLocal);
+
+    private static List<string> BuildInstall(int localPort, bool escapeNonLocal)
+    {
+        var cmds = new List<string>
+        {
+            $"-t nat -F {Chain}",
+            $"-t nat -A {Chain} -m mark --mark 0x{MeshNode.SocketMark:x}/0xffffffff -j RETURN", // marked sockets escape redirection (see class docs)
+            $"-t nat -A {Chain} -d {ExitNode.OverlaySpace} -j RETURN", // loop avoidance (see class docs)
+        };
+        if (escapeNonLocal)
+            // The captured upstreams are the OS's own stub resolver (systemd-resolved's 127.0.0.53): that daemon is ALSO a
+            // local process sending udp/53 — its queries toward REAL DNS must escape, or they bounce back into this machine's
+            // resolver and it can never reach the internet while we observe (a cross-process loop: every forwarded query dies).
+            cmds.Add($"-t nat -A {Chain} ! -d 127.0.0.0/8 -j RETURN");
+        cmds.Add($"-t nat -A {Chain} -p udp --dport 53 -j REDIRECT --to-ports {localPort}");
+        cmds.Add($"-t nat -A {Chain} -p tcp --dport 53 -j REDIRECT --to-ports {localPort}");
+        return cmds;
+    }
 
     /// <summary>The OUTPUT jump rules, added only when absent (idempotent) — exposed for tests; no execution.
     /// The full form is <c>iptables -t nat -A OUTPUT &lt;rule&gt;</c>.</summary>

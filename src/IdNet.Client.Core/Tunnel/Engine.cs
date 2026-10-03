@@ -444,7 +444,8 @@ public sealed class Engine
             // The redirection follows the resolver's actual state, in reverse on teardown. Only installed while a live
             // forwarding resolver exists to receive into; removed again when rules go away or the session ends.
             if (wantForward && rebuilt && !s.DnsRedirectInstalled)
-                try { _platform.SetupDnsRedirect(LocalDnsPort); s.DnsRedirectInstalled = true; AppLog.Add("dns: system DNS redirected through the local resolver — per-domain exit routing is observing"); }
+                // Stub upstreams (systemd-resolved's 127.0.0.53): that daemon also sends udp/53 toward real DNS — let those escape, or it loops into us forever.
+                try { _platform.SetupDnsRedirect(LocalDnsPort, s.DnsUpstreams!.All(u => IPAddress.IsLoopback(u.Address))); s.DnsRedirectInstalled = true; AppLog.Add("dns: system DNS redirected through the local resolver — per-domain exit routing is observing"); }
                 catch (Exception ex) { AppLog.Add($"dns: could not install system-DNS redirection: {ex.Message} — only names this machine resolves through 127.0.0.1:{LocalDnsPort} are observed; cleanup-routing removes any partial state"); }
             else if (!wantForward && s.DnsRedirectInstalled)
             {

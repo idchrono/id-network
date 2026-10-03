@@ -259,7 +259,7 @@ public sealed class DnsServer : IAsyncDisposable
     private readonly IReadOnlyList<IPEndPoint> _upstreams;
     private readonly ForwardMode _forwardMode;
     private readonly Func<byte[], Task<byte[]?>>? _tunnelForwarder;
-    private readonly UdpClient? _directUpstream;
+    private readonly int _socketMark; // stamped on each direct-mode upstream socket (one per query — see NewUpstreamClient)
     private readonly TimeSpan _forwardTimeout;
     private readonly DohClient? _doh;
     private readonly Action<string, IReadOnlyList<IPAddress>, int>? _onForwardedAnswer;
@@ -315,13 +315,18 @@ public sealed class DnsServer : IAsyncDisposable
         _udp = new UdpClient(new IPEndPoint(bind ?? IPAddress.Any, port));
         Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
 
-        if (_upstreams.Count > 0 && forwardMode is ForwardMode.Direct or ForwardMode.Doh)
-        {
-            _directUpstream = new UdpClient(AddressFamily.InterNetwork);
-            _directUpstream.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
-            if (socketMark != 0 && OperatingSystem.IsLinux())
-                SocketMarking.TryMark(_directUpstream.Client, socketMark, diag);
-        }
+        if (forwardMode is ForwardMode.Direct or ForwardMode.Doh)
+            _socketMark = socketMark; // stamped per query in NewUpstreamClient — a shared upstream socket would let concurrent forwards steal each other's responses
+    }
+
+    /// <summary>A fresh, marked UDP client for one direct-mode forward. One socket PER QUERY: with several queries in flight at once (the receive loop handles them concurrently), a single shared socket's receive queue would hand any arriving answer to whichever waiter happened to be registered — pairing answers to the wrong question.</summary>
+    private UdpClient NewUpstreamClient()
+    {
+        var client = new UdpClient(AddressFamily.InterNetwork);
+        client.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
+        if (_socketMark != 0 && OperatingSystem.IsLinux())
+            SocketMarking.TryMark(client.Client, _socketMark, _diag); // escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN)
+        return client;
     }
 
     public void Start()
@@ -347,8 +352,15 @@ public sealed class DnsServer : IAsyncDisposable
         return s;
     }
 
+    /// <summary>Bounded concurrency for query handling (plan exit-node-domain-rules): the loop must NOT serialize every
+    /// packet behind one slow forward — with a 5 s upstream timeout, serial handling starves even instant local zone
+    /// answers once app traffic keeps arriving. A bound of 32 in-flight handlers is plenty for any real DNS rate and caps
+    /// socket/timeout churn; beyond it the kernel's UDP buffer applies backpressure.</summary>
+    private const int MaxInFlightQueries = 32;
+
     private async Task ReceiveLoopAsync(CancellationToken ct)
     {
+        var gate = new SemaphoreSlim(MaxInFlightQueries);
         while (!ct.IsCancellationRequested)
         {
             UdpReceiveResult r;
@@ -356,8 +368,16 @@ public sealed class DnsServer : IAsyncDisposable
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
 
-            try { await HandleAsync(r).ConfigureAwait(false); }
-            catch { _diag?.Invoke("dns: failed to handle a query"); }
+            bool admitted;
+            try { admitted = await gate.WaitAsync(0, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; } // shutting down mid-admission — the loop is done anyway
+            if (!admitted) continue; // at the bound: drop rather than queue unboundedly — DNS clients retry
+            _ = Task.Run(async () =>
+            {
+                try { await HandleAsync(r).ConfigureAwait(false); }
+                catch { _diag?.Invoke("dns: failed to handle a query"); }
+                finally { gate.Release(); }
+            });
         }
     }
 
@@ -387,9 +407,14 @@ public sealed class DnsServer : IAsyncDisposable
                     catch (SocketException) { /* responder vanished */ }
                     return;
                 }
-                Interlocked.Increment(ref _failed);
-                _diag?.Invoke($"dns: {name} -> upstream failed, SERVFAIL");
-                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
+                if (_cts.IsCancellationRequested) // a resolver restart is not an upstream failure — don't poison the counters (or log noise) mid-teardown
+                    reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
+                else
+                {
+                    Interlocked.Increment(ref _failed);
+                    _diag?.Invoke($"dns: {name} -> upstream failed, SERVFAIL");
+                    reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
+                }
             }
             else
             {
@@ -472,10 +497,11 @@ public sealed class DnsServer : IAsyncDisposable
             _diag?.Invoke("dns: DoH failed — falling back to direct UDP");
         }
 
-        if (_directUpstream is null || _upstreams.Count == 0) return null;
+        if (_upstreams.Count == 0) return null;
 
         const int maxRetries = 2;
         using var timeout = new CancellationTokenSource(_forwardTimeout);
+        using var upstreamClient = NewUpstreamClient(); // one socket per query — concurrent forwards can't steal each other's answers (see method docs)
         foreach (var upstream in _upstreams)
         {
             for (var attempt = 0; attempt <= maxRetries; attempt++)
@@ -488,8 +514,8 @@ public sealed class DnsServer : IAsyncDisposable
                 }
                 try
                 {
-                    await _directUpstream.SendAsync(query, upstream, timeout.Token).ConfigureAwait(false);
-                    var receiveTask = _directUpstream.ReceiveAsync(timeout.Token).AsTask();
+                    await upstreamClient.SendAsync(query, upstream, timeout.Token).ConfigureAwait(false);
+                    var receiveTask = upstreamClient.ReceiveAsync(timeout.Token).AsTask();
                     var completed = await Task.WhenAny(receiveTask, Task.Delay(Timeout.Infinite, timeout.Token)).ConfigureAwait(false);
                     if (completed == receiveTask)
                     {
@@ -526,8 +552,7 @@ public sealed class DnsServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _cts.CancelAsync().ConfigureAwait(false);
-        try { _udp.Dispose(); } catch { /* already gone */ }
-        try { _directUpstream?.Dispose(); } catch { /* already gone */ }
+        try { _udp.Dispose(); } catch { /* already gone */ } // per-query upstream sockets are disposed by their own forward (using) or die with the process
         try { _doh?.Dispose(); } catch { /* already gone — DohClient.Dispose is idempotent */ }
     }
 }

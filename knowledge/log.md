@@ -2,6 +2,11 @@
 
 Newest first.
 
+## 2026-10-03
+
+- **Updated** [core/dns-redirect](/knowledge/core/dns-redirect.md) — non-loopback escape rule for stub upstreams (systemd-resolved's own udp/53 must reach real DNS, or it loops into the local resolver and every forward SERVFAILS).
+- **Updated** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — concurrent query handling + per-forward sockets in DnsServer (no more starved zone answers / stolen responses); verified live: forwarded 48, failed 0.
+
 ## 2026-10-02
 
 - **Updated** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — live DNS-observation panel (green/amber/gray + counters + recent observations ring via `StatsSnapshot.Dns`).

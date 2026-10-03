@@ -164,14 +164,22 @@ public class DnsServerTests
 
     // ---- forwarded-answer observation (plan exit-node-domain-rules) ------------------------------
 
-    /// <summary>A minimal fake upstream: answers every A query with one fixed record — enough to exercise the
-    /// forwarding path and its observer without a real resolver.</summary>
+    /// <summary>A minimal fake upstream: answers every A query with one record derived from the question name — enough to
+    /// exercise the forwarding path and its observer without a real resolver. The per-name answer is what makes response
+    /// PAIRING observable in tests (a stolen answer carries another question's IP).</summary>
     private sealed class FakeUpstream : IAsyncDisposable
     {
         public readonly UdpClient Client = new(new IPEndPoint(IPAddress.Loopback, 0));
         public int Port => ((IPEndPoint)Client.Client.LocalEndPoint!).Port;
 
-        public FakeUpstream() => _ = Task.Run(Loop);
+        /// <param name="answerFor">Maps the question name to its A record (default: one fixed address).</param>
+        public FakeUpstream(Func<string, IPAddress>? answerFor = null)
+        {
+            _answerFor = answerFor ?? (_ => IPAddress.Parse("93.184.216.34"));
+            _ = Task.Run(Loop);
+        }
+
+        private readonly Func<string, IPAddress> _answerFor;
 
         private async Task Loop()
         {
@@ -182,7 +190,7 @@ public class DnsServerTests
                     var recv = await Client.ReceiveAsync();
                     if (!DnsWire.TryParseQuery(recv.Buffer, out var id, out var name, out var qtype, out _)) continue;
                     if (qtype != DnsWire.TypeA) continue; // the observer only cares about A answers anyway
-                    var resp = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 42, IPAddress.Parse("93.184.216.34"));
+                    var resp = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 42, _answerFor(name));
                     await Client.SendAsync(resp, resp.Length, recv.RemoteEndPoint);
                 }
                 catch { return; } // the client went away — dispose is on us
@@ -190,6 +198,36 @@ public class DnsServerTests
         }
 
         public ValueTask DisposeAsync() { Client.Dispose(); return ValueTask.CompletedTask; }
+    }
+
+    [Fact]
+    public async Task Concurrent_Forwards_Each_Get_Their_Own_Answer()
+    {
+        var (reg, _) = StartFixture();
+        // Each question gets a distinct A record — so "client X received Y's answer" is detectable.
+        static IPAddress IpFor(string name) => new([10, 0, (byte)(name.Sum(c => c) % 250), 7]);
+        await using var upstream = new FakeUpstream(IpFor);
+
+        var dns = new DnsServer(reg, 0, upstreams: [new IPEndPoint(IPAddress.Loopback, upstream.Port)]);
+        dns.Start();
+        await using var _dns = dns;
+
+        // Several foreign queries in flight at once. With a single shared upstream socket their answers could be consumed by
+        // whichever ReceiveAsync happened to wait first — pairing them to the wrong question (the pre-fix failure mode).
+        var names = Enumerable.Range(0, 8).Select(i => $"concurrent{i}.example.com").ToList();
+        var results = await Task.WhenAll(names.Select(n => Task.Run(() => Query(dns, n))));
+
+        for (var i = 0; i < names.Count; i++)
+        {
+            Assert.Equal(DnsWire.RcodeNoError, results[i].Rcode); // every query answered...
+            var a = Assert.Single(results[i].Answers);             // ...with exactly its OWN record — no stolen answers
+            Assert.Equal(IpFor(names[i]), a.A);
+        }
+
+        await ControlClient.WaitUntilAsync(() => dns.Counters.Forwarded == names.Count, CancellationToken.None, timeoutMs: 5_000);
+        var c = dns.Counters;
+        Assert.Equal(8, c.Forwarded); // all eight forwards succeeded — none lost to a wrong-socket race
+        Assert.Equal(0, c.Failed);
     }
 
     [Fact]
