@@ -49,6 +49,7 @@ The mesh only ever sees IPs; domains enter through **client-side DNS observation
 2. **Policy.** `ExitRoutingPolicy` holds precompiled regexes (case-insensitive, culture-invariant) in file order plus the default. For one IP mapped from several names (CDN/shared addresses), every matching rule contributes its gateway in file order — first is tried first; the default trails all of them. An empty policy expresses no opinion: routing is byte-identical to pre-feature behavior.
 3. **Observation (only while ≥1 rule exists).** The Engine's local resolver switches from zone-only to a *forwarding* resolver on `127.0.0.1:<port>` asking this host's own captured upstreams (`/etc/resolv.conf`, IPv4, once per session) through the marked socket; its A answers feed an `IpDomainMap` (TTL-clamped entries, lazy expiry). The platform installs the [IDNETDNS redirection](/knowledge/core/dns-redirect.md) so system DNS actually flows through it — with a non-loopback escape rule whenever the upstreams are the OS's own stub resolver, or that daemon loops into us and can never reach real DNS. Removing all rules tears both down in place — no reconnect.
    - The receive loop handles queries **concurrently** (bounded at 32) so one slow forward never starves instant local zone answers; each direct-mode forward uses its OWN marked UDP socket, so concurrent forwards can't steal each other's responses off a shared receive queue.
+   - On macOS there is no SO_MARK to exclude our own upstream sockets by — the pf rule excludes them by SENDER instead: every forward goes out from the dedicated loopback source `127.0.0.2` (`DnsServer.UpstreamSource`, passed as `upstreamBind`), which apps never use ([pf form](/knowledge/core/pf-dns-redirect.md)).
 4. **Hot reload.** The store's file watcher swaps a new policy snapshot into the shared object; the TUN path reads it per packet, and crossing the "rules present" boundary re-applies the live session's DNS plumbing (fingerprint comparison makes equivalent re-saves silent).
 
 # Interface
@@ -60,5 +61,5 @@ The mesh only ever sees IPs; domains enter through **client-side DNS observation
 
 # Dependencies & scope
 
-- v1 is **Linux-only** for the DNS redirection; macOS/Windows refuse it by name (`SetupDnsRedirect` throws `PlatformNotSupportedException`) — their persisted *default* still applies, and settings/UI/CLI are shared so v2 lands as platform code alone.
+- The DNS redirection is **Linux + macOS**: Linux via the iptables IDNETDNS chain ([dns-redirect](/knowledge/core/dns-redirect.md)), macOS via a marker block in /etc/pf.conf ([pf form](/knowledge/core/pf-dns-redirect.md)) — on stub-resolver hosts only (the macOS norm: mDNSResponder at 127.0.0.53). Non-stub Macs and Windows refuse by name (`SetupDnsRedirect` throws) — their persisted *default* still applies, and settings/UI/CLI are shared across all three platforms.
 - No protocol or server changes: gateways are ordinary advertised exit nodes.

@@ -420,9 +420,8 @@ public sealed class Engine
                 var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
                 DnsServer dns;
                 if (wantForward)
-                    // Marked upstream socket: escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN), so a
-                    // foreign query never loops back into this resolver. Answers feed the session's IP→domain map.
-                    dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: s.DnsUpstreams!, DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: IPAddress.Loopback, onForwardedAnswer: (name, ips, ttl) => s.Domains?.Record(name, ips, ttl));
+                    // Marked upstream socket (Linux): escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN). On macOS there is no SO_MARK — the dedicated 127.0.0.2 source plays that role in the pf rule instead. Either way a foreign query never loops back into this resolver; answers feed the session's IP→domain map.
+                    dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: s.DnsUpstreams!, DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: IPAddress.Loopback, onForwardedAnswer: (name, ips, ttl) => s.Domains?.Record(name, ips, ttl), upstreamBind: OperatingSystem.IsMacOS() ? DnsServer.UpstreamSource : null);
                 else
                     dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"), bind: IPAddress.Loopback);
                 dns.Start();
@@ -444,7 +443,7 @@ public sealed class Engine
             // The redirection follows the resolver's actual state, in reverse on teardown. Only installed while a live
             // forwarding resolver exists to receive into; removed again when rules go away or the session ends.
             if (wantForward && rebuilt && !s.DnsRedirectInstalled)
-                // Stub upstreams (systemd-resolved's 127.0.0.53): that daemon also sends udp/53 toward real DNS — let those escape, or it loops into us forever.
+                // Stub upstreams (systemd-resolved / mDNSResponder at 127.0.0.53): that daemon also sends udp/53 toward real DNS — let those escape, or it loops into us forever.
                 try { _platform.SetupDnsRedirect(LocalDnsPort, s.DnsUpstreams!.All(u => IPAddress.IsLoopback(u.Address))); s.DnsRedirectInstalled = true; AppLog.Add("dns: system DNS redirected through the local resolver — per-domain exit routing is observing"); }
                 catch (Exception ex) { AppLog.Add($"dns: could not install system-DNS redirection: {ex.Message} — only names this machine resolves through 127.0.0.1:{LocalDnsPort} are observed; cleanup-routing removes any partial state"); }
             else if (!wantForward && s.DnsRedirectInstalled)

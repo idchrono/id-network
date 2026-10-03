@@ -172,6 +172,9 @@ public class DnsServerTests
         public readonly UdpClient Client = new(new IPEndPoint(IPAddress.Loopback, 0));
         public int Port => ((IPEndPoint)Client.Client.LocalEndPoint!).Port;
 
+        /// <summary>The sender endpoint of the last datagram received — lets a test assert WHICH source address the server's forward went out from.</summary>
+        public IPEndPoint? LastSender { get; private set; }
+
         /// <param name="answerFor">Maps the question name to its A record (default: one fixed address).</param>
         public FakeUpstream(Func<string, IPAddress>? answerFor = null)
         {
@@ -188,6 +191,7 @@ public class DnsServerTests
                 try
                 {
                     var recv = await Client.ReceiveAsync();
+                    LastSender = recv.RemoteEndPoint; // the forward's source address — what a pf `from not` clause would key on
                     if (!DnsWire.TryParseQuery(recv.Buffer, out var id, out var name, out var qtype, out _)) continue;
                     if (qtype != DnsWire.TypeA) continue; // the observer only cares about A answers anyway
                     var resp = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 42, _answerFor(name));
@@ -228,6 +232,25 @@ public class DnsServerTests
         var c = dns.Counters;
         Assert.Equal(8, c.Forwarded); // all eight forwards succeeded — none lost to a wrong-socket race
         Assert.Equal(0, c.Failed);
+    }
+
+    [Fact]
+    public async Task Direct_Forwards_Send_From_The_Dedicated_Source_When_Bound()
+    {
+        var (reg, _) = StartFixture();
+        await using var upstream = new FakeUpstream();
+
+        // macOS passes this bind: Darwin has no SO_MARK, so the pf redirection rule excludes exactly THIS sender to keep our own forwards from looping back in.
+        var dns = new DnsServer(reg, 0, upstreams: [new IPEndPoint(IPAddress.Loopback, upstream.Port)],
+            forwardMode: DnsServer.ForwardMode.Direct, bind: IPAddress.Loopback, upstreamBind: DnsServer.UpstreamSource);
+        dns.Start();
+        await using var _dns = dns;
+
+        var (rcode, answers) = Query(dns, "bound.example.com");
+        Assert.Equal(DnsWire.RcodeNoError, rcode); // the forward still works from a dedicated source...
+        Assert.Single(answers);
+        Assert.NotNull(upstream.LastSender);       // ...and it went out exactly FROM there — what pf's `from not` clause keys on.
+        Assert.Equal(DnsServer.UpstreamSource, upstream.LastSender!.Address);
     }
 
     [Fact]

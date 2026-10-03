@@ -4,6 +4,8 @@ Newest first.
 
 ## 2026-10-03
 
+- **Created** [core/pf-dns-redirect](/knowledge/core/pf-dns-redirect.md) — macOS form of system-DNS redirection: one pf rdr rule in a managed /etc/pf.conf block, loop avoidance by sender (dedicated 127.0.0.2 forward source; Darwin has no SO_MARK), stub-resolver hosts only.
+- **Updated** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — DNS redirection now Linux + macOS (Windows/non-stub Macs refuse by name); `DnsServer.UpstreamSource` dedicated forward source for the pf exclusion.
 - **Updated** [core/dns-redirect](/knowledge/core/dns-redirect.md) — non-loopback escape rule for stub upstreams (systemd-resolved's own udp/53 must reach real DNS, or it loops into the local resolver and every forward SERVFAILS).
 - **Updated** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — concurrent query handling + per-forward sockets in DnsServer (no more starved zone answers / stolen responses); verified live: forwarded 48, failed 0.
 

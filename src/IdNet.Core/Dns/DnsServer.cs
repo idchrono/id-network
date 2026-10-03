@@ -260,6 +260,7 @@ public sealed class DnsServer : IAsyncDisposable
     private readonly ForwardMode _forwardMode;
     private readonly Func<byte[], Task<byte[]?>>? _tunnelForwarder;
     private readonly int _socketMark; // stamped on each direct-mode upstream socket (one per query — see NewUpstreamClient)
+    private readonly IPAddress? _upstreamBind; // dedicated source for the same sockets where SO_MARK is unavailable (see UpstreamSource)
     private readonly TimeSpan _forwardTimeout;
     private readonly DohClient? _doh;
     private readonly Action<string, IReadOnlyList<IPAddress>, int>? _onForwardedAnswer;
@@ -271,6 +272,11 @@ public sealed class DnsServer : IAsyncDisposable
 
     /// <summary>Actual bound port (the real value when constructed with port 0 — tests use that).</summary>
     public int Port { get; }
+
+    /// <summary>The dedicated loopback source address for direct-mode upstream sockets on platforms WITHOUT SO_MARK
+    /// (macOS): the system-DNS redirection there is a pf rule, and it excludes exactly this sender so our own forwards
+    /// to the stub resolver are never re-redirected into us. Apps' queries arrive from 127.0.0.1 — distinct by design.</summary>
+    public static readonly IPAddress UpstreamSource = IPAddress.Parse("127.0.0.2");
 
     /// <summary>Query counters since start: <see cref="Queries"/> = parsed queries received,
     /// <see cref="AnsweredLocal"/> = answered from the <c>*.idnet</c> zone (hits and NXDOMAIN alike),
@@ -296,11 +302,13 @@ public sealed class DnsServer : IAsyncDisposable
     /// <param name="onForwardedAnswer">Optional observer for successful forwards that carry A records: question name,
     /// answered IPs and their TTL in seconds (plan exit-node-domain-rules — feeds the host's IP→domain map). Zone answers
     /// and NXDOMAIN/SERVFAIL never fire it. Null = no observation.</param>
+    /// <param name="upstreamBind">Source address for direct-mode upstream sockets (null = let the OS pick, as before).
+    /// macOS passes <see cref="UpstreamSource"/>: without SO_MARK its pf redirection can only tell our forwards apart by sender.</param>
     public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null,
         IReadOnlyList<IPEndPoint>? upstreams = null, ForwardMode forwardMode = ForwardMode.Direct,
         Func<byte[], Task<byte[]?>>? tunnelForwarder = null, int socketMark = 0,
         TimeSpan? forwardTimeout = null, DohClient? doh = null, IPAddress? bind = null,
-        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null)
+        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null, IPAddress? upstreamBind = null)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _diag = diag;
@@ -316,14 +324,17 @@ public sealed class DnsServer : IAsyncDisposable
         Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
 
         if (forwardMode is ForwardMode.Direct or ForwardMode.Doh)
+        {
             _socketMark = socketMark; // stamped per query in NewUpstreamClient — a shared upstream socket would let concurrent forwards steal each other's responses
+            _upstreamBind = upstreamBind; // same sockets, dedicated source where SO_MARK cannot be (macOS pf exclusion — see UpstreamSource)
+        }
     }
 
     /// <summary>A fresh, marked UDP client for one direct-mode forward. One socket PER QUERY: with several queries in flight at once (the receive loop handles them concurrently), a single shared socket's receive queue would hand any arriving answer to whichever waiter happened to be registered — pairing answers to the wrong question.</summary>
     private UdpClient NewUpstreamClient()
     {
         var client = new UdpClient(AddressFamily.InterNetwork);
-        client.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
+        client.Client.Bind(new IPEndPoint(_upstreamBind ?? IPAddress.Any, 0));
         if (_socketMark != 0 && OperatingSystem.IsLinux())
             SocketMarking.TryMark(client.Client, _socketMark, _diag); // escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN)
         return client;

@@ -16,8 +16,11 @@ namespace IdNet.Client.Mac;
 ///   route for the server out the physical gateway, which is Darwin's answer to the Linux fwmark escape — hence
 ///   the server and overlay addresses this platform insists on.</item>
   /// <item>Exit node — refused by name: it is an iptables MASQUERADE feature with no Darwin equivalent, so the
-  ///   shared web UI can say so instead of silently doing nothing.</item>
- /// </list>
+  /// shared web UI can say so instead of silently doing nothing.</item>
+/// <item>DNS redirection (per-domain exit routing) — a marker block in /etc/pf.conf (<see cref="PfDnsRedirect"/>): one rdr rule
+///   capturing apps' loopback-bound DNS, excluded by the resolver's dedicated forward source since Darwin has no SO_MARK. Stub-resolver
+///   hosts only; needs root (the client already is).</item>
+/// </list>
  /// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
  /// LaunchDaemon.</summary>
 public sealed class MacPlatform : IClientPlatform
@@ -48,12 +51,11 @@ public sealed class MacPlatform : IClientPlatform
 
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(ExitNodeUnsupported);
 
-    /// <summary>Refused by name (v1 is Linux-only): the redirection needs a pf anchor, which has no equivalent of the
-    /// iptables chain this feature installs. Per-domain exit routing therefore observes nothing on macOS — only the
-    /// persisted default applies; settings and the Core hook are shared so v2 lands as platform code alone.</summary>
-    public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) => throw new PlatformNotSupportedException("system DNS redirection needs a pf anchor, which is not implemented in v1 (Linux-only for now) — per-domain exit routing observes nothing on macOS");
+    /// <summary>The pf form of the redirection: a marker block in /etc/pf.conf (see <see cref="PfDnsRedirect"/>). Only stub-resolver
+    /// hosts are supported — macOS always fronts DNS with mDNSResponder at 127.0.0.53, so that is the norm; non-stub hosts refuse by name.</summary>
+    public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) => PfDnsRedirect.Install(localPort, escapeNonLocal);
 
-    public void TeardownDnsRedirect() { } // never installed here — best-effort by contract
+    public void TeardownDnsRedirect() => PfDnsRedirect.Remove(); // best-effort by contract — never throws (no block → nothing to do)
 
     public void CleanupRouting() => NetConfig.CleanupRouting();
 }
