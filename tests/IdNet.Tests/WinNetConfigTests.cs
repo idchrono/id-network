@@ -81,6 +81,34 @@ public class WinNetConfigTests
     }
 
     [Fact]
+    public void Direct_Host_Route_Carves_The_Destination_Out_Of_The_Tunnel()
+    {
+        var ip = IPAddress.Parse("93.184.216.34");
+        var gw = IPAddress.Parse("192.168.1.1");
+
+        // TUN-default mode: the /32 goes on the PHYSICAL LUID with its gateway — prefix length alone beats the /1 halves, no metric games.
+        Assert.Equal(new WinNetConfig.RouteEntry(Phys.AsUlong, "93.184.216.34/32", gw, 0), WinNetConfig.DirectHostRoute(Phys, ip, gw));
+    }
+
+    [Fact]
+    public void Tunnel_Host_Route_Sends_The_Destination_In_To_The_Tunnel()
+    {
+        var ip = IPAddress.Parse("198.51.100.7");
+
+        // LOCAL-default mode: the /32 goes on the WINTUN LUID with NO next hop — the driver takes whole packets, same as the /1 halves.
+        Assert.Equal(new WinNetConfig.RouteEntry(Tun.AsUlong, "198.51.100.7/32", IPAddress.Any, 0), WinNetConfig.TunnelHostRoute(Tun, ip));
+    }
+
+    [Fact]
+    public void Per_Destination_Host_Routes_Are_Not_Swept_By_The_Full_Tunnel_Teardown()
+    {
+        // LocalExitRouter owns the per-/32 lifecycle: a teardown (live switch or crash recovery) must delete only /1 halves + escape/bypass, never these.
+        var server = IPAddress.Parse("203.0.113.10");
+        Assert.False(WinNetConfig.IsOurRoute(IPAddress.Parse("93.184.216.34"), 32, server, null)); // a direct-route /32 is not ours
+        Assert.False(WinNetConfig.IsOurRoute(IPAddress.Parse("100.64.0.7"), 32, server, ["192.168.1.0/24"])); // an into-tunnel /32 neither — even with bypasses listed
+    }
+
+    [Fact]
     public void Non_Ipv4_Rows_Are_Never_Ours() =>
         Assert.False(WinNetConfig.IsOurRoute(IPAddress.IPv6Any, 1, IPAddress.Parse("203.0.113.10"), ["::/0"]));
 

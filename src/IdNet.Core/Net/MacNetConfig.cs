@@ -204,6 +204,35 @@ public static class MacNetConfig
         catch { return null; } // best effort: no escape route rather than a failed full-tunnel setup
     }
 
+    /// <summary>The interface owning the CURRENT default route — the WAN an exit node will NAT onto (<c>route -n get default</c>).
+    /// An exit node does not full-tunnel itself, so there is no server IP to resolve against; the plain default entry IS its uplink.
+    /// Null if unresolvable (no active uplink).</summary>
+    public static string? ResolveDefaultInterface()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("route", "-n get default")
+            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            using var p = Process.Start(psi)!;
+            var output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            return ParseInterface(output);
+        }
+        catch { return null; } // best effort: no NAT rather than a failed exit-node setup
+    }
+
+    /// <summary>The "interface:" field of route(8) get-output (pure — testable off-macOS). Null when absent.</summary>
+    internal static string? ParseInterface(string output)
+    {
+        foreach (var line in output.Split('\n'))
+        {
+            // route(8) indents its fields ("    interface: en0") — trim before matching, or this never hits on macOS.
+            var t = line.TrimStart();
+            if (t.StartsWith("interface:", StringComparison.Ordinal)) return t["interface:".Length..].Trim();
+        }
+        return null;
+    }
+
     /// <summary>IPv4 netmask (dotted quad) for a prefix length ("100.64.0.0/16" → 255.255.0.0). Built octet by
     /// octet — <c>new IPAddress(uint)</c> reads the uint little-endian, so a uint mask comes out byte-reversed.</summary>
     public static string Netmask(int prefix)

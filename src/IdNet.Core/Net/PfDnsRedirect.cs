@@ -107,8 +107,8 @@ public static class PfDnsRedirect
     }
 
     /// <summary>pf must be RUNNING for our rule to mean anything; enable it (install path — throws on failure). Leaving it enabled after
-    /// removal is harmless: with no rules loaded, pf passes everything.</summary>
-    private static void EnsurePfEnabled()
+    /// removal is harmless: with no rules loaded, pf passes everything. Shared with <see cref="PfNat"/> — one daemon serves both blocks.</summary>
+    internal static void EnsurePfEnabled()
     {
         try
         {

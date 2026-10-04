@@ -426,6 +426,11 @@ public sealed class Engine
             var wantForward = !s.Params.ExitNode && ExitRouting is { RuleCount: > 0 } && s.DnsUpstreams is { Count: > 0 };
 
             if (Equals(s.DnsEp, ep) && s.Dns is not null && s.DnsIsForwarding == wantForward) return; // nothing to do
+
+            // Windows' system-DNS redirection is an ADAPTER DNS override — and an interface's DNS server list has no per-server port: apps always ask <server>:53. So while the override will be live, this resolver must sit at loopback:53 (the elevated client binds it; a busy port fails the build below and degrades to zone-only without observation). Every other platform keeps LocalDnsPort — nothing points system DNS there outside forwarding mode anyway.
+            var dnsPort = OperatingSystem.IsWindows() && wantForward ? WinDnsOverride.OverridePort : LocalDnsPort;
+
+
             var rebuilt = false;
             try
             {
@@ -434,9 +439,9 @@ public sealed class Engine
                 DnsServer dns;
                 if (wantForward)
                     // Marked upstream socket (Linux): escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN). On macOS there is no SO_MARK — the dedicated 127.0.0.2 source plays that role in the pf rule instead. Either way a foreign query never loops back into this resolver; answers feed the session's IP→domain map.
-                    dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: s.DnsUpstreams!, DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: IPAddress.Loopback, onForwardedAnswer: (name, ips, ttl) => s.Domains?.Record(name, ips, ttl), upstreamBind: OperatingSystem.IsMacOS() ? DnsServer.UpstreamSource : null);
+                    dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: s.DnsUpstreams!, DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: IPAddress.Loopback, onForwardedAnswer: (name, ips, ttl) => s.Domains?.Record(name, ips, ttl), upstreamBind: OperatingSystem.IsMacOS() ? DnsServer.UpstreamSource : null);
                 else
-                    dns = new DnsServer(directory, LocalDnsPort, m => AppLog.Add($"[dns] {m}"), bind: IPAddress.Loopback);
+                    dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), bind: IPAddress.Loopback);
                 dns.Start();
                 s.Dns = dns;
                 s.DnsEp = ep;
@@ -457,8 +462,8 @@ public sealed class Engine
             // forwarding resolver exists to receive into; removed again when rules go away or the session ends.
             if (wantForward && rebuilt && !s.DnsRedirectInstalled)
                 // Stub upstreams (systemd-resolved / mDNSResponder at 127.0.0.53): that daemon also sends udp/53 toward real DNS — let those escape, or it loops into us forever.
-                try { _platform.SetupDnsRedirect(LocalDnsPort, s.DnsUpstreams!.All(u => IPAddress.IsLoopback(u.Address))); s.DnsRedirectInstalled = true; AppLog.Add("dns: system DNS redirected through the local resolver — per-domain exit routing is observing"); }
-                catch (Exception ex) { AppLog.Add($"dns: could not install system-DNS redirection: {ex.Message} — only names this machine resolves through 127.0.0.1:{LocalDnsPort} are observed; cleanup-routing removes any partial state"); }
+                try { _platform.SetupDnsRedirect(s.Dns!.Port, s.DnsUpstreams!.All(u => IPAddress.IsLoopback(u.Address))); s.DnsRedirectInstalled = true; AppLog.Add("dns: system DNS redirected through the local resolver — per-domain exit routing is observing"); }
+                catch (Exception ex) { AppLog.Add($"dns: could not install system-DNS redirection: {ex.Message} — only names this machine resolves through 127.0.0.1:{dnsPort} are observed; cleanup-routing removes any partial state"); }
             else if (!wantForward && s.DnsRedirectInstalled)
             {
                 try { _platform.TeardownDnsRedirect(); AppLog.Add("dns: system DNS redirection removed (no exit-routing rules active)"); }

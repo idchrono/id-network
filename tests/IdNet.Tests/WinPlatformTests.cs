@@ -9,9 +9,10 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The Windows client's platform layer (<c>idnet-client-win</c>), verified off-Windows: everything asserted here is
-/// either pure construction or a refusal, so no Wintun adapter and no iphlpapi call are ever touched. The real Win32 calls
-/// (Wintun P/Invoke in <see cref="IdNet.Core.Tun.WinTun"/>, IP Helper rows) live behind the same seams macOS covers with its
-/// command-string tests — here they are asserted at the route-list level by <c>WinNetConfigTests</c>.</summary>
+/// either pure construction, a refusal by name, or a best-effort call whose P/Invoke failures the net layer swallows — so no
+/// Wintun adapter and no iphlpapi call are ever actually made. The real Win32 calls (Wintun P/Invoke in <see cref="IdNet.Core.Tun.WinTun"/>,
+/// IP Helper rows) live behind the same seams macOS covers with its command-string tests — here they are asserted at the route-list
+/// level by <c>WinNetConfigTests</c>.</summary>
 public class WinPlatformTests
 {
     private static readonly IdNet.Client.Windows.WinPlatform Platform = new();
@@ -22,7 +23,7 @@ public class WinPlatformTests
     public void Exit_Node_Is_Refused_With_A_Reason()
     {
         Assert.NotNull(Platform.ExitNodeUnsupported);
-        Assert.Contains("MASQUERADE", Platform.ExitNodeUnsupported);
+        Assert.Contains("WFP", Platform.ExitNodeUnsupported); // deferred to v2: NATting the overlay range needs a kernel-mode callout driver
         Assert.Throws<PlatformNotSupportedException>(() => Platform.SetupExitNodeNat());
     }
 
@@ -66,6 +67,48 @@ public class WinPlatformTests
     [Fact]
     public void Cleanup_Routing_Is_Best_Effort_And_Never_Throws() => Platform.CleanupRouting(); // crash recovery calls it unconditionally
 
+    // ---- local-exit routing + system-DNS redirection: now supported, refused only where a session is missing --
+
+    [Fact]
+    public void Local_Exit_Is_Supported_By_Name() => Assert.Null(Platform.LocalExitUnsupported); // plan desktop-platform-parity: per-/32 forward entries on the Wintun vs physical LUIDs
+
+    [Fact]
+    public void Per_Destination_Routes_Refuse_Before_Any_Kernel_Call_Without_A_Session()
+    {
+        var ex = Assert.Throws<Exception>(() => Platform.AddDirectRoute(IPAddress.Parse("93.184.216.34"))); // no captured egress — the guard fires before any iphlpapi call (safe off-Windows)
+        Assert.Contains("active session", ex.Message);
+
+        var ex2 = Assert.Throws<Exception>(() => Platform.AddTunnelRoute(IPAddress.Parse("93.184.216.34"))); // no open adapter LUID — same guard shape
+        Assert.Contains("active session", ex2.Message);
+    }
+
+    [Fact]
+    public void Per_Destination_Route_Removal_Is_Best_Effort_And_Never_Throws()
+    {
+        Platform.RemoveDirectRoute(IPAddress.Parse("93.184.216.34")); // destination-matched delete needs no stored state — crash recovery calls these with none
+        Platform.RemoveTunnelRoute(IPAddress.Parse("93.184.216.34"));
+    }
+
+    [Fact]
+    public void Install_Global_Tunnel_Default_Refuses_Without_A_Session() => // live switch only: the server IP + adapter LUID are captured at setup
+        Assert.Throws<Exception>(() => Platform.InstallGlobalTunnelDefault());
+
+    [Fact]
+    public void Remove_Global_Tunnel_Default_Is_Best_Effort_And_Never_Throws() =>
+        Platform.RemoveGlobalTunnelDefault(); // null context = never connected → quiet no-ops, even off-Windows (the P/Invoke layer swallows its own failures)
+
+    [Fact]
+    public void Local_Exit_Base_Needs_No_Kernel_Work_And_Survives_Off_Platforms() =>
+        Platform.SetupLocalExitBase(new TunnelRouting("idnet", null, IPAddress.Parse("100.64.3.4"), ["192.168.1.0/24"])); // without a /1 split everything already exits directly; the egress capture is skipped when there is no server IP
+
+    [Fact]
+    public void Dns_Redirection_Refuses_Off_Windows_By_Name() =>
+        Assert.Throws<PlatformNotSupportedException>(() => Platform.SetupDnsRedirect(53)); // adapter-DNS override needs iphlpapi — the OS gate fires before any state file is touched
+
+    [Fact]
+    public void Teardown_Dns_Redirection_Is_A_No_Op_Off_Windows_And_Never_Throws() =>
+        Platform.TeardownDnsRedirect(); // best-effort by contract: no state file → nothing to do, on any platform
+
     // ---- the shared web UI asks the platform what it can do ------------------------------------
 
     [Fact]
@@ -76,7 +119,8 @@ public class WinPlatformTests
         var platform = JsonSerializer.SerializeToElement(app.GetState()).GetProperty("platform");
 
         Assert.Equal("Windows", platform.GetProperty("name").GetString());
-        Assert.False(platform.GetProperty("exitNode").GetBoolean());
+        Assert.False(platform.GetProperty("exitNode").GetBoolean()); // still deferred to v2 (WFP callout driver)
+        Assert.True(platform.GetProperty("localExit").GetBoolean()); // plan desktop-platform-parity: per-destination routing is in
     }
 
     // ---- helpers -------------------------------------------------------------------------------

@@ -4,7 +4,7 @@ title: Local exit node (direct-internet gateway)
 description: "local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh, driven by DNS observation.
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-03T00:00:00Z }
+generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-04T00:00:00Z }
 sources:
   - id: plan
     resource: plans/features/local-exit-node.md
@@ -21,6 +21,9 @@ sources:
   - id: netconfig
     resource: src/IdNet.Core/Net/NetConfig.cs
     title: Linux ip-rule builders + Rt priorities
+  - id: winnetconfig
+    resource: src/IdNet.Core/Net/WinNetConfig.cs
+    title: Windows per-/32 forward entries (IP Helper) + egress resolution
 ---
 
 # Purpose
@@ -42,7 +45,8 @@ Make "this machine's own internet" a selectable exit destination, on equal footi
 2. **The router.** `LocalExitRouter` (one per session) recomputes desired sets from live policy + observation and applies only the DELTA — every change source funnels into one marshalled `Apply()`: map `Changed` events (subscribed in its constructor, unsubscribed on dispose), gateway picks (`SelectGateway`, which accepts the sentinel without a gateway check and keeps it OFF the server via `SetPreferredGateway(notifyServer: false)` — sending "local" to the server would make it push a bogus DnsPolicy), policy hot-reload (`OnExitRoutingChanged`), and connect. An IP whose route add failed stays out of "applied" and is retried on the next change; removes are best-effort by platform contract (a stale route dies with cleanup-routing).
 3. **Per-destination routes** — the dynamic counterpart of each platform's full-tunnel mechanics:
    - Linux (`NetConfig`): bypass = `ip rule add to <ip>/32 priority 98 lookup main` (the LAN-bypass slot, first match beats the catch-all at prio 100); into-tunnel = `… priority 100 lookup table 200`.
-   - macOS (`MacNetConfig`): both are plain host routes — out via the captured physical gateway, in via the utun's overlay address (macOS 26 route(8) takes addresses as gateways). The platform captures `_physicalGw/_serverIp/_overlayIp/_localSubnets` at setup while they are still resolvable; a live LOCAL→TUN switch installs LAN-bypass routes WITH the /1s, in `FullTunnelCommands` order.
+    - macOS (`MacNetConfig`): both are plain host routes — out via the captured physical gateway, in via the utun's overlay address (macOS 26 route(8) takes addresses as gateways). The platform captures `_physicalGw/_serverIp/_overlayIp/_localSubnets` at setup while they are still resolvable; a live LOCAL→TUN switch installs LAN-bypass routes WITH the /1s, in `FullTunnelCommands` order.
+    - Windows (`WinNetConfig`): both are plain per-/32 forward entries (IP Helper API) — direct on the PHYSICAL LUID with its gateway as next hop, into-tunnel on the Wintun LUID with no next hop (the driver takes whole packets, same as the /1 halves). Prefix length alone beats the /1 split; removal is destination-matched on any interface. The platform captures `_serverIp/_localSubnets` at setup and the physical `Egress` (LUID + gateway) AFTER full-tunnel install — where our own /32 escape row makes a lookup answer with the real egress even over stale crashed state; a live LOCAL→TUN switch re-resolves it fresh in `InstallGlobalTunnelDefault`, before its own /1s exist.
 4. **Coalescing.** Delta semantics ARE the coalesce: each distinct IP costs exactly one kernel op per state transition (add once, remove once) no matter how many DNS answers reference it — a first-connect burst of N new domains is N idempotent delete-then-add pairs, not an answer-count storm.
 5. **TTL sync.** Routes live and die with the map's lazy expiry: when an IP's last name expires (record or 60 s sweep), `Changed` fires and the route goes away again — a dead address never keeps steering traffic past its TTL floor.
 
@@ -55,7 +59,7 @@ Make "this machine's own internet" a selectable exit destination, on equal footi
 
 - UI: "this device (own internet)" entry in BOTH gateway selects (Connection picker + rule rows) and mirrored into the read-only Routing default; on unsupported OSes the entry stays visible but DISABLED with `platform.localExitReason` in its tooltip, and a stale local pick shows an explanatory status line instead of pretending. `/api/state.platform.{localExit,localExitReason}` carries the capability (same ask-don't-assume pattern as exit-node).
 - CLI: `exit-rules add local --pattern '…'` / `default set local` work on every platform (the file is shared); at connect time an unsupported OS logs its fallback instead of failing.
-- Windows v1 refuses by name (`LocalExitUnsupported`) — per-destination routing there would need dynamic host-route management on the Wintun LUID, deferred to v2.
+- All three desktop platforms support it (plan [desktop-platform-parity](/plans/features/desktop-platform-parity.md)): Linux via ip-rules, macOS + Windows via per-/32 host routes. A platform without dynamic route management would refuse by name (`LocalExitUnsupported`) and the engine degrades to plain mesh routing instead of dead-ending the host's internet — no current desktop platform does.
 
 # Dependencies & scope
 

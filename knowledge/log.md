@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-10-04 (desktop platform parity)
+
+- **Created** [core/win-dns-override](/knowledge/core/win-dns-override.md) — Windows form of system-DNS redirection: the default-route adapter's DNS server list pointed at this host via one iphlpapi `SetCurrentAddressEntries` call; exact snapshot/restore + state-file crash recovery, stale-marker detection, port-53-only constraint (an interface DNS list has no per-server ports — while live, the local resolver binds loopback:53). No kernel mode, no netsh.
+- **Created** [core/pf-nat](/knowledge/core/pf-nat.md) — macOS form of the exit-node role: marker block in /etc/pf.conf (NAT overlay space out the WAN + stateful pass), coexisting with the DNS-redirect markers; `route -n get default` resolves the WAN; runtime sysctl here, reboot persistence via install-service-macos.sh --exit-node.
+- **Updated** [client/local-exit-node](/knowledge/client/local-exit-node.md) — Windows now supported (per-/32 forward entries on Wintun vs physical LUIDs via IP Helper; egress captured post-install where the escape row makes lookups answer with the real path); all three desktop platforms at parity.
+- **Updated** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — DNS redirection now on ALL THREE desktop platforms (Windows adapter override + macOS pf block, both previously refused by name); upstream capture is cross-platform (`SystemNameservers.Capture`: resolv.conf on Linux+macOS, registry adapter list on Windows).
+- **Fixed** a pre-existing gap found while wiring the parity: `MacPlatform.CleanupRouting` never removed the /etc/pf.conf DNS-redirect block (its doc claimed crash recovery did) — both pf blocks are now stripped by cleanup-routing.
+
 ## 2026-10-04 (server built-in exit node removed)
 
 - **Removed** the server's embedded exit-node mode (`idnet-server --exit-node` / `IDNET_EXIT_NODE` / `--gateway-key`): the auto-created "exit-node" client in the default network, its TUN + NAT setup, and the web UI's overlay-IP bind are gone — internet exit is a CLIENT duty only (a member running `idnet-client-linux --exit-node`). The server now binds 127.0.0.1 exclusively (`WebOptions.Host` dropped; loopback-only Kestrel listen).

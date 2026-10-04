@@ -20,8 +20,7 @@ const string Usage = """
       idnet-client-mac                            start: profiles + web UI; connect from the browser
       idnet-client-mac --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
                                            connect immediately — service mode (nothing else to configure)
-      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes and /etc/resolver/idnet left
-                                           behind by a killed process (crash recovery)
+      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, the mesh DNS zone, the /etc/pf.conf idnet blocks and per-destination exit routes left behind by a killed process (crash recovery)
       idnet-client-mac peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token printed at start)
        idnet-client-mac access-rules …             manage per-peer allow/block rules (~/.config/idnet/access-rules.json):
@@ -47,11 +46,7 @@ const string Usage = """
       -v, --version      print the version and exit
       -h, --help         show this help
 
-    Not available on macOS (the web UI says so too): --exit-node (no iptables MASQUERADE). Every connection is full
-    tunnel — macOS has no fwmark, so it is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the client's
-    own traffic to the server on the physical interface. While connected, *.idnet resolves through the client's local
-    resolver; all other names keep the system DNS path. exit-rules still stores and applies its DEFAULT here — domain
-    matching needs this machine's DNS observed (the redirection is Linux-only in v1).
+    All roles are supported on macOS: every connection is full tunnel — macOS has no fwmark, so it is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the client's own traffic to the server on the physical interface; --exit-node NATs the overlay space out the WAN via pf (needs an active uplink); per-domain exit rules work too — while they are active, apps' loopback-bound DNS is redirected through this machine's local resolver by a marker block in /etc/pf.conf.
 
     Needs root (creates a utun, edits routes, writes /etc/resolver): run with sudo, or install it as a launchd
     LaunchDaemon (scripts/install-service-macos.sh).

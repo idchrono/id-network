@@ -20,6 +20,11 @@ public static class WinNetConfig
     /// <summary>One full-tunnel route to install on a specific interface LUID.</summary>
     internal readonly record struct RouteEntry(ulong IfLuid, string DestCidr, IPAddress NextHop, uint Metric);
 
+    /// <summary>A resolved egress: where traffic for a destination leaves this host — the physical gateway (0.0.0.0 =
+    /// directly connected), the interface LUID to install on it, and its numeric index (the registry key mapping in
+    /// <see cref="WinDnsOverride"/> works off ifindex, not LUID).</summary>
+    public readonly record struct Egress(IPAddress NextHop, NetLuid IfLuid, uint InterfaceIndex);
+
     // ---- pure route computation (testable off-Windows — mirrors MacNetConfig's command-list pattern) --------
 
     /// <summary>The ordered routes for full tunnel. LAN-bypass + server escape FIRST on the physical egress, then
@@ -202,6 +207,82 @@ public static class WinNetConfig
     /// would compute anyway. Best effort throughout.</summary>
     public static void CleanupRouting() => TeardownFullTunnel(null, null);
 
+    // ---- local exit node: per-destination host routes (plan desktop-platform-parity) ------------------------------
+    // The Windows full tunnel is a /1 split in the main table — so "carve one destination out" and "send one
+    // destination into the tunnel" are both plain /32 forward entries, exactly like the server escape row: direct exit
+    // on the physical LUID (next hop = its gateway), into-tunnel on the Wintun LUID (no next hop — the driver takes whole
+    // packets). A /32 beats the /1 halves by prefix length alone; no interface-metric manipulation anywhere.
+
+    /// <summary>The forward entry carving one destination OUT of the tunnel (direct exit) — TUN-default mode, for domains
+    /// whose rule says local.</summary>
+    internal static RouteEntry DirectHostRoute(NetLuid physIf, IPAddress ip, IPAddress physicalGw) =>
+        new(physIf.AsUlong, $"{ip}/32", physicalGw, 0);
+
+    /// <summary>The forward entry sending one destination INTO the tunnel — LOCAL-default mode, for domains whose rule
+    /// names a real node. No next hop: on the Wintun LUID that means "the driver takes whole packets" (same as the /1 halves).</summary>
+    internal static RouteEntry TunnelHostRoute(NetLuid tunIf, IPAddress ip) =>
+        new(tunIf.AsUlong, $"{ip}/32", IPAddress.Any, 0);
+
+    /// <summary>Add ONLY the global default-via-tunnel piece — LAN-bypass + server-escape rows on the physical egress,
+    /// then the /1 split on the Wintun LUID (the exact <see cref="FullTunnelRoutes"/> order: escapes in place BEFORE the
+    /// flip) — so a live session can switch local-default → full-tunnel without reconnecting. The egress is resolved
+    /// FRESH here, before any /1 exists from this call; returns it because subsequent direct routes need its LUID + gateway.</summary>
+    public static Egress InstallGlobalTunnelDefault(NetLuid tunIf, IPAddress serverIp, IReadOnlyList<string>? localSubnets)
+    {
+        var egress = GetEgress(serverIp) ?? throw new InvalidOperationException($"could not resolve a physical route for {serverIp}"); // pre-/1: the lookup still answers with the real default path
+        foreach (var entry in FullTunnelRoutes(tunIf, egress.IfLuid, serverIp, egress.NextHop, localSubnets))
+            InstallRoute(entry);
+        return egress;
+    }
+
+    /// <summary>Remove ONLY the global default-via-tunnel piece — best effort, never throws (the live full-tunnel →
+    /// local-default switch). Per-destination /32 rows are NOT ours to sweep here: they match no IsOurRoute pattern and
+    /// LocalExitRouter owns their lifecycle.</summary>
+    public static void RemoveGlobalTunnelDefault(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null) =>
+        TeardownFullTunnel(serverIp, localSubnets); // stateless: deletes exactly the /1 halves + escape/bypass rows
+
+    /// <summary>Add a per-destination host route (delete-then-add: idempotent over stale state). Throws on failure — the
+    /// caller (<c>LocalExitRouter</c>) retries it on its next change.</summary>
+    public static void AddHostRoute(NetLuid ifLuid, IPAddress ip, IPAddress nextHop)
+    {
+        DeleteRowQuietly(ifLuid.AsUlong, ip); // a stale row (crashed run / mode switch) must not make the add fail with ERROR_IP_ENTRY_ALREADY_EXISTS
+        InstallRoute(new RouteEntry(ifLuid.AsUlong, $"{ip}/32", nextHop, 0));
+    }
+
+    /// <summary>Remove a per-destination host route (best effort, never throws). Matched by DESTINATION on any interface
+    /// — the same semantics as macOS' destination-only <c>route delete -host</c>: LocalExitRouter only ever asks us to
+    /// remove IPs we installed ourselves, and rows die with their interface when the egress changes mid-session.</summary>
+    public static void RemoveHostRoute(IPAddress ip)
+    {
+        try
+        {
+            foreach (var r in ForwardTable4())
+                if (r.DestinationPrefix.PrefixLength == 32 && ip.Equals(r.DestinationPrefix.Prefix.Address()))
+                    DeleteRowCopyQuietly(r); // the exact table row — unambiguous match, whatever interface it sits on
+        }
+        catch { /* teardown/cleanup path */ }
+    }
+
+    private static void DeleteRowQuietly(ulong ifLuid, IPAddress ip)
+    {
+        try
+        {
+            var row = new MibIpForwardRow2();
+            InitializeIpForwardEntry(ref row); // OS defaults (wireguard's Init()) — only LUID + destination identify the route for deletion
+            row.InterfaceLuid = ifLuid;
+            row.DestinationPrefix.Prefix.SetAddress(ip);
+            row.DestinationPrefix.PrefixLength = 32;
+            DeleteIpForwardEntry2(ref row); // absent → ERROR_IP_ENTRY_NOT_FOUND(4890): fine, the add below converges anyway
+        }
+        catch { /* best effort — a leftover is re-deleted here on every retry */ }
+    }
+
+    private static void DeleteRowCopyQuietly(MibIpForwardRow2 row)
+    {
+        try { var copy = row; DeleteIpForwardEntry2(ref copy); } // struct copy IS the exact table row (same as TeardownFullTunnel's matcher)
+        catch { /* best effort */ }
+    }
+
     // ---- table enumeration + helpers ---------------------------------------------------------------------------
 
     /// <summary>The live IPv4 route table (read-only — no elevation needed).</summary>
@@ -231,12 +312,30 @@ public static class WinNetConfig
     /// <summary>The current best route to <paramref name="dest"/> in the live table — the physical egress we carve the
     /// server back out with (next hop 0.0.0.0 = directly connected). GetBestRoute2 works on the same ROW2/SOCKADDR_INET
     /// layouts as the rest of this file and hands back the egress LUID directly. Null when unresolvable.</summary>
-    internal static (IPAddress NextHop, NetLuid IfLuid)? GetBestRoute4(IPAddress dest)
+    internal static (IPAddress NextHop, NetLuid IfLuid)? GetBestRoute4(IPAddress dest) =>
+        GetEgress(dest) is { } e ? (e.NextHop, e.IfLuid) : null;
+
+    /// <summary>The full best-route resolution incl. the interface's numeric index — what the local-exit surface and
+    /// <see cref="WinDnsOverride"/> need on top of <see cref="GetBestRoute4"/>.</summary>
+    public static Egress? GetEgress(IPAddress dest)
     {
         var sa = new SockaddrInet();
         sa.SetAddress(dest);
         if (GetBestRoute2(IntPtr.Zero, 0, IntPtr.Zero, ref sa, 0, out var row, out _) != 0) return null;
-        return (row.NextHop.Address() ?? IPAddress.Any, NetLuid.FromUlong(row.InterfaceLuid));
+        return new Egress(row.NextHop.Address() ?? IPAddress.Any, NetLuid.FromUlong(row.InterfaceLuid), row.InterfaceIndex);
+    }
+
+    /// <summary>The interface owning the REAL default route (prefix length 0 with an actual next hop, lowest metric wins)
+    /// — always the physical egress: our full tunnel is a /1 split that deliberately never touches 0.0.0.0/0, so even in
+    /// TUN-default mode this scan skips over the Wintun LUID (which carries only our /1 halves + per-/32 rows). Null when
+    /// no default route exists at all (offline host — nothing to resolve against).</summary>
+    internal static Egress? DefaultRouteEgress()
+    {
+        MibIpForwardRow2? best = null;
+        foreach (var r in ForwardTable4())
+            if (r.DestinationPrefix.PrefixLength == 0 && !IPAddress.Any.Equals(r.NextHop.Address()))
+                if (best is not { } b || r.Metric < b.Metric) best = r; // lowest metric wins — the route Windows actually uses for internet traffic
+        return best is { } row ? new Egress(row.NextHop.Address() ?? IPAddress.Any, NetLuid.FromUlong(row.InterfaceLuid), row.InterfaceIndex) : null;
     }
 
     /// <summary>NETIO_STATUS success is ERROR_SUCCESS(0); anything else IS the Win32 error code.</summary>

@@ -73,4 +73,29 @@ public class MacNetConfigTests
     [Fact]
     public void Tunnel_Host_Route_Goes_Through_The_Overlay_Address_Not_An_Interface_Name() =>
         Assert.Equal("add -host 198.51.100.7 100.64.3.4", MacNetConfig.TunnelHostRouteCommand(IPAddress.Parse("198.51.100.7"), IPAddress.Parse("100.64.3.4"))); // macOS 26 route(8): gateways are addresses
+
+    // ---- exit node: the WAN interface behind the default route (plan desktop-platform-parity) ------------------
+
+    [Fact]
+    public void Parse_Interface_Reads_The_Route_Get_Output() =>
+        Assert.Equal("en0", MacNetConfig.ParseInterface("""
+            destination: default
+                 mask: 0x0
+              gateway: 192.168.1.1
+             interface: en0
+            !if_flags: <UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST>
+                src: 192.168.1.42
+             priority: 0
+            """)); // route(8) indents its fields — the parser trims before matching
+
+    [Fact]
+    public void Parse_Interface_Returns_Null_When_Absent()
+    {
+        Assert.Null(MacNetConfig.ParseInterface("")); // no output at all (route failed, offline host)
+        Assert.Null(MacNetConfig.ParseInterface("""
+            destination: default
+                 mask: 0x0
+              gateway: 192.168.1.1
+            """)); // a truncated dump without the interface line — refuse rather than guess an uplink for NAT onto
+    }
 }

@@ -19,6 +19,7 @@ WEB_PORT=""                               # web UI port; empty = default 8788; "
 WEB_HOST=""                               # web UI bind address (default 127.0.0.1)
 WEB_TOKEN=""                              # UI token; empty = generated + printed to the console log on start
 STEALTH=false
+EXIT_NODE=false                     # desktop role: run this device as the advertised internet exit gateway for the mesh (pf NAT)
 DRY_RUN=false
 REMOVE=false
 PURGE_DATA=false
@@ -33,6 +34,7 @@ Options:
   --web-host HOST   web UI bind address (default 127.0.0.1)
    --web-token CODE  UI token (default: generated and printed to the console log on start)
    --stealth         force anti-DPI obfuscation on
+    --exit-node       run this device as an advertised internet exit gateway for the mesh (NATs the overlay space out via pf; persists IP forwarding)
 
 Every connection routes ALL of this host's traffic through the mesh's advertised exit node (full tunnel).
   -n, --dry-run     print what would happen; make no changes and need no root
@@ -58,6 +60,7 @@ while [[ $# -gt 0 ]]; do
     --web-host)   WEB_HOST="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     --stealth)    STEALTH=true; shift ;;
+    --exit-node)  EXIT_NODE=true; shift ;;
     -n|--dry-run) DRY_RUN=true; shift ;;
     --remove)     REMOVE=true; shift ;;
     --purge-data) PURGE_DATA=true; shift ;;
@@ -115,10 +118,17 @@ INSTALLED_BIN="$PREFIX/idnet-client-mac"
 # ---- program arguments -----------------------------------------------------------------
 ARGS=("$INSTALLED_BIN" "--config" "$CONFIG")
 $STEALTH && ARGS+=("--stealth")
+$EXIT_NODE && ARGS+=("--exit-node")
 if [[ "$WEB_PORT" != off ]]; then
   [[ -n "$WEB_PORT" ]] && ARGS+=("--web" "$WEB_PORT") || ARGS+=("--web")
   [[ -n "$WEB_HOST" ]] && ARGS+=("--web-host" "$WEB_HOST")
   [[ -n "$WEB_TOKEN" ]] && ARGS+=("--web-token" "$WEB_TOKEN")
+fi
+
+# Exit gateway duty: persist IP forwarding so it survives reboot even before the service starts. macOS has no sysctl.d — /etc/sysctl.conf is read at boot; append rather than clobber (it's a shared system file).
+if $EXIT_NODE; then
+  echo "-- enabling IPv4 forwarding for exit-gateway duty (/etc/sysctl.conf)"
+  if ! $DRY_RUN; then grep -q '^net.inet.ip.forwarding=1' /etc/sysctl.conf 2>/dev/null || printf 'net.inet.ip.forwarding=1\n' >> /etc/sysctl.conf; sysctl -w net.inet.ip.forwarding=1 >/dev/null 2>&1 || true; else echo "+ append /etc/sysctl.conf -> net.inet.ip.forwarding=1"; fi
 fi
 
 plist_escape() { local s="$1"; s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"; s="${s//\"/&quot;}"; printf '%s' "$s"; }

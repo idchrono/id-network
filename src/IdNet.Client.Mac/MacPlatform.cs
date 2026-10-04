@@ -16,8 +16,7 @@ namespace IdNet.Client.Mac;
 ///   <c>0.0.0.0/1 + 128.0.0.0/1</c> split (all of IPv4 without touching the real default route) plus a host
 ///   route for the server out the physical gateway, which is Darwin's answer to the Linux fwmark escape — hence
 ///   the server and overlay addresses this platform insists on.</item>
-  /// <item>Exit node — refused by name: it is an iptables MASQUERADE feature with no Darwin equivalent, so the
-  /// shared web UI can say so instead of silently doing nothing.</item>
+  /// <item>Exit node — a marker block in /etc/pf.conf (<see cref="PfNat"/>): NATs the overlay space out the WAN interface and passes its flows, plus ip forwarding on. The pf twin of Linux' iptables MASQUERADE; needs root (the client already is).</item>
 /// <item>DNS redirection (per-domain exit routing) — a marker block in /etc/pf.conf (<see cref="PfDnsRedirect"/>): one rdr rule
 ///   capturing apps' loopback-bound DNS, excluded by the resolver's dedicated forward source since Darwin has no SO_MARK. Stub-resolver
 ///   hosts only; needs root (the client already is).</item>
@@ -56,10 +55,10 @@ public sealed class MacPlatform : IClientPlatform
 
     public void TeardownFullTunnel(TunnelRouting r) => MacNetConfig.TeardownFullTunnel(r.ServerIp, r.LocalSubnets);
 
-    public string? ExitNodeUnsupported =>
-        "it needs iptables MASQUERADE for the overlay range, which macOS has no equivalent of — run the exit node on the Linux server or a Linux member";
+    public string? ExitNodeUnsupported => null;
 
-    public void SetupExitNodeNat() => throw new PlatformNotSupportedException(ExitNodeUnsupported);
+    /// <summary>The pf form of the exit-node role (see <see cref="PfNat"/>): NATs the overlay space out the WAN interface, passes its flows and turns ip forwarding on. Throws with the failing command's stderr — the engine logs it and keeps the session up.</summary>
+    public void SetupExitNodeNat() => PfNat.Install();
 
     /// <summary>The pf form of the redirection: a marker block in /etc/pf.conf (see <see cref="PfDnsRedirect"/>). Only stub-resolver
     /// hosts are supported — macOS always fronts DNS with mDNSResponder at 127.0.0.53, so that is the norm; non-stub hosts refuse by name.</summary>
@@ -101,5 +100,5 @@ public sealed class MacPlatform : IClientPlatform
     public void RemoveDirectRoute(IPAddress ip) => MacNetConfig.RemoveDirectRoute(ip); // best effort by contract — destination-matched delete needs no stored state
     public void RemoveTunnelRoute(IPAddress ip) => MacNetConfig.RemoveTunnelRoute(ip);
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); } // per-destination host routes a killed run left behind (plan local-exit-node)
+    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); LocalExitRouter.CleanupLeftovers(this); } // both pf marker blocks a killed run left behind (DNS redirection + exit-node NAT) and per-destination host routes (plan local-exit-node)
 }

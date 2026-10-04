@@ -1,7 +1,8 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-10-04
+completed: 2026-10-04
 ---
 
 # Desktop platform parity (macOS + Windows)

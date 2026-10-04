@@ -4,8 +4,6 @@ using IdNet.Core.Net;
 using IdNet.Client.App;
 using IdNet.Client.Mac;
 using IdNet.Client.Platform;
-using IdNet.Client.Storage;
-using IdNet.Client.Tunnel;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -18,29 +16,14 @@ public class MacPlatformTests
 {
     private static readonly MacPlatform Platform = new();
 
-    // ---- what macOS cannot do is refused BY NAME, not silently no-oped ------------------------
+    // ---- the exit-node role: supported on macOS (pf NAT), refused only off-platform ------------------------
 
     [Fact]
-    public void Exit_Node_Is_Refused_With_A_Reason()
-    {
-        Assert.NotNull(Platform.ExitNodeUnsupported);
-        Assert.Contains("MASQUERADE", Platform.ExitNodeUnsupported);
-        Assert.Throws<PlatformNotSupportedException>(() => Platform.SetupExitNodeNat());
-    }
+    public void Exit_Node_Is_Supported_By_Name() => Assert.Null(Platform.ExitNodeUnsupported); // plan desktop-platform-parity: pf marker block + ip forwarding, no iptables needed
 
     [Fact]
-    public void Connect_As_An_Exit_Node_Is_Refused_Before_Any_Kernel_Call()
-    {
-        var app = NewApp(out _);
-        app.ExitNode = true;
-        var profile = ValidProfile(app);
-
-        var err = app.RequestConnect(profile);
-
-        Assert.NotNull(err);
-        Assert.Contains("exit-node", err);
-        Assert.Equal(TunnelState.Idle, app.Engine.State);
-    }
+    public void Setup_Exit_Node_Nat_Refuses_Off_MacOS_Before_Touching_Anything() =>
+        Assert.Throws<PlatformNotSupportedException>(() => Platform.SetupExitNodeNat()); // the OS gate fires before route/pfctl/sysctl — safe to assert on any host
 
     // ---- full tunnel needs both addresses (macOS has no fwmark to exempt idnet's own traffic) --
 
@@ -85,7 +68,8 @@ public class MacPlatformTests
         var platform = JsonSerializer.SerializeToElement(app.GetState()).GetProperty("platform");
 
         Assert.Equal("macOS", platform.GetProperty("name").GetString());
-        Assert.False(platform.GetProperty("exitNode").GetBoolean());
+        Assert.True(platform.GetProperty("exitNode").GetBoolean()); // plan desktop-platform-parity: pf NAT block, no iptables needed
+        Assert.True(platform.GetProperty("localExit").GetBoolean());
     }
 
     // ---- helpers -------------------------------------------------------------------------------
@@ -95,16 +79,6 @@ public class MacPlatformTests
         profilesPath = TempPath();
         return new DesktopApp(profilesPath, statsPath: TempPath(), accessRulesPath: TempPath(), platform: new MacPlatform());
     }
-
-    /// <summary>A profile that passes every credential check, so a refusal can only come from the platform.</summary>
-    private static Profile ValidProfile(DesktopApp app) => app.UpsertProfile(new Profile
-    {
-        Name = "mac",
-        Host = "192.0.2.10", // TEST-NET-1: never resolved here — the platform refusal comes first
-        PskHex = new string('a', 64),
-        NodeKeyHex = new string('b', 64),
-        Network = "default",
-    });
 
     private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-client-mac-test-" + Guid.NewGuid().ToString("N") + ".json");
 }

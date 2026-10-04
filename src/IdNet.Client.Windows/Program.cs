@@ -19,8 +19,7 @@ const string Usage = """
       idnet-client-win --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
                                            connect immediately — service mode (nothing else to configure); a bare
                                            argument works too, which is how the idnet:// URL scheme hands it over
-      idnet-client-win cleanup-routing            remove the full-tunnel /1 routes left behind by a killed process
-                                           (crash recovery; run elevated)
+      idnet-client-win cleanup-routing            remove the full-tunnel /1 routes, restore any adapter-DNS override and drop per-destination exit routes left behind by a killed process (crash recovery; run elevated)
       idnet-client-win peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token printed at start)
        idnet-client-win access-rules …             manage per-peer allow/block rules (%LOCALAPPDATA%\idnet\access-rules.json):
@@ -46,11 +45,7 @@ const string Usage = """
       -v, --version      print the version and exit
       -h, --help         show this help
 
-    Not available on Windows (the web UI says so too): --exit-node (no iptables MASQUERADE equivalent). Every
-    connection is full tunnel — 0.0.0.0/1 + 128.0.0.0/1 through the Wintun adapter, with a host route that keeps this
-    client's own traffic to the server on the physical interface and LAN-bypass subnets from routing.json staying out.
-    exit-rules still stores and applies its DEFAULT here — domain matching needs this machine's DNS observed (the
-    redirection is Linux-only in v1).
+    Not available on Windows yet (the web UI says so too): --exit-node — NATting the overlay range needs a WFP callout driver, deferred to v2; run the exit node on a Linux or macOS member. Everything else is at parity with them: every connection is full tunnel — 0.0.0.0/1 + 128.0.0.0/1 through the Wintun adapter, with a host route that keeps this client's own traffic to the server on the physical interface and LAN-bypass subnets from routing.json staying out; per-domain exit rules work too — while they are active, the default-route-owning network interface's DNS servers point at this machine's local resolver (restored exactly when done).
 
     Needs elevation (creates/opens the Wintun adapter, edits routes): run from an administrator terminal, or install
     it as a service (scripts/install-service-windows.ps1). State lives under %LOCALAPPDATA%\idnet\.
