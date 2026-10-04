@@ -2,6 +2,10 @@
 
 Newest first.
 
+## 2026-10-04 (local exit node: active-gateway reporting fix)
+
+- **Updated** [client/local-exit-node](/knowledge/client/local-exit-node.md) — picking "this device (own internet)" on the Connection page used to look like a no-op: `/api/state.activeGateway` was read from `MeshNode.PickExitPeer`, which treats `"local"` as a non-gateway and falls through to an arbitrary mesh node, so the SSE frame right after the pick reverted the UI's selection. Now `Engine.ActiveGatewayNodeId` reports the sentinel while `LocalExitRouter.IsLocalDefault` is true (kernel ground truth — unsupported platforms / failed switches still report the real gateway) and a fresh state frame follows each async apply (`SelectGateway` + policy hot-reload).
+
 ## 2026-10-04 (desktop platform parity)
 
 - **Created** [core/win-dns-override](/knowledge/core/win-dns-override.md) — Windows form of system-DNS redirection: the default-route adapter's DNS server list pointed at this host via one iphlpapi `SetCurrentAddressEntries` call; exact snapshot/restore + state-file crash recovery, stale-marker detection, port-53-only constraint (an interface DNS list has no per-server ports — while live, the local resolver binds loopback:53). No kernel mode, no netsh.
