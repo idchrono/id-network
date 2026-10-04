@@ -144,7 +144,7 @@ public sealed class Engine
         lock (_gate) s = _session;
         if (s is null || s.TornDown) return; // idle, or a teardown already owns this session — nothing live to re-apply on
         AppLog.Add("exit routing: settings changed mid-session — re-applying local DNS plumbing");
-        _ = Task.Run(() => { try { EnsureLocalDns(s, s.Node.Dns); if (s.LocalExit is { } le) le.Apply(); /* plan local-exit-node: the default may have crossed the local boundary */ } catch (Exception e) { AppLog.Add($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
+        _ = Task.Run(() => { try { EnsureLocalDns(s, s.Node.Dns); if (s.LocalExit is { } le) { le.Apply(); FireStateChanged(); /* plan local-exit-node: the default may have crossed the local boundary — report the new active gateway once applied */ } } catch (Exception e) { AppLog.Add($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
     }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
@@ -184,10 +184,10 @@ public sealed class Engine
         get { var s = _session; return s is null ? [] : s.Node.GetAvailableGateways(); }
     }
 
-    /// <summary>The node id of the currently active exit-node gateway (null when none).</summary>
+    /// <summary>The node id of the currently active exit-node gateway — or the client-side "local" sentinel when this session runs in local-default mode (plan local-exit-node): unmapped traffic then exits through this machine's own internet, so no mesh node is "active". The router's live flag is authoritative: it flips only once the kernel has actually switched modes, and a platform without per-destination routing never creates one — there the read falls back to the real gateway.</summary>
     public string? ActiveGatewayNodeId
     {
-        get { var s = _session; return s?.Node.ActiveGatewayNodeId; }
+        get { var s = _session; return s is null ? null : (s.LocalExit?.IsLocalDefault == true ? Gateway.Local : s.Node.ActiveGatewayNodeId); }
     }
 
     /// <summary>Live DNS-observation status for verification (plan exit-node-domain-rules): whether the local resolver is
@@ -237,7 +237,7 @@ public sealed class Engine
         // A real pick dominates everything (all traffic via that node); "local" and auto-pick let the policy's default + rules decide. Either way the effective default may have flipped — re-derive per-destination routes on a worker thread so route commands never block this call.
         s.Node.SetPreferredGateway(nodeIdHex, notifyServer: !isLocal);
         AppLog.Add(isLocal ? "gateway: local exit node selected (this machine's own internet)" : nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: selected exit-node {nodeIdHex}");
-        if (s.LocalExit is { } le) _ = Task.Run(() => { try { le.Apply(); } catch (Exception e) { AppLog.Add($"local-exit: could not re-apply after the gateway change: {e.Message} — the next observation retry will pick it up"); } });
+        if (s.LocalExit is { } le) _ = Task.Run(() => { try { le.Apply(); FireStateChanged(); /* plan local-exit-node: the mode may have just flipped — push a fresh frame so the UI reports the new active gateway once the kernel has switched */ } catch (Exception e) { AppLog.Add($"local-exit: could not re-apply after the gateway change: {e.Message} — the next observation retry will pick it up"); } });
         FireStateChanged();
         return null;
     }

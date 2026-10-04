@@ -4,11 +4,14 @@ title: Local exit node (direct-internet gateway)
 description: "local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh, driven by DNS observation.
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-04T00:00:00Z }
+generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-04T15:56:29Z }
 sources:
   - id: plan
     resource: plans/features/local-exit-node.md
     title: Feature plan (semantics + acceptance criteria)
+  - id: engine
+    resource: src/IdNet.Client.Core/Tunnel/Engine.cs
+    title: Session lifecycle — SelectGateway sentinel handling, ActiveGatewayNodeId reporting, state frames after async apply
   - id: router
     resource: src/IdNet.Client.Core/Tunnel/LocalExitRouter.cs
     title: Per-destination route manager (mode switch, diffing, state file)
@@ -58,6 +61,7 @@ Make "this machine's own internet" a selectable exit destination, on equal footi
 # Interface & capability flag
 
 - UI: "this device (own internet)" entry in BOTH gateway selects (Connection picker + rule rows) and mirrored into the read-only Routing default; on unsupported OSes the entry stays visible but DISABLED with `platform.localExitReason` in its tooltip, and a stale local pick shows an explanatory status line instead of pretending. `/api/state.platform.{localExit,localExitReason}` carries the capability (same ask-don't-assume pattern as exit-node).
+- **Active-gateway reporting.** While the session's router actually runs LOCAL-default mode, `Engine.ActiveGatewayNodeId` reports the `"local"` sentinel itself — NOT a mesh node: it is gated on `LocalExitRouter.IsLocalDefault`, which flips only once the kernel has switched (a failed switch or an unsupported platform keeps reporting the real gateway, so `/api/state.activeGateway` never lies about where unmapped traffic leaves). A fresh state frame follows each async apply (`SelectGateway` live pick + policy hot-reload), so the Connection picker shows "this device" as selected as soon as the mode lands instead of reverting to a mesh node.
 - CLI: `exit-rules add local --pattern '…'` / `default set local` work on every platform (the file is shared); at connect time an unsupported OS logs its fallback instead of failing.
 - All three desktop platforms support it (plan [desktop-platform-parity](/plans/features/desktop-platform-parity.md)): Linux via ip-rules, macOS + Windows via per-/32 host routes. A platform without dynamic route management would refuse by name (`LocalExitUnsupported`) and the engine degrades to plain mesh routing instead of dead-ending the host's internet — no current desktop platform does.
 
