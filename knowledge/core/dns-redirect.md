@@ -4,7 +4,7 @@ title: System-DNS redirection (IDNETDNS nat chain)
 description: Named iptables nat chain redirecting the host's own DNS to the local resolver, with mark + overlay loop avoidance.
 tags: [core, linux, dns, iptables]
 status: stable
-generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-02T07:13:03Z }
+generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-05T04:03:59Z }
 sources:
   - id: impl
     resource: src/IdNet.Core/Net/DnsRedirect.cs
@@ -13,7 +13,7 @@ sources:
 
 # Purpose
 
-Make the machine use its local resolver (`127.0.0.1:<port>`) for DNS without any resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed while [per-domain exit routing](/knowledge/client/exit-node-domain-routing.md) rules are active, removed on disconnect and by crash recovery (`cleanup-routing`).
+Make the machine use its local resolver (`127.0.0.1:<port>`) for DNS without any resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed while [per-domain exit routing](/knowledge/client/exit-node-domain-routing.md) WISHES observation (rules present, or observe-only [capture mode](/knowledge/client/domain-capture-mode.md) with zero rules), removed on disconnect and by crash recovery (`cleanup-routing`).
 
 # Design
 

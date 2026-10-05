@@ -1,0 +1,61 @@
+---
+type: Domain
+title: Domain capture mode (observe-only DNS + bulk rules)
+description: Turn on DNS observation with zero exit rules, record every resolved domain for the session, and create exit-rules in one shot from what was captured.
+tags: [client, tunnel, dns, gateway]
+status: stable
+generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-05T04:03:59Z }
+sources:
+  - id: plan
+    resource: plans/features/exit-node-domain-capture.md
+    title: Feature plan (scope + acceptance criteria)
+  - id: policy
+    resource: src/IdNet.Client.Core/Tunnel/ExitRoutingPolicy.cs
+    title: WantsObservation wish decoupled from rule count
+  - id: map
+    resource: src/IdNet.Client.Core/Tunnel/IpDomainMap.cs
+    title: Capture registry (capped LRU) alongside the TTL'd routing entries
+  - id: file
+    resource: src/IdNet.Client.Core/Storage/CapturedDomainsFile.cs
+    title: captured-domains.json disk mirror for one-shot CLI readers
+  - id: log
+    resource: src/IdNet.Client.Core/Tunnel/DomainCaptureLog.cs
+    title: Debounced (≤1 write/s) registry→file mirroring per session
+  - id: patterns
+    resource: src/IdNet.Client.Core/Tunnel/DomainRulePatterns.cs
+    title: The single rule-pattern generator for captured domains
+  - id: endpoints
+    resource: src/IdNet.Client.Core/Web/DomainsEndpoints.cs
+    title: GET /api/domains + POST /api/domains/clear
+---
+
+# Purpose
+
+Per-domain exit routing ([concept](/knowledge/client/exit-node-domain-routing.md)) is opt-in per machine, and observation only ran while ≥1 rule existed — so a fresh machine with zero rules observed nothing, and there was no way to know which domains were worth writing rules for. Capture mode closes that loop: it turns on the same DNS-observation plumbing **with zero rules**, records every domain this host resolves during a session (count + first/last seen), and lets you create exit-rules in one shot from what was captured — from the web UI or `exit-rules add-from-capture`.
+
+The whole point is that capture mode expresses **no routing opinion at all**: it installs the observation plumbing while every candidate list stays empty, so the pick path is byte-identical to today's zero-rule behavior. You watch first, then decide what to route.
+
+# How it works
+
+It reuses the existing per-domain exit-routing pipeline and adds a *wish* that decouples "run the DNS plumbing" from "have rules":
+
+1. **The wish.** `ExitRoutingPolicy` gains a `WantsObservation` flag independent of rule count, carried in its fingerprint (so flipping only the flag fires `Changed`). The effective observation state is: master switch ON AND (≥1 rule OR observe-flag). Master OFF suppresses everything — existing semantics preserved.
+2. **Plumbing.** When the wish is true and there are zero rules, the Engine's local resolver switches to forwarding mode exactly as it does with rules present ([dns-redirect](/knowledge/core/dns-redirect.md) installed), but `RuleCount == 0` so nothing steers traffic — an *observe-only* session. The log line says "capture for rule creation (no rules active)".
+3. **The registry.** Each resolver answer feeds the existing `IpDomainMap`, which now also keeps a **capped LRU capture registry** (`CapturedDomains()`: domain, count, first/last seen UTC) alongside its TTL-bounded routing entries. The two are independent: TTL expiry and `ClearCapture()` never touch each other — the registry is *history for rule creation*, not a steering input. Cap defaults to 10k unique names; eviction is by oldest last-seen so chatty resolvers can't grow it unbounded.
+4. **The disk mirror.** Each session mirrors its round to `~/.config/idnet/captured-domains.json` (mode 0600, atomic tmp+move) via a debounced writer (≤1 write/s while resolving; immediate on clear/teardown). A fresh connect starts a FRESH round — the previous file is cleared before anything resolves. This exists so one-shot CLI readers (`add-from-capture`) can read the list without a live web session.
+5. **Bulk rule creation.** `RoutingSettings.AddExitRules(gateway, patterns)` appends N rules for one gateway in a single validated write: it validates ALL patterns first (one bad regex rejects the whole batch — nothing half-persisted), skips patterns already present verbatim (idempotent re-run = no-op success), and mints ids like every other add. The pattern generator is ONE function (`DomainRulePatterns.For`) shared by UI, file, and rules so they can never disagree: `(?:^|\.)<escaped-domain>$` — the domain itself plus any subdomain at any depth, never a parent or sibling (the classic unanchored-regex footgun).
+
+# Interface
+
+- **Config**: `~/.config/idnet/routing.json` gains top-level `"ObserveDns": bool`. Missing key reads as OFF and is omitted from the file when off (`WhenWritingNull`) — pre-feature files keep their exact old shape.
+- **CLI** (same store, hot-reloaded):
+  - `exit-rules observe on|off` — flip capture mode; enabling prints a privacy note with the mirror path.
+  - `exit-rules add-from-capture <nodeId> [--all | --domain a,b]` — read the disk mirror and bulk-create rules for `<nodeId>` from every captured domain (`--all`) or a named subset. Exactly one selector required; an empty capture list is a reported no-op (non-zero exit).
+- **Web UI**: Routing page → "Domain capture" section: an observe toggle, a live table of captured domains (checkbox per row + select-all over the visible rows), a gateway `<select>`, and "Add rules for selected". It polls `GET /api/domains` (~2 s) only while the page is open; saving goes through the EXISTING single PUT path (`/api/routing`) — no new save endpoint. The 1 Hz stats frame carries `capturedDomainCount` so the badge updates without a list fetch.
+- **API**: `GET /api/domains` → `{ domains: [{ domain, count, firstSeenUtc, lastSeenUtc, suggestedPattern }] }`; `POST /api/domains/clear` empties live registry + file mirror without reconnect.
+
+# Dependencies & scope
+
+- Built entirely on [per-domain exit routing](/knowledge/client/exit-node-domain-routing.md): same resolver, same redirection, same pick path — capture mode only adds the wish flag and the history side-channel. No protocol or server changes; gateways are still ordinary advertised exit nodes.
+- The gateway value in created rules may be the `local` sentinel like any other rule ([local exit node](/knowledge/client/local-exit-node.md)).
+- Engine-level integration tests (`DnsCaptureIntegrationTests`) cover install/teardown, the zero-kernel-changes guard (flag off + no rules ⇒ zone-only, redirection never called), mid-session hot flips without reconnect, and gateway-selection invariance.
