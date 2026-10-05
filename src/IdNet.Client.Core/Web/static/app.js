@@ -14,7 +14,8 @@ const state = {
   capturedDomains: [], // [{domain,count,firstSeenUtc,lastSeenUtc,suggestedPattern}] — live session's capture registry
   captureSelected: {}, // domain -> true; survives the ~2 s re-render so polling never wipes the user's checkboxes
   exitDefault: "",
-  exitRules: [], // [{id, pattern, gateway}] — per-domain exit-node routing (plan exit-node-domain-rules)
+  exitGroups: [], // [{name, gateway}] in file order — one label + ONE gateway for a set of patterns (plan exit-node-rule-groups)
+  exitRules: [], // [{id, pattern, gateway, group?}] — per-domain exit-node routing; canonical layout = each group's block then ungrouped last
   accessRules: [],
   gateways: [],
   activeGateway: null,
@@ -181,6 +182,17 @@ function gwOptionsHtml(selected) {
   return html + ids.filter((id) => id !== LOCAL_EXIT).map((id) => `<option value="${esc(id)}"${id === selected ? " selected" : ""}>${esc(gatewayLabel(id))}</option>`).join("");
 }
 
+// Canonical layout: each group's members form ONE contiguous block (groups in file order), ungrouped rules last — so the
+// table top-to-bottom IS the match priority (first matching rule wins). A hand-edited file may interleave blocks; normalize
+// in memory on load and after membership changes, and a save writes back exactly this order. Dangling refs from a hand edit
+// are ungrouped rather than misplaced (the store rejects them at save time anyway).
+function canonicalizeExitRules() {
+  const gIndex = new Map(state.exitGroups.map((g, i) => [String(g.name || "").toLowerCase(), i]));
+  for (const r of state.exitRules) if (!r.group || !gIndex.has(String(r.group).toLowerCase())) r.group = null;
+  const rank = (r) => { const i = gIndex.get(String(r.group || "").toLowerCase()); return i == null ? Infinity : i; };
+  state.exitRules.sort((a, b) => rank(a) - rank(b)); // stable — file order is kept within each block
+}
+
 // The default field is a live mirror of the Connection page's pick (SSE keeps it fresh), with the persisted value as
 // fallback — e.g. one set via CLI or stored by an earlier save while nothing is selected right now.
 function renderExitDefault() {
@@ -200,15 +212,89 @@ function renderExitRouting() {
   if (cb) cb.checked = state.exitEnabled;
 
   $("#exit-rules-empty").style.display = state.exitRules.length ? "none" : "";
-  tbody.innerHTML = state.exitRules
-    .map(
-      (r, i) => `<tr>
-        <td><input class="er-pattern mono" data-i="${i}" value="${esc(r.pattern)}" placeholder="example\\.ru|mail\\." spellcheck="false"></td>
-        <td><select class="er-gateway">${gwOptionsHtml(r.gateway)}</select></td>
-        <td class="row-actions"><button data-exit-del="${i}" class="danger">delete</button></td>
-      </tr>`
-    )
-    .join("");
+  // One walk over the canonical order (group blocks in file order, ungrouped last): each header row is immediately followed by
+  // its members' rows — so what you see top-to-bottom IS the match priority a save writes back. data-i indexes state.exitRules;
+  // header rows are not rules and never advance it. A member's gateway cell mirrors its group's pick (the single source of truth
+  // lives in the header); ungrouped rows keep their own select. An empty group still renders its header — fill it from below.
+  let html = "", i = 0;
+  const ruleRow = () => {
+    const r = state.exitRules[i];
+    const g = r.group ? state.exitGroups.find((x) => x.name === r.group) : null; // canonicalized: the ref always resolves (or is null)
+    return `<tr>
+      <td><input class="er-pattern mono" data-i="${i}" value="${esc(r.pattern)}" placeholder="example\\.ru|mail\\." spellcheck="false"></td>
+      ${g ? `<td class="dim er-gw-mirror">via ${esc(gatewayLabel(g.gateway))}</td>` : `<td><select class="er-gateway">${gwOptionsHtml(r.gateway)}</select></td>`}
+      <td class="row-actions"><button data-exit-del="${i}" class="danger">delete</button></td>
+    </tr>`;
+  };
+  for (let gi = 0; gi < state.exitGroups.length; gi++) {
+    const g = state.exitGroups[gi];
+    html += `<tr class="er-group">
+      <td colspan="3"><div class="er-group-cell">
+        <input class="er-gname mono" data-g="${gi}" value="${esc(g.name)}" placeholder="group name (e.g. Youtube Video)" spellcheck="false">
+        <span class="dim">→</span>
+        <select class="er-gateway er-ggw" data-g="${gi}">${gwOptionsHtml(g.gateway)}</select>
+        <button data-exit-addgroup="${gi}" class="ghost">+ pattern</button>
+        <button data-exit-delgroup="${gi}" class="danger ghost">delete group</button>
+      </div></td>
+    </tr>`;
+    while (i < state.exitRules.length && String(state.exitRules[i].group || "").toLowerCase() === g.name.toLowerCase()) html += ruleRow(), i++; // this block's members, contiguous by construction
+  }
+  for (; i < state.exitRules.length; i++) html += ruleRow(); // the ungrouped tail — exactly where "+ add rule" appends today
+  tbody.innerHTML = html || "";
+}
+
+// Group management: create (modal, like every other "add" here), rename + gateway pick happen IN PLACE in the header rows and
+// persist with the one Save click; delete demotes members to ungrouped rules keeping their effective gateway.
+function openNewGroupModal() {
+  showModal(`
+    <h2>New rule group</h2>
+    <div class="field"><label>name <span class="dim">(unique — e.g. "Youtube Video")</span></label><input id="ng-name" placeholder="group name"></div>
+    <div class="field"><label>exit-node for the whole group</label><select id="ng-gateway">${gwOptionsHtml(state.activeGateway || "")}</select></div>
+    <p class="dim hint">Every pattern in this group leaves through that gateway. Fill it from Captured domains below (pick this group as the target) or with “+ pattern” on its row — nothing is stored until you press save.</p>
+    <div class="btns">
+      <button id="ng-save" class="primary">create</button>
+      <button id="ng-cancel" class="ghost">cancel</button>
+      <p id="ng-error" class="error"></p>
+    </div>`);
+  $("#ng-cancel").onclick = closeModal;
+  $("#ng-save").onclick = () => {
+    const name = $("#ng-name").value.trim();
+    if (!name) { $("#ng-error").textContent = "give the group a name"; return; }
+    if (state.exitGroups.some((g) => g.name.toLowerCase() === name.toLowerCase())) { $("#ng-error").textContent = `a group named “${name}” already exists`; return; }
+    state.exitGroups.push({ name, gateway: $("#ng-gateway").value }); // empty for now — its block renders with no rows until patterns land in it
+    closeModal();
+    renderExitRouting();
+    if ($("#capture-group")) renderCapture(); // the capture section's target picker offers this group too
+  };
+}
+
+function deleteGroup(gi) {
+  const g = state.exitGroups[gi];
+  if (!g) return;
+  const members = state.exitRules.filter((r) => r.group === g.name);
+  if (members.length && !confirm(`delete group “${g.name}”? its ${members.length} rule(s) will be kept as ungrouped`)) return;
+  for (const m of members) { m.gateway = g.gateway; m.group = null; } // keep the effective gateway — only the membership goes away
+  state.exitGroups.splice(gi, 1);
+  canonicalizeExitRules(); // demoted rules move to the ungrouped section at the bottom
+  renderExitRouting();
+  if ($("#capture-group")) renderCapture();
+}
+
+// A new member lands at the END of its group's block: before any later group's first rule AND before the ungrouped section, so
+// table order stays == match priority even when this group has no members yet.
+function appendRuleToGroup(rule) {
+  const gIdx = state.exitGroups.findIndex((g) => String(g.name || "").toLowerCase() === String(rule.group || "").toLowerCase());
+  if (gIdx < 0) { state.exitRules.push(rule); return; } // ungrouped: the end of everything, as before
+  let posLaterGroup = -1, posUngrouped = -1;
+  for (let i = 0; i < state.exitRules.length; i++) {
+    const gi = state.exitGroups.findIndex((g) => String(g.name || "").toLowerCase() === String(state.exitRules[i].group || "").toLowerCase());
+    if (gi > gIdx && posLaterGroup < 0) posLaterGroup = i; // first rule of a LATER group — insert before it…
+    else if (state.exitRules[i].group == null && posUngrouped < 0) posUngrouped = i; // …or the ungrouped section, whichever comes first
+  }
+  let pos = state.exitRules.length;
+  if (posLaterGroup >= 0) pos = Math.min(pos, posLaterGroup);
+  if (posUngrouped >= 0) pos = Math.min(pos, posUngrouped);
+  state.exitRules.splice(pos, 0, rule);
 }
 
 async function refreshRoutingSettings() {
@@ -218,7 +304,9 @@ async function refreshRoutingSettings() {
     state.exitEnabled = data.exitRulesEnabled !== false; // missing key (old file) reads as on, like the store does
     state.observeDns = data.observeDns === true; // missing key (pre-feature file) reads as off — observation follows rule presence
     state.exitDefault = (data.exitNodes && data.exitNodes.default) || "";
+    state.exitGroups = ((data.exitNodes && data.exitNodes.groups) || []).map((g) => ({ name: g.name, gateway: g.gateway })); // [] on pre-groups files — the store omits an empty key
     state.exitRules = (data.exitNodes && data.exitNodes.rules) || [];
+    canonicalizeExitRules(); // display order == match priority; dangling refs from a hand edit become ungrouped rows
     const obsCb = $("#observe-dns"); if (obsCb) obsCb.checked = state.observeDns; // the box is in the DOM even while another page shows — keep it honest
     renderLocalSubnets();
     renderExitRouting();
@@ -790,10 +878,42 @@ if (addExitRuleBtn) addExitRuleBtn.onclick = () => {
 
 $("#exit-rules").addEventListener("click", (e) => {
   const i = e.target.dataset.exitDel;
-  if (i == null) return;
-  state.exitRules.splice(Number(i), 1); // unsaved edit — no confirm, nothing persisted yet
-  renderExitRouting();
+  if (i != null) { state.exitRules.splice(Number(i), 1); renderExitRouting(); return; } // unsaved edit — no confirm, nothing persisted yet
+  const gi = e.target.dataset.exitDelgroup;
+  if (gi != null) { deleteGroup(Number(gi)); return; }
+  const ai = e.target.dataset.exitAddgroup; // a manual pattern straight into this group's block (gateway inherited from the header)
+  if (ai != null) {
+    const g = state.exitGroups[Number(ai)];
+    if (!g) return;
+    appendRuleToGroup({ id: "", pattern: "", gateway: g.gateway, group: g.name });
+    renderExitRouting();
+  }
 });
+
+// In-place header edits: rename + gateway pick live in the group's own row and persist with the one Save click. "change" (not
+// per-keystroke input) so a re-render never steals focus mid-typing; an invalid name is reverted by re-rendering from state.
+$("#exit-rules").addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.classList.contains("er-gname")) {
+    const gi = Number(t.dataset.g);
+    const g = state.exitGroups[gi];
+    const name = String(t.value || "").trim();
+    if (!g || !name) { renderExitRouting(); return; } // empty: revert for now — the store rejects it at save time with a message either way
+    if (state.exitGroups.some((x, i2) => i2 !== gi && x.name.toLowerCase() === name.toLowerCase())) { toast("a group already has that name", true); renderExitRouting(); return; }
+    const old = g.name;
+    g.name = name; // the rename carries its members along — refs are names (matched case-insensitively by the store)
+    for (const r of state.exitRules) if ((r.group || "").toLowerCase() === old.toLowerCase()) r.group = name;
+    renderExitRouting();
+  } else if (t.classList.contains("er-ggw")) { // the group's ONE gateway — members mirror it, no per-row pick anymore
+    const g = state.exitGroups[Number(t.dataset.g)];
+    if (!g) return;
+    g.gateway = t.value;
+    renderExitRouting(); // refreshes every member's "via …" mirror in one pass (a re-render drops unsaved pattern edits, exactly like "+ add rule" always did)
+  }
+});
+
+const newGroupBtn = $("#new-group");
+if (newGroupBtn) newGroupBtn.onclick = () => openNewGroupModal();
 
 // The master switch applies immediately on its own (one click flips the feature live — rules are kept but ignored when off).
 const exitEnabledCb = $("#exit-enabled");
@@ -810,14 +930,30 @@ if (exitEnabledCb) exitEnabledCb.onchange = async () => {
 
 // The ONE save path for the rules table: reads every row back from the DOM and PUTs them all. "add selected to rules"
 // (the capture section below) appends rows into this same editor and calls this, so there is no second save endpoint.
+// Group header rows are read too — a member's saved gateway IS its group's pick at save time, and the ref resolves against
+// the headers as typed (a rename that hasn't blurred yet still carries its members along).
 async function saveExitNodes() {
-  const rules = [...document.querySelectorAll("#exit-rules tbody tr")].map((tr, i) => ({
-    id: state.exitRules[i] ? state.exitRules[i].id : "", // new rows carry no id — the store mints one on save
-    pattern: tr.querySelector(".er-pattern").value.trim(),
-    gateway: tr.querySelector(".er-gateway").value,
-  }));
+  const rows = [...document.querySelectorAll("#exit-rules tbody tr")];
+  let ruleIdx = -1;
+  const groups = [], nameToGw = new Map(); // first header wins for resolution — duplicate names are rejected by the store with a message anyway
+  for (const tr of rows) if (tr.classList.contains("er-group")) {
+    const gname = tr.querySelector(".er-gname").value.trim(), ggw = tr.querySelector(".er-ggw").value;
+    groups.push({ name: gname, gateway: ggw });
+    if (!nameToGw.has(gname.toLowerCase())) nameToGw.set(gname.toLowerCase(), { name: gname, gateway: ggw });
+  }
+  const rules = rows.filter((tr) => !tr.classList.contains("er-group")).map((tr) => {
+    ruleIdx++;
+    const r = state.exitRules[ruleIdx] || {}; // new rows carry no id — the store mints one on save
+    const ref = nameToGw.get(String(r.group || "").toLowerCase());
+    return {
+      id: r.id || "",
+      pattern: tr.querySelector(".er-pattern").value.trim(),
+      gateway: ref ? ref.gateway : (tr.querySelector(".er-gateway")?.value ?? ""), // grouped members inherit the group's pick; ungrouped rows keep their own select
+      group: ref ? ref.name : null,
+    };
+  });
   try {
-    await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitRulesEnabled: state.exitEnabled, exitNodes: { default: state.activeGateway || state.exitDefault || null, rules } }) }); // the default is stored from the Connection page's pick — not editable here
+    await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitRulesEnabled: state.exitEnabled, exitNodes: { default: state.activeGateway || state.exitDefault || null, groups, rules } }) }); // the default is stored from the Connection page's pick — not editable here
     toast("exit-node routing saved — applies to the live session without reconnect");
     await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids
     return true;
@@ -863,8 +999,17 @@ function renderCapture() {
   const tbody = $("#capture-table tbody");
   if (!tbody) return; // not on this build — nothing to do
 
+  // Target picker: a group (its gateway is implied and shown as the note below) or "(no group)" + an explicit gateway, like before groups.
+  const gSel = $("#capture-group");
+  if (gSel) {
+    const prev = gSel.value || "";
+    gSel.innerHTML = '<option value="">(no group)</option>' + state.exitGroups.map((g) => `<option value="${esc(g.name)}">${esc(g.name)}</option>`).join("");
+    if ([...gSel.options].some((o) => o.value === prev)) gSel.value = prev; // a poll re-render must not wipe the user's pick (same rule as the checkboxes)
+  }
+
   const gwSel = $("#capture-gateway");
   if (gwSel) { const prev = gwSel.value || state.activeGateway || ""; gwSel.innerHTML = captureGwOptionsHtml(prev); }
+  syncCaptureTarget(); // group picked → hide the gateway select, show "→ <gateway>" instead; "(no group)" → back to it
 
   const rows = visibleCaptured();
   const shown = rows.slice(0, CAPTURE_RENDER_CAP);
@@ -880,6 +1025,20 @@ function renderCapture() {
   if (empty) empty.style.display = rows.length ? "none" : "";
   syncCaptureSelectAll();
 }
+
+function syncCaptureTarget() { // keeps the two target controls honest with each other on every render and pick change
+  const gSel = $("#capture-group"), gwSel = $("#capture-gateway"), note = $("#capture-target-note");
+  if (!gSel || !gwSel) return;
+  const g = state.exitGroups.find((x) => x.name === (gSel.value || ""));
+  gwSel.style.display = g ? "none" : "";
+  if (note) {
+    note.classList.toggle("hidden", !g);
+    if (g) note.textContent = `→ ${gatewayLabel(g.gateway)}`; // the group's ONE gateway — what every new rule will carry
+  } else if (!g && gwSel.value === "") gwSel.value = state.activeGateway || ""; // nothing picked yet: prefill like before groups
+}
+
+const captureGroupEl = $("#capture-group"); // guarded like every other optional element — the SPA asks, never assumes
+if (captureGroupEl) captureGroupEl.addEventListener("change", syncCaptureTarget);
 
 function syncCaptureSelectAll() { // select-all reflects what is SHOWN, like a normal table header box
   const all = $("#capture-all");
@@ -906,8 +1065,11 @@ if (captureAllEl) captureAllEl.addEventListener("change", () => {
 });
 
 $("#capture-add").onclick = async () => {
-  const gateway = $("#capture-gateway").value || "";
-  if (!gateway) { toast("pick a gateway for the new rules first", true); return; }
+  const groupEl = $("#capture-group");
+  const groupName = (groupEl && groupEl.value) || ""; // "" = ungrouped rules for the picked gateway, exactly like before groups
+  const targetGroup = state.exitGroups.find((g) => g.name === groupName);
+  const gateway = targetGroup ? targetGroup.gateway : ($("#capture-gateway").value || "");
+  if (!gateway) { toast(targetGroup ? "the group has no exit-node yet — pick one in its row first" : "pick a gateway for the new rules first", true); return; }
   const chosen = state.capturedDomains.filter((d) => state.captureSelected[d.domain]); // everything selected, not just what the current filter shows
   if (chosen.length === 0) { toast("select at least one captured domain first", true); return; }
 
@@ -915,7 +1077,7 @@ $("#capture-add").onclick = async () => {
   let added = 0, skipped = 0;
   for (const d of chosen) { // suggestedPattern comes from the ONE shared generator — exactly what lands in routing.json
     if (existing.has(d.suggestedPattern)) { skipped++; continue; } // already ruled: re-clicking is idempotent, like add-from-capture on the CLI
-    state.exitRules.push({ id: "", pattern: d.suggestedPattern, gateway });
+    appendRuleToGroup({ id: "", pattern: d.suggestedPattern, gateway, group: targetGroup ? groupName : null }); // end of its block — table order stays == match priority
     existing.add(d.suggestedPattern); added++;
   }
   if (added === 0) { toast(`all ${skipped} selected domain(s) already have a rule — nothing to add`); return; }

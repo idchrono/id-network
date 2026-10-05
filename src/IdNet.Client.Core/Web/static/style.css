@@ -120,6 +120,12 @@ td .mono, .mono { font-family: var(--mono); font-size: 12.5px; }
 .row-actions button { font-size: 12px; }
 tr.active-prof td.name::after { content: " ●"; color: var(--accent); }
 
+/* rule-group header rows (plan exit-node-rule-groups): one band per group — name + its ONE gateway, members below inherit it */
+#exit-rules tr.er-group > td { background: var(--panel-2); border-top: 1px solid var(--line); padding: 6px 10px; }
+#exit-rules .er-group-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#exit-rules .er-gname { width: auto; min-width: 220px; max-width: 340px; font-weight: 600; }
+#exit-rules .er-group-cell button { font-size: 12px; flex-shrink: 0; }
+
 #log {
   background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
   padding: 10px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5;

@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-10-05 (named rule groups)
+
+- **Updated** [client/routing-settings](/knowledge/client/routing-settings.md) — `ExitNodes.Groups` ([{Name,Gateway}]) + optional per-rule `"Group"` membership ref; group validation rules (name non-empty ≤ 64 chars, unique case-insensitively, gateway non-empty, refs must resolve); new tri-state merge semantics (`MergeExitBlock`: absent slot = keep stored, present replaces/clears, validated on the MERGED result under one lock) — commit `6b9340a`.
+- **Updated** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — groups are organizational only (the policy fingerprint ignores names; flat file order stays the single priority truth); UI group header rows in canonical layout ([G1][G2]…[ungrouped last]), new-group modal, delete demotes members instead of cascade-deleting, capture add-selected can target a group; PUT body is per-key tri-state parsed as a raw JSON tree because .NET 10 POCO binding collapses "key absent" with explicit null.
+- **Updated** [client/domain-capture-mode](/knowledge/client/domain-capture-mode.md) — web UI "Add rules for selected" targets either one of the exit-node rule groups or a raw gateway (group-targeted adds carry the membership ref).
+
 ## 2026-10-05 (domain capture mode)
 
 - **Created** [client/domain-capture-mode](/knowledge/client/domain-capture-mode.md) — observe-only DNS with zero exit rules: `ExitRoutingPolicy.WantsObservation` wish decoupled from rule count, per-session capped-LRU capture registry in `IpDomainMap`, debounced mirror to `captured-domains.json` (fresh round each connect), bulk `AddExitRules` + CLI `exit-rules observe on|off | add-from-capture <nodeId> [--all|--domain a,b]`, web-UI capture panel over `GET /api/domains`. Expresses no routing opinion while capturing — pick path byte-identical to today's zero-rule state (commit `f26f671`).

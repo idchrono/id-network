@@ -116,6 +116,7 @@
       <div class="net-head">
         <span class="dim">Per-domain exit-node routing — regex rules + default (first matching rule wins)</span>
         <span class="spacer"></span>
+        <button id="new-group" class="ghost">+ new group</button>
         <button id="add-exit-rule" class="ghost">+ add rule</button>
         <button id="save-exit-nodes" class="primary">save</button>
       </div>
@@ -149,7 +150,9 @@
 
         <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
           <input id="capture-filter" placeholder="filter…" spellcheck="false" style="flex:1">
-          <select id="capture-gateway" title="gateway for the new rules"></select>
+          <select id="capture-group" title="target rule group for the new rules"></select>
+          <span id="capture-target-note" class="dim mono hidden"></span>
+          <select id="capture-gateway" title="gateway for the new ungrouped rules"></select>
           <button id="capture-add" class="primary">add selected to rules</button>
         </div>
 
@@ -159,10 +162,10 @@
         </table>
         <p id="capture-empty" class="dim">nothing captured yet — turn on observe-only capture (or add a rule) and run the app whose traffic you want to route.</p>
 
-        <p class="dim hint">Each selected row becomes one rule with pattern <code>(?:^|.)domain$</code> — it matches that domain and its subdomains, never a parent. "add selected" inserts them into the rules table above and saves through the normal path (applies live without reconnect). The list is machine-local only (<code>~/.config/idnet/captured-domains.json</code>, 0600 — also read by <code>exit-rules add-from-capture</code>) and starts fresh on every connect.</p>
+        <p class="dim hint">Each selected row becomes one rule with pattern <code>(?:^|.)domain$</code> — it matches that domain and its subdomains, never a parent. "add selected" inserts them into the chosen group (or as ungrouped rules for the picked gateway) in the table above and saves through the normal path (applies live without reconnect). The list is machine-local only (<code>~/.config/idnet/captured-domains.json</code>, 0600 — also read by <code>exit-rules add-from-capture</code>) and starts fresh on every connect.</p>
       </div>
 
-      <p class="dim hint">Rules match this machine's DNS answers (the client observes its own resolver while at least one rule exists) and steer traffic to that exit-node — or to "this device", which sends it out your own internet instead of the mesh; unmatched traffic falls through to the default, then auto-pick. A gateway that is offline simply never matches — traffic continues via the next candidate. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied live without reconnect; the CLI's <code>exit-rules</code> command edits the same file.</p>
+      <p class="dim hint">Rules match this machine's DNS answers (the client observes its own resolver while at least one rule exists) and steer traffic to that exit-node — or to "this device", which sends it out your own internet instead of the mesh; unmatched traffic falls through to the default, then auto-pick. A gateway that is offline simply never matches — traffic continues via the next candidate. Rules can be collected into named groups (one name + ONE exit-node per group, e.g. "Youtube Video") — every pattern in the group leaves through that gateway and is tried in table order like everything else; deleting a group keeps its rules as ungrouped ones. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied live without reconnect; the CLI's <code>exit-rules</code> command edits the same file.</p>
     </section>
 
   </div>

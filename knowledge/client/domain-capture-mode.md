@@ -4,7 +4,7 @@ title: Domain capture mode (observe-only DNS + bulk rules)
 description: Turn on DNS observation with zero exit rules, record every resolved domain for the session, and create exit-rules in one shot from what was captured.
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-05T04:03:59Z }
+generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-05T13:37:15Z }
 sources:
   - id: plan
     resource: plans/features/exit-node-domain-capture.md
@@ -51,7 +51,7 @@ It reuses the existing per-domain exit-routing pipeline and adds a *wish* that d
 - **CLI** (same store, hot-reloaded):
   - `exit-rules observe on|off` — flip capture mode; enabling prints a privacy note with the mirror path.
   - `exit-rules add-from-capture <nodeId> [--all | --domain a,b]` — read the disk mirror and bulk-create rules for `<nodeId>` from every captured domain (`--all`) or a named subset. Exactly one selector required; an empty capture list is a reported no-op (non-zero exit).
-- **Web UI**: Routing page → "Domain capture" section: an observe toggle, a live table of captured domains (checkbox per row + select-all over the visible rows), a gateway `<select>`, and "Add rules for selected". It polls `GET /api/domains` (~2 s) only while the page is open; saving goes through the EXISTING single PUT path (`/api/routing`) — no new save endpoint. The 1 Hz stats frame carries `capturedDomainCount` so the badge updates without a list fetch.
+- **Web UI**: Routing page → "Domain capture" section: an observe toggle, a live table of captured domains (checkbox per row + select-all over the visible rows), a TARGET `<select>` — either one of the exit-node rule groups or a raw gateway — and "Add rules for selected". Group-targeted adds land as members carrying that group's membership ref; gateway-targeted ones are plain ungrouped rules. It polls `GET /api/domains` (~2 s) only while the page is open; saving goes through the EXISTING single PUT path (`/api/routing`) — no new save endpoint. The 1 Hz stats frame carries `capturedDomainCount` so the badge updates without a list fetch.
 - **API**: `GET /api/domains` → `{ domains: [{ domain, count, firstSeenUtc, lastSeenUtc, suggestedPattern }] }`; `POST /api/domains/clear` empties live registry + file mirror without reconnect.
 
 # Dependencies & scope

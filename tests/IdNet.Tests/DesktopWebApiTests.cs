@@ -18,6 +18,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     private readonly string _profilesPath;
     private readonly string _accessRulesPath;
+    private readonly string _routingPath;
     private readonly DesktopApp _app;
     private ClientWebServer _web = null!;
     private HttpClient _http = null!;
@@ -30,7 +31,8 @@ public class DesktopWebApiTests : IAsyncLifetime
         var tmp = Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N"));
         _profilesPath = tmp + "-profiles.json";
         _accessRulesPath = tmp + "-rules.json"; // temp rule file — keep the test off ~/.config/idnet
-        _app = new DesktopApp(_profilesPath, accessRulesPath: _accessRulesPath);
+        _routingPath = tmp + "-routing.json";   // same for routing: /api/routing writes must never touch the real user's file
+        _app = new DesktopApp(_profilesPath, accessRulesPath: _accessRulesPath, routingPath: _routingPath);
     }
 
     public Task InitializeAsync()
@@ -48,6 +50,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         _app.Dispose(); // stops the access-rule file watcher
         try { File.Delete(_profilesPath); } catch { /* temp cleanup */ }
         try { File.Delete(_accessRulesPath); } catch { /* temp cleanup */ }
+        try { File.Delete(_routingPath); } catch { /* temp cleanup */ }
     }
 
     private Task<HttpResponseMessage> SendAsync(HttpMethod m, string path, object? body = null, string? rawBody = null)
@@ -545,6 +548,78 @@ public class DesktopWebApiTests : IAsyncLifetime
     {
         var res = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "", action = "block" });
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+    }
+
+    // ---- /api/routing: exit-node rules + groups (plan exit-node-rule-groups) -------------------
+
+    [Fact]
+    public async Task Routing_Rules_And_Groups_Roundtrip_Over_Http()
+    {
+        // the full UI-shaped save: default pick + one group with a member rule + an ungrouped rule (wire format — `default` is a C# keyword)
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"default":"gw-def","groups":[{"name":"Youtube Video","gateway":"gw-ru"}],"rules":[{"pattern":"(?:^|.)youtube\\.com$","gateway":"gw-ru","group":"Youtube Video"},{"pattern":"mail\\.","gateway":"gw-x","group":null}]}}""");
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+
+        using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
+        var en = doc.RootElement.GetProperty("exitNodes");
+        Assert.Equal("gw-def", en.GetProperty("default").GetString()); // camelCase over the wire…
+        var groups = en.GetProperty("groups").EnumerateArray().ToList();
+        Assert.Single(groups);
+        Assert.Equal("Youtube Video", groups[0].GetProperty("name").GetString());
+        Assert.Equal("gw-ru", groups[0].GetProperty("gateway").GetString());
+        var rules = en.GetProperty("rules").EnumerateArray().ToList();
+        Assert.Equal(2, rules.Count);
+        Assert.Equal("Youtube Video", rules[0].GetProperty("group").GetString()); // …the membership ref survives…
+        Assert.False(rules[1].TryGetProperty("group", out _)); // …and an ungrouped rule omits the key (the WhenWritingNull contract)
+
+        // a rules-only PUT — no default, no groups keys — must keep BOTH stored values: absent = keep, per slot
+        var put2 = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"mail\\.","gateway":"gw-x"}]}}""");
+        Assert.Equal(HttpStatusCode.OK, put2.StatusCode);
+        using var doc2 = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
+        var en2 = doc2.RootElement.GetProperty("exitNodes");
+        Assert.Equal("gw-def", en2.GetProperty("default").GetString()); // the absent default key did not clear the pick…
+        Assert.Single(en2.GetProperty("groups").EnumerateArray().ToList()); // …nor wipe the groups (pre-groups clients keep working)
+
+        // explicit values DO change things: null clears the pick, [] clears both lists — the tri-state is deliberate
+        var cleared = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"default":null,"groups":[],"rules":[]}}""");
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        using var doc3 = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
+        var en3 = doc3.RootElement.GetProperty("exitNodes");
+        Assert.False(en3.TryGetProperty("default", out _)); // a null pick omits the key…
+        Assert.Equal(0, en3.GetProperty("groups").GetArrayLength()); // …and explicit empties clear both lists
+    }
+
+    [Fact]
+    public async Task Routing_Bad_Groups_Are_400_And_Nothing_Is_Half_Saved()
+    {
+        // a dangling membership ref is rejected with the store's message…
+        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"Youtube Video","gateway":"gw-ru"}],"rules":[{"pattern":"x\\.","gateway":"gw-x","group":"Nope"}]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Contains("unknown group 'Nope'", await bad.Content.ReadAsStringAsync());
+
+        // duplicate group names are a 400 too — case-insensitively; this body carries NO rules key at all (a groups-only save)
+        var dup = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"YT","gateway":"gw-1"},{"name":"yt","gateway":"gw-2"}]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, dup.StatusCode);
+
+        // a group with an empty gateway is a 400 as well (same rule as every other exit-node id) — also groups-only
+        var nogw = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"YT","gateway":""}]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, nogw.StatusCode);
+
+        // and none of the rejected PUTs persisted anything (validation runs on the merged result before any write)
+        using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
+        Assert.Equal(0, doc.RootElement.GetProperty("exitNodes").GetProperty("groups").GetArrayLength());
+
+        // a valid groups-only save DOES apply — the partial path is not just for rejections: it lands and keeps what was stored (nothing here)
+        var ok = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"YT","gateway":"gw-1"}]}}""");
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        using var doc2 = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
+        Assert.Single(doc2.RootElement.GetProperty("exitNodes").GetProperty("groups").EnumerateArray().ToList());
+
+        // …and clearing the groups while a stored rule still references one is a 400 — callers must demote members first (the UI does)
+        var seed = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"YT","gateway":"gw-1"}],"rules":[{"pattern":"x\\.","gateway":"gw-x","group":"YT"}]}}""");
+        Assert.Equal(HttpStatusCode.OK, seed.StatusCode);
+        var orphan = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, orphan.StatusCode);
+        Assert.Contains("unknown group 'YT'", await orphan.Content.ReadAsStringAsync());
     }
 
     // ---- static UI ---------------------------------------------------------------------------
