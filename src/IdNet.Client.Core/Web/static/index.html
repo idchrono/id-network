@@ -137,6 +137,31 @@
         <div class="mono dim" id="dns-obs-recent" style="margin-top:6px;white-space:pre-line"></div>
       </div>
 
+      <div id="capture" style="margin-top:12px;padding:10px 12px;border:1px solid var(--line,#3a3f4b);border-radius:8px;font-size:13px">
+        <div class="net-head">
+          <strong>Captured domains</strong>
+          <span id="capture-count" class="badge key hidden"></span>
+          <span class="spacer"></span>
+          <button id="capture-clear" class="ghost">clear list</button>
+        </div>
+
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="observe-dns"> observe-only capture <span class="dim">(no rules needed — records every name this machine resolves while connected, so a fresh device can start capturing before it has anything to rule)</span></label>
+
+        <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+          <input id="capture-filter" placeholder="filter…" spellcheck="false" style="flex:1">
+          <select id="capture-gateway" title="gateway for the new rules"></select>
+          <button id="capture-add" class="primary">add selected to rules</button>
+        </div>
+
+        <table id="capture-table">
+          <thead><tr><th style="width:24px"><input type="checkbox" id="capture-all" title="select all shown"></th><th>domain</th><th class="mono dim">count</th><th class="dim">first seen</th><th class="dim">last seen</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p id="capture-empty" class="dim">nothing captured yet — turn on observe-only capture (or add a rule) and run the app whose traffic you want to route.</p>
+
+        <p class="dim hint">Each selected row becomes one rule with pattern <code>(?:^|.)domain$</code> — it matches that domain and its subdomains, never a parent. "add selected" inserts them into the rules table above and saves through the normal path (applies live without reconnect). The list is machine-local only (<code>~/.config/idnet/captured-domains.json</code>, 0600 — also read by <code>exit-rules add-from-capture</code>) and starts fresh on every connect.</p>
+      </div>
+
       <p class="dim hint">Rules match this machine's DNS answers (the client observes its own resolver while at least one rule exists) and steer traffic to that exit-node — or to "this device", which sends it out your own internet instead of the mesh; unmatched traffic falls through to the default, then auto-pick. A gateway that is offline simply never matches — traffic continues via the next candidate. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied live without reconnect; the CLI's <code>exit-rules</code> command edits the same file.</p>
     </section>
 

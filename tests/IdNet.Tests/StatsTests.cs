@@ -254,11 +254,12 @@ public class StatsTests : IDisposable
         store.SetDnsSource(() => status);
         Assert.Null(store.Snapshot().Dns); // a session whose resolver is not running reports nothing either
 
-        status = new(15353, "forwarding", true, ["9.9.9.9:53"], 42, 0, 7, 3, []);
+        status = new(15353, "forwarding", true, ["9.9.9.9:53"], 42, 0, 7, 3, [], 9); // the capture badge rides along too (plan exit-node-domain-capture)
         var snap = store.Snapshot(); // the verification indicators ride every snapshot (the SSE frame pushes them at 1 Hz)
         Assert.NotNull(snap.Dns);
         Assert.Equal("forwarding", snap.Dns!.Mode);
         Assert.True(snap.Dns.RedirectInstalled);
         Assert.Equal(42, snap.Dns.ForwardedQueries);
+        Assert.Equal(9, snap.Dns.CapturedDomainCount); // the UI's "captured domains N" needs no list fetch for it
     }
 }

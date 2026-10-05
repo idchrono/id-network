@@ -28,12 +28,13 @@ public sealed class ExitRoutingPolicy
 
     /// <summary>An immutable compiled snapshot — a reference type so the field can be volatile (atomic swap for readers).
     /// The fingerprint is what makes Set() able to tell "same content" apart from "changed": arrays compare by reference.</summary>
-    private sealed record Snapshot(CompiledRule[] Rules, string? Default, string Fingerprint);
+    private sealed record Snapshot(CompiledRule[] Rules, string? Default, bool WantsObservation, string Fingerprint);
 
     private volatile Snapshot _snapshot;
 
     public ExitRoutingPolicy(string? defaultGateway = null, IEnumerable<ExitNodeRule>? rules = null) =>
-        _snapshot = Compile(defaultGateway, rules ?? []);
+        // A directly-constructed policy observes exactly like the pre-capture feature: ≥1 rule turns it on.
+        _snapshot = Compile(defaultGateway, rules ?? [], (rules?.Any() ?? false));
 
     /// <summary>Raised after a swap that actually changed the content (an equivalent re-set is silent). Subscribers must
     /// marshal — it fires from whichever thread saved/edited the settings.</summary>
@@ -46,13 +47,25 @@ public sealed class ExitRoutingPolicy
     /// starts forwarding and the system-DNS redirection installs) — a bare default never does.</summary>
     public int RuleCount { get { var s = Volatile.Read(ref _snapshot); return s.Rules.Length; } }
 
+    /// <summary>Whether this snapshot wants client-side DNS observation (plan exit-node-domain-capture): the local resolver
+    /// runs in forwarding mode and the system-DNS redirection installs. True with ≥1 rule as before, OR when set explicitly —
+    /// which is what makes observe-only capture possible while zero rules exist.</summary>
+    public bool WantsObservation { get { var s = Volatile.Read(ref _snapshot); return s.WantsObservation; } }
+
     /// <summary>Swaps in a new policy. Atomic for readers; takes effect on the very next packet / state read. An equivalent
     /// re-set (same default + same patterns/gateways in order) is a no-op — <see cref="Changed"/> fires only on real change,
     /// so hot reloads never churn live plumbing over an unchanged file. Throws <see cref="ArgumentException"/> when a pattern
     /// does not compile — callers validate before calling, this is the backstop.</summary>
-    public void Set(string? defaultGateway, IEnumerable<ExitNodeRule> rules)
+    public void Set(string? defaultGateway, IEnumerable<ExitNodeRule> rules) =>
+        // Pre-capture semantics: observation follows rule presence (a bare default never observes).
+        Set(defaultGateway, rules, (rules?.Any() ?? false));
+
+    /// <summary>The same swap with an explicit observation wish (plan exit-node-domain-capture): the caller derives it as
+    /// "master switch on AND (≥1 rule OR observe flag)", so flipping ONLY the flag changes the fingerprint and fires
+    /// <see cref="Changed"/> — hot re-apply of the DNS plumbing without touching any rule.</summary>
+    public void Set(string? defaultGateway, IEnumerable<ExitNodeRule> rules, bool wantsObservation)
     {
-        var next = Compile(defaultGateway, rules);
+        var next = Compile(defaultGateway, rules, wantsObservation);
         if (next.Fingerprint == Volatile.Read(ref _snapshot).Fingerprint) return; // unchanged — no swap, no event
         Volatile.Write(ref _snapshot, next);
         Changed?.Invoke();
@@ -96,16 +109,17 @@ public sealed class ExitRoutingPolicy
 
     /// <summary>Compiles the raw rules into an immutable snapshot. Patterns are case-insensitive and culture-
     /// invariant — DNS names never carry casing or locale meaning.</summary>
-    private static Snapshot Compile(string? defaultGateway, IEnumerable<ExitNodeRule> rules)
+    private static Snapshot Compile(string? defaultGateway, IEnumerable<ExitNodeRule> rules, bool wantsObservation)
     {
         var compiled = new List<CompiledRule>();
         foreach (var r in rules)
             try { compiled.Add(new CompiledRule(new Regex(r.Pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), r.Gateway)); }
             catch (ArgumentException ex) { throw new ArgumentException($"rule '{r.Id}': bad pattern '{r.Pattern}': {ex.Message}", nameof(rules)); }
 
-        // Content identity for the no-op check: default + every rule's raw pattern and gateway, in order. Rule ids are
-        // deliberately excluded — a re-save that mints fresh ids over identical content is not a change.
-        var fp = (defaultGateway ?? "") + "\u0001" + string.Join("\u0002", rules.Select(r => r.Pattern + "\u0003" + r.Gateway));
-        return new Snapshot([.. compiled], defaultGateway, fp);
+        // Content identity for the no-op check: observation wish + default + every rule's raw pattern and gateway, in order.
+        // Rule ids are deliberately excluded — a re-save that mints fresh ids over identical content is not a change; the
+        // observation wish IS included so flipping only the observe flag (same rules) still fires Changed for hot re-apply.
+        var fp = (wantsObservation ? "1" : "0") + "\u0001" + (defaultGateway ?? "") + "\u0001" + string.Join("\u0002", rules.Select(r => r.Pattern + "\u0003" + r.Gateway));
+        return new Snapshot([.. compiled], defaultGateway, wantsObservation, fp);
     }
 }

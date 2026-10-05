@@ -10,6 +10,9 @@ const state = {
   stStats: null,
   localSubnets: [],
   exitEnabled: true, // master switch for the whole feature; a pre-toggle file reads as on
+  observeDns: false, // capture flag (plan exit-node-domain-capture); a pre-feature file reads as off
+  capturedDomains: [], // [{domain,count,firstSeenUtc,lastSeenUtc,suggestedPattern}] — live session's capture registry
+  captureSelected: {}, // domain -> true; survives the ~2 s re-render so polling never wipes the user's checkboxes
   exitDefault: "",
   exitRules: [], // [{id, pattern, gateway}] — per-domain exit-node routing (plan exit-node-domain-rules)
   accessRules: [],
@@ -30,6 +33,7 @@ const pages = {
 function showPage(name) {
   for (const [key, el] of Object.entries(pages)) el.classList.toggle("hidden", key !== name);
   document.querySelectorAll("#navbar button").forEach((b) => b.classList.toggle("active", b.dataset.page === name));
+  setCapturePolling(name === "routing"); // the capture table polls only while its page is visible (plan exit-node-domain-capture)
 }
 $("#navbar").addEventListener("click", (e) => {
   const page = e.target.closest("button")?.dataset.page;
@@ -212,10 +216,13 @@ async function refreshRoutingSettings() {
     const data = await api("/api/routing");
     state.localSubnets = data.localSubnets || [];
     state.exitEnabled = data.exitRulesEnabled !== false; // missing key (old file) reads as on, like the store does
+    state.observeDns = data.observeDns === true; // missing key (pre-feature file) reads as off — observation follows rule presence
     state.exitDefault = (data.exitNodes && data.exitNodes.default) || "";
     state.exitRules = (data.exitNodes && data.exitNodes.rules) || [];
+    const obsCb = $("#observe-dns"); if (obsCb) obsCb.checked = state.observeDns; // the box is in the DOM even while another page shows — keep it honest
     renderLocalSubnets();
     renderExitRouting();
+    renderCapture();
   } catch {}
 }
 
@@ -512,12 +519,16 @@ function renderDnsObs(d) {
   let color, head;
   if (d.mode === "forwarding" && d.redirectInstalled) {
     color = "var(--accent)";
-    head = `observing — system DNS captured via local resolver :${d.port}` + (d.forwardedQueries > 0 ? "" : " · no answers seen yet");
+    const modeNote = state.observeDns && !state.exitRules.length ? " · observe-only capture — no rules yet" : ""; // plan exit-node-domain-capture: same plumbing, nothing routed by it
+    head = `observing — system DNS captured via local resolver :${d.port}` + (d.forwardedQueries > 0 ? "" : " · no answers seen yet") + modeNote;
   } else if (d.mode === "forwarding") {
     color = "var(--warn)"; // the plumbing half that can silently fail: forwarding up, but nothing is being sent to it
     head = "resolver forwards, but system DNS is NOT redirected through it — check the log for the IDNETDNS install step";
+  } else if (state.observeDns) {
+    color = "var(--warn)"; // capture was asked for but the resolver never went forwarding — usually no readable upstreams on this machine
+    head = `observe-only capture is ON, but the local resolver is not forwarding yet (zone-only :${d.port}) — check the log`;
   } else {
-    color = "var(--dim)"; // zone-only resolver: no active rules, so there is deliberately nothing to observe
+    color = "var(--dim)"; // zone-only resolver: no active rules and no observe flag, so there is deliberately nothing to observe
     head = `not observing — no active rules (zone-only resolver :${d.port})`;
   }
   $("#dns-obs-dot").style.cssText = `display:inline-block;width:8px;height:8px;border-radius:50%;background:${color}`;
@@ -525,7 +536,12 @@ function renderDnsObs(d) {
 
   const ups = (d.upstreams || []).join(", ");
   $("#dns-obs-counters").textContent =
-    `forwarded ${d.forwardedQueries} · failed ${d.failedForwards} · mapped names ${d.mappedNames}` + (ups ? ` · via ${ups}` : "");
+    `forwarded ${d.forwardedQueries} · failed ${d.failedForwards} · mapped names ${d.mappedNames}` +
+    ((d.capturedDomainCount || 0) > 0 ? ` · captured domains ${d.capturedDomainCount}` : "") + // the badge without a list fetch (plan exit-node-domain-capture)
+    (ups ? ` · via ${ups}` : "");
+
+  const capBadge = $("#capture-count"); // keep the capture section's count honest between polls from the 1 Hz frame too
+  if (capBadge) { capBadge.textContent = String(d.capturedDomainCount || 0); capBadge.classList.toggle("hidden", !(d.capturedDomainCount > 0)); }
 
   const now = Date.now(); // newest first; the ring is capped server-side at IpDomainMap.RecentLimit
   $("#dns-obs-recent").textContent =
@@ -716,6 +732,7 @@ $("#logout").onclick = () => {
   localStorage.removeItem("idnet.client.token");
   state.token = null;
   if (accessRulesTimer) { clearInterval(accessRulesTimer); accessRulesTimer = null; }
+  setCapturePolling(false); // the capture table's ~2 s poll stops with everything else
   if (es) { es.close(); es = null; }
   showGate();
 };
@@ -791,8 +808,9 @@ if (exitEnabledCb) exitEnabledCb.onchange = async () => {
   }
 };
 
-const saveExitNodesBtn = $("#save-exit-nodes");
-if (saveExitNodesBtn) saveExitNodesBtn.onclick = async () => {
+// The ONE save path for the rules table: reads every row back from the DOM and PUTs them all. "add selected to rules"
+// (the capture section below) appends rows into this same editor and calls this, so there is no second save endpoint.
+async function saveExitNodes() {
   const rules = [...document.querySelectorAll("#exit-rules tbody tr")].map((tr, i) => ({
     id: state.exitRules[i] ? state.exitRules[i].id : "", // new rows carry no id — the store mints one on save
     pattern: tr.querySelector(".er-pattern").value.trim(),
@@ -802,7 +820,135 @@ if (saveExitNodesBtn) saveExitNodesBtn.onclick = async () => {
     await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitRulesEnabled: state.exitEnabled, exitNodes: { default: state.activeGateway || state.exitDefault || null, rules } }) }); // the default is stored from the Connection page's pick — not editable here
     toast("exit-node routing saved — applies to the live session without reconnect");
     await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+
+const saveExitNodesBtn = $("#save-exit-nodes");
+if (saveExitNodesBtn) saveExitNodesBtn.onclick = () => saveExitNodes();
+
+// ---- routing: captured domains (plan exit-node-domain-capture) ---------------------------------
+// The working surface for "connect → run the app → see what it resolved → rule those names in one go". Polls while this
+// page is visible; between polls the 1 Hz stats frame keeps the count badge honest. Selection survives re-renders so a
+// poll landing mid-selection never wipes the checkboxes.
+
+let capturePollTimer = null;
+function setCapturePolling(on) {
+  if (on && !capturePollTimer) { refreshCapturedDomains(); capturePollTimer = setInterval(refreshCapturedDomains, 2000); } // ~every 2 s while visible
+  else if (!on && capturePollTimer) { clearInterval(capturePollTimer); capturePollTimer = null; }
+}
+
+async function refreshCapturedDomains() {
+  try {
+    const data = await api("/api/domains");
+    state.capturedDomains = data.domains || []; // newest first — the server orders by last-seen desc
+    renderCapture();
+  } catch {} // idle / unreachable: keep what we have (empty when no session)
+}
+
+const CAPTURE_RENDER_CAP = 1000; // a pathological round can hold up to 10k names — never build that many rows at once
+
+function visibleCaptured() { // the filter box narrows by substring, case-insensitive
+  const el = $("#capture-filter");
+  const f = (el && el.value || "").toLowerCase();
+  return state.capturedDomains.filter((d) => !f || d.domain.includes(f));
+}
+
+function captureGwOptionsHtml(selected) { // live mesh gateways + the local sentinel, like every other gateway picker here
+  let html = localOptionHtml(selected); // "this device" is a valid rule gateway too (plan local-exit-node) — disabled with its reason where unsupported
+  return html + (state.st.gateways || []).map((g) => `<option value="${esc(g.nodeId)}"${g.nodeId === selected ? " selected" : ""}>${esc(g.name || g.nodeId?.slice(0, 8))}</option>`).join("");
+}
+
+function renderCapture() {
+  const tbody = $("#capture-table tbody");
+  if (!tbody) return; // not on this build — nothing to do
+
+  const gwSel = $("#capture-gateway");
+  if (gwSel) { const prev = gwSel.value || state.activeGateway || ""; gwSel.innerHTML = captureGwOptionsHtml(prev); }
+
+  const rows = visibleCaptured();
+  const shown = rows.slice(0, CAPTURE_RENDER_CAP);
+  tbody.innerHTML = shown.map((d) => `<tr>
+    <td><input type="checkbox" class="cap-check" data-domain="${esc(d.domain)}"${state.captureSelected[d.domain] ? " checked" : ""}></td>
+    <td class="mono">${esc(d.domain)}</td>
+    <td class="mono dim">${d.count}</td>
+    <td class="dim mono">${fmtTime(d.firstSeenUtc)}</td>
+    <td class="dim mono">${fmtTime(d.lastSeenUtc)}</td>
+  </tr>`).join("") + (rows.length > shown.length ? `<tr><td colspan="5" class="dim">…and ${rows.length - shown.length} more — narrow the filter</td></tr>` : "");
+
+  const empty = $("#capture-empty");
+  if (empty) empty.style.display = rows.length ? "none" : "";
+  syncCaptureSelectAll();
+}
+
+function syncCaptureSelectAll() { // select-all reflects what is SHOWN, like a normal table header box
+  const all = $("#capture-all");
+  if (!all) return;
+  const rows = visibleCaptured();
+  all.checked = rows.length > 0 && rows.every((d) => state.captureSelected[d.domain]);
+}
+
+const captureFilterEl = $("#capture-filter");
+if (captureFilterEl) captureFilterEl.addEventListener("input", renderCapture); // re-render on filter; selection lives in state, so it survives
+
+$("#capture-table").addEventListener("change", (e) => {
+  const cb = e.target.closest(".cap-check");
+  if (!cb) return;
+  if (cb.checked) state.captureSelected[cb.dataset.domain] = true; else delete state.captureSelected[cb.dataset.domain]; // no re-render: the box already shows its own state, only select-all needs syncing
+  syncCaptureSelectAll();
+});
+
+const captureAllEl = $("#capture-all");
+if (captureAllEl) captureAllEl.addEventListener("change", () => {
+  const on = captureAllEl.checked;
+  for (const d of visibleCaptured()) if (on) state.captureSelected[d.domain] = true; else delete state.captureSelected[d.domain]; // operates on the SHOWN rows only
+  renderCapture();
+});
+
+$("#capture-add").onclick = async () => {
+  const gateway = $("#capture-gateway").value || "";
+  if (!gateway) { toast("pick a gateway for the new rules first", true); return; }
+  const chosen = state.capturedDomains.filter((d) => state.captureSelected[d.domain]); // everything selected, not just what the current filter shows
+  if (chosen.length === 0) { toast("select at least one captured domain first", true); return; }
+
+  const existing = new Set(state.exitRules.map((r) => r.pattern));
+  let added = 0, skipped = 0;
+  for (const d of chosen) { // suggestedPattern comes from the ONE shared generator — exactly what lands in routing.json
+    if (existing.has(d.suggestedPattern)) { skipped++; continue; } // already ruled: re-clicking is idempotent, like add-from-capture on the CLI
+    state.exitRules.push({ id: "", pattern: d.suggestedPattern, gateway });
+    existing.add(d.suggestedPattern); added++;
+  }
+  if (added === 0) { toast(`all ${skipped} selected domain(s) already have a rule — nothing to add`); return; }
+
+  renderExitRouting(); // the rows are now in the EXISTING editor…
+  const ok = await saveExitNodes(); // …and saved through its ONE path (PUT /api/routing, hot-applied without reconnect)
+  if (!ok) return; // keep the selection for a retry — nothing was persisted
+
+  for (const d of chosen) delete state.captureSelected[d.domain]; // they are rules now: uncheck on the next render
+  renderCapture();
+  toast(`added ${added} rule(s)${skipped ? `, skipped ${skipped} already covered` : ""}`);
+};
+
+$("#capture-clear").onclick = async () => {
+  try {
+    await api("/api/domains/clear", { method: "POST" }); // empties the live registry AND its disk mirror, no reconnect — a fresh round starts now
+    state.capturedDomains = [];
+    state.captureSelected = {};
+    renderCapture();
+    toast("captured domains cleared");
   } catch (e) { toast(e.message, true); }
+};
+
+const observeCb = $("#observe-dns");
+if (observeCb) observeCb.onchange = async () => {
+  try {
+    await api("/api/routing", { method: "PUT", body: JSON.stringify({ observeDns: observeCb.checked }) }); // one new optional field on the existing save path — no new endpoint; a live session re-applies its DNS plumbing on the policy swap it causes
+    state.observeDns = observeCb.checked;
+    toast(observeCb.checked ? "observe-only capture ON — every name this machine resolves is recorded (machine-local only, cleared each connect); a live session picks it up without reconnect" : "observe-only capture off");
+  } catch (e) {
+    observeCb.checked = !observeCb.checked; // revert the box on failure so it never lies about state
+    toast(e.message, true);
+  }
 };
 
 if (state.token) enter(state.token);

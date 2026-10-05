@@ -20,6 +20,7 @@ public sealed class RoutingSettings : IDisposable
     private readonly string _path;
     private List<string> _localSubnets;
     private bool? _exitEnabled; // null = never set on this machine — treated as ON, so pre-toggle files keep working
+    private bool? _observeDns;  // null = never set (pre-feature file) — treated as OFF: observation follows rule presence only
     private string? _defaultExitNode;
     private List<ExitNodeRule> _exitRules;
     private FileSystemWatcher? _watcher;
@@ -41,7 +42,7 @@ public sealed class RoutingSettings : IDisposable
         _path = path ?? DefaultPath;
         var dir = Path.GetDirectoryName(_path);
         if (dir is not null) try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
-        (_localSubnets, _exitEnabled, _defaultExitNode, _exitRules) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _exitEnabled, _observeDns, _defaultExitNode, _exitRules) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -63,17 +64,37 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
-    /// <summary>Swaps the shared policy to match current state: stored default+rules when enabled, EMPTY when disabled. Called with
-    /// <c>_gate</c> held from every mutation and reload.</summary>
+    /// <summary>The observe-only capture flag (plan exit-node-domain-capture): when on, DNS observation runs even with ZERO
+    /// rules — solving the chicken-and-egg where a fresh machine cannot start capturing before it has something to rule.
+    /// A missing key (pre-feature files) reads as off: observation follows rule presence exactly as before.</summary>
+    public bool ObserveDns { get { lock (_gate) return _observeDns ?? false; } }
+
+    /// <summary>Sets the observe flag and re-applies the shared policy in place — flipping it alone changes the policy's
+    /// fingerprint, so a live session installs/removes its DNS plumbing hot (no reconnect), like any rule edit. Returns null when persisted.</summary>
+    public string? SetObserveDns(bool on)
+    {
+        lock (_gate)
+        {
+            _observeDns = on;
+            PersistLocked();
+            ApplyPolicyLocked(); // fingerprint no-op check inside — an unchanged state fires nothing
+        }
+        return null;
+    }
+
+    /// <summary>Swaps the shared policy to match current state: stored default+rules when enabled, EMPTY when disabled. The
+    /// observation wish is "enabled AND (≥1 rule OR observe flag)" — so a bare observe-on with zero rules still turns on the
+    /// plumbing while expressing NO routing opinion at all (plan exit-node-domain-capture). Called with <c>_gate</c> held from every mutation and reload.</summary>
     private void ApplyPolicyLocked()
     {
-        if (_exitEnabled ?? true) Policy.Set(_defaultExitNode, _exitRules.ToList());
-        else Policy.Set(null, []); // disabled: no opinion at all — the pick path AND DNS observation both fall back to legacy behavior
+        if (_exitEnabled ?? true) Policy.Set(_defaultExitNode, _exitRules.ToList(), _exitRules.Count > 0 || _observeDns == true);
+        else Policy.Set(null, [], false); // disabled: no opinion at all — the pick path AND DNS observation both fall back to legacy behavior
     }
 
     private sealed record FileShape(
         List<string>? LocalSubnets,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ExitRulesEnabled,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ObserveDns,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes);
 
     /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule is
@@ -140,6 +161,36 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
+    /// <summary>The outcome of one bulk add: an error message, how many rules were appended and how many input patterns were
+    /// skipped because a rule with that exact pattern already exists (idempotent re-runs — plan exit-node-domain-capture).</summary>
+    public sealed record AddExitRulesResult(string? Error, int Added, int Skipped);
+
+    /// <summary>Bulk-adds rules for one gateway from a list of patterns (the CLI's capture import): validates EVERY pattern first,
+    /// so a bad input never reaches disk or the live policy; skips patterns an existing rule already carries verbatim; appends the
+    /// rest in ONE validate+persist pass. Returns <see cref="AddExitRulesResult"/> — Error non-null means nothing was persisted.</summary>
+    public AddExitRulesResult AddExitRules(string gateway, IEnumerable<string> patterns)
+    {
+        var clean = (patterns ?? []).Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+        if (clean.Count == 0) return new("no domains to add — the capture list is empty", 0, 0);
+
+        var err = Validate(null, clean.Select(p => new ExitNodeRule("", p, gateway)).ToList()); // ids are minted below — validate shape only
+        if (err is not null) return new(err, 0, 0);
+
+        lock (_gate)
+        {
+            var added = 0;
+            foreach (var pattern in clean.Distinct())
+            {
+                if (_exitRules.Any(r => r.Pattern == pattern)) continue; // already covered — an identical re-run adds nothing
+                _exitRules.Add(new ExitNodeRule(Guid.NewGuid().ToString("N"), pattern, gateway.Trim()));
+                added++;
+            }
+            var skipped = clean.Count - added;
+            if (added > 0) { PersistLocked(); ApplyPolicyLocked(); } // stored even while disabled — the master switch decides whether it applies
+            return new(null, added, skipped);
+        }
+    }
+
     /// <summary>Removes a rule by its id — or every rule with that exact pattern (the CLI form). True when anything was removed.</summary>
     public bool RemoveExitRule(string idOrPattern)
     {
@@ -192,6 +243,7 @@ public sealed class RoutingSettings : IDisposable
             if (fresh is null) return; // corrupt/partial — keep what we have
             _localSubnets = fresh.Value.Subnets;
             _exitEnabled = fresh.Value.Enabled;
+            _observeDns = fresh.Value.Observe;
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
             ApplyPolicyLocked();
@@ -199,14 +251,15 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults.</summary>
-    private static (List<string> Subnets, bool? Enabled, string? Default, List<ExitNodeRule> Rules)? TryLoadAll(string path)
+    private static (List<string> Subnets, bool? Enabled, bool? Observe, string? Default, List<ExitNodeRule> Rules)? TryLoadAll(string path)
     {
-        if (!File.Exists(path)) return ([DefaultLan], null, null, []);
+        if (!File.Exists(path)) return ([DefaultLan], null, null, null, []);
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
             return (shape?.LocalSubnets is not null ? new List<string>(shape.LocalSubnets) : [DefaultLan],
                 shape?.ExitRulesEnabled,
+                shape?.ObserveDns,
                 CleanId(shape?.ExitNodes?.Default),
                 shape?.ExitNodes?.Rules is { } rules && rules.Count > 0 ? new List<ExitNodeRule>(rules.Where(r => r is not null)) : []);
         }
@@ -214,7 +267,7 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
-    private static (List<string>, bool?, string?, List<ExitNodeRule>) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], null, null, []);
+    private static (List<string>, bool?, bool?, string?, List<ExitNodeRule>) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], null, null, null, []);
 
     public static List<string> Load(string path) => LoadAll(path).Item1;
 
@@ -223,7 +276,7 @@ public sealed class RoutingSettings : IDisposable
     public static void Save(string path, List<string> localSubnets)
     {
         var existing = TryLoadAll(path); // null when corrupt: nothing worth preserving over what we are told to write
-        WriteFile(path, new FileShape(localSubnets, existing?.Enabled, BuildBlock(existing?.Default ?? null, existing?.Rules.Count > 0 ? existing!.Value.Rules : [])));
+        WriteFile(path, new FileShape(localSubnets, existing?.Enabled, existing?.Observe, BuildBlock(existing?.Default ?? null, existing?.Rules.Count > 0 ? existing!.Value.Rules : [])));
     }
 
     /// <summary>Atomic tmp+move so an external reader (the CLI, a hand edit) never sees a half-written file.</summary>
@@ -233,7 +286,7 @@ public sealed class RoutingSettings : IDisposable
         {
             var dir = Path.GetDirectoryName(_path);
             if (dir is not null) Directory.CreateDirectory(dir);
-            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _exitEnabled, BuildBlock(_defaultExitNode, _exitRules)));
+            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _exitEnabled, _observeDns, BuildBlock(_defaultExitNode, _exitRules)));
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }

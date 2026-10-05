@@ -12,9 +12,16 @@ public static class SystemNameservers
 {
     public const string ResolvConfPath = "/etc/resolv.conf";
 
+    /// <summary>Test hook: replaces where Capture() reads from (null in production) so integration tests can point a session's
+    /// forwarding resolver at a scripted loopback upstream instead of this machine's real resolv.conf — which may not exist, or
+    /// answer differently, on the CI box.</summary>
+    internal static Func<IReadOnlyList<IPEndPoint>?>? UpstreamSourceOverride;
+
     /// <summary>The machine's IPv4 nameserver entries in file order (deduped), or null when this platform has no readable
     /// source / it is unreadable — the session then runs zone-only, exactly as before this feature. Best effort: never throws.</summary>
-    public static IReadOnlyList<IPEndPoint>? Capture()
+    public static IReadOnlyList<IPEndPoint>? Capture() => (UpstreamSourceOverride ?? RealCapture)();
+
+    private static IReadOnlyList<IPEndPoint>? RealCapture()
     {
         if (OperatingSystem.IsWindows()) return WinDnsOverride.CaptureUpstreams(); // adapter DNS of the default-route-owning interface — read BEFORE any override is installed, so it IS the original list
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return null;
