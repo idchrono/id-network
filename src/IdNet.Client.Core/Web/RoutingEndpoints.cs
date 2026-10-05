@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using IdNet.Client.Storage;
@@ -10,15 +12,15 @@ namespace IdNet.Client.Web;
 /// never imported and lives in its own store file (<see cref="RoutingSettings"/>), hot-reloaded into the live session.</summary>
 internal static class RoutingEndpoints
 {
-    private sealed record ExitRuleDto(string? Id, string? Pattern, string? Gateway);
+    private sealed record ExitRuleDto(string? Id, string? Pattern, string? Gateway, string? Group);
 
-    /// <summary>The PUT body. All four fields are optional and independent: a missing one is left untouched; an exitNodes
-    /// object with no rules key means "no change", while `rules: []` clears the list (the UI's save sends them all).
-    /// <c>exitRulesEnabled</c> is the feature's master switch — it can be flipped alone, without touching rules/default.
-    /// <c>observeDns</c> turns on observe-only capture with zero rules (plan exit-node-domain-capture) — also flippable alone.</summary>
-    private sealed record RoutingBody(string[]? LocalSubnets, bool? ExitRulesEnabled, bool? ObserveDns, ExitNodesDto? ExitNodes);
+    /// <summary>A named rule group (plan exit-node-rule-groups): one label + ONE gateway for every member pattern.</summary>
+    private sealed record ExitGroupDto(string? Name, string? Gateway);
 
-    private sealed record ExitNodesDto(string? Default, List<ExitRuleDto>? Rules);
+    /// <summary>The PUT body's slots are all "present sets, absent keeps" — but for the exit block that tri-state is PER KEY: its
+    /// <c>default</c>/rules/<c>groups</c> keys each keep their stored value when absent (a client that predates rule-groups must not wipe
+    /// groups on a plain rules save), and replace/clear it when present. Key PRESENCE only survives in the raw JSON tree — POCO binding
+    /// collapses an absent key and an explicit null alike — so the body is parsed as one here rather than into a DTO.</summary>
 
     public static void Map(WebApplication app, WebOptions o)
     {
@@ -30,24 +32,44 @@ internal static class RoutingEndpoints
                 exitNodes = new
                 {
                     @default = o.App.Routing.DefaultExitNodeId, // 'default' is a C# keyword — the serialized key stays plain
-                    rules = o.App.Routing.ExitRules.Select(r => new { r.Id, pattern = r.Pattern, gateway = r.Gateway }),
+                    groups = o.App.Routing.ExitGroups.Select(g => new { name = g.Name, gateway = g.Gateway }), // plan exit-node-rule-groups; [] when none
+                    rules = o.App.Routing.ExitRules.Select(r => new { r.Id, pattern = r.Pattern, gateway = r.Gateway, group = r.Group }),
                 },
             }) : ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
         app.MapPut("/api/routing", async (HttpContext ctx) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            var b = await ctx.Request.ReadFromJsonAsync<RoutingBody>(ApiResults.Json);
-            if (b is null) return ApiResults.Err(ctx, "body is required", StatusCodes.Status400BadRequest);
 
-            // Validate the exit block BEFORE applying anything: a bad regex must not half-save. The store re-validates on write — this just fails early with one message.
-            var rules = b.ExitNodes?.Rules is { } rs ? rs.Select(r => new ExitNodeRule(r.Id ?? "", r.Pattern ?? "", r.Gateway ?? "")).ToList() : null;
-            if (b.ExitNodes is not null && RoutingSettings.Validate(b.ExitNodes.Default, rules ?? []) is { } verr) return ApiResults.Err(ctx, verr, StatusCodes.Status400BadRequest); // absent rules key = "no change", validated as empty
+            JsonObject body;
+            try { body = await ctx.Request.ReadFromJsonAsync<JsonObject>(ApiResults.Json) ?? throw new JsonException("body is required"); }
+            catch (Exception e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); } // garbage JSON / wrong types — same 400 contract as every other endpoint
 
-            if (b.LocalSubnets is not null) o.App.Routing.SetLocalSubnets(b.LocalSubnets);
-            if (rules is not null && b.ExitNodes is { } en) o.App.Routing.SetExitNodes(en.Default, rules); // no-op re-validation after the check above
-            if (b.ObserveDns is { } observe) o.App.Routing.SetObserveDns(observe); // capture flag — independent of everything else; a live session re-applies its DNS plumbing on the policy swap it causes
-            if (b.ExitRulesEnabled is { } enabled) o.App.Routing.SetExitRoutingEnabled(enabled); // master switch — independent of the block above
+            try
+            {
+                // The exit block: per-key tri-state. `default` present-string sets it, present-null/"" clears it, ABSENT keeps the stored pick;
+                // `rules`/`groups` a present array replaces ([] = clear), absent/null keeps — so a pre-groups client's plain rules save cannot wipe groups.
+                var defPresent = false; string? defValue = null; List<ExitNodeRule>? rules = null; List<ExitGroupDto>? groupDtos = null;
+                if (body.TryGetPropertyValue("exitNodes", out var en) && en is JsonObject eno) // absent or explicit-null → no change to the block at all
+                {
+                    if (eno.TryGetPropertyValue("default", out var dn)) { defPresent = true; defValue = dn?.GetValueKind() == JsonValueKind.String ? dn.GetValue<string>() : null; }
+                    if (eno.TryGetPropertyValue("rules", out var rn) && rn is not null) // an element with no group key stays ungrouped, like a file rule without the key
+                        rules = rn.Deserialize<List<ExitRuleDto>>(ApiResults.Json)?.Select(r => new ExitNodeRule(r.Id ?? "", r.Pattern ?? "", r.Gateway ?? "", r.Group)).ToList();
+                    if (eno.TryGetPropertyValue("groups", out var gn) && gn is not null) // present array replaces ([] clears); absent/null keeps stored — the pre-groups client's save path
+                        groupDtos = gn.Deserialize<List<ExitGroupDto>>(ApiResults.Json)?.ToList();
+                }
+
+                // The exit block first: it is the only mutation that can fail validation (group names/refs, regexes), and a 400 must never leave a partial save.
+                if (defPresent || rules is not null || groupDtos is not null)
+                    if (o.App.Routing.MergeExitBlock(defPresent, defValue, rules, groupDtos?.Select(g => new ExitNodeGroup(g.Name ?? "", g.Gateway ?? "")).ToList()) is { } err) return ApiResults.Err(ctx, err, StatusCodes.Status400BadRequest);
+
+                // The other three slots: present sets, absent keeps — plain value semantics.
+                if (body.TryGetPropertyValue("localSubnets", out var ls) && ls is not null) o.App.Routing.SetLocalSubnets(ls.Deserialize<List<string>>(ApiResults.Json) ?? []);
+                if (body.TryGetPropertyValue("observeDns", out var od) && od is not null) o.App.Routing.SetObserveDns(od.GetValue<bool>()); // capture flag — independent of everything else; a live session re-applies its DNS plumbing on the policy swap it causes
+                if (body.TryGetPropertyValue("exitRulesEnabled", out var ee) && ee is not null) o.App.Routing.SetExitRoutingEnabled(ee.GetValue<bool>()); // master switch — independent of the block above
+            }
+            catch (Exception e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+
             return ApiResults.Ok(ctx, new { ok = true });
         });
     }

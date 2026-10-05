@@ -459,4 +459,204 @@ public class RoutingSettingsTests
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
+
+    // ---- rule groups: one label + ONE gateway per named set of patterns (plan exit-node-rule-groups) -------------
+
+    [Fact]
+    public void Groups_Roundtrip_Preserves_Names_Gateways_And_Membership()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Empty(r.ExitGroups); // a fresh file has no groups
+
+            var err = r.SetExitNodes("gw-def", [
+                new IdNet.Client.Tunnel.ExitNodeRule("", "youtube\\.com|youtu\\.be$", "gw-ru", "Youtube Video"),
+                new IdNet.Client.Tunnel.ExitNodeRule("", "mail\\.", "gw-eu", null), // ungrouped — no membership ref
+            ], [new IdNet.Client.Tunnel.ExitNodeGroup("Youtube Video", "gw-ru")]);
+            Assert.Null(err);
+
+            using var reloaded = new RoutingSettings(path); // a fresh process sees groups + refs, in order
+            Assert.Equal(new[] { ("Youtube Video", "gw-ru") }, reloaded.ExitGroups.Select(g => (g.Name, g.Gateway)));
+            Assert.Equal(2, reloaded.Policy.RuleCount);     // membership is organizational — the policy compiles exactly as before
+            Assert.Contains("gw-ru", reloaded.Policy.Candidates(["youtube.com"]));
+
+            var raw = File.ReadAllText(path);
+            Assert.Contains("\"Groups\":[{\"Name\":\"Youtube Video\",\"Gateway\":\"gw-ru\"}]", raw); // PascalCase like every other key…
+            Assert.Contains("\"Group\":\"Youtube Video\"", raw);                                    // …and the ref rides on the rule itself
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Legacy_File_Without_Groups_Reads_As_Empty_And_Saves_Dont_Write_An_Empty_Key()
+    {
+        var path = TempPath();
+        try
+        {
+            // A pre-groups file: rules without any Group key — loads fine, groups read as empty…
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"ExitNodes":{"Default":"gw-1","Rules":[{"Id":"r1","Pattern":"example\\\\.ru$","Gateway":"gw-2"}]}}""");
+            using (var legacy = new RoutingSettings(path))
+            {
+                Assert.Empty(legacy.ExitGroups);
+                Assert.Single(legacy.ExitRules);
+                Assert.Null(legacy.ExitRules[0].Group); // absent key = ungrouped, like an absent file key
+            }
+
+            // …and a save that carries no group info must not start writing a "Groups" key (upgrade keeps the old shape).
+            new RoutingSettings(path).SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-2")]);
+            Assert.DoesNotContain("\"Groups\"", File.ReadAllText(path));
+
+            // An empty group list is written as NO key too — clearing groups restores the pre-groups shape.
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void SetExitNodes_Absent_Groups_Key_Keeps_Stored_Groups()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path); // a client that predates rule-groups sends rules without any groups key…
+            Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-a")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")]));
+
+            // …so a plain rules save must not wipe the stored groups (tri-state: absent = no change, present-even-empty = replace).
+            Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "b\\.", "gw-b")]));
+            Assert.Equal(new[] { ("Work", "gw-w") }, r.ExitGroups.Select(g => (g.Name, g.Gateway)));
+
+            // An explicit empty list DOES clear them — and the key leaves the file with it.
+            Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "b\\.", "gw-b")], []));
+            Assert.Empty(r.ExitGroups);
+            Assert.DoesNotContain("\"Groups\"", File.ReadAllText(path));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void SetExitNodes_Rejects_Bad_Group_Names_And_Gateways()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")])); // a valid group persists first
+
+            var dup = r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup("work", "gw-x"), new IdNet.Client.Tunnel.ExitNodeGroup("WORK", "gw-y")]);
+            Assert.Contains("already used as a group name", dup); // names are unique case-insensitively
+
+            var emptyName = r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup("   ", "gw-x")]);
+            Assert.Contains("name must not be empty", emptyName);
+
+            var longName = r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup(new string('g', RoutingSettings.MaxGroupNameLength + 1), "gw-x")]);
+            Assert.Contains($"longer than {RoutingSettings.MaxGroupNameLength}", longName);
+
+            var emptyGw = r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "  ")]);
+            Assert.Contains("gateway must be a non-empty node id", emptyGw);
+
+            // Rejections never touch disk or memory: the original group is intact.
+            Assert.Equal(new[] { ("Work", "gw-w") }, r.ExitGroups.Select(g => (g.Name, g.Gateway)));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Rule_Membership_Ref_Must_Resolve_To_A_Group_Case_Insensitively()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup("Youtube Video", "gw-ru")]));
+
+            // A dangling ref is rejected whether the group list rides along…
+            var dangling = r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-x", "Nope")], []);
+            Assert.Contains("unknown group 'Nope'", dangling);
+
+            // …or arrives without one (validated against what stays on disk)…
+            var danglingStored = r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-x", "Nope")]);
+            Assert.Contains("unknown group 'Nope'", danglingStored);
+
+            // …while a case-insensitive match resolves fine and is stored trimmed (groups key absent = keep the stored list).
+            var ok = r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-ru", "  YOUTUBE VIDEO ")]);
+            Assert.Null(ok);
+            Assert.Equal("YOUTUBE VIDEO", r.ExitRules[0].Group); // the ref is kept as given (trimmed) — matching stays case-insensitive
+
+            // A blank ref normalizes to ungrouped, so no empty "Group" key ever lands in the file.
+            var blank = r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-ru", "   ")]);
+            Assert.Null(blank);
+            Assert.Null(r.ExitRules[0].Group);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Group_Membership_Does_Not_Change_First_Match_Wins_Order()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path); // two groups, overlapping patterns — file order (not group identity) decides the winner…
+            Assert.Null(r.SetExitNodes(null, [
+                new IdNet.Client.Tunnel.ExitNodeRule("", "b\\.", "gw-2", "Second"),
+                new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.|b\\.", "gw-1", "First"),
+            ], [new IdNet.Client.Tunnel.ExitNodeGroup("First", "gw-1"), new IdNet.Client.Tunnel.ExitNodeGroup("Second", "gw-2")]));
+
+            Assert.Equal("gw-2", r.Policy.FirstRuleMatch(["b.example"])); // the FIRST rule in file order wins, even though its group is listed second
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Cli_Add_And_Remove_Preserve_Groups()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path); // the CLI paths never touch groups — but must not wipe them either…
+            Assert.Null(r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-a", "Work")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")]));
+
+            // …an add lands ungrouped at the end and keeps the Groups block on disk…
+            Assert.Null(r.AddExitRule("gw-b", "b\\."));
+            Assert.Equal(2, r.ExitRules.Count);
+            Assert.Null(r.ExitRules[1].Group);
+            Assert.Contains("\"Groups\"", File.ReadAllText(path));
+
+            // …and a remove-by-pattern reaches grouped members too; the (now empty) group entry survives for the UI to delete.
+            Assert.True(r.RemoveExitRule("a\\."));
+            Assert.Single(r.ExitRules);
+            using var reloaded = new RoutingSettings(path);
+            Assert.Equal(new[] { ("Work", "gw-w") }, reloaded.ExitGroups.Select(g => (g.Name, g.Gateway)));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Merge_Absent_Slots_Keep_Stored_And_Validate_The_Merged_Result()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetExitNodes("gw-def", [new IdNet.Client.Tunnel.ExitNodeRule("", "mail\\.", "gw-x")], [new IdNet.Client.Tunnel.ExitNodeGroup("YT", "gw-yt")]));
+
+            // a rules-only merge keeps the stored default and groups — and a ref to a KEPT group still resolves, case-insensitively
+            Assert.Null(r.MergeExitBlock(false, null, [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-x", "yt")], null));
+            Assert.Equal("gw-def", r.DefaultExitNodeId); // the absent default key did not clear the pick…
+            Assert.Single(r.ExitGroups);                 // …nor wipe the groups
+
+            // clearing the groups while a stored rule still references one is rejected — and nothing is written (callers must demote first)
+            var err = r.MergeExitBlock(false, null, null, []);
+            Assert.Equal("rule #1: unknown group 'yt'", err);
+            using (var reloaded = new RoutingSettings(path)) // the failed merge left disk exactly as it was
+                Assert.Equal(new[] { ("YT", "gw-yt") }, reloaded.ExitGroups.Select(g => (g.Name, g.Gateway)));
+
+            // the demote-then-clear pattern (what the UI's group delete does) lands in one merged write: refless rules + empty groups
+            Assert.Null(r.MergeExitBlock(false, null, [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-x")], []));
+            Assert.Equal("gw-def", r.DefaultExitNodeId); // still kept…
+            Assert.Empty(r.ExitGroups);                  // …while the explicit empty list cleared groups
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
 }

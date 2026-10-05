@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace IdNet.Client.Tunnel;
@@ -11,10 +12,17 @@ public static class Gateway
     public const string Local = "local";
 }
 
+/// <summary>The named group a routing rule belongs to (plan exit-node-rule-groups): one label + ONE gateway for the whole
+/// group — every member pattern leaves through that gateway. Purely organizational: matching still walks the flat file-order
+/// list, so a group's position in the file is its priority relative to other groups.</summary>
+public sealed record ExitNodeGroup(string Name, string Gateway);
+
 /// <summary>One per-domain exit-node routing rule (plan exit-node-domain-rules): traffic whose destination domain
 /// matches <see cref="Pattern"/> leaves through the gateway <see cref="Gateway"/>. Rules are evaluated in file
-/// order — for one IP mapped from several domains, the FIRST matching rule by file order wins across all its names.</summary>
-public sealed record ExitNodeRule(string Id, string Pattern, string Gateway);
+/// order — for one IP mapped from several domains, the FIRST matching rule by file order wins across all its names.
+/// <see cref="Group"/> (plan exit-node-rule-groups) is an optional membership label resolved against the store's group list;
+/// null/absent = ungrouped. The engine never reads it — only pattern + gateway compile into the policy.</summary>
+public sealed record ExitNodeRule(string Id, string Pattern, string Gateway, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null);
 
 /// <summary>The compiled exit-node routing policy shared with every live session (plan exit-node-domain-rules):
 /// precompiled regexes in file order plus the persisted default gateway. Hosts swap in a new snapshot when the

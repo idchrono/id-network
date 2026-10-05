@@ -23,6 +23,7 @@ public sealed class RoutingSettings : IDisposable
     private bool? _observeDns;  // null = never set (pre-feature file) — treated as OFF: observation follows rule presence only
     private string? _defaultExitNode;
     private List<ExitNodeRule> _exitRules;
+    private List<ExitNodeGroup> _exitGroups;
     private FileSystemWatcher? _watcher;
 
     /// <summary>The default LAN — the seed value profiles used to carry, so a fresh install behaves exactly as before.</summary>
@@ -30,6 +31,9 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>User-local ReDoS guard: patterns longer than this are rejected at save (plan exit-node-domain-rules).</summary>
     public const int MaxPatternLength = 512;
+
+    /// <summary>Group names are short labels ("Youtube Video") — capped so a typo cannot bloat the file (plan exit-node-rule-groups).</summary>
+    public const int MaxGroupNameLength = 64;
 
     public static string DefaultPath => ConfigPaths.File("routing.json");
 
@@ -42,7 +46,7 @@ public sealed class RoutingSettings : IDisposable
         _path = path ?? DefaultPath;
         var dir = Path.GetDirectoryName(_path);
         if (dir is not null) try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
-        (_localSubnets, _exitEnabled, _observeDns, _defaultExitNode, _exitRules) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _exitEnabled, _observeDns, _defaultExitNode, _exitRules, _exitGroups) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -97,10 +101,11 @@ public sealed class RoutingSettings : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ObserveDns,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes);
 
-    /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule is
-    /// set — pre-feature files (and machines that never configure this) keep their exact old shape.</summary>
+    /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule nor any
+    /// group is set — pre-feature files (and machines that never configure this) keep their exact old shape.</summary>
     private sealed record ExitNodesBlock(
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Default,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<ExitNodeGroup>? Groups,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<ExitNodeRule>? Rules);
 
     /// <summary>The CIDRs that must bypass the tunnel (LAN, printer, NAS…). A missing/corrupt file falls back to
@@ -113,6 +118,10 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>The per-domain rules in file order — first matching rule wins. A copy, safe to iterate off this object.</summary>
     public IReadOnlyList<ExitNodeRule> ExitRules { get { lock (_gate) return _exitRules.ToList(); } }
 
+    /// <summary>The named rule groups in file order (plan exit-node-rule-groups): each owns ONE gateway for all its member
+    /// rules. A copy, safe to iterate off this object.</summary>
+    public IReadOnlyList<ExitNodeGroup> ExitGroups { get { lock (_gate) return _exitGroups.ToList(); } }
+
     /// <summary>Replaces the whole list and persists it. Entries are trimmed, empties dropped (a bad CIDR is kept —
     /// the kernel rejects it per-entry at connect time with a logged warning, same as before this setting moved).</summary>
     public void SetLocalSubnets(IEnumerable<string>? subnets)
@@ -124,18 +133,33 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>Bulk-replaces the exit-node block (the web UI's save path): validates every pattern and gateway first,
     /// so a bad edit never reaches disk or the live policy. Returns an error message or null when persisted.</summary>
-    public string? SetExitNodes(string? defaultGateway, IEnumerable<ExitNodeRule> rules)
-    {
-        var ruleList = (rules ?? []).ToList();
-        var err = Validate(defaultGateway, ruleList);
-        if (err is not null) return err;
+    public string? SetExitNodes(string? defaultGateway, IEnumerable<ExitNodeRule> rules, IEnumerable<ExitNodeGroup>? groups = null) =>
+        MergeExitBlock(true, defaultGateway, (rules ?? []).ToList(), groups?.ToList());
 
+    /// <summary>Merges one exit-block write under the store lock: each non-null argument replaces its slot; a null keeps what is
+    /// stored. The web PUT uses this so an ABSENT key never wipes a sibling slot — a client that predates rule-groups must not lose
+    /// groups on a plain rules save, and two overlapping partial saves cannot clobber each other (the merge happens inside the lock).
+    /// Validation runs on the MERGED result, so a dangling membership ref introduced by any combination of slots is caught before
+    /// anything reaches disk or the live policy. Returns an error message or null when persisted.</summary>
+    public string? MergeExitBlock(bool setDefault, string? defaultGateway, List<ExitNodeRule>? rules, List<ExitNodeGroup>? groups)
+    {
         lock (_gate)
         {
-            _defaultExitNode = CleanId(defaultGateway);
-            // New rows arrive without an id (the UI mints nothing): give them one so remove-by-id stays unambiguous.
-            _exitRules = [.. ruleList.Select(r => r with
-                { Id = string.IsNullOrWhiteSpace(r.Id) ? Guid.NewGuid().ToString("N") : r.Id.Trim(), Pattern = r.Pattern.Trim() })];
+            var def = setDefault ? CleanId(defaultGateway) : _defaultExitNode; // absent key keeps the stored pick — an explicit null/"" still clears (the UI sends it to clear)
+            // New rows arrive without an id (the UI mints nothing): give them one so remove-by-id stays unambiguous; group names/gateways are trimmed like rules'.
+            var groupList = groups is { } g ? [.. g.Select(x => x with { Name = x.Name.Trim(), Gateway = x.Gateway.Trim() })] : _exitGroups.ToList();
+            // A blank membership ref normalizes to null (ungrouped), so the file never carries an empty "Group" key.
+            var cleanRef = (string? g) => { g = (g ?? "").Trim(); return g.Length > 0 ? g : null; };
+            var ruleList = rules is { } rl ? [.. rl.Select(r => r with
+                { Id = string.IsNullOrWhiteSpace(r.Id) ? Guid.NewGuid().ToString("N") : r.Id.Trim(), Pattern = r.Pattern.Trim(), Group = cleanRef(r.Group) })] : _exitRules.ToList();
+
+            // The stored default (when kept) is already clean — validate the raw incoming value only when it replaces.
+            var err = setDefault ? Validate(defaultGateway, ruleList, groupList) : Validate(null, ruleList, groupList);
+            if (err is not null) return err;
+
+            _defaultExitNode = def;
+            _exitRules = ruleList;
+            _exitGroups = groupList;
             PersistLocked();
             ApplyPolicyLocked(); // swap BEFORE returning: a packet racing this call already sees the new policy (or its absence, when disabled)
         }
@@ -246,14 +270,16 @@ public sealed class RoutingSettings : IDisposable
             _observeDns = fresh.Value.Observe;
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
+            _exitGroups = fresh.Value.Groups; // a hand edit / CLI write that drops the key clears groups — same last-good-state rule as rules themselves
             ApplyPolicyLocked();
         }
     }
 
-    /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults.</summary>
-    private static (List<string> Subnets, bool? Enabled, bool? Observe, string? Default, List<ExitNodeRule> Rules)? TryLoadAll(string path)
+    /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. A pre-groups
+    /// file simply yields an empty group list — every old shape still parses.</summary>
+    private static (List<string> Subnets, bool? Enabled, bool? Observe, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups)? TryLoadAll(string path)
     {
-        if (!File.Exists(path)) return ([DefaultLan], null, null, null, []);
+        if (!File.Exists(path)) return ([DefaultLan], null, null, null, [], []);
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
@@ -261,13 +287,15 @@ public sealed class RoutingSettings : IDisposable
                 shape?.ExitRulesEnabled,
                 shape?.ObserveDns,
                 CleanId(shape?.ExitNodes?.Default),
-                shape?.ExitNodes?.Rules is { } rules && rules.Count > 0 ? new List<ExitNodeRule>(rules.Where(r => r is not null)) : []);
+                shape?.ExitNodes?.Rules is { } rules && rules.Count > 0 ? new List<ExitNodeRule>(rules.Where(r => r is not null)) : [],
+                // Trim on read so a hand-edited file with stray whitespace still resolves its rule refs (matched case-insensitively).
+                shape?.ExitNodes?.Groups is { } groups && groups.Count > 0 ? [.. groups.Where(g => g is not null).Select(g => g with { Name = g.Name.Trim(), Gateway = g.Gateway.Trim() })] : []);
         }
         catch (Exception) { return null; } // corrupt/partial/unreadable — the caller keeps what it has
     }
 
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
-    private static (List<string>, bool?, bool?, string?, List<ExitNodeRule>) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], null, null, null, []);
+    private static (List<string>, bool?, bool?, string?, List<ExitNodeRule>, List<ExitNodeGroup>) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], null, null, null, [], []);
 
     public static List<string> Load(string path) => LoadAll(path).Item1;
 
@@ -276,7 +304,7 @@ public sealed class RoutingSettings : IDisposable
     public static void Save(string path, List<string> localSubnets)
     {
         var existing = TryLoadAll(path); // null when corrupt: nothing worth preserving over what we are told to write
-        WriteFile(path, new FileShape(localSubnets, existing?.Enabled, existing?.Observe, BuildBlock(existing?.Default ?? null, existing?.Rules.Count > 0 ? existing!.Value.Rules : [])));
+        WriteFile(path, new FileShape(localSubnets, existing?.Enabled, existing?.Observe, BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : [])));
     }
 
     /// <summary>Atomic tmp+move so an external reader (the CLI, a hand edit) never sees a half-written file.</summary>
@@ -286,13 +314,14 @@ public sealed class RoutingSettings : IDisposable
         {
             var dir = Path.GetDirectoryName(_path);
             if (dir is not null) Directory.CreateDirectory(dir);
-            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _exitEnabled, _observeDns, BuildBlock(_defaultExitNode, _exitRules)));
+            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _exitEnabled, _observeDns, BuildBlock(_defaultExitNode, _exitGroups, _exitRules)));
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }
 
-    private static ExitNodesBlock? BuildBlock(string? defaultGateway, IReadOnlyList<ExitNodeRule> rules) =>
-        string.IsNullOrEmpty(defaultGateway) && rules.Count == 0 ? null : new ExitNodesBlock(CleanId(defaultGateway), [.. rules]);
+    // An empty group list serializes as NO key (WhenWritingNull on the property takes an actual null) — pre-groups files keep their exact old shape.
+    private static ExitNodesBlock? BuildBlock(string? defaultGateway, IReadOnlyList<ExitNodeGroup> groups, IReadOnlyList<ExitNodeRule> rules) =>
+        string.IsNullOrEmpty(defaultGateway) && groups.Count == 0 && rules.Count == 0 ? null : new ExitNodesBlock(CleanId(defaultGateway), groups.Count > 0 ? [.. groups] : null, [.. rules]);
 
     /// <summary>The one writer: tmp+move (rename is atomic on POSIX) + the conventional 0600 mode.</summary>
     private static void WriteFile(string path, FileShape shape)
@@ -307,10 +336,26 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>Save-time validation: patterns must be non-empty, within the length cap and compilable; gateways must
     /// not be empty. Node ids cannot be checked against a live mesh here (the client may be offline), so "unknown" is
-    /// enforced as "non-empty" — an id that names no gateway simply never matches one at pick time.</summary>
-    internal static string? Validate(string? defaultGateway, IReadOnlyList<ExitNodeRule> rules)
+    /// enforced as "non-empty" — an id that names no gateway simply never matches one at pick time. When <paramref name="groups"/>
+    /// is supplied, group names must be non-empty/unique and their gateways non-empty too, and every rule's optional
+    /// membership ref must resolve to one of them (case-insensitive). A null list means "no group info in this write" —
+    /// the CLI paths validate shape only.</summary>
+    internal static string? Validate(string? defaultGateway, IReadOnlyList<ExitNodeRule> rules, IReadOnlyList<ExitNodeGroup>? groups = null)
     {
         if (defaultGateway is not null && CleanId(defaultGateway) is null) return "the default exit-node must be a non-empty node id";
+
+        var groupNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (groups is not null)
+            for (var i = 0; i < groups.Count; i++)
+            {
+                var g = groups[i];
+                var name = (g?.Name ?? "").Trim();
+                if (name.Length == 0) return $"group #{i + 1}: the name must not be empty";
+                if (name.Length > MaxGroupNameLength) return $"group #{i + 1}: the name is longer than {MaxGroupNameLength} characters";
+                if (!groupNames.Add(name)) return $"'{name}' is already used as a group name — names must be unique";
+                if ((g?.Gateway ?? "").Trim().Length == 0) return $"group '{name}': the gateway must be a non-empty node id";
+            }
+
         for (var i = 0; i < rules.Count; i++)
         {
             var r = rules[i];
@@ -320,6 +365,8 @@ public sealed class RoutingSettings : IDisposable
             try { new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
             catch (ArgumentException ex) { return $"rule #{i + 1}: bad regex '{pattern}': {ex.Message}"; }
             if ((r?.Gateway.Trim() ?? "").Length == 0) return $"rule #{i + 1}: the gateway must be a non-empty node id";
+            var group = (r?.Group ?? "").Trim(); // membership is optional; when present it must name an existing group (case-insensitive)
+            if (!string.IsNullOrEmpty(group) && groups is not null && !groupNames.Contains(group)) return $"rule #{i + 1}: unknown group '{group}'";
         }
         return null;
     }
