@@ -34,6 +34,8 @@ const string Usage = """
          remove <ruleId|pattern>          drop one rule by id — or every rule with that pattern
          default set <nodeId>|clear       fallback exit-node for unmatched traffic (cleared = auto-pick as before)
          enable|disable                   master switch: off keeps the settings but ignores them (no DNS observation either)
+         observe on|off                   capture mode: run DNS observation even with ZERO rules, so a fresh device can start capturing; nothing is routed by it until you add rules (list cleared each connect)
+         add-from-capture <nodeId> [--all|--domain a,b]   one rule per captured domain — pattern matches that domain + its subdomains only; idempotent re-runs
 
     Options:
       --config FILE|URL  a one-time join link (http://…/join/…) from the server's web UI, or a saved config

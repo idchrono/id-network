@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using IdNet.Client;
+using IdNet.Client.Storage;
 using IdNet.Core.Crypto;
 using IdNet.Core.Dns;
 using IdNet.Core.Mesh;
@@ -48,6 +49,8 @@ public sealed class Engine
         // Per-domain exit routing (plan exit-node-domain-rules): the session's IP→domain observation, the upstreams its
         // forwarding resolver asks when rules are active, and whether this session installed the system-DNS redirection.
         public IpDomainMap? Domains;
+        /// <summary>The capture registry's disk mirror for one-shot CLI readers (plan exit-node-domain-capture): debounced ≤1 write/s while resolving, final flush at teardown.</summary>
+        public DomainCaptureLog? Capture;
         public IReadOnlyList<IPEndPoint>? DnsUpstreams;
         public bool DnsIsForwarding;      // what the CURRENT local resolver is built as (hot-swap marker)
         public bool DnsRedirectInstalled;
@@ -118,6 +121,14 @@ public sealed class Engine
     public PeerAccessPolicy? Access { get; set; }
 
     private ExitRoutingPolicy? _exitRouting;
+
+    /// <summary>Where each session mirrors its capture registry for one-shot CLI readers (plan exit-node-domain-capture).
+    /// Null = the client state directory default; tests point it at a temp file so the suite never touches real config.</summary>
+    public string? CapturedDomainsPath { get; set; }
+
+    /// <summary>The loopback port this engine's local resolver binds (plan server-controlled-dns). Production keeps
+    /// <see cref="LocalDnsPort"/> — tests point it at a free port so the suite never collides with a running client.</summary>
+    internal int DnsBindPort { get; set; } = LocalDnsPort;
 
     /// <summary>The per-domain exit-node routing policy (plan exit-node-domain-rules): shared with every session this
     /// engine starts — the TUN path reads it on every packet, so a hot reload takes effect without reconnect. A change
@@ -196,7 +207,8 @@ public sealed class Engine
     public sealed record DnsObservationStatus(
         int Port, string Mode, bool RedirectInstalled, IReadOnlyList<string> Upstreams,
         long ForwardedQueries, long FailedForwards, long AnsweredLocal,
-        int MappedNames, IReadOnlyList<IpDomainMap.Observation> Recent);
+        int MappedNames, IReadOnlyList<IpDomainMap.Observation> Recent,
+        int CapturedDomainCount);
 
     /// <summary>The live DNS-observation status (null when idle or the resolver is not running) — feeds the 1 Hz stats
     /// frame so the UI can show "is it actually observing?" without a dedicated endpoint.</summary>
@@ -217,8 +229,32 @@ public sealed class Engine
                 FailedForwards: c.Failed,
                 AnsweredLocal: c.AnsweredLocal,
                 MappedNames: s.Domains?.LiveNameCount ?? 0,
-                Recent: s.Domains?.Recent ?? []);
+                Recent: s.Domains?.Recent ?? [],
+                CapturedDomainCount: s.Domains?.CaptureCount ?? 0); // the capture badge (plan exit-node-domain-capture) — no list fetch needed for it
         }
+    }
+
+    /// <summary>The active session's full captured-domain registry, most-recently-seen first (plan exit-node-domain-capture):
+    /// what GET /api/domains serves. Empty when idle or nothing has resolved yet.</summary>
+    public IReadOnlyList<IpDomainMap.CapturedDomain> CapturedDomains
+    {
+        get
+        {
+            Session? s;
+            lock (_gate) s = _session;
+            return s is null || s.TornDown ? [] : (s.Domains?.CapturedDomains() ?? []);
+        }
+    }
+
+    /// <summary>Empties the active session's capture registry AND its disk mirror without reconnect (the UI/CLI Clear action):
+    /// a fresh round starts immediately. No-op when idle.</summary>
+    public void ClearCapturedDomains()
+    {
+        Session? s;
+        lock (_gate) s = _session;
+        if (s is null || s.TornDown) return;
+        try { s.Domains?.ClearCapture(); } catch { /* already gone */ }
+        try { s.Capture?.FlushNow(); } catch { /* best effort — the in-memory clear stands either way */ } // mirror the empty round to disk for CLI readers
     }
 
     /// <summary>Select a preferred exit-node at runtime without reconnecting. Pass null to clear preference (auto-pick).
@@ -283,6 +319,9 @@ public sealed class Engine
             // applied through this same hook on every connect/reconnect; _preferredGatewayNodeId stays untouched so a runtime
             // UI selection remains a distinct override that clears back to rules/default.
             var domains = new IpDomainMap();
+            // Plan exit-node-domain-capture: mirror this session's capture registry to disk for one-shot CLI readers, and start a FRESH round — the previous connect's list is cleared before anything resolves here.
+            var captureLog = new DomainCaptureLog(domains, CapturedDomainsPath ?? ConfigPaths.File(CapturedDomainsFile.FileName));
+            captureLog.FlushNow(); // empty file now; debounced writes follow as names resolve (≤1/s)
             Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
             // No DnsServers: the server is the DNS authority (plan server-controlled-dns) — the delivered endpoint
             // is the gateway's overlay IP, already a peer in the mesh's ip→node map.
@@ -316,7 +355,7 @@ public sealed class Engine
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler, Domains = domains };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler, Domains = domains, Capture = captureLog };
                     _session = session;
                 }
             }
@@ -325,6 +364,7 @@ public sealed class Engine
                 cts.Cancel();
                 try { node.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
                 tun.Dispose();
+                try { captureLog.Dispose(); domains.Dispose(); } catch { /* best effort — the losing side of a connect race */ } // its fresh round never becomes live: drop both, keep the file as cleared above
                 return "already connected or connecting — disconnect first";
             }
             State = TunnelState.Connecting;
@@ -422,13 +462,16 @@ public sealed class Engine
             if (s.Cts.IsCancellationRequested) return;
 
             // An exit-node forwards other members' traffic out its physical NIC — it never full-tunnels itself, so domain
-            // routing does not apply to its local flows and the resolver stays zone-only.
-            var wantForward = !s.Params.ExitNode && ExitRouting is { RuleCount: > 0 } && s.DnsUpstreams is { Count: > 0 };
+            // routing does not apply to its local flows and the resolver stays zone-only. Observation follows the policy's
+            // WISH (plan exit-node-domain-capture): ≥1 rule as before, OR observe-on with zero rules — which installs the same
+            // plumbing while expressing no routing opinion at all (empty candidates = byte-identical pick path).
+            var wantForward = !s.Params.ExitNode && ExitRouting is { WantsObservation: true } && s.DnsUpstreams is { Count: > 0 };
+            var observeOnly = wantForward && ExitRouting is { RuleCount: 0 }; // capture mode: recording names, none of them steers anything yet
 
             if (Equals(s.DnsEp, ep) && s.Dns is not null && s.DnsIsForwarding == wantForward) return; // nothing to do
 
             // Windows' system-DNS redirection is an ADAPTER DNS override — and an interface's DNS server list has no per-server port: apps always ask <server>:53. So while the override will be live, this resolver must sit at loopback:53 (the elevated client binds it; a busy port fails the build below and degrades to zone-only without observation). Every other platform keeps LocalDnsPort — nothing points system DNS there outside forwarding mode anyway.
-            var dnsPort = OperatingSystem.IsWindows() && wantForward ? WinDnsOverride.OverridePort : LocalDnsPort;
+            var dnsPort = OperatingSystem.IsWindows() && wantForward ? WinDnsOverride.OverridePort : DnsBindPort; // the seam keeps tests off a port a running client may hold
 
 
             var rebuilt = false;
@@ -448,7 +491,10 @@ public sealed class Engine
                 s.DnsIsForwarding = wantForward;
                 rebuilt = true;
                 AppLog.Add(wantForward
-                    ? $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names forwarded to {string.Join(", ", s.DnsUpstreams!)} (answers feed per-domain exit routing)"
+                    ? observeOnly
+                        // Plan exit-node-domain-capture: same plumbing as rule mode, but nothing is routed by it yet — say so.
+                        ? $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names forwarded to {string.Join(", ", s.DnsUpstreams!)} (observe-only capture for rule creation — no rules active)"
+                        : $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names forwarded to {string.Join(", ", s.DnsUpstreams!)} (answers feed per-domain exit routing)"
                     : $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (foreign names REFUSED, system DNS unchanged)");
             }
             catch (Exception ex)
@@ -462,7 +508,7 @@ public sealed class Engine
             // forwarding resolver exists to receive into; removed again when rules go away or the session ends.
             if (wantForward && rebuilt && !s.DnsRedirectInstalled)
                 // Stub upstreams (systemd-resolved / mDNSResponder at 127.0.0.53): that daemon also sends udp/53 toward real DNS — let those escape, or it loops into us forever.
-                try { _platform.SetupDnsRedirect(s.Dns!.Port, s.DnsUpstreams!.All(u => IPAddress.IsLoopback(u.Address))); s.DnsRedirectInstalled = true; AppLog.Add("dns: system DNS redirected through the local resolver — per-domain exit routing is observing"); }
+                try { _platform.SetupDnsRedirect(s.Dns!.Port, s.DnsUpstreams!.All(u => IPAddress.IsLoopback(u.Address))); s.DnsRedirectInstalled = true; AppLog.Add(observeOnly ? "dns: system DNS redirected through the local resolver — capturing domains for rule creation (no rules active yet)" : "dns: system DNS redirected through the local resolver — per-domain exit routing is observing"); }
                 catch (Exception ex) { AppLog.Add($"dns: could not install system-DNS redirection: {ex.Message} — only names this machine resolves through 127.0.0.1:{dnsPort} are observed; cleanup-routing removes any partial state"); }
             else if (!wantForward && s.DnsRedirectInstalled)
             {
@@ -754,6 +800,8 @@ public sealed class Engine
                 }
             }
             try { s.LocalExit?.Dispose(); s.LocalExit = null; } catch { /* already gone */ } // per-destination routes go BEFORE the global rule/table flush (plan local-exit-node) — and it unsubscribes from the map first, so a racing Record cannot re-apply mid-teardown
+            try { s.Capture?.FlushNow(); } catch { /* best effort */ } // plan exit-node-domain-capture: final snapshot of this round for CLI readers BEFORE the registry goes away…
+            try { s.Capture?.Dispose(); s.Capture = null; } catch { /* already gone */ }  // …then stop mirroring (unsubscribes from the map)
             try { s.Domains?.Dispose(); } catch { /* already gone */ } // per-session IP→domain map (plan exit-node-domain-rules)
             _platform.TeardownFullTunnel(routing); // idempotent + best-effort on the platform side — removes whatever global rule this session's mode installed
             try

@@ -345,4 +345,118 @@ public class RoutingSettingsTests
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
+
+    // ---- observe-only capture flag + bulk add-from-capture (plan exit-node-domain-capture) -------------------
+
+    [Fact]
+    public void ObserveDns_Flag_Roundtrips_And_Legacy_Files_Read_As_Off()
+    {
+        var path = TempPath();
+        try
+        {
+            // A pre-feature file: no ObserveDns key at all — it must read as OFF (observation follows rule presence)…
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"]}""");
+            using (var legacy = new RoutingSettings(path))
+            {
+                Assert.False(legacy.ObserveDns);
+                Assert.False(legacy.Policy.WantsObservation); // zero rules + flag off: no observation, exactly as before the feature
+            }
+
+            // …and a subnets-only save must not start writing an ObserveDns key (upgrade keeps the old shape).
+            new RoutingSettings(path).SetLocalSubnets(["10.9.8.0/24"]);
+            Assert.DoesNotContain("ObserveDns", File.ReadAllText(path));
+
+            // Setting it ON persists and survives a restart; setting OFF again removes the key (WhenWritingNull keeps legacy shape).
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetObserveDns(true));
+            Assert.True(r.ObserveDns);
+            Assert.Contains("\"ObserveDns\":true", File.ReadAllText(path));
+
+            using (var reloaded = new RoutingSettings(path)) { Assert.True(reloaded.ObserveDns); } // a fresh process sees the flag…
+            Assert.Null(r.SetObserveDns(false));
+            Assert.False(new RoutingSettings(path).ObserveDns);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Observe_Flag_Alone_Turns_On_Observation_With_Zero_Rules_And_Fires_Changed()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path); // zero rules, flag off — the fresh-machine state this feature solves for
+            Assert.False(r.Policy.WantsObservation);
+
+            var changed = 0;
+            r.Policy.Changed += () => Interlocked.Increment(ref changed);
+
+            Assert.Null(r.SetObserveDns(true)); // flipping ONLY the flag…
+            Assert.True(r.Policy.WantsObservation);   // …wishes observation with zero rules (the engine installs its plumbing)…
+            Assert.Empty(r.Policy.Candidates(["example.ru"])); // …while expressing NO routing opinion at all — the pick path is untouched
+            Assert.Equal(1, changed);                    // …and fires Changed so a live session re-applies without reconnect
+
+            r.SetObserveDns(true);                      // an equivalent re-set (same content) must stay silent…
+            Assert.Equal(1, changed);                   // hot reloads never churn plumbing over an unchanged file
+            Assert.Null(r.SetObserveDns(false));        // …and off again fires for the teardown direction too
+            Assert.False(r.Policy.WantsObservation);
+            Assert.Equal(2, changed);
+
+            using var reloaded = new RoutingSettings(path); // and a fresh process sees the same state: flag off, zero rules — no observation (the pre-feature default)
+            Assert.False(reloaded.ObserveDns);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Master_Disable_Suppresses_Observe_Even_With_Rules_And_Flags()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-1")])); // a rule…
+            Assert.Null(r.SetObserveDns(true)); // …and the flag: observation is on either way
+
+            Assert.Null(r.SetExitRoutingEnabled(false)); // off: NOTHING observes, even with rules + flag set — existing semantics preserved
+            Assert.False(r.Policy.WantsObservation);
+            Assert.Empty(r.Policy.Candidates(["example.ru"]));
+
+            Assert.Null(r.SetExitRoutingEnabled(true)); // re-enabling restores observation per the stored state (rules OR flag)
+            Assert.True(r.Policy.WantsObservation);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void AddExitRules_Bulk_Validates_Skips_Already_Covered_And_Is_Idempotent()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.AddExitRule("gw-0", "existing\\.example")); // one pre-existing rule
+
+            var res = r.AddExitRules("gw-1", ["a.example", "b.example", "c.example"]);
+            Assert.Null(res.Error);
+            Assert.Equal(3, res.Added);
+            Assert.Equal(4, r.ExitRules.Count);                       // all three appended…
+            Assert.All(r.ExitRules.Skip(1), x => Assert.Equal("gw-1", x.Gateway)); // …all for the one gateway given
+            Assert.All(r.ExitRules, x => Assert.False(string.IsNullOrEmpty(x.Id))); // ids minted like every other add
+
+            var again = r.AddExitRules("gw-1", ["a.example", "b.example"]); // idempotent re-run: nothing new…
+            Assert.Null(again.Error);
+            Assert.Equal(0, again.Added);
+            Assert.Equal(2, again.Skipped);                            // …the already-covered patterns are skipped by exact pattern match
+            Assert.Equal(4, r.ExitRules.Count);                        // …and the list is untouched
+
+            var bad = r.AddExitRules("gw-1", ["ok.example", "(unclosed"]); // validate ALL first: one bad regex…
+            Assert.Contains("bad regex", bad.Error);                   // …rejects the whole batch — nothing half-persisted
+            Assert.Equal(4, r.ExitRules.Count);
+
+            var empty = r.AddExitRules("gw-1", []);                    // an empty capture list is a reported no-op, not a silent success
+            Assert.NotNull(empty.Error);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
 }

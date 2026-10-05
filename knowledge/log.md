@@ -2,6 +2,13 @@
 
 Newest first.
 
+## 2026-10-05 (domain capture mode)
+
+- **Created** [client/domain-capture-mode](/knowledge/client/domain-capture-mode.md) — observe-only DNS with zero exit rules: `ExitRoutingPolicy.WantsObservation` wish decoupled from rule count, per-session capped-LRU capture registry in `IpDomainMap`, debounced mirror to `captured-domains.json` (fresh round each connect), bulk `AddExitRules` + CLI `exit-rules observe on|off | add-from-capture <nodeId> [--all|--domain a,b]`, web-UI capture panel over `GET /api/domains`. Expresses no routing opinion while capturing — pick path byte-identical to today's zero-rule state (commit `f26f671`).
+- **Updated** [client/exit-node-domain-routing](/knowledge/client/exit-node-domain-routing.md) — observation now follows the policy WISH (`≥1 rule OR observe-flag` under master ON), not just rule presence; panel shows a captured-domains counter; CLI/UI interface sections gained the capture-mode surface.
+- **Updated** [client/routing-settings](/knowledge/client/routing-settings.md) — new top-level `ObserveDns` key (missing = off, omitted when off so legacy files keep their shape); bulk `AddExitRules` validate-all-first + idempotent skip-by-pattern semantics documented.
+- **Updated** [core/dns-redirect](/knowledge/core/dns-redirect.md) — install condition reworded: while the policy WISHES observation (rules present OR observe-only capture mode), not merely "while rules are active".
+
 ## 2026-10-04 (local exit node: active-gateway reporting fix)
 
 - **Updated** [client/local-exit-node](/knowledge/client/local-exit-node.md) — picking "this device (own internet)" on the Connection page used to look like a no-op: `/api/state.activeGateway` was read from `MeshNode.PickExitPeer`, which treats `"local"` as a non-gateway and falls through to an arbitrary mesh node, so the SSE frame right after the pick reverted the UI's selection. Now `Engine.ActiveGatewayNodeId` reports the sentinel while `LocalExitRouter.IsLocalDefault` is true (kernel ground truth — unsupported platforms / failed switches still report the real gateway) and a fresh state frame follows each async apply (`SelectGateway` + policy hot-reload).

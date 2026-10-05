@@ -1,11 +1,12 @@
 using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
 
 namespace IdNet.Client.Cli;
 
-/// <summary>The one-shot <c>exit-rules</c> command (plan exit-node-domain-rules): manages the per-domain exit-node rules and default in the shared routing file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms, so no reconnect is needed.</summary>
+/// <summary>The one-shot <c>exit-rules</c> command (plan exit-node-domain-rules): manages the per-domain exit-node rules and default in the shared routing file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms, so no reconnect is needed. Also owns observe-only capture (plan exit-node-domain-capture): <c>observe on|off</c> flips the flag that lets DNS observation run with zero rules, and <c>add-from-capture</c> turns a captured round into bulk rules in one validate+persist pass.</summary>
 internal static class ExitRulesCommand
 {
-    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear | enable|disable";
+    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear | enable|disable | observe on|off | add-from-capture <nodeId> [--all|--domain a,b]";
 
     public static int Run(string[] args, string binary)
     {
@@ -86,6 +87,46 @@ internal static class ExitRulesCommand
                 store.SetExitRoutingEnabled(false); // rules/default are KEPT, just ignored until re-enabled
                 Console.WriteLine("per-domain exit routing disabled — stored settings kept but ignored (no rule matching, no DNS observation)");
                 return 0;
+            }
+
+            case "observe": {
+                if (args.Length < 3 || args[2] is not ("on" or "off")) { Console.Error.WriteLine($"usage: {binary} exit-rules observe on|off"); return 2; }
+                var on = args[2] == "on";
+                store.SetObserveDns(on); // a running instance hot-reloads this file within ~150 ms — the DNS plumbing installs/removes without reconnect
+                Console.WriteLine(on
+                    ? $"observe-only capture ON — DNS observation now runs even with zero rules. Every name this machine resolves is recorded (machine-local only: {CapturedDomainsFile.DefaultPath}, 0600; cleared on each connect). Nothing is routed by it until you add rules."
+                    : "observe-only capture off — observation follows rule presence again");
+                return 0;
+            }
+
+            case "add-from-capture": {
+                if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} exit-rules add-from-capture <nodeId> [--all|--domain a,b]"); return 2; }
+                bool all = false; string? domainList = null;
+                for (var i = 3; i < args.Length; i++)
+                    switch (args[i])
+                    {
+                        case "--all": all = true; break;
+                        case "--domain" when ++i < args.Length: domainList = args[i]; break;
+                        default: Console.Error.WriteLine($"error: unknown flag '{args[i]}'"); return 2;
+                    }
+                if (all == (domainList is not null)) { Console.Error.WriteLine("exactly one of --all or --domain a,b is required"); return 2; }
+
+                var captured = CapturedDomainsFile.Read(CapturedDomainsFile.DefaultPath); // the running instance mirrors its session's registry here
+                if (captured.Count == 0) { Console.Error.WriteLine($"error: no capture list at {CapturedDomainsFile.DefaultPath} — connect with 'exit-rules observe on' and run the app first"); return 1; }
+
+                var wanted = all ? captured.Select(c => c.Domain).ToList()
+                    : domainList!.Split(',').Select(s => s.Trim().TrimEnd('.').ToLowerInvariant()).Where(s => s.Length > 0).Distinct().ToList(); // normalized like every name the client observes
+                var known = new HashSet<string>(captured.Select(c => c.Domain), StringComparer.Ordinal);
+                wanted = wanted.Where(d => { if (known.Contains(d)) return true; Console.Error.WriteLine($"warning: '{d}' is not in the capture list — skipped"); return false; }).ToList();
+
+                // The suggested pattern comes from the ONE shared generator, so UI, file and rules can never disagree.
+                var res = store.AddExitRules(args[2], wanted.Select(DomainRulePatterns.For)); // validates all first, skips already-covered patterns, one persist — idempotent re-runs add nothing
+                if (res.Error is not null) { Console.Error.WriteLine($"error: {res.Error}"); return 1; }
+                var gw = args[2] == Gateway.Local ? "'local' (this machine's own internet)" : args[2];
+                Console.WriteLine(res.Added > 0
+                    ? $"+{res.Added} rule(s) for gateway {gw}{(res.Skipped > 0 ? $", skipped {res.Skipped} already covered" : "")} — a running instance picks this up without reconnect"
+                    : $"nothing to add — all ${res.Skipped} selected domain(s) already have a rule with the same pattern");
+                return 0; // an idempotent no-op re-run is still success: nothing was wrong, there was just nothing new
             }
 
             default:

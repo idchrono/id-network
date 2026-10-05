@@ -4,11 +4,14 @@ title: Exit-node domain routing (per-domain exit rules)
 description: Steer full-tunnel egress to different gateways by destination domain — user regex rules plus a persisted default, hot-reloaded without reconnect.
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-04T00:00:00Z }
+generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-05T04:03:59Z }
 sources:
   - id: plan
     resource: plans/features/exit-node-domain-rules.md
     title: Feature plan (v1 scope + acceptance criteria)
+  - id: capture-plan
+    resource: plans/features/exit-node-domain-capture.md
+    title: Domain capture mode feature plan
   - id: policy
     resource: src/IdNet.Client.Core/Tunnel/ExitRoutingPolicy.cs
     title: Compiled shared policy + candidate ordering
@@ -33,9 +36,9 @@ The Routing page shows a live "DNS observation" panel (refreshed on the 1 Hz sta
 
 - **green** — forwarding resolver up AND system DNS redirected through it (`IDNETDNS` chain installed): answers are being captured.
 - **amber** — resolver forwards but nothing is sent to it (the redirection step failed) — the half that fails silently; check the log for the install line.
-- **gray** — zone-only mode: no active rules, so observation is deliberately off.
+- **gray** — zone-only mode: observation deliberately off because neither rules nor the observe flag ask for it.
 
-Plus counters (`forwarded / failed / mapped names`, upstreams asked) and a newest-first ring of the last 10 observations (`domain → ip · Ns ago`) from `IpDomainMap.Recent`/`LiveNameCount`. The smoking-gun check: open a site matching a rule — its name appears in that list within seconds, and traffic for it leaves via the rule's gateway (per-gateway bytes are already visible on the Connection page).
+Plus counters (`forwarded / failed / mapped names`, upstreams asked, and `captured domains N` while [capture mode](/knowledge/client/domain-capture-mode.md) is on), a newest-first ring of the last 10 observations (`domain → ip · Ns ago`) from `IpDomainMap.Recent`/`LiveNameCount`. The smoking-gun check: open a site matching a rule — its name appears in that list within seconds, and traffic for it leaves via the rule's gateway (per-gateway bytes are already visible on the Connection page).
 
 # Master switch
 
@@ -47,7 +50,7 @@ The mesh only ever sees IPs; domains enter through **client-side DNS observation
 
 1. **Pick path (always on).** `MeshNode.PickExitPeer(destinationIp)` walks, in order: preferred gateway → policy candidates for that IP's observed domains → anchored/first available gateway. A candidate must be a *currently advertised* exit node; dead gateways fall through to the next candidate, then the default — a rule whose gateway left never blackholes its domains.
 2. **Policy.** `ExitRoutingPolicy` holds precompiled regexes (case-insensitive, culture-invariant) in file order plus the default. For one IP mapped from several names (CDN/shared addresses), every matching rule contributes its gateway in file order — first is tried first; the default trails all of them. An empty policy expresses no opinion: routing is byte-identical to pre-feature behavior.
-3. **Observation (only while ≥1 rule exists).** The Engine's local resolver switches from zone-only to a *forwarding* resolver on `127.0.0.1:<port>` asking this host's own captured upstreams (`SystemNameservers.Capture`: /etc/resolv.conf on Linux + macOS, the default-route adapter's registry DNS list on Windows — IPv4, once per session) through the marked socket; its A answers feed an `IpDomainMap` (TTL-clamped entries, lazy expiry). The platform installs the [IDNETDNS redirection](/knowledge/core/dns-redirect.md) so system DNS actually flows through it — with a non-loopback escape rule whenever the upstreams are the OS's own stub resolver, or that daemon loops into us and can never reach real DNS. Removing all rules tears both down in place — no reconnect.
+3. **Observation (while the policy WISHES it).** The wish is `≥1 rule OR observe-flag` under a master switch ON ([domain capture mode](/knowledge/client/domain-capture-mode.md) added the flag, so zero-rule machines can observe too). When wished, the Engine's local resolver switches from zone-only to a *forwarding* resolver on `127.0.0.1:<port>` asking this host's own captured upstreams (`SystemNameservers.Capture`: /etc/resolv.conf on Linux + macOS, the default-route adapter's registry DNS list on Windows — IPv4, once per session) through the marked socket; its A answers feed an `IpDomainMap` (TTL-clamped entries, lazy expiry). The platform installs the [IDNETDNS redirection](/knowledge/core/dns-redirect.md) so system DNS actually flows through it — with a non-loopback escape rule whenever the upstreams are the OS's own stub resolver, or that daemon loops into us and can never reach real DNS. When the wish goes false (last rule removed AND flag off), both come down in place — no reconnect; observe-only sessions additionally record every answer into the capture registry for later bulk rule creation.
     - The receive loop handles queries **concurrently** (bounded at 32) so one slow forward never starves instant local zone answers; each direct-mode forward uses its OWN marked UDP socket, so concurrent forwards can't steal each other's responses off a shared receive queue.
     - On macOS there is no SO_MARK to exclude our own upstream sockets by — the pf rule excludes them by SENDER instead: every forward goes out from the dedicated loopback source `127.0.0.2` (`DnsServer.UpstreamSource`, passed as `upstreamBind`), which apps never use ([pf form](/knowledge/core/pf-dns-redirect.md)).
     - On Windows an interface's DNS server list has NO per-server port — apps always ask `<server>:53` — so while the adapter-DNS override is live this resolver binds loopback **port 53** instead of its usual one (the elevated client owns it; a busy port degrades to zone-only without observation).
@@ -55,9 +58,9 @@ The mesh only ever sees IPs; domains enter through **client-side DNS observation
 
 # Interface
 
-- Config: `~/.config/idnet/routing.json` → top-level `"ExitRulesEnabled": bool` + `"ExitNodes": { "Default": "<nodeIdHex>", "Rules": [{ "Id", "Pattern", "Gateway" }] }`.
-- CLI: `idnet-client-linux exit-rules list | add <nodeId> --pattern '…' [--before ruleId] | remove <ruleId|pattern>` and `exit-rules default set <nodeId>|clear`, plus the master switch `enable|disable` (same file, hot-reloaded).
-- Web UI: Routing page → "Exit nodes" section — a checkbox for the master switch (applies immediately on its own), a READ-ONLY default field that mirrors the exit-node picked on the Connection page (stored when you save; not independently editable there), and rule rows whose gateway is a `<select>` over device names like the Connection panel. `/api/routing` GET/PUT carries `exitRulesEnabled` + an optional `exitNodes { default, rules }` block — each field independent, so the switch can be flipped alone.
+- Config: `~/.config/idnet/routing.json` → top-level `"ExitRulesEnabled": bool`, `"ObserveDns": bool` (capture mode; missing = off) + `"ExitNodes": { "Default": "<nodeIdHex>", "Rules": [{ "Id", "Pattern", "Gateway" }] }`.
+- CLI: `idnet-client-linux exit-rules list | add <nodeId> --pattern '…' [--before ruleId] | remove <ruleId|pattern>` and `exit-rules default set <nodeId>|clear`, plus the master switch `enable|disable` (same file, hot-reloaded). Capture mode adds `observe on|off` and `add-from-capture <nodeId> [--all|--domain a,b]` ([concept](/knowledge/client/domain-capture-mode.md)).
+- Web UI: Routing page → "Exit nodes" section — a checkbox for the master switch (applies immediately on its own), a READ-ONLY default field that mirrors the exit-node picked on the Connection page (stored when you save; not independently editable there), and rule rows whose gateway is a `<select>` over device names like the Connection panel. Below it, the "Domain capture" section: observe toggle + live captured-domains table with bulk add-selected ([concept](/knowledge/client/domain-capture-mode.md)). `/api/routing` GET/PUT carries `exitRulesEnabled`, an optional `observeDns`, and an optional `exitNodes { default, rules }` block — each field independent, so any one can be flipped alone.
 - Core hook: `MeshNode.Options.GatewayCandidatesFor = Func<IPAddress?, IReadOnlyList<string>?>?` (null IP ⇒ candidates for unmapped traffic = the default). The UI's Connection-page pick (`SetPreferredGateway`) still outranks everything — an explicit human choice beats stored rules.
 
 # Dependencies & scope

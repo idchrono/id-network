@@ -49,6 +49,7 @@ public sealed class ClientWebServer : IAsyncDisposable
         TunnelEndpoints.Map(_app, o);
         ProfilesEndpoints.Map(_app, o);
         RoutingEndpoints.Map(_app, o);
+        DomainsEndpoints.Map(_app, o); // captured domains (plan exit-node-domain-capture) — reads/clears the live session's registry
         ImportEndpoints.Map(_app, o);
         StatsLogEndpoints.Map(_app, o);
         PeersEndpoints.Map(_app, o);

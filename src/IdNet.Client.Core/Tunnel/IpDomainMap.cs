@@ -19,6 +19,21 @@ public sealed class IpDomainMap : IDisposable
 
     private sealed record Entry(string Domain, long ExpiresAtUtcTicks);
 
+    /// <summary>One captured domain's history (plan exit-node-domain-capture): how often it resolved this session and when.
+    /// This is HISTORY for the user — deliberately NOT TTL-expired like the routing entries above.</summary>
+    public sealed record CapturedDomain(string Domain, int Count, DateTime FirstSeenUtc, DateTime LastSeenUtc);
+
+    /// <summary>The capture registry's entry cap (LRU by last-seen): a chatty resolver must not grow it without bound — 10k
+    /// unique names is far past any single app run.</summary>
+    public const int DefaultCaptureLimit = 10_000;
+
+    private sealed class CapEntry
+    {
+        public required int Count;
+        public required DateTime FirstSeenUtc;
+        public required DateTime LastSeenUtc;
+    }
+
     /// <summary>One resolver observation as it arrived (verification aid: "did the site I just opened get seen?"). Newest first.</summary>
     public sealed record Observation(string Domain, string FirstIp, DateTime AtUtc);
 
@@ -36,12 +51,22 @@ public sealed class IpDomainMap : IDisposable
     private readonly object _recentGate = new();
     private readonly List<Observation> _recent = []; // newest first, capped at RecentLimit — display only, never consulted for routing
 
+    // The capture registry (plan exit-node-domain-capture): every unique name resolved this session with its count and
+    // first/last-seen. Separate from the TTL'd routing entries above on purpose — it is history for the user to turn into
+    // rules, not a live steering input; nothing here may let it affect DomainsFor()/LiveIps(). One lock: updates come from
+    // the resolver thread and reads are rare (UI poll ≤1/s), so simplicity beats fine-grained concurrency.
+    private readonly object _captureGate = new();
+    private readonly Dictionary<string, CapEntry> _captured = [];
+    private readonly int _captureLimit;
+
     /// <param name="minTtlSeconds">Clamp floor for recorded TTLs (tests shrink it).</param>
     /// <param name="maxTtlSeconds">Clamp cap for recorded TTLs.</param>
-    public IpDomainMap(int minTtlSeconds = DefaultMinTtlSeconds, int maxTtlSeconds = DefaultMaxTtlSeconds)
+    /// <param name="captureLimit">Cap on the capture registry's unique domains, LRU by last-seen (tests shrink it).</param>
+    public IpDomainMap(int minTtlSeconds = DefaultMinTtlSeconds, int maxTtlSeconds = DefaultMaxTtlSeconds, int captureLimit = DefaultCaptureLimit)
     {
         _minTtl = Math.Max(1, minTtlSeconds);
         _maxTtl = Math.Max(_minTtl, maxTtlSeconds);
+        _captureLimit = Math.Max(1, captureLimit);
         // Memory hygiene only — correctness comes from the lazy expiry on every read. 60 s keeps a quiet session bounded.
         _sweeper = new Timer(_ => { try { Sweep(); } catch { /* best effort */ } }, null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
     }
@@ -52,6 +77,17 @@ public sealed class IpDomainMap : IDisposable
     {
         var domain = (name ?? "").TrimEnd('.').ToLowerInvariant();
         if (domain.Length == 0 || ips.Count == 0) return;
+
+        lock (_captureGate) // the capture registry: one count per resolver answer, LRU-capped by last-seen
+        {
+            var seenAt = DateTime.UtcNow;
+            if (!_captured.TryGetValue(domain, out var cap))
+            {
+                while (_captured.Count >= _captureLimit && EvictOldestSeenLocked()) { } // a chatty resolver must not grow it past the cap
+                _captured[domain] = new CapEntry { Count = 1, FirstSeenUtc = seenAt, LastSeenUtc = seenAt };
+            }
+            else { cap.Count++; cap.LastSeenUtc = seenAt; }
+        }
 
         lock (_recentGate) // the observation ring: newest first so the UI shows what just happened
         {
@@ -115,6 +151,33 @@ public sealed class IpDomainMap : IDisposable
     {
         get { lock (_recentGate) return _recent.ToList(); }
     }
+
+    /// <summary>Drops the least-recently-seen captured domain (called with <c>_captureGate</c> held while at the cap). True when it removed one.</summary>
+    private bool EvictOldestSeenLocked()
+    {
+        string? oldest = null;
+        var oldestAt = DateTime.MaxValue;
+        foreach (var kv in _captured)
+            if (kv.Value.LastSeenUtc < oldestAt) { oldestAt = kv.Value.LastSeenUtc; oldest = kv.Key; }
+        return oldest is not null && _captured.Remove(oldest);
+    }
+
+    /// <summary>How many unique domains this session has captured so far — the badge count for the UI's capture table.</summary>
+    public int CaptureCount { get { lock (_captureGate) return _captured.Count; } }
+
+    /// <summary>The full capture registry as an ordered snapshot, most-recently-seen first (plan exit-node-domain-capture):
+    /// what the web API and CLI turn into rules. A copy — safe to iterate off this object.</summary>
+    public IReadOnlyList<CapturedDomain> CapturedDomains()
+    {
+        lock (_captureGate)
+            return _captured.Select(kv => new CapturedDomain(kv.Key, kv.Value.Count, kv.Value.FirstSeenUtc, kv.Value.LastSeenUtc))
+                .OrderByDescending(d => d.LastSeenUtc).ThenBy(d => d.Domain)
+                .ToList();
+    }
+
+    /// <summary>Empties the capture registry only — a fresh round (a new observing session starts one; the UI/CLI Clear does it
+    /// mid-session WITHOUT reconnect). The live IP→domain routing entries keep their TTL behavior untouched.</summary>
+    public void ClearCapture() { lock (_captureGate) _captured.Clear(); }
 
     /// <summary>The number of LIVE (unexpired) name→IP mappings currently steering traffic — 0 means the observation is
     /// either not running or nothing has resolved yet. Counts lazily-expired entries out, like every other read.</summary>

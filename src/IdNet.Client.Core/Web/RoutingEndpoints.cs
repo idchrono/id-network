@@ -12,10 +12,11 @@ internal static class RoutingEndpoints
 {
     private sealed record ExitRuleDto(string? Id, string? Pattern, string? Gateway);
 
-    /// <summary>The PUT body. All three fields are optional and independent: a missing one is left untouched; an exitNodes
+    /// <summary>The PUT body. All four fields are optional and independent: a missing one is left untouched; an exitNodes
     /// object with no rules key means "no change", while `rules: []` clears the list (the UI's save sends them all).
-    /// <c>exitRulesEnabled</c> is the feature's master switch — it can be flipped alone, without touching rules/default.</summary>
-    private sealed record RoutingBody(string[]? LocalSubnets, bool? ExitRulesEnabled, ExitNodesDto? ExitNodes);
+    /// <c>exitRulesEnabled</c> is the feature's master switch — it can be flipped alone, without touching rules/default.
+    /// <c>observeDns</c> turns on observe-only capture with zero rules (plan exit-node-domain-capture) — also flippable alone.</summary>
+    private sealed record RoutingBody(string[]? LocalSubnets, bool? ExitRulesEnabled, bool? ObserveDns, ExitNodesDto? ExitNodes);
 
     private sealed record ExitNodesDto(string? Default, List<ExitRuleDto>? Rules);
 
@@ -25,6 +26,7 @@ internal static class RoutingEndpoints
             {
                 localSubnets = o.App.Routing.LocalSubnets,
                 exitRulesEnabled = o.App.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
+                observeDns = o.App.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
                 exitNodes = new
                 {
                     @default = o.App.Routing.DefaultExitNodeId, // 'default' is a C# keyword — the serialized key stays plain
@@ -44,6 +46,7 @@ internal static class RoutingEndpoints
 
             if (b.LocalSubnets is not null) o.App.Routing.SetLocalSubnets(b.LocalSubnets);
             if (rules is not null && b.ExitNodes is { } en) o.App.Routing.SetExitNodes(en.Default, rules); // no-op re-validation after the check above
+            if (b.ObserveDns is { } observe) o.App.Routing.SetObserveDns(observe); // capture flag — independent of everything else; a live session re-applies its DNS plumbing on the policy swap it causes
             if (b.ExitRulesEnabled is { } enabled) o.App.Routing.SetExitRoutingEnabled(enabled); // master switch — independent of the block above
             return ApiResults.Ok(ctx, new { ok = true });
         });
