@@ -9,11 +9,11 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:1
 
 # Coordination server (`CoordinationServer`)
 
-Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI + embedded DNS. Source: `src/IdNet.Core/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
+Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI + embedded DNS. Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
 > **Multi-network + per-client (current):** the server hosts several independent networks — the implicit base network `default` (`100.64.0.0/16`, undeletable) plus created ones (own PSK, own `/24` in `100.65.0.0/16`), persisted via `NetworkStore` (`<data>/networks.json`). Every structure below is **per network** (`Net` holds its own `Members`, leases, and subnet cursor), and all of it — directory, broadcasts, punch hints, relay, whoami — is partitioned: a keypair joins one network per server, and cross-network relay is dropped.
 >
-> **Clients** are managed through the web UI (`--web`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Registration admits a recorded node only if the record is not revoked, the pubkey matches, and the MAC verifies against the **network's PSK** (the config the UI generated carries that PSK). There is no per-client secret — the node key is the identity, the network PSK is the shared authorization + stealth key (stealth stays **per-network**: one `StealthBox` per network). **Every** network, `default` included, requires a record: an unrecorded keypair (or a register without a `Network` field — the removed legacy form) is refused everywhere. See [wire-protocol.md](./wire-protocol.md) and [web-api-contract.md](./web-api-contract.md). The single-network walkthrough below describes the `default` network's shape — read it as "one `Net`".
+> **Clients** are managed through the web UI (`--web`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Registration admits a recorded node only if the record is not revoked, the pubkey matches, and the MAC verifies against the **network's PSK** (the config the UI generated carries that PSK). There is no per-client secret — the node key is the identity, the network PSK is the shared authorization + stealth key (stealth stays **per-network**: one `StealthBox` per network). **Every** network, `default` included, requires a record: an unrecorded keypair (or a register without a `Network` field — the removed legacy form) is refused everywhere. See [wire-protocol.md](../core/wire-protocol.md) and [web-api-contract.md](web-api-contract.md). The single-network walkthrough below describes the `default` network's shape — read it as "one `Net`".
 
 ## Lifecycle & ports
 
@@ -36,8 +36,8 @@ await server.DisposeAsync();    // cancels loops, stops listeners
 
 The `dnsEndpoint` resolver stamps `Registered.Dns` at (re)registration — the endpoint (gateway overlay IP + port)
 exists only while a gateway is registered in the `default` network; `GatewayPresenceChanged` fires when that state
-flips so the binary can push a `DnsPolicy`. Details: [web-api-contract.md](./web-api-contract.md) (`/api/dns`) and
-[deploy-run.md](./deploy-run.md) (DNS section).
+flips so the binary can push a `DnsPolicy`. Details: [web-api-contract.md](web-api-contract.md) (`/api/dns`) and
+[deploy-run.md](../guides/deploy-run.md) (DNS section).
 
 **Per-client exit-node preference.** A client may send a `select-gateway` control message with its preferred
 exit-node's node id (or null to clear); the server stores it on that member (`Member.PreferredGatewayNodeId`) and
@@ -45,7 +45,7 @@ answers **that one client** with a fresh `DnsPolicy` pointing at the chosen gate
 client can route traffic *and* DNS through whichever exit-node it picked, while every other member keeps the
 network-wide endpoint. The server stays stateless beyond that single field: no per-client routing happens here (the
 server never sees data-plane packets), and an unknown/cleared preference falls back to `dnsEndpoint`. See
-[node-agent.md](./node-agent.md) for the client side of the switch.
+[node-agent.md](../core/node-agent.md) for the client side of the switch.
 
 - **TCP** (control): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`.
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.
@@ -96,18 +96,18 @@ On TCP disconnect (`HandleControlAsync` finally), the member is removed and `Pee
 
 ## Backups (data-dir snapshot, web-UI managed)
 
-`idnet-server` wires a **`BackupService`** (`src/IdNet.Server/BackupService.cs`) over the data dir. A backup is a
+`idnet-server` wires a **`BackupService`** (`src/IdNet.Server/Backup/BackupService.cs`) over the data dir. A backup is a
 single **tar.gz snapshot** of the whole credential-bearing data dir — `networks.json` (incl. every network's PSK),
 `clients.json`, `dns.json`, and the `backups.json` manifest —
 **minus the backup directory itself** (so a snapshot never nests its predecessors). It is a **full credential
 dump**: restoring it is restoring the entire server's identity, so the download is Bearer-gated and served
-`no-store`. The tar is written by the dependency-free **`TarGz`** writer (`src/IdNet.Server/TarGz.cs`, ustar
+`no-store`. The tar is written by the dependency-free **`TarGz`** writer (`src/IdNet.Server/Backup/TarGz.cs`, ustar
 records, deterministic member order, no external `tar` binary).
 
 The **web UI is the only control surface** (there is no CLI backup command): configure (enabled / interval in
 hours 1–8760 / retention 1–100 / optional target dir), **Create now**, and download/delete archives. Endpoints
 (`GET/PATCH /api/backups[/config]`, `POST /api/backups`, `GET/DELETE /api/backups/{fileName}`) — see
-[web-api-contract.md](./web-api-contract.md). Behavior:
+[web-api-contract.md](web-api-contract.md). Behavior:
 
 - Settings persist to `<data>/backups.json` before the response; a scheduler loop creates a snapshot every
   `IntervalHours` while enabled (re-reading the config every 60 s while disabled) and prunes to the newest `Keep`.
@@ -122,7 +122,7 @@ hours 1–8760 / retention 1–100 / optional target dir), **Create now**, and d
 **Restore is a deploy-side operation, not a server API**: `scripts/deploy-server.sh <host> --restore FILE`
 uploads the archive over ssh stdin — stop the unit, **safety-copy** the data dir to `/var/lib/idnet.pre-restore-<stamp>`,
 extract the archive into it, fix ownership (the service user from the installed unit), start. Restoring an *older*
-backup is supported (it is just a newer copy of an older state). See [deploy-run.md](./deploy-run.md).
+backup is supported (it is just a newer copy of an older state). See [deploy-run.md](../guides/deploy-run.md).
 
 
 ## UDP loop: whoami + relay
@@ -141,10 +141,10 @@ switch (env.Type) {
 When a member's observed UDP endpoint becomes newly known or changes, `RecordObserved` **re-broadcasts** its directory entry as `PeerJoined`. That is how peers learn reachable addresses and can switch from relay to direct — no extra message type needed.
 
 ### Stealth (per-network)
-With anti-DPI stealth enabled, control TCP and UDP datagrams are sealed (see [PROTOCOL.md](./PROTOCOL.md)). The server does not know which key sealed an incoming datagram (a sealed envelope carries no network id), so `TryParseAnyNetwork` tries the plain magic first, then each **network's** `StealthBox` in turn — an AEAD open under the wrong key is cryptographically negligible. There is exactly one box per network (keyed from the shared network PSK), so the cost is O(networks) per datagram. This is why stealth is per-network, not per-client: every client of a network shares its PSK, so a peer can open another peer's sealed datagram.
+With anti-DPI stealth enabled, control TCP and UDP datagrams are sealed (see [PROTOCOL.md](../core/PROTOCOL.md)). The server does not know which key sealed an incoming datagram (a sealed envelope carries no network id), so `TryParseAnyNetwork` tries the plain magic first, then each **network's** `StealthBox` in turn — an AEAD open under the wrong key is cryptographically negligible. There is exactly one box per network (keyed from the shared network PSK), so the cost is O(networks) per datagram. This is why stealth is per-network, not per-client: every client of a network shares its PSK, so a peer can open another peer's sealed datagram.
 
 ## Hole-punch signaling (`OnPunchRequest`)
-A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (carrying the requester's observed endpoints) to the target's control connection, so both sides can attempt simultaneous direct UDP toward each other. This is best-effort signaling only — there is no full ICE/port-prediction state machine yet ([security-and-limitations.md](./security-and-limitations.md)).
+A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (carrying the requester's observed endpoints) to the target's control connection, so both sides can attempt simultaneous direct UDP toward each other. This is best-effort signaling only — there is no full ICE/port-prediction state machine yet ([security-and-limitations.md](../core/security-and-limitations.md)).
 
 ## Concurrency & robustness notes
 - Registry mutations take `_gate`; broadcasts (`SafeSendAsync`) swallow per-peer send failures (a vanished peer is cleaned up by its own read loop).

@@ -9,7 +9,7 @@ generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-27T
 
 # Node agent (`MeshNode`)
 
-Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/MeshNode.cs`; on Linux and macOS driven by the shared client `Engine` (`src/IdNet.Client.Core/Tunnel/Engine.cs`, headless via `--config FILE`) inside **`idnet-client-linux`** / **`idnet-client-mac`**, and on Android by the `VpnService` (see [android-client.md](./android-client.md)).
+Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and falls back to relay when a direct path isn't available. Engine: `src/IdNet.Core/Mesh/MeshNode.cs`; on Linux and macOS driven by the shared client `Engine` (`src/IdNet.Client.Core/Tunnel/Engine.cs`, headless via `--config FILE`) inside **`idnet-client-linux`** / **`idnet-client-mac`**, and on Android by the `VpnService` (see [android-client.md](../clients/android-client.md)).
 
 ## Lifecycle (`StartAsync`)
 
@@ -47,7 +47,7 @@ flowchart TD
 `ExtractDestination` reads the IPv4 destination at header offset 16 (IPv4-only in this MVP). If no session exists yet, the packet is queued and a handshake begins; once it completes, `FlushQueueAsync` drains buffered packets as Data frames.
 
 ## Inbound path: UDP → TUN (`UdpReceiveLoopAsync`)
-Parses the envelope and dispatches `HsInit` / `HsReply` / `Data` / `Ping` / `Pong`. Each packet is processed inside a per-frame guard so one bad frame can never kill the receive loop: `CryptographicFailure` (forged handshake/data) is dropped silently, any other exception is logged (`udp: receive handler faulted (…) — frame dropped, loop continues`) and skipped; cancellation/disposal during teardown ends the loop cleanly. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN (on macOS that write must use a pinned buffer — see [macos-client.md](macos-client.md#known-pitfalls)). A zero-length decrypted payload is a keepalive probe, not an IP packet — it is answered in kind and never handed to the stack.
+Parses the envelope and dispatches `HsInit` / `HsReply` / `Data` / `Ping` / `Pong`. Each packet is processed inside a per-frame guard so one bad frame can never kill the receive loop: `CryptographicFailure` (forged handshake/data) is dropped silently, any other exception is logged (`udp: receive handler faulted (…) — frame dropped, loop continues`) and skipped; cancellation/disposal during teardown ends the loop cleanly. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN (on macOS that write must use a pinned buffer — see [macos-client.md](../clients/macos-client.md#known-pitfalls)). A zero-length decrypted payload is a keepalive probe, not an IP packet — it is answered in kind and never handed to the stack.
 
 ## Session establishment
 - **Initiator** (`StartHandshakeAsync`): `Handshake.Initiate(ourPriv, peerPub)`, store `Pending`, send `HsInit`. On `HsReply`: `Pending.Complete(m2)` → set Send/Recv ciphers → flush queue. An attempt that never gets an `HsReply` (dropped packet, peer still starting, stale/dead endpoint) is abandoned and re-initiated on the next outbound packet once it is older than 8 s — a single lost first attempt must not wedge the peer pair forever. A placeholder peer whose static key the directory hasn't delivered yet is skipped (nothing to authenticate against) until `UpsertPeer` adopts the real key.
@@ -62,7 +62,7 @@ For each outbound frame, in priority order:
 3. peer has directory endpoints but none confirmed yet → try the **most recently learned** non-loopback candidate directly (endpoints are only appended, so after a peer restarts its fresh address beats stale entries that would blackhole frames).
 4. otherwise → send to the **server**, which relays it verbatim by `dstId`.
 
-The receiving code is identical regardless of path — relay transparency lives entirely in routing, not new message types (see [wire-protocol.md](./wire-protocol.md)).
+The receiving code is identical regardless of path — relay transparency lives entirely in routing, not new message types (see [wire-protocol.md](wire-protocol.md)).
 
 ## Client (`idnet-client-linux`)
 
@@ -149,7 +149,7 @@ the first seen) → any available → none. A runtime switch needs no reconnect 
 outbound packet, and a `SelectGateway` control message tells the server to push this client a per-client DNS policy
 pointing at the chosen gateway (so DNS follows the exit-node). When the preferred gateway leaves (`PeerLeft`) its
 preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit Node" dropdown
-(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](./desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](./android-client.md)); with no preference set, behavior is exactly as before. The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
+(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
 
 ## Heartbeat & reconnect (control channel)
 

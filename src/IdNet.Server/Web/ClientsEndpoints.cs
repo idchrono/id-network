@@ -6,7 +6,7 @@ namespace IdNet.Server.Web;
 
 /// <summary>The client (device) lifecycle area: live devices, "Add device" (plan SPLIT T6), the one-time join links
 /// (plan join-links — PUBLIC endpoints, the URL token IS the credential), and revoke. Wire shapes:
-/// knowledge-base/web-api-contract.md.</summary>
+/// knowledge-base/server/web-api-contract.md.</summary>
 internal static class ClientsEndpoints
 {
     // No ServerHost field (plan auto-server-address): the address comes from the server's own detection, not the UI.

@@ -37,8 +37,8 @@ Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 | `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service-linux.sh server`, or one-SSH via `scripts/deploy-server.sh`). It never joins the mesh — internet exit is a client role. |
 | `src/IdNet.Client.Core` | **the client application, OS-neutral** — profiles, the tunnel `Engine`, stats, per-peer access rules, the one-shot CLI and the embedded local web UI + SPA. Everything that differs per OS sits behind one seam, `IClientPlatform`, so the desktop clients cannot drift apart. |
 | `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-client-linux` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables routing, exit-node NAT. Every connection is full tunnel (all traffic via the mesh's advertised exit node). `idnet://` deep link + single instance. |
-| `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No exit-node role (refused with a reason in the UI). See [knowledge-base/macos-client.md](knowledge-base/macos-client.md). |
-| `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/android-client.md](knowledge-base/android-client.md). |
+| `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No exit-node role (refused with a reason in the UI). See [knowledge-base/clients/macos-client.md](knowledge-base/clients/macos-client.md). |
+| `src/IdNet.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/clients/android-client.md](knowledge-base/clients/android-client.md). |
 
 All of them are self-contained single-file binaries (`scripts/build.sh`; the macOS one cross-compiles for
 osx-arm64 from any host) — no .NET install needed on the target.
@@ -69,7 +69,7 @@ sudo ./scripts/install-service-linux.sh server  # systemd unit; control+data :74
 
 Or from any dev machine, one SSH command does build → transfer → unit → firewall: `./scripts/deploy-server.sh vps`
 (see [Helper scripts](#helper-scripts-recommended)). Full guide:
-[knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
+[knowledge-base/guides/deploy-run.md](./knowledge-base/guides/deploy-run.md).
 
 ## Add a client (the web UI)
 
@@ -150,7 +150,7 @@ The web UI (bound to **127.0.0.1**, token printed at startup — `--web-token` t
 (import a join link or a config file, rename, delete — identity fields come from the config only), live device list,
 log tail. Profiles live in `~/.config/idnet/profiles.json` (mode 600) — a profile is a credential (node key + network PSK).
 Needs root or `CAP_NET_ADMIN` (`setcap cap_net_admin+ep artifacts/idnet-client-linux`); as a systemd service, root.
-Details: [knowledge-base/desktop-client.md](./knowledge-base/desktop-client.md).
+Details: [knowledge-base/clients/desktop-client.md](./knowledge-base/clients/desktop-client.md).
 
 ## Run — macOS client
 
@@ -173,7 +173,7 @@ sudo scripts/install-service-macos.sh --remove
 
 Same web UI, same API, same profile files (`~/.config/idnet/`, `/var/root/.config/idnet` under launchd) as the
 Linux client — it is literally the same code above the OS layer. What macOS does differently, and what it cannot
-do, in full: [knowledge-base/macos-client.md](knowledge-base/macos-client.md).
+do, in full: [knowledge-base/clients/macos-client.md](knowledge-base/clients/macos-client.md).
 
 - **Full tunnel** works. macOS has no `fwmark`, so instead of policy routing it installs the classic
   `0.0.0.0/1` + `128.0.0.0/1` pair via the utun plus a host route that keeps the client's own traffic to the
@@ -199,7 +199,7 @@ created network (via the web UI) gets its own `/24` in `100.65.0.0/16`:
 
 A client joins the network named in its config. Networks are isolated server-side: peer directory,
 join/leave broadcasts, punch hints and relay never cross networks, and one keypair may join one network per server.
-Details: [knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
+Details: [knowledge-base/guides/deploy-run.md](./knowledge-base/guides/deploy-run.md).
 
 ## Web management UI
 
@@ -212,7 +212,7 @@ journalctl -u idnet-server | grep 'web ui'    # web ui : http://127.0.0.1:8787/ 
 
 Bound to **127.0.0.1 by default**; the printed token guards the API (pin it with `--web-token` or env `IDNET_WEB_TOKEN`).
 Exposing it on another interface (`--web-host`) is a deliberate operator choice — the token is the only guard.
-API contract: [knowledge-base/web-api-contract.md](./knowledge-base/web-api-contract.md).
+API contract: [knowledge-base/server/web-api-contract.md](./knowledge-base/server/web-api-contract.md).
 
 ## DNS (exit-node served)
 
@@ -267,7 +267,7 @@ The published binaries need **no .NET install** on the target; run them directly
 is distributed. All scripts accept `-h`.
 
 For step-by-step deployment (build → server → web UI → join → verify), see
-[knowledge-base/deploy-run.md](./knowledge-base/deploy-run.md).
+[knowledge-base/guides/deploy-run.md](./knowledge-base/guides/deploy-run.md).
 
 ## Exit node & full tunnel
 
@@ -333,7 +333,7 @@ reconnect. The desktop web UI manages rules under **Devices → Access rules** w
 Android each peer row in **Peers…** has one too (rules persist in app storage). Matching: most specific rule wins — an
 explicit port range beats a wildcard, and at equal specificity Block beats Allow. No matching rule = allowed, so a
 single-user mesh behaves exactly as before this feature. This is defense in depth, not a security boundary — it is the
-sender's own policy (details + troubleshooting: [knowledge-base/mesh-access.md](./knowledge-base/mesh-access.md)).
+sender's own policy (details + troubleshooting: [knowledge-base/guides/mesh-access.md](./knowledge-base/guides/mesh-access.md)).
 
 ## Security notes & current limitations (MVP)
 
@@ -348,7 +348,7 @@ sender's own policy (details + troubleshooting: [knowledge-base/mesh-access.md](
 - **IPv4 only**; hole-punching is best-effort (simultaneous open) and symmetric-NAT cases rely on relay — no full ICE yet.
 - The handshake was designed from first principles for this project; it has unit tests for mutual auth / tamper rejection but has not had an external security audit.
 
-Full assessment: [knowledge-base/security-and-limitations.md](./knowledge-base/security-and-limitations.md).
+Full assessment: [knowledge-base/core/security-and-limitations.md](./knowledge-base/core/security-and-limitations.md).
 
 ## Roadmap ideas
 

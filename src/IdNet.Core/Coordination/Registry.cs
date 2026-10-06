@@ -7,7 +7,7 @@ namespace IdNet.Core.Coordination;
 // DNS-by-name (track C). CoordinationServer grows into INetworkRegistry/IDeviceDirectory with
 // multi-network support (T1); everything else codes against these interfaces only, so tracks can
 // build and test NOW using InMemoryNetworkRegistry below. JSON shapes of the REST/SSE surface are
-// pinned in knowledge-base/web-api-contract.md — change both together or not at all.
+// pinned in knowledge-base/server/web-api-contract.md — change both together or not at all.
 
 /// <summary>One hosted network: stable id + display name + overlay subnet (CIDR, e.g. "100.64.1.0/24").
 /// Single-network deployments map onto the implicit network with <see cref="DefaultNetworkId"/>.</summary>

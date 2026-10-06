@@ -13,7 +13,7 @@ sources:
 
 # Purpose
 
-Make a macOS machine use the local resolver (`127.0.0.1:<port>`) for DNS without resolv.conf surgery — mDNSResponder regenerates that file on network churn, so the rule lives in `/etc/pf.conf` instead (survives it). Installed while [per-domain exit routing](exit-node-domain-routing.md) rules are active; removed on disconnect and by crash recovery (`cleanup-routing`). The macOS counterpart of [dns-redirect](dns-redirect.md).
+Make a macOS machine use the local resolver (`127.0.0.1:<port>`) for DNS without resolv.conf surgery — mDNSResponder regenerates that file on network churn, so the rule lives in `/etc/pf.conf` instead (survives it). Installed while [per-domain exit routing](../exit-routing/exit-node-domain-routing.md) rules are active; removed on disconnect and by crash recovery (`cleanup-routing`). The macOS counterpart of [dns-redirect](dns-redirect.md).
 
 # Design
 

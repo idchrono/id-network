@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 
 /// <summary>The embedded web control plane (plan T3/T4, clients per plan SPLIT T6, join links per plan join-links)
 /// over real HTTP, fed by InMemoryNetworkRegistry (T0 mock) + an in-memory IClientAdmin — pins the wire shapes from
-/// knowledge-base/web-api-contract.md: auth, camelCase, null omission, 401/404/409 classes, and the one-time
+/// knowledge-base/server/web-api-contract.md: auth, camelCase, null omission, 401/404/409 classes, and the one-time
 /// /join/{token} + /join/{token}/config redemption flow.</summary>
 public class WebApiTests : IAsyncLifetime
 {

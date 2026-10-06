@@ -15,7 +15,7 @@ Every member of a network gets an overlay IP (`100.64.x.y` / `100.65.x.y`) and a
 **`<name>.<network>.idnet`**, where `<name>` is its sanitized device label (the "Add device" name on the server) and
 `<network>` is the network id, lowercased. From any connected member you can therefore `ssh user@office-pc.work.idnet`,
 run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — direct P2P with relay fallback underneath (see
-[node-agent.md](node-agent.md)). No port forwarding, no firewall holes: the encrypted mesh session carries it.
+[node-agent.md](../core/node-agent.md)). No port forwarding, no firewall holes: the encrypted mesh session carries it.
 
 ## Split vs full tunnel
 
@@ -98,5 +98,5 @@ edits the JSON file directly, which is why it works even when you want a rule ap
 ## What this is NOT
 
 - Not a security boundary: enforcement lives on the sender's own machine (defense in depth). A compromised or careless
-  member bypasses it trivially; server-enforced ACLs are future work (see [security-and-limitations.md](security-and-limitations.md)).
+  member bypasses it trivially; server-enforced ACLs are future work (see [security-and-limitations.md](../core/security-and-limitations.md)).
 - Not per-receiver policy: rules describe "what *I* send to peer X", not what peer X may receive from anyone.

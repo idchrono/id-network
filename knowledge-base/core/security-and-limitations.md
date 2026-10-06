@@ -14,8 +14,8 @@ Honest assessment of what idnet currently protects and what it does **not**. Rea
 ## Trust model (as implemented)
 
 - **The per-network PSK** is the root authorization + stealth secret of its network. Anyone who knows it can MAC a join into that network; anyone without it cannot register (`Membership.VerifyMac` rejects them). Networks on one server don't share secrets.
-- **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the server admits a join only if the record for `(network, nodeId)` exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](./server.md)). The removed legacy form — a locally generated keypair joining on the shared PSK alone — no longer exists.
-- **Nodes trust their long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](./crypto-and-handshake.md)).
+- **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the server admits a join only if the record for `(network, nodeId)` exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](../server/server.md)). The removed legacy form — a locally generated keypair joining on the shared PSK alone — no longer exists.
+- **Nodes trust their long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](crypto-and-handshake.md)).
 - **The server is trusted for coordination but not for confidentiality** — it only ever handles ciphertext and metadata. It can, however, see *who talks to whom* and control directory/endpoint data (see below).
 
 ## What the data plane does protect
@@ -37,7 +37,7 @@ Between two nodes that completed a handshake:
 A node's public endpoint is whatever UDP source address the server observed (`WhoAmI` or a relayed frame). An attacker on-path could try to spoof it and steer traffic (downgrade direct→relay, or DoS a peer by poisoning its recorded address). *Not implemented mitigations:* signed echo verification of endpoints, or pinning endpoints through the authenticated control channel.
 
 ### Handshake hardening gaps
-- **Handshake→transport binding is implicit.** The stored transcript hash isn't mixed into transport keys nor used as AAD on the first frame — a cheap splice-resistance improvement that's still TODO (see [crypto-and-handshake.md](./crypto-and-handshake.md)).
+- **Handshake→transport binding is implicit.** The stored transcript hash isn't mixed into transport keys nor used as AAD on the first frame — a cheap splice-resistance improvement that's still TODO (see [crypto-and-handshake.md](crypto-and-handshake.md)).
 - **No key rotation / ratchet** within a long-lived session; no PSK in the handshake. Re-handshakes reset counters but don't continuously rotate.
 - **Unaudited.** Reviewed only by unit tests, not an external audit.
 

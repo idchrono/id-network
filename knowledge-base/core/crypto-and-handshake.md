@@ -9,9 +9,9 @@ generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
 
 # Cryptography & handshake
 
-All protocol crypto lives in `src/IdNet.Core/Crypto.cs` (primitives), `Noise.cs` (handshake) and `CipherState.cs` (transport framing). The primitives are vetted libraries; the *protocol* around them is purpose-built for idnet.
+All protocol crypto lives in `src/IdNet.Core/Crypto/Crypto.cs` (primitives), `Noise.cs` (handshake) and `CipherState.cs` (transport framing). The primitives are vetted libraries; the *protocol* around them is purpose-built for idnet.
 
-> ⚠️ This handshake was designed from first principles for this project. It has unit tests (`tests/IdNet.Tests/HandshakeTests.cs`) covering mutual authentication, tamper rejection and replay — but it has **not** had an external security audit. See [security-and-limitations.md](./security-and-limitations.md).
+> ⚠️ This handshake was designed from first principles for this project. It has unit tests (`tests/IdNet.Tests/HandshakeTests.cs`) covering mutual authentication, tamper rejection and replay — but it has **not** had an external security audit. See [security-and-limitations.md](security-and-limitations.md).
 
 ## Primitives (`Crypto` class)
 
@@ -44,7 +44,7 @@ m2 = eB ‖ tag                       tag = Seal(k2, aad=transcript, "")
     transcript = SHA-256( "IdNet-XK-1" ‖ eA ‖ eB ‖ sA )
 ```
 
-Byte layout on the wire (inside a UDP envelope body, see [wire-protocol.md](./wire-protocol.md)):
+Byte layout on the wire (inside a UDP envelope body, see [wire-protocol.md](wire-protocol.md)):
 
 | Message | Bytes | Size |
 |---|---|---|

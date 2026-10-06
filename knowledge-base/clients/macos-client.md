@@ -3,7 +3,7 @@ type: Component
 title: macOS client (idnet-client-mac)
 description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, /etc/resolver mesh DNS, launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
-status: current
+status: stable
 generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-27T11:49:46Z }
 ---
 

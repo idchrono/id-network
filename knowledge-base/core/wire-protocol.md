@@ -9,12 +9,12 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:1
 
 # Wire protocol
 
-Two transports: a **UDP data plane** (encrypted traffic + handshake) and a **TCP control plane** (registration/directory/punch). Source of truth: `src/IdNet.Core/Wire.cs` and `Control.cs`.
+Two transports: a **UDP data plane** (encrypted traffic + handshake) and a **TCP control plane** (registration/directory/punch). Source of truth: `src/IdNet.Core/Protocol/Wire.cs` and `Control.cs`.
 
 > **The server/client split (plan SPLIT) changed NO wire format** — every frame, field and type below is exactly as it
 > was. What changed is *server-side policy* only: a node's identity is now frequently a server-minted node key (web-UI
 > "Add device"), and registration additionally checks the `clients.json` record (revoked / pubkey match) before the MAC
-> is verified against the **network's** PSK (still the shared network secret — see [security-and-limitations.md](./security-and-limitations.md)).
+> is verified against the **network's** PSK (still the shared network secret — see [security-and-limitations.md](security-and-limitations.md)).
 > Old clients and new servers interoperate on the `default` network unchanged.
 
 ---
@@ -55,7 +55,7 @@ A periodic sweep (every `Options.KeepaliveInterval`, default **20 s**) keeps idl
 - **Stale session** — we keep sending but no frame has *authenticated* from the peer for 3× the interval: its state was reset (a restart starts counters at 0, so every frame fails AEAD silently forever). The sweep tears the session down (keys + `DirectEp`), and the next packet re-handshakes over current directory endpoints. Buffered traffic is queued drop-oldest (256 packets) meanwhile; endpoint candidates are tried newest-first since a restarted peer's fresh address arrives last.
 
 ### Relay semantics
-The server treats *any* peer-directed type (everything except `WhoAmI`) uniformly: it looks up `dstId`'s observed UDP endpoint and forwards the **entire original datagram verbatim**. The receiver parses an identical envelope whether it arrived directly or through the relay — routing is transparent. See [server.md](./server.md).
+The server treats *any* peer-directed type (everything except `WhoAmI`) uniformly: it looks up `dstId`'s observed UDP endpoint and forwards the **entire original datagram verbatim**. The receiver parses an identical envelope whether it arrived directly or through the relay — routing is transparent. See [server.md](../server/server.md).
 
 ### Endpoint encoding
 Used in `WhoAmIResp` bodies and control-plane punch hints:
@@ -127,5 +127,5 @@ without the network PSK) and keeps the MAC check stateless. The unbound legacy f
 On top of the MAC, the server applies the **per-client record** check: the record looked up by `(network, nodeIdHex)`
 must exist, be not revoked, and have its stored `pubKeyHex` match — that is what gives per-device revocation. The record
 is required on **every** network, the `default` network included (an unrecorded keypair is refused everywhere — the
-removed legacy path). See [server.md](./server.md) and [security-and-limitations.md](./security-and-limitations.md).
+removed legacy path). See [server.md](../server/server.md) and [security-and-limitations.md](security-and-limitations.md).
 The MAC itself remains PSK-based, not per-device-certificate based.

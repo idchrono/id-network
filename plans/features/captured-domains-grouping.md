@@ -48,7 +48,7 @@ The "Captured domains" panel lists every captured name flat, and each selected r
 2. **API** — `DomainsEndpoints.cs` GET /api/domains projection gains `domainGroup = PublicSuffixList.Registrable(d.Domain)` and `groupSuggestedPattern = DomainRulePatterns.For(domainGroup)`. No other endpoint or file-format changes.
 3. **UI** — app.js: bucket `state.capturedDomains` by `d.domainGroup`; render a header row (checkbox keyed on the group, distinct from member keys in `captureSelected` so poll re-renders preserve both selections) + indented member rows; select-all toggles visible family headers only; the `#capture-add` handler appends ONE rule per checked family via the existing `appendRuleToGroup` path with skip-if-exists over current patterns, then unchecks all members of added families and saves once through `saveExitNodes()` as today. style.css: header-row styling (the UI's CSS lives there, next to the rule-group header rows — not in index.html); index.html: updated hint paragraph.
 4. **Tests** — tests/IdNet.Tests: new PublicSuffixList unit suite (cases above incl. fallback mode); extend the capture API/integration coverage for the two new response fields; save path itself is unchanged so no new persistence tests beyond field presence.
-5. **Docs** — after implementation, update `knowledge-base/domain-capture-mode.md` (grouping surface + family-rule semantics) and the capture section of `knowledge-base/exit-node-domain-routing.md`, per repo convention.
+5. **Docs** — after implementation, update `knowledge-base/features/exit-routing/domain-capture-mode.md` (grouping surface + family-rule semantics) and the capture section of `knowledge-base/features/exit-routing/exit-node-domain-routing.md`, per repo convention.
 
 ## Risks & Open Questions
 

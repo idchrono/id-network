@@ -11,7 +11,7 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:1
 
 **Status: implemented** (`serve --web`, tracks B/T3–T5) and **pinned**. This file is the wire shape of the web UI ↔
 server interface; the C# side of the same contract lives in
-[`src/IdNet.Core/Registry.cs`](../src/IdNet.Core/Registry.cs) (`INetworkRegistry`, `INetworkAdmin`,
+[`src/IdNet.Core/Coordination/Registry.cs`](../../src/IdNet.Core/Coordination/Registry.cs) (`INetworkRegistry`, `INetworkAdmin`,
 `IDeviceDirectory`). **Change both together or not at all** — parallel tracks build against these shapes and mock them
 with `InMemoryNetworkRegistry`.
 
@@ -107,7 +107,7 @@ UI or the clipboard anymore):
 The link is built server-side: `{request-scheme}://{serverHost}:{web-port}/join/{token}` (same address resolution
 as the config — the auto-detected WAN address, request `Host` as last resort — and the resolved web listen port).
 The UI shows it
-with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../src/IdNet.Core/ClientConfig.cs)
+with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
 carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **network's shared PSK**
 `pskHex`, `clientId`, `network`, `name`, `server`/ports, `stealth`) now leaves the server only through
 `GET /join/{token}/config` below — **the link is a bearer credential: never log it, never cache it in proxies.**

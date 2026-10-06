@@ -1,7 +1,7 @@
 "use strict";
 
 // idnet web control — vanilla JS, no build step (plan T5). Talks to the REST/SSE surface
-// pinned in knowledge-base/web-api-contract.md. All DOM writes go through textContent,
+// pinned in knowledge-base/server/web-api-contract.md. All DOM writes go through textContent,
 // so untrusted device names can never inject markup.
 
 const state = {

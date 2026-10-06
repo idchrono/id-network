@@ -11,7 +11,7 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:1
 
 How to run the server (the standalone **`idnet-server` binary under systemd** — containerization was removed;
 hosts that ran the old container deploys are migrated in place by `deploy-server.sh`, see section 2), add clients,
-and join nodes. Both binaries come from [`scripts/build.sh`](../scripts/build.sh) (`artifacts/idnet-server`,
+and join nodes. Both binaries come from [`scripts/build.sh`](../../scripts/build.sh) (`artifacts/idnet-server`,
 `artifacts/idnet-client-linux`, plus `artifacts/idnet-android.apk`) — they bundle the .NET runtime, so target hosts need
 no dependencies installed. Clients are added through the server's **web UI** rather than by distributing a shared
 secret.
@@ -44,7 +44,7 @@ Open **both** TCP and UDP for the control/data ports in your firewall (defaults 
 shared secret** to admit clients (they are minted in the admin UI); a PSK for the implicit `default` network is
 minted if none is supplied (that network's clients use it; it persists in `networks.json`, so restarts keep it).
 
-From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](../scripts/deploy-server.sh) takes a
+From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](../../scripts/deploy-server.sh) takes a
 `user@host` and does the whole trip: builds the standalone binary locally for the target's architecture
 (`linux-x64` / `linux-arm64`), rsyncs it + the installer to `/opt/idnet`, installs a **systemd unit**
 (`idnet-server.service`) with the state in the host dir `/var/lib/idnet`, starts it and waits for the web port.
@@ -145,7 +145,7 @@ The server hosts several independent meshes; networks are created/renamed/delete
   `100.65.1.0/24`).
 - A client joins the network named in its config. Isolation is enforced server-side (directory,
   join/leave broadcasts, punch hints and relay are per-network; a keypair is rejected on its second network). See
-  [security-and-limitations.md](./security-and-limitations.md) for what is *not* partitioned.
+  [security-and-limitations.md](../core/security-and-limitations.md) for what is *not* partitioned.
 
 ### DNS (exit-node served)
 
@@ -198,7 +198,7 @@ install migrate in place — server via section 2's migration note; client by re
 ## Run the client as a systemd service (Debian/Ubuntu)
 
 To run the **desktop client** at boot instead of in the foreground, use
-[`scripts/install-service-linux.sh`](../scripts/install-service-linux.sh). It installs the binary to `/usr/local/bin/`, writes and
+[`scripts/install-service-linux.sh`](../../scripts/install-service-linux.sh). It installs the binary to `/usr/local/bin/`, writes and
 enables a unit under `/etc/systemd/system/`, and starts it. Re-running updates the service; `-n/--dry-run` previews
 everything without touching the system or requiring root.
 
@@ -234,14 +234,14 @@ sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/office.json
 ```
 
 The same two roles have one-SSH deploy scripts (build here → rsync → `install-service-linux.sh` on the target, no .NET
-needed there; config travels over ssh stdin): [`scripts/deploy-client-exit.sh`](../scripts/deploy-client-exit.sh)
+needed there; config travels over ssh stdin): [`scripts/deploy-client-exit.sh`](../../scripts/deploy-client-exit.sh)
 installs an **exit-node** host (`--exit-node`, forwarding/NAT enabled), and
-[`scripts/deploy-client-node.sh`](../scripts/deploy-client-node.sh) installs a **consumer full-tunnel node** — all of
+[`scripts/deploy-client-node.sh`](../../scripts/deploy-client-node.sh) installs a **consumer full-tunnel node** — all of
 its traffic routes through the mesh's exit-nodes, with runtime exit-node selection available in its web UI
 (`GET /api/gateways`, `POST /api/gateway/select`). Both take `<user@host>`, require `--config FILE` (the server-web-UI
 device config), and support `--firewall`, `--web-port/--web-token`, `-n/--dry-run`, `--remove [--purge-data]`.
 
 `--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself
 installs idempotent MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext
-— only run it on hosts you trust. See [node-agent.md](./node-agent#exit-node--full-tunnel) for how routing and
+— only run it on hosts you trust. See [node-agent.md](../core/node-agent.md#exit-node--full-tunnel) for how routing and
 loop-avoidance work.

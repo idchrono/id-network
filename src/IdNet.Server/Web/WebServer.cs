@@ -28,7 +28,7 @@ public sealed record WebOptions(int Port, string Token, INetworkRegistry Registr
 /// each) coded exclusively against the management contracts (INetworkRegistry / INetworkAdmin / IClientAdmin), so
 /// the live server and the data-dir stores can be swapped in without touching them; this class only owns Kestrel,
 /// the route table order, and disposal. Static files are embedded resources — the single-binary deploy stays
-/// intact. Wire shapes: knowledge-base/web-api-contract.md.</summary>
+/// intact. Wire shapes: knowledge-base/server/web-api-contract.md.</summary>
 public sealed class WebServer : IAsyncDisposable
 {
     private readonly WebApplication _app;

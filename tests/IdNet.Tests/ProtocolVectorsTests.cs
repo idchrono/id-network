@@ -7,7 +7,7 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Golden vectors from knowledge-base/PROTOCOL.md — any change here means a breaking wire-protocol change and
+/// <summary>Golden vectors from knowledge-base/core/PROTOCOL.md — any change here means a breaking wire-protocol change and
 /// must be reflected in the spec (and every other implementation, e.g. the Android client).</summary>
 public class ProtocolVectorsTests
 {

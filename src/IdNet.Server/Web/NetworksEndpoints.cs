@@ -4,7 +4,7 @@ using IdNet.Core.Coordination;
 
 namespace IdNet.Server.Web;
 
-/// <summary>The /api/networks area (wire shapes: knowledge-base/web-api-contract.md): reads go through
+/// <summary>The /api/networks area (wire shapes: knowledge-base/server/web-api-contract.md): reads go through
 /// INetworkRegistry, writes through INetworkAdmin — the data-dir networks.json store in production.</summary>
 internal static class NetworksEndpoints
 {

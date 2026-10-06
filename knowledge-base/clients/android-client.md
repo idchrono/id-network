@@ -29,7 +29,7 @@ generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-09-29T05:10:
 ## Exit-node selection
 
 The phone **consumes** exit-nodes advertised by other mesh members (Linux clients running `--exit-node` — see
-[node-agent.md](./node-agent.md); the coordination server never joins the mesh); it cannot advertise one itself
+[node-agent.md](../core/node-agent.md); the coordination server never joins the mesh); it cannot advertise one itself
 (NAT from a phone is not supported). The chain-connection feature that preceded this was removed in its place: there are no more
 multi-hop profiles, and only split (apps allowlist) and full tunnel remain.
 
@@ -138,7 +138,7 @@ In full-tunnel mode each configured subnet becomes a **disallowed route** on `Vp
 
 ## Build & usage
 
-Toolchain, commands and current limits: see [`src/IdNet.Droid/README.md`](../src/IdNet.Droid/README.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Core changes it relies on (`ProtectSocket`, `DeferredTun`, `ForceReconnect`, `MeshNode.Dns`/`DnsPolicyChanged`) are covered by unit/integration tests in the main suite.
+Toolchain, commands and current limits: see [`src/IdNet.Droid/README.md`](../../src/IdNet.Droid/README.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Core changes it relies on (`ProtectSocket`, `DeferredTun`, `ForceReconnect`, `MeshNode.Dns`/`DnsPolicyChanged`) are covered by unit/integration tests in the main suite.
 
-The byte-level contract both sides must honor lives in [PROTOCOL.md](./PROTOCOL.md), pinned by golden vectors in `tests/IdNet.Tests/ProtocolVectorsTests.cs`.
+The byte-level contract both sides must honor lives in [PROTOCOL.md](../core/PROTOCOL.md), pinned by golden vectors in `tests/IdNet.Tests/ProtocolVectorsTests.cs`.
 

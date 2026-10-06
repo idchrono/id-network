@@ -13,10 +13,10 @@ generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
 
 idnet ships as a Linux server + client pair (plus an Android client) built from a shared core:
 
-- **Coordination server** (`src/IdNet.Server` → `idnet-server`; engine `src/IdNet.Core/CoordinationServer.cs`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) helps nodes discover their own public endpoint and each other's endpoints, (d) relays encrypted frames when a direct path can't be used, and (e) hosts the embedded web admin UI (networks + per-device clients) and the mesh's DNS (the `idnet.` zone + upstream forwarding, the endpoint delivered to members in `Registered`/`DnsPolicy`). Clients are minted in that UI: each gets a server-generated X25519 node key and a record in `clients.json` (`ClientStore`), which is what registration and revocation key off.
-- **Node agent** (engine `src/IdNet.Core/MeshNode.cs`; on Linux the `idnet-client-linux` binary's `Engine`, headless via `--config FILE`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and decides per peer whether to send directly or via the relay. It takes its identity + credentials from a web-UI-generated config file (`--config`: node key + network PSK + network id) — there is no local-keypair fallback (the removed legacy flow).
+- **Coordination server** (`src/IdNet.Server` → `idnet-server`; engine `src/IdNet.Core/Coordination/CoordinationServer.cs`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) helps nodes discover their own public endpoint and each other's endpoints, (d) relays encrypted frames when a direct path can't be used, and (e) hosts the embedded web admin UI (networks + per-device clients) and the mesh's DNS (the `idnet.` zone + upstream forwarding, the endpoint delivered to members in `Registered`/`DnsPolicy`). Clients are minted in that UI: each gets a server-generated X25519 node key and a record in `clients.json` (`ClientStore`), which is what registration and revocation key off.
+- **Node agent** (engine `src/IdNet.Core/Mesh/MeshNode.cs`; on Linux the `idnet-client-linux` binary's `Engine`, headless via `--config FILE`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and decides per peer whether to send directly or via the relay. It takes its identity + credentials from a web-UI-generated config file (`--config`: node key + network PSK + network id) — there is no local-keypair fallback (the removed legacy flow).
 
-The Android client (`src/IdNet.Droid`) reuses `MeshNode` unchanged (`VpnService`); see [android-client.md](./android-client.md). The desktop clients share one application layer, `src/IdNet.Client.Core` (profiles, the tunnel `Engine`, CLI and web UI), behind an OS seam (`IClientPlatform`): `src/IdNet.Client.Linux` is its Linux implementation (`idnet-client-linux` — `LinuxTun`, ip/iptables routing + exit-node NAT; consumer connections are full tunnel, the exit-node role routes its host normally) and `src/IdNet.Client.Mac` its Darwin one (`idnet-client-mac` — `MacTun`/utun, ifconfig/route, `/etc/resolver`); see [desktop-client.md](./desktop-client.md) and [macos-client.md](./macos-client.md).
+The Android client (`src/IdNet.Droid`) reuses `MeshNode` unchanged (`VpnService`); see [android-client.md](../clients/android-client.md). The desktop clients share one application layer, `src/IdNet.Client.Core` (profiles, the tunnel `Engine`, CLI and web UI), behind an OS seam (`IClientPlatform`): `src/IdNet.Client.Linux` is its Linux implementation (`idnet-client-linux` — `LinuxTun`, ip/iptables routing + exit-node NAT; consumer connections are full tunnel, the exit-node role routes its host normally) and `src/IdNet.Client.Mac` its Darwin one (`idnet-client-mac` — `MacTun`/utun, ifconfig/route, `/etc/resolver`); see [desktop-client.md](../clients/desktop-client.md) and [macos-client.md](../clients/macos-client.md).
 
 ```
         ┌────────────┐   control (TCP/JSON)    ┌───────────────────┐
@@ -35,24 +35,24 @@ The Android client (`src/IdNet.Droid`) reuses `MeshNode` unchanged (`VpnService`
 ## The two planes
 
 ### Control plane — TCP + length-prefixed JSON
-Node ↔ server only. Reliable, easy to reason about through NATs/firewalls. Carries registration, the peer directory, and hole-punch hints. Framing and message shapes are in [wire-protocol.md](./wire-protocol.md). The node connects once at startup (`MeshNode.StartAsync`) and keeps the socket open; `ControlReadLoopAsync` applies incremental updates (`PeerJoined`, `PunchHint`).
+Node ↔ server only. Reliable, easy to reason about through NATs/firewalls. Carries registration, the peer directory, and hole-punch hints. Framing and message shapes are in [wire-protocol.md](wire-protocol.md). The node connects once at startup (`MeshNode.StartAsync`) and keeps the socket open; `ControlReadLoopAsync` applies incremental updates (`PeerJoined`, `PunchHint`).
 
 ### Data plane — UDP with a fixed envelope
-Node ↔ node (and server relay for fallback). Every datagram is `[magic|type|srcId16|dstId16|body]`. Because the destination id is always present, **one** UDP socket multiplexes every peer *and* can be relayed by the server verbatim — there is no separate "relay" message type. Details in [wire-protocol.md](./wire-protocol.md).
+Node ↔ node (and server relay for fallback). Every datagram is `[magic|type|srcId16|dstId16|body]`. Because the destination id is always present, **one** UDP socket multiplexes every peer *and* can be relayed by the server verbatim — there is no separate "relay" message type. Details in [wire-protocol.md](wire-protocol.md).
 
 ## Components (Core)
 
 | Class | File | Responsibility |
 |---|---|---|
 | `Crypto` | Crypto.cs | Thin wrappers over vetted primitives: X25519 DH, ChaCha20-Poly1305 AEAD, HKDF-SHA256, SHA-256. No protocol logic here. |
-| `Handshake` / `PendingInitiator` | Noise.cs | The XK-like authenticated key exchange (see [crypto-and-handshake.md](./crypto-and-handshake.md)). Produces per-direction transport keys + a transcript hash. |
+| `Handshake` / `PendingInitiator` | Noise.cs | The XK-like authenticated key exchange (see [crypto-and-handshake.md](crypto-and-handshake.md)). Produces per-direction transport keys + a transcript hash. |
 | `CipherState` | CipherState.cs | One direction of an established session: counter-in-frame AEAD with a 64-frame sliding-window replay guard. |
 | `KeyPair`, `Identity` | Identity.cs | Long-term X25519 identity; NodeId = first 16 bytes of SHA-256(pubkey); JSON persistence. |
 | `Wire` | Wire.cs | UDP envelope encode/parse + compact endpoint encoding. |
 | Control DTOs, `Membership`, `ControlFraming` | Control.cs | TCP message records (polymorphic JSON), PSK HMAC auth, length-prefixed framing. |
 | `ITun`, `LinuxTun`, `LoopbackTun` | Tun.cs | Layer-3 virtual interface: real Linux `/dev/net/tun` via ioctl; in-memory pair for tests. |
-| `CoordinationServer` | CoordinationServer.cs | The server (see [server.md](./server.md)). |
-| `MeshNode` | MeshNode.cs | The agent engine (see [node-agent.md](./node-agent.md)). |
+| `CoordinationServer` | CoordinationServer.cs | The server (see [server.md](../server/server.md)). |
+| `MeshNode` | MeshNode.cs | The agent engine (see [node-agent.md](node-agent.md)). |
 
 ## Threading model
 
@@ -86,7 +86,7 @@ sequenceDiagram
     B->>App: decrypt → write to TUN(B)
 ```
 
-If a direct UDP path is unavailable, `MeshNode.SendFrameAsync` sends the same envelope to the server instead; the server forwards it verbatim to `dstId`'s observed endpoint. The receiving code is identical either way — relay transparency lives entirely in routing, not in new message types. See [node-agent.md](./node-agent.md#path-selection--relay-fallback).
+If a direct UDP path is unavailable, `MeshNode.SendFrameAsync` sends the same envelope to the server instead; the server forwards it verbatim to `dstId`'s observed endpoint. The receiving code is identical either way — relay transparency lives entirely in routing, not in new message types. See [node-agent.md](node-agent.md#path-selection--relay-fallback).
 
 ## Overlay addressing
 

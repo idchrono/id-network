@@ -33,10 +33,10 @@ with three front doors.
 No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
 exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →
 `ip addr/route` on the TUN → full-tunnel policy routing (every **consumer** connection routes all traffic through
-the mesh's advertised exit node — except when running as an **exit-node**, which forwards other members' packets out its own WAN and must not route its host via the TUN, see [node-agent.md](./node-agent.md#exit-node--full-tunnel); if the setup fails, the tunnel stays up with only mesh traffic routed) →
+the mesh's advertised exit node — except when running as an **exit-node**, which forwards other members' packets out its own WAN and must not route its host via the TUN, see [node-agent.md](../core/node-agent.md#exit-node--full-tunnel); if the setup fails, the tunnel stays up with only mesh traffic routed) →
 overlay-IP reassignment watch (a server restart resets its allocator; the interface is reconfigured when the IP
 changes) → teardown on stop (full-tunnel rules removed, TUN closed). The TUN/routing helpers were factored out of
-the CLI into **`IdNet.Core/NetConfig.cs`** so `idnet` and `idnet-client-linux` share one implementation (table 200,
+the CLI into **`IdNet.Core/Net/NetConfig.cs`** so `idnet` and `idnet-client-linux` share one implementation (table 200,
 `fwmark` 99, priority 100). The `Engine` itself never calls the kernel directly — it goes through
 **`IClientPlatform`** (`CreateTun`, `ConfigureInterface`, `SetupFullTunnel`/`TeardownFullTunnel`,
 `InstallDnsRedirect`/`RemoveDnsRedirect`, `SetupExitNodeNat`, `CleanupRouting`), of which `LinuxPlatform` is a thin
@@ -56,7 +56,7 @@ the next save.
 The store also keeps the **last UI selection**: `active` is the profile id to connect with next. A reopened web UI
 restores it, so the user picks nothing twice. A dangling selection (its profile deleted) falls back to the first
 profile on load. The selected exit-node gateway is **not** persisted — it resets to auto-pick on every start
-(Android does persist its choice; see [android-client.md](./android-client.md)).
+(Android does persist its choice; see [android-client.md](android-client.md)).
 
 Machine-local routing settings live in a separate file, **`~/.config/idnet/routing.json`** (`{"LocalSubnets":[…]}`,
 0600) — owned by `RoutingSettings`, not the profile store. The LAN-bypass subnets (CIDRs that stay on the physical
@@ -156,7 +156,7 @@ removes the redirection and leaves the zone-only resolver. Everything DNS is **b
 
 ## Exit-node selection
 
-Any mesh member can advertise itself as an exit-node (`--exit-node` on this client, see [node-agent.md](./node-agent.md));
+Any mesh member can advertise itself as an exit-node (`--exit-node` on this client, see [node-agent.md](../core/node-agent.md));
 full-tunnel clients then choose which one to route through — and **switch at runtime without reconnecting**. The
 server stays a pure relay; the selection is per-client state:
 

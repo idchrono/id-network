@@ -9,7 +9,7 @@ public sealed record PortRange(int Start, int End);
 /// <summary>A per-peer access rule (plan mesh-inter-device-access): allow or block traffic FROM this node TO the
 /// peer identified by its public key hex (<see cref="NodeId"/>), optionally restricted to destination port ranges.
 /// <c>Ports</c> null/empty = all ports and protocols. Rules are enforced on the SENDING node only (defense in depth,
-/// not a security boundary — see knowledge-base/mesh-access.md). NOT a wire message.</summary>
+/// not a security boundary — see knowledge-base/guides/mesh-access.md). NOT a wire message.</summary>
 public sealed record PeerAccessRule(
     string Id,
     string NodeId,
