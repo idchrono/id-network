@@ -19,13 +19,13 @@ sources:
 
 # Purpose
 
-A mesh member running `--exit-node` forwards other members' packets out its physical NIC — without source-NAT they carry 100.64.x.y sources no upstream accepts back from. On macOS the mechanism is a **marker-delimited block in /etc/pf.conf** plus ip forwarding on: the pf twin of Linux' `ExitNode` iptables MASQUERADE, with no kernel development (plan [desktop-platform-parity](/plans/archive/features/desktop-platform-parity.md)).
+A mesh member running `--exit-node` forwards other members' packets out its physical NIC — without source-NAT they carry 100.64.x.y sources no upstream accepts back from. On macOS the mechanism is a **marker-delimited block in /etc/pf.conf** plus ip forwarding on: the pf twin of Linux' `ExitNode` iptables MASQUERADE, with no kernel development (plan [desktop-platform-parity](../plans/archive/features/desktop-platform-parity.md)).
 
 # How it works
 
 - **The NAT line.** `nat on {wan} inet from 100.64.0.0/10 to any -> ({wan})` — pf's form of MASQUERADE: overlay sources leave as the WAN interface's own address. The range is the whole CGNAT block every hosted network allocates from (`ExitNode.OverlaySpace`, shared constant) so non-default networks (named /24s in 100.65.x.0/24) exit too — a narrower rule would silently fail them.
 - **The pass line.** `pass quick inet from 100.64.0.0/10 to any keep state` — new connections overlay→out only; replies ride the created states, so inbound-initiated flows into the mesh are never opened (the pf twin of Linux' RELATED,ESTABLISHED-only reverse rule).
-- **WAN resolution.** The exit node does not full-tunnel itself, so there is no server IP to resolve against — `MacNetConfig.ResolveDefaultInterface()` reads the interface from `route -n get default` at install time. Re-installing over a crashed run or a changed uplink converges: strip-first, then append one fresh block (same pattern as [pf-dns-redirect](/knowledge/core/pf-dns-redirect.md)).
+- **WAN resolution.** The exit node does not full-tunnel itself, so there is no server IP to resolve against — `MacNetConfig.ResolveDefaultInterface()` reads the interface from `route -n get default` at install time. Re-installing over a crashed run or a changed uplink converges: strip-first, then append one fresh block (same pattern as [pf-dns-redirect](pf-dns-redirect.md)).
 - **Coexistence.** The block uses its OWN marker pair in the same /etc/pf.conf — stripping it leaves the DNS-redirect block byte-for-byte and vice versa. `EnsurePfEnabled` is shared: one pf daemon serves both blocks, enabled once on either install path.
 - **Forwarding split.** Runtime `sysctl -w net.inet.ip.forwarding=1` happens in `Install()` (throws with stderr if it fails — NAT without forwarding would be silently broken); persistence across reboots belongs to the exit profile: `scripts/install-service-macos.sh --exit-node` appends `net.inet.ip.forwarding=1` to /etc/sysctl.conf (append, never clobber — shared system file) and passes `--exit-node` through. Same split as Linux' ExitNode + install script.
 

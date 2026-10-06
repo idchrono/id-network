@@ -42,3 +42,7 @@ This project is indexed by GitNexus as **id-network** (3083 symbols, 8864 relati
 | Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus-cli/SKILL.md` |
 
 <!-- gitnexus:end -->
+
+# Project knowledge base
+
+All project documentation lives in **`knowledge-base/`** (flat: one file per concept, plus `index.md` and `log.md`). It is the only knowledge directory — never create `knowledge/`, `docs/` or subdirectories inside `knowledge-base/`. Update it via the `knowledge-base` skill (`.agents/skills/knowledge-base/SKILL.md`); plans that reference docs point at `knowledge-base/<concept>.md`.

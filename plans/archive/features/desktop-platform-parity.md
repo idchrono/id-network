@@ -57,7 +57,7 @@ macOS:
 
 Shared:
 - [ ] Build clean, full test suite green, plus new unit tests for the Windows route/DNS builders and the macOS pf NAT block builder.
-- [ ] `knowledge/` updated per the commit skill; refusal reasons in UI stay accurate on all three platforms.
+- [ ] `knowledge-base/` updated per the commit skill; refusal reasons in UI stay accurate on all three platforms.
 
 ## Approach
 
