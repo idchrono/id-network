@@ -19,7 +19,7 @@ sources:
 
 # Purpose
 
-Per-domain exit routing observes what this machine resolves — which requires system DNS to flow through the client's local forwarding resolver. Windows has no iptables and no pf; its answer is an **adapter-level override**: while rules are active, the network interface that owns the default route gets its statically-configured DNS server list replaced with `127.0.0.1`, so every name lookup on the machine asks our resolver (plan [desktop-platform-parity](/plans/archive/features/desktop-platform-parity.md)).
+Per-domain exit routing observes what this machine resolves — which requires system DNS to flow through the client's local forwarding resolver. Windows has no iptables and no pf; its answer is an **adapter-level override**: while rules are active, the network interface that owns the default route gets its statically-configured DNS server list replaced with `127.0.0.1`, so every name lookup on the machine asks our resolver (plan [desktop-platform-parity](../plans/archive/features/desktop-platform-parity.md)).
 
 # How it works
 
@@ -36,5 +36,5 @@ Per-domain exit routing observes what this machine resolves — which requires s
 
 # Dependencies & scope
 
-- Feeds [exit-node domain routing](/knowledge/client/exit-node-domain-routing.md) (the observation pipeline); installed by the Engine only while rules are active and a live forwarding resolver exists (`SetupDnsRedirect(port, escapeNonLocal)` — `escapeNonLocal` is a deliberate no-op here: there is no mDNSResponder indirection on Windows to escape).
+- Feeds [exit-node domain routing](exit-node-domain-routing.md) (the observation pipeline); installed by the Engine only while rules are active and a live forwarding resolver exists (`SetupDnsRedirect(port, escapeNonLocal)` — `escapeNonLocal` is a deliberate no-op here: there is no mDNSResponder indirection on Windows to escape).
 - Pure data (state round-trip, marker detection, IP_ADDR_STRING byte layout) is asserted off-Windows by `WinDnsOverrideTests`; the registry read + iphlpapi write need a real machine.

@@ -22,6 +22,17 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [Windows client](windows-client.md) — The same client on Windows: Wintun TUN (pre-signed driver via wintun.dll), IP Helper API full tunnel (/1 split + server escape, LUID from the open handle), LocalSystem service mode, `idnet://` registry scheme; cross-builds from any host as plain net10.0
 * [Android client](android-client.md) — .NET for Android client with platform-specific TUN, exit-node selection, server-controlled DNS via in-place VpnService rebuilds, in-session auto-reconnect with dead-on-arrival detection and a TUN liveness self-test, one-time join-link flow
 
+## Routing & DNS (desktop clients)
+
+* [Exit-node domain routing](exit-node-domain-routing.md) — Per-domain regex rules + default steer full-tunnel egress across gateways; hot-reloaded, DNS observation on all three desktop platforms
+* [Domain capture mode (observe-only)](domain-capture-mode.md) — Observe DNS with zero exit rules, record every resolved domain per session, bulk-create rules from what was captured
+* [Local exit node (direct internet)](local-exit-node.md) — "local" as a first-class exit choice: per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh
+* [Routing settings store (routing.json)](routing-settings.md) — Machine-local routing file: LAN-bypass subnets + exit-node block, watcher-hot-reloaded into live sessions
+* [System-DNS redirection (IDNETDNS, Linux)](dns-redirect.md) — Named iptables nat chain redirecting the host's DNS to the local resolver, with mark + overlay loop avoidance
+* [macOS system-DNS redirection (pf)](pf-dns-redirect.md) — One pf rdr rule in a managed /etc/pf.conf block; loop avoidance by sender (dedicated 127.0.0.2 forward source), stub-resolver hosts only
+* [Windows adapter-DNS override](win-dns-override.md) — Default-route adapter's DNS list pointed at this host via one iphlpapi call; exact snapshot/restore + state-file crash recovery, no kernel mode
+* [macOS exit-node NAT (pf)](pf-nat.md) — Marker block in /etc/pf.conf: NATs the overlay space out the WAN + passes its flows — the pf twin of Linux' MASQUERADE
+
 ## Usage
 
 * [Accessing mesh peers & per-peer access rules](mesh-access.md) — SSH/RDP between members: DNS names vs overlay IPs, split vs full-tunnel behavior, allow/block rule semantics + storage/hot-reload per platform, troubleshooting

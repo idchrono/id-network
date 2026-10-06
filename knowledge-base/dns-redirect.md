@@ -13,7 +13,7 @@ sources:
 
 # Purpose
 
-Make the machine use its local resolver (`127.0.0.1:<port>`) for DNS without any resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed while [per-domain exit routing](/knowledge/client/exit-node-domain-routing.md) WISHES observation (rules present, or observe-only [capture mode](/knowledge/client/domain-capture-mode.md) with zero rules), removed on disconnect and by crash recovery (`cleanup-routing`).
+Make the machine use its local resolver (`127.0.0.1:<port>`) for DNS without any resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed while [per-domain exit routing](exit-node-domain-routing.md) WISHES observation (rules present, or observe-only [capture mode](domain-capture-mode.md) with zero rules), removed on disconnect and by crash recovery (`cleanup-routing`).
 
 # Design
 
