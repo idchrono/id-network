@@ -125,23 +125,52 @@ public sealed class LocalExitRouterTests : IDisposable
     }
 
     [Fact]
-    public void A_Real_Pick_Suppresses_Per_Destination_Routes_And_Restores_The_Global_Default()
+    public void A_Real_Pick_Restores_The_Global_Default_But_Keeps_Local_Rule_Bypass_Routes()
     {
+        // Plan rules-override-gateway-pick: matched rules outrank the Connection-page selection — a real pick only replaces the default.
         var p = new FakePlatform();
         using var map = new IpDomainMap();
         map.Record("mail.example.com", [MailIp], 60);
+        map.Record("example.ru", [RuIp], 60);
 
         string? preferred = null; // starts as auto-pick under a local default...
-        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => preferred, _ => { }, _statePath, initialLocalMode: true);
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail"), ("example\\.ru$", Gateway.Local)), map, () => preferred, _ => { }, _statePath, initialLocalMode: true);
         r.Apply();
-        Assert.Contains("add-tunnel 203.0.113.42", p.Calls); // ...so the rule's IP is carved into the tunnel
+        Assert.Contains("add-tunnel 203.0.113.42", p.Calls); // ...so the mail rule's IP is carved into the tunnel; .ru is already direct
 
-        preferred = "gw-real"; // user picks a real node on the Connection page — everything goes via it, no per-destination routes
+        preferred = "gw-real"; // user picks a real node — the TUN base comes back, but the local rule still carves .ru out of it
         r.Apply();
 
-        Assert.Equal(1, p.Count("install-global-default"));  // live switch back to full-tunnel base...
-        Assert.Contains("remove-tunnel 203.0.113.42", p.Calls); // ...and the carve-in goes away with it
+        Assert.Equal(1, p.Count("install-global-default"));
+        Assert.Contains("remove-tunnel 203.0.113.42", p.Calls); // redundant under the TUN base (the mesh routes it per rule)
+        Assert.Contains("add-direct 198.51.100.7", p.Calls);    // the local rule wins over the selection
         Assert.False(r.IsLocalDefault);
+
+        preferred = null; // back to auto-pick → local base again: the bypass route is dropped (direct is the base now), the carve-in returns
+        r.Apply();
+
+        Assert.Equal(1, p.Count("remove-global-default"));
+        Assert.Contains("remove-direct 198.51.100.7", p.Calls);
+        Assert.Equal(2, p.Count("add-tunnel 203.0.113.42"));
+        Assert.True(r.IsLocalDefault);
+    }
+
+    [Fact]
+    public void Switching_A_Real_Pick_On_And_Off_Under_A_Real_Default_Keeps_Bypass_Routes_Untouched()
+    {
+        var p = new FakePlatform();
+        using var map = new IpDomainMap();
+        map.Record("example.ru", [RuIp], 60);
+
+        string? preferred = null;
+        using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => preferred, _ => { }, _statePath, initialLocalMode: false);
+        r.Apply();
+        preferred = "gw-real"; r.Apply(); // auto → N
+        preferred = null;      r.Apply(); // N → auto
+
+        Assert.Equal(1, p.Count("add-direct 198.51.100.7")); // installed once and never torn down across both switches
+        Assert.Equal(0, p.Count("remove-direct 198.51.100.7"));
+        Assert.Equal(0, p.Count("install-global-default") + p.Count("remove-global-default")); // TUN base throughout
     }
 
     [Fact]

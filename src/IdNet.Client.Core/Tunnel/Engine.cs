@@ -305,7 +305,7 @@ public sealed class Engine
         if (nodeIdHex is not null && !isLocal && !s.Node.GetAvailableGateways().Any(g => g.NodeIdHex == nodeIdHex))
             return $"unknown gateway '{nodeIdHex}'";
 
-        // A real pick dominates everything (all traffic via that node); "local" and auto-pick let the policy's default + rules decide. Either way the effective default may have flipped — re-derive per-destination routes on a worker thread so route commands never block this call.
+        // Plan rules-override-gateway-pick: the pick is the fallback for traffic NO rule matches — matched domains follow their rule whatever is selected (MeshNode's RuleGatewaysFor + the router's per-IP routes); a real pick replaces the policy default, "local" and auto-pick leave it in charge. Either way the effective default may have flipped — re-derive per-destination routes on a worker thread so route commands never block this call.
         s.Node.SetPreferredGateway(nodeIdHex, notifyServer: !isLocal);
         AppLog.Add(isLocal ? "gateway: local exit node selected (this machine's own internet)" : nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: selected exit-node {nodeIdHex}");
         if (s.LocalExit is { } le) _ = Task.Run(() => { try { le.Apply(); FireStateChanged(); /* plan local-exit-node: the mode may have just flipped — push a fresh frame so the UI reports the new active gateway once the kernel has switched */ } catch (Exception e) { AppLog.Add($"local-exit: could not re-apply after the gateway change: {e.Message} — the next observation retry will pick it up"); } });
@@ -367,6 +367,8 @@ public sealed class Engine
             var captureLog = new DomainCaptureLog(domains, CapturedDomainsPath ?? ConfigPaths.File(CapturedDomainsFile.FileName));
             captureLog.FlushNow(); // empty file now; debounced writes follow as names resolve (≤1/s)
             Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
+            // Plan rules-override-gateway-pick: matched rules outrank the Connection-page selection — consulted before it, per destination.
+            Func<IPAddress?, IReadOnlyList<string>>? ruleGatewaysFor = ExitRouting is { } rulePolicy ? ip => ip is null ? [] : rulePolicy.MatchingRuleGateways(domains.DomainsFor(ip)) : null;
             // No DnsServers: the server is the DNS authority (plan server-controlled-dns) — the delivered endpoint
             // is the gateway's overlay IP, already a peer in the mesh's ip→node map. Full-tunnel clients' :53 packets are
             // steered to that same address by the core routing rule when the picked gateway serves it with DoH egress (plan gateway-doh-dns).
@@ -379,7 +381,8 @@ public sealed class Engine
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
                 Access: Access, // per-peer access rules (plan mesh-inter-device-access); null = allow all
-                GatewayCandidatesFor: candidatesFor)); // per-domain exit routing; null = no opinion
+                GatewayCandidatesFor: candidatesFor, // per-domain exit routing; null = no opinion
+                RuleGatewaysFor: ruleGatewaysFor)); // matched rules beat the selection; null = legacy pick order
             // One handler instance, kept on the session: the DnsPolicyChanged event must be unsubscribed with the
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
             Action<DnsEndpoint?> dnsPolicyHandler = ep => OnDnsPolicyChanged(node, ep);

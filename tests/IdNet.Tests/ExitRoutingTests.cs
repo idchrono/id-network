@@ -161,6 +161,30 @@ public class ExitRoutingPolicyTests
         var bare = new ExitRoutingPolicy("gw-default"); // rules-less policy: a default alone is not a per-destination intent
         Assert.Null(bare.FirstRuleMatch(["example.ru"]));
     }
+
+    // ---- MatchingRuleGateways (plan rules-override-gateway-pick): what outranks the Connection-page selection -------
+
+    [Fact]
+    public void MatchingRuleGateways_Lists_Every_Match_In_File_Order_Deduped()
+    {
+        var p = new ExitRoutingPolicy("gw-default", [Ru, Mail, new ExitNodeRule("r3", "example", "gw-ru")]);
+        Assert.Equal(new[] { "gw-ru" }, p.MatchingRuleGateways(["example.ru"]));                             // r1 + r3 share a gateway — listed once
+        Assert.Equal(new[] { "gw-ru", "gw-mail" }, p.MatchingRuleGateways(["mail.example.com", "example.ru"])); // file order, not domain order
+
+        var local = new ExitRoutingPolicy("gw-default", [new ExitNodeRule("r4", "\\.ru$", Gateway.Local), Mail]);
+        Assert.Equal(new[] { Gateway.Local }, local.MatchingRuleGateways(["example.ru"])); // the sentinel is kept — the mesh skips it as never-advertised
+    }
+
+    [Fact]
+    public void MatchingRuleGateways_Never_Appends_The_Default()
+    {
+        var p = new ExitRoutingPolicy("gw-default", [Ru]);
+        Assert.Empty(p.MatchingRuleGateways(["other.net"])); // no match → no opinion: the selection, then the default, decide
+        Assert.Empty(p.MatchingRuleGateways(null));          // unmapped traffic
+        Assert.Empty(p.MatchingRuleGateways([]));
+        Assert.Empty(new ExitRoutingPolicy("gw-default").MatchingRuleGateways(["example.ru"])); // a bare default is not a rule
+        Assert.Empty(new ExitRoutingPolicy().MatchingRuleGateways(["example.ru"]));             // empty policy (master switch off)
+    }
 }
 
 /// <summary>The per-session IP→domain observation map: TTL-clamped entries, one IP mapped from several live names,

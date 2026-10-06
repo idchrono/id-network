@@ -106,6 +106,19 @@ public sealed class ExitRoutingPolicy
         return null;
     }
 
+    /// <summary>Every matching rule's gateway in file order (deduped) — never the default. Empty for unmapped traffic, no
+    /// match or zero rules. Plan rules-override-gateway-pick: the mesh consults these BEFORE the Connection-page selection,
+    /// so a matched domain follows its rule (a dead gateway falls through to the next) while the selection only covers the rest.</summary>
+    public IReadOnlyList<string> MatchingRuleGateways(IReadOnlyCollection<string>? domains)
+    {
+        var s = Volatile.Read(ref _snapshot);
+        if (s.Rules.Length == 0 || domains is not { Count: > 0 }) return [];
+        var result = new List<string>();
+        foreach (var r in s.Rules)
+            if (MatchesAny(r.Pattern, domains)) AddUnique(result, r.Gateway);
+        return result;
+    }
+
     private static bool MatchesAny(Regex pattern, IReadOnlyCollection<string> domains) =>
         domains.Any(d => pattern.IsMatch(d));
 

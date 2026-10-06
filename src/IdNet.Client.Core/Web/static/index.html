@@ -62,7 +62,7 @@
     <section class="card-block" id="gateway-panel" style="display:none">
       <h2>Exit Node</h2>
       <div class="net-head">
-        <span class="dim">Select which exit-node to route traffic through — or this device itself (own internet)</span>
+        <span class="dim">Select which exit-node to route traffic through — or this device itself (own internet). Per-domain rules take precedence; unmatched traffic follows this pick</span>
         <span class="spacer"></span>
       </div>
       <div class="conn-row">
@@ -114,7 +114,7 @@
     <section class="card-block">
       <h2>Exit nodes</h2>
       <div class="net-head">
-        <span class="dim">Per-domain exit-node routing — regex rules + default (first matching rule wins)</span>
+        <span class="dim">Per-domain exit-node routing — regex rules + default (first matching rule wins; rules apply even while a node is selected on the Connection page)</span>
         <span class="spacer"></span>
         <button id="new-group" class="ghost">+ new group</button>
         <button id="add-exit-rule" class="ghost">+ add rule</button>
