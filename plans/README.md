@@ -57,4 +57,4 @@
 | [Domain Capture Mode](archive/features/exit-node-domain-capture.md) | feature | 2026-10-05 (f26f671) |
 | [Gateway DNS via DoH](archive/features/gateway-doh-dns.md) | feature | 2026-10-06 (0661aab) |
 | [Captured Domains Grouping](archive/features/captured-domains-grouping.md) | feature | 2026-10-06 (d669148; Linux suite verified same day, 680/680) |
-| [Per-Domain Rules Take Precedence Over Gateway Selection](archive/features/rules-override-gateway-pick.md) | feature | 2026-10-06 (8bd0e01, merged via 3e3801f; live A/B/A remains deployment-time verification) |
+| [Per-Domain Rules Take Precedence Over Gateway Selection](archive/features/rules-override-gateway-pick.md) | feature | 2026-10-07 (8bd0e01, merged via 3e3801f; live A/B/A verified on the production mesh same day) |
