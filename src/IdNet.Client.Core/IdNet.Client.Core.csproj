@@ -20,6 +20,9 @@
     <!-- The UI ships inside the binary (single-file deploy stays intact; no web/ folder next to the exe).
          The resource prefix stays IdNet.Client.Web.static.* — EmbeddedUi loads it from THIS assembly. -->
     <EmbeddedResource Include="Web\static\**\*" />
+    <!-- Public Suffix List snapshot for captured-domain grouping (plan captured-domains-grouping); PublicSuffixList loads it by
+         this pinned name. Refresh = overwrite the file with https://publicsuffix.org/list/public_suffix_list.dat. -->
+    <EmbeddedResource Include="Tunnel\public_suffix_list.dat" LogicalName="IdNet.Client.Tunnel.public_suffix_list.dat" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="IdNet.Tests" />

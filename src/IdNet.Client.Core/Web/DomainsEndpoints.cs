@@ -15,14 +15,7 @@ internal static class DomainsEndpoints
         // generator (DomainRulePatterns), so what the UI shows is exactly what lands in routing.json.
         app.MapGet("/api/domains", (HttpContext ctx) => ApiResults.Authorized(ctx, o.Token) ? ApiResults.Ok(ctx, new
             {
-                domains = o.App.Engine.CapturedDomains.Select(d => new
-                {
-                    d.Domain,
-                    count = d.Count,
-                    firstSeenUtc = d.FirstSeenUtc,
-                    lastSeenUtc = d.LastSeenUtc,
-                    suggestedPattern = DomainRulePatterns.For(d.Domain),
-                }),
+                domains = Project(o.App.Engine.CapturedDomains),
             }) : ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
         // POST /api/domains/clear — empties the live registry AND its disk mirror without reconnect (a fresh round starts now).
@@ -33,4 +26,18 @@ internal static class DomainsEndpoints
             return ApiResults.Ok(ctx, new { ok = true });
         });
     }
+
+    /// <summary>One <c>GET /api/domains</c> item (camelCased on the wire). Besides its own narrow pattern every name carries
+    /// its family (plan captured-domains-grouping): <c>domainGroup</c> = the registrable domain from the embedded Public
+    /// Suffix List, <c>groupSuggestedPattern</c> = the SAME generator applied to that key — one rule for the whole tree.</summary>
+    internal sealed record CapturedDomainItem(string Domain, int Count, DateTime FirstSeenUtc, DateTime LastSeenUtc,
+        string SuggestedPattern, string DomainGroup, string GroupSuggestedPattern);
+
+    /// <summary>The response projection, server order kept (newest first); grouping itself is the UI's job.</summary>
+    internal static IEnumerable<CapturedDomainItem> Project(IEnumerable<IpDomainMap.CapturedDomain> captured) => captured.Select(d =>
+    {
+        var group = PublicSuffixList.Registrable(d.Domain);
+        return new CapturedDomainItem(d.Domain, d.Count, d.FirstSeenUtc, d.LastSeenUtc,
+            DomainRulePatterns.For(d.Domain), group, DomainRulePatterns.For(group));
+    });
 }

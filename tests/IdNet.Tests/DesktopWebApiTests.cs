@@ -84,6 +84,17 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Captured_Domains_Endpoint_Is_Live_Without_A_Session()
+    {
+        // No session → an empty list (item shape incl. domainGroup/groupSuggestedPattern is pinned by CapturedDomainsProjectionTests).
+        var res = await SendAsync(HttpMethod.Get, "/api/domains");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal(0, doc.RootElement.GetProperty("domains").GetArrayLength());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/domains")).StatusCode);
+    }
+
+    [Fact]
     public async Task Wrong_Token_Gets_401()
     {
         var req = new HttpRequestMessage(HttpMethod.Get, "/api/profiles")
