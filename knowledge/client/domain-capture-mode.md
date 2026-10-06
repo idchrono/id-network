@@ -7,7 +7,7 @@ status: stable
 generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-05T13:37:15Z }
 sources:
   - id: plan
-    resource: plans/features/exit-node-domain-capture.md
+    resource: plans/archive/archive/features/exit-node-domain-capture.md
     title: Feature plan (scope + acceptance criteria)
   - id: policy
     resource: src/IdNet.Client.Core/Tunnel/ExitRoutingPolicy.cs

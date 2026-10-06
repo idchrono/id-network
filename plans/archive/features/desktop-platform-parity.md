@@ -7,6 +7,8 @@ completed: 2026-10-04
 
 # Desktop platform parity (macOS + Windows)
 
+## Status: Completed (2026-10-04 — 1ac6da5)
+
 ## Summary
 
 Bring `IdNet.Client.Mac` and `IdNet.Client.Windows` to behavioral parity with the Linux desktop client (`idnet-client-linux`, the reference): per-destination local-exit routing, system-DNS redirection into the local resolver (which feeds the IP→domain map that exit rules / local-exit observe), and — on macOS only in v1 — the exit-node role (forwarding + NAT of other members' traffic out this host's WAN). Windows keeps refusing the exit-node role by name (WFP callout driver, deferred to v2+); everything else works identically across all three platforms.

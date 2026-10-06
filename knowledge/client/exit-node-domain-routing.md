@@ -7,10 +7,10 @@ status: stable
 generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-05T13:37:15Z }
 sources:
   - id: plan
-    resource: plans/features/exit-node-domain-rules.md
+    resource: plans/archive/features/exit-node-domain-rules.md
     title: Feature plan (v1 scope + acceptance criteria)
   - id: capture-plan
-    resource: plans/features/exit-node-domain-capture.md
+    resource: plans/archive/features/exit-node-domain-capture.md
     title: Domain capture mode feature plan
   - id: policy
     resource: src/IdNet.Client.Core/Tunnel/ExitRoutingPolicy.cs
@@ -65,6 +65,6 @@ The mesh only ever sees IPs; domains enter through **client-side DNS observation
 
 # Dependencies & scope
 
-- The DNS redirection is on **all three desktop platforms** (plan [desktop-platform-parity](/plans/features/desktop-platform-parity.md)): Linux via the iptables IDNETDNS chain ([dns-redirect](/knowledge/core/dns-redirect.md)), macOS via a marker block in /etc/pf.conf — stub-resolver hosts only, the macOS norm: mDNSResponder at 127.0.0.53 ([pf form](/knowledge/core/pf-dns-redirect.md)) — and Windows by pointing the default-route adapter's DNS server list at this host via one iphlpapi call with exact snapshot/restore + state-file crash recovery, no kernel-mode code ([win-dns-override](/knowledge/core/win-dns-override.md)). A platform that cannot redirect refuses by name (`SetupDnsRedirect` throws) — its persisted *default* still applies, and settings/UI/CLI are shared across all three platforms.
+- The DNS redirection is on **all three desktop platforms** (plan [desktop-platform-parity](/plans/archive/features/desktop-platform-parity.md)): Linux via the iptables IDNETDNS chain ([dns-redirect](/knowledge/core/dns-redirect.md)), macOS via a marker block in /etc/pf.conf — stub-resolver hosts only, the macOS norm: mDNSResponder at 127.0.0.53 ([pf form](/knowledge/core/pf-dns-redirect.md)) — and Windows by pointing the default-route adapter's DNS server list at this host via one iphlpapi call with exact snapshot/restore + state-file crash recovery, no kernel-mode code ([win-dns-override](/knowledge/core/win-dns-override.md)). A platform that cannot redirect refuses by name (`SetupDnsRedirect` throws) — its persisted *default* still applies, and settings/UI/CLI are shared across all three platforms.
 - No protocol or server changes: gateways are ordinary advertised exit nodes.
 - The gateway value may also be the `local` sentinel — "this machine's own internet" as an exit destination; its per-destination kernel routing is a separate feature built on this one's map + policy ([local exit node](/knowledge/client/local-exit-node.md)).

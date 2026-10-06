@@ -1,11 +1,14 @@
 ---
 type: feature
-status: in-progress
+status: completed
 created: 2026-09-24
+completed: 2026-10-06 (closed out; implementation landed in b751d00)
 updated: 2026-09-28 (references refreshed against current tree; implementation status unchanged)
 ---
 
 # Mesh Inter-Device Access
+
+## Status: Completed (2026-09-25 — b751d00; manual device checks remain as deployment-time verification)
 
 ## Summary
 

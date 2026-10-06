@@ -7,7 +7,7 @@ status: stable
 generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-04T00:00:00Z }
 sources:
   - id: plan
-    resource: plans/features/desktop-platform-parity.md
+    resource: plans/archive/features/desktop-platform-parity.md
     title: Feature plan (Windows DNS redirection via iphlpapi)
   - id: component
     resource: src/IdNet.Core/Net/WinDnsOverride.cs
@@ -19,7 +19,7 @@ sources:
 
 # Purpose
 
-Per-domain exit routing observes what this machine resolves — which requires system DNS to flow through the client's local forwarding resolver. Windows has no iptables and no pf; its answer is an **adapter-level override**: while rules are active, the network interface that owns the default route gets its statically-configured DNS server list replaced with `127.0.0.1`, so every name lookup on the machine asks our resolver (plan [desktop-platform-parity](/plans/features/desktop-platform-parity.md)).
+Per-domain exit routing observes what this machine resolves — which requires system DNS to flow through the client's local forwarding resolver. Windows has no iptables and no pf; its answer is an **adapter-level override**: while rules are active, the network interface that owns the default route gets its statically-configured DNS server list replaced with `127.0.0.1`, so every name lookup on the machine asks our resolver (plan [desktop-platform-parity](/plans/archive/features/desktop-platform-parity.md)).
 
 # How it works
 

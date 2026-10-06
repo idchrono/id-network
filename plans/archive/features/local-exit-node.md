@@ -7,13 +7,15 @@ completed: 2026-10-03
 
 # Local Exit Node (direct-internet gateway)
 
+## Status: Completed (2026-10-04 — 08694ca; follow-up fix 1bdb01a)
+
 ## Summary
 
 Make "Local" a first-class exit-node choice everywhere an exit node is picked — Routing/Exit-nodes rules and default, AND the Connection-page gateway picker. Traffic for domains whose effective gateway is `local` leaves through this machine's own internet connection instead of mesh → gateway; when the *default* (the Connection pick) is `local`, all unmapped traffic also goes direct and only domains with a real-gateway rule are routed into the tunnel. Implemented as per-destination policy routing driven by the existing DNS observation map — no protocol or server changes, no userspace proxying.
 
 ## Context
 
-- Parent feature: [Per-Domain Exit-Node Routing](features/exit-node-domain-rules.md) (implemented, `4f3e0b5`…`1254854`): IP→domain map fed by the opt-in forwarding resolver; `MeshNode.PickExitPeer(destinationIp)` picks per destination (`src/IdNet.Core/Mesh/MeshNode.cs:451`).
+- Parent feature: [Per-Domain Exit-Node Routing](archive/features/exit-node-domain-rules.md) (implemented, `4f3e0b5`…`1254854`): IP→domain map fed by the opt-in forwarding resolver; `MeshNode.PickExitPeer(destinationIp)` picks per destination (`src/IdNet.Core/Mesh/MeshNode.cs:451`).
 - Every connection is unconditionally full tunnel today — the old `fullTunnel` setting was removed ("every connection is full tunnel", `Web/TunnelEndpoints.cs:12`; `_platform.SetupFullTunnel(s.Routing)` at `Engine.cs:509`). A local default therefore needs a NEW session routing mode, not an existing toggle.
 - Full-tunnel mechanics this feature reuses: Linux policy routing — table 200 (`default via TUN` + overlay), fwmark escape prio 99, global tunnel rule prio 100, and `localSubnets` bypass rules `to <cidr> lookup main` at prio 98 (`NetConfig.SetupFullTunnel`, `src/IdNet.Core/Net/NetConfig.cs:51`). macOS — /1 split in the main table + per-host escape routes via a resolved physical gateway (`MacNetConfig.FullTunnelCommands`, `ResolveGateway`). This feature is the dynamic per-/32 counterpart of both.
 - The Connection pick persists as profile field `PreferredExitNodeId` → `MeshNode.Options.PreferredGatewayNodeId`; Routing's read-only default mirrors it into `routing.json`. Both already flow through one value — a sentinel needs no new plumbing there.

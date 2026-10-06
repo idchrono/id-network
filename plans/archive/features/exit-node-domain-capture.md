@@ -1,10 +1,13 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-10-04
+completed: 2026-10-05
 ---
 
 # Domain Capture Mode (Observe-Only DNS + Bulk Rules from Captured Domains)
+
+## Status: Completed (2026-10-05 — f26f671)
 
 ## Summary
 

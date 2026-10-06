@@ -1,10 +1,13 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-10-02
+completed: 2026-10-02
 ---
 
 # Per-Domain Exit-Node Routing (Regex Rules + Default)
+
+## Status: Completed (2026-10-02 — 4f3e0b5, 8c2ecbe, e9f0c7b)
 
 ## Summary
 
