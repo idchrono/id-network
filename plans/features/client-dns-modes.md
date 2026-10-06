@@ -2,7 +2,7 @@
 type: feature
 status: in-progress
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-10-07
 ---
 
 # Per-Client DNS Egress Modes (direct DoH default, hybrid over gateway-served DNS)
@@ -11,7 +11,23 @@ updated: 2026-10-06
 
 Give every full-tunnel desktop client (Linux, macOS, Windows) a per-profile choice of where its foreign-name lookups go — **`direct-doh`** (the new default: the client's own local resolver forwards them over DoH straight out the machine's internet connection), **`tunnel-doh`** (same, but the DoH traffic rides inside the mesh and exits from the gateway), or **`gateway`** (today's behavior after plan gateway-doh-dns: :53 is steered into the TUN to a Dns-capable exit node). The client already runs a loopback resolver in every session (`Engine.EnsureLocalDns`) and already has the system-DNS redirection plumbing on all three desktops for observation mode — this feature makes that resolver the universal DNS front door, with `ForwardMode.Doh` (already built) as its foreign-name egress. No protocol or server changes: each client is self-contained in its choice, old builds keep today's gateway-steering path byte-for-byte, and the exit node's DoH service stays available for clients that pick it.
 
+## Implementation status (2026-10-07)
+
+Code landed in `24f9267` (feature) and `31626ef` (redirect-install retry); the shipped design is described in `knowledge-base/features/system-dns/client-dns-modes.md`, README DNS section and the three redirection pages are updated. Automated coverage: `tests/IdNet.Tests/ClientDnsModesTests.cs` (settings tolerance, pinning, no-fallback SERVFAIL, provider routes, local-exit exclusion, engine mode matrix) and the retry regression in `DnsCaptureIntegrationTests.cs`. **What keeps the plan open is the manual per-platform verification** (unchecked acceptance criteria below) and a clean full-suite run.
+
+Deviations / refinements vs the decisions below, as implemented:
+
+- **Pinning is IPv4-only**, bounded by a 5 s timeout (`ProviderResolveTimeout`) — an IPv6 address would bypass both the tunnel and the IPv4 host routes.
+- **Re-pin cadence decided:** every 30 min (`DohRepinInterval`), over DoH through the current pin; a failure keeps the last pin. An engine auto-reconnect tears the redirection down first and re-pins from system DNS at connect.
+- **Redirect-install failure is retried, not degraded at once** (`31626ef`): 3 attempts × 2 s in place, then again on every later policy change without rebuilding a healthy resolver; only after the in-place retries are exhausted does a DoH session degrade to `gateway`. Resolver bind failure (Windows busy :53) still degrades immediately.
+- **`ConnectParams.DnsMode` defaults to `Gateway`** so callers that never choose keep the pre-feature path; `DesktopApp.RequestConnect` passes the profile's value (missing in the profile → `direct-doh`, as decided).
+- **Provider routes owner** is `DohProviderRoutes` (`src/IdNet.Client.Core/Tunnel/DohProviderRoutes.cs`), created after routing setup and before `LocalExitRouter`; it follows the router's new `ModeChanged` event, the router skips pinned IPs via its new `excluded` predicate, state file `doh-provider-routes.json`. tunnel-doh routes exist only in LOCAL-default on purpose: Linux `Install/RemoveGlobalTunnelDefault` delete "the" priority-100 rule without a selector and could hit a provider /32 at the same priority in TUN-default.
+- **macOS:** a host without the mDNSResponder stub cannot be redirected → the session degrades to `gateway`.
+- **API/UI:** `dnsMode`/`dohProvider` on `POST/PUT /api/profiles` (omitted on PUT keeps stored values, invalid = 400); profile-editor DNS block; Connection-card `dns:` line fed by `DnsObservationStatus.DnsMode/DohProvider/DohPinned/DoH`.
+
 ## Context
+
+*Pre-implementation baseline (line references as of `1d3e2ed`; code has moved since — see Implementation status).*
 
 - **What exists after 0661aab (gateway-doh-dns).** Full-tunnel clients' :53 enters the TUN; `MeshNode.OnTunPacketAsync` steers UDP/53 at the selected gateway's overlay IP when it advertises the `Dns` capability (`src/IdNet.Core/Mesh/MeshNode.cs:385-392`). The exit node serves DNS there with DoH egress configured **on that host** (`src/IdNet.Client.Core/Tunnel/GatewayDns.cs:88-92`) — so every client using a given gateway shares its provider, and lookups are attributed to the VPS's IP at the provider.
 - **The dormant-but-alive client machinery.** `DohClient` (`src/IdNet.Core/Dns/DohClient.cs` — RFC 8484; `DohRoute.Direct` = SO_MARK escape out of the full tunnel, `DohRoute.Tunnel` = mark 0, falls into the catch-all; hot-swappable URL/route via `SwapHandler` :251; error-only stats + SSE `doh-error`) and `DnsServer.ForwardMode.Doh` (`src/IdNet.Core/Dns/DnsServer.cs:251`) — both in Core, currently instantiated only by the exit role through `GatewayDns`.
@@ -55,15 +71,17 @@ Give every full-tunnel desktop client (Linux, macOS, Windows) a per-profile choi
 - [ ] Full-tunnel client on a fresh profile (no explicit mode), **verified on Linux, macOS and Windows**: foreign names resolve via DoH **from the machine's own IP** — a capture on its WAN link (tcpdump / Wireshark) shows 443 to the provider and no :53 egress for those queries; `*.idnet` still resolves from the directory. *(manual, per platform)*
 - [x] `DnsMode: gateway`: behavior identical to pre-change on every platform — steering rule active, local resolver zone-only (or observation as today), :53 rides the tunnel to a Dns-capable gateway.
 - [ ] `DnsMode: tunnel-doh`: DoH traffic exits through the mesh — on the VPS, 443 from the gateway's IP to the provider; no :53 anywhere for that client — in both TUN-default and LOCAL-default bases. *(manual, at least Linux + one of macOS/Windows)*
-- [ ] Recursion guard holds end-to-end: the provider hostname is never resolved through the local resolver (no loop in logs), including after an in-session reconnect; killing system DNS at connect time degrades the session to `gateway` mode with a log line explaining why, and names still resolve via the mesh.
+- [ ] Recursion guard holds end-to-end: the provider hostname is never resolved through the local resolver (no loop in logs), including after an in-session reconnect; killing system DNS at connect time degrades the session to `gateway` mode with a log line explaining why, and names still resolve via the mesh. *(degrade path + re-pin over DoH covered by `ClientDnsModesTests`; end-to-end on a real host still manual)*
 - [x] Provider outage: foreign names SERVFAIL (visible in UI error stats), **no plaintext :53 fallback on the WAN**, zone answers unaffected, recovery automatic when the provider responds again.
-- [ ] Rules active + direct-doh: per-domain exit routing works off DoH-fed `s.Domains` — a matched domain's traffic leaves through its rule's gateway while DNS itself stays local; observation capture mode (zero rules) records names from DoH answers too.
+- [ ] Rules active + direct-doh: per-domain exit routing works off DoH-fed `s.Domains` — a matched domain's traffic leaves through its rule's gateway while DNS itself stays local; observation capture mode (zero rules) records names from DoH answers too. *(DoH-fed `s.Domains` covered by `ClientDnsModesTests`; real traffic split still manual)*
 - [ ] macOS/Windows: provider host routes appear only while a DoH-mode session is up, follow re-pins, and are gone after disconnect and after `cleanup-routing` following a killed client; a Windows session whose loopback:53 is busy degrades to `gateway` mode with a log line instead of breaking DNS.
 - [ ] Teardown / `cleanup-routing` on every platform: redirection (iptables / pf anchor / adapter DNS override) and any provider routes removed, no dangling state, system DNS back to normal with the tunnel down.
 - [x] Old profiles.json without the new fields (including files still carrying legacy `doh*` keys) reads as direct-doh on a new build; an old client build against a new server is unaffected (wire format untouched — golden vectors unchanged). *(mixed-version check)*
-- [ ] `dotnet build -c Release` + full test suite green.
+- [ ] `dotnet build -c Release` + full test suite green. *(at `24f9267`: build clean, 699 passed / 2 failed — both machine-specific and unrelated: `WinPlatformTests.Dns_Redirection_Refuses_Off_Windows_By_Name` expects a non-Windows host, `DesktopWebApiTests.Stats_Idle_Has_The_Documented_Shape` reads the real `%LOCALAPPDATA%\idnet\stats.json`; re-run on Linux CI before closing)*
 
 ## Approach
+
+*Steps 1–6 are implemented (`24f9267`, `31626ef`); kept as the design record. Remaining work = the manual checks in Acceptance Criteria, then archive per `plans/README.md`.*
 
 1. **Settings** — add the two fields to `Profile` (`src/IdNet.Client.Core/Storage/ProfileStore.cs`) with missing→default tolerance and rewrite the "No DNS/DoH fields" comment; extract the preset table out of `GatewayDnsSettings.Resolve` into a shared helper both roles use; thread mode+provider through `DesktopApp.RequestConnect` (`src/IdNet.Client.Core/App/DesktopApp.cs:295`, `ConnectParams` built at :313) → `ConnectParams` (`Engine.cs:22-30`, append optional members).
 2. **Pinning seam** — extend `DohClient` to accept pre-resolved endpoint(s) for `ConnectAsync` (rebuild the pooled handler on re-pin via `SwapHandler`, same as URL hot-swap); keep self-resolution when no pin is supplied. Add the self-re-resolve-over-DoH helper for in-session re-pins (decision 2).
@@ -77,8 +95,10 @@ Give every full-tunnel desktop client (Linux, macOS, Windows) a per-profile choi
 - **Upgrade behavior change (decided):** existing profiles flip from gateway-served DNS to direct DoH on the next connect — on every desktop platform — lookups become attributed to each client's own IP at the provider, and the ISP sees TLS connections to a public DoH endpoint (no domains). Mitigation: one-click `gateway` mode in the UI; documented in README/KB. Accepted per plan request 2026-10-06.
 - **Provider outage = SERVFAIL for foreign names** on that client until recovery — no plain-UDP fallback in v1 (same accepted trade as gateway-doh). Zone answers are unaffected either way. Implementation must actively prevent the fallback that `ForwardMode.Doh` performs when upstreams are configured.
 - **Bootstrap window:** if system DNS is broken at connect time, pre-resolution fails and the session degrades to `gateway` mode — which needs a live Dns-capable gateway; with both down, foreign names fail until reconnect. Edge case; logged loudly.
-- **Provider IP rotation:** pinned IPs outlive DNS TTL for the session; a provider that retires an address mid-session yields connect failures until re-pin. Open: periodic re-pin cadence (via DoH through the current pin, decision 2) — decide during implementation.
+- **Provider IP rotation:** pinned IPs outlive DNS TTL for the session; a provider that retires an address mid-session yields connect failures until the next re-pin. Decided: re-pin every 30 min via DoH through the current pin (decision 2), keeping the last good pin on failure.
 - **Redirection becomes the default path** on every desktop (it was observation-only before): Linux stub-upstream escape (systemd-resolved at 127.0.0.53), macOS pf anchor, Windows adapter override must hold under normal operation, not just capture mode — regression risk across all three; covered by the per-platform manual verification. Windows inherits `WinDnsOverride`'s one-adapter limitation (multi-NIC egress change mid-session keeps the old override until re-setup).
 - **Shared provider IPs on macOS/Windows:** a Direct host route sends ALL traffic to that IP outside the tunnel — e.g. a browser's own DoH to the same Cloudflare address. Accepted: it is DNS-provider traffic the user chose; documented. Linux is unaffected (SO_MARK is per-socket).
 - **Windows :53 ownership:** the elevated client must bind loopback:53 for every DoH-mode session, not only during observation; a conflicting local DNS service blocks it → degrade to `gateway` with a clear log line.
+- **Transient redirect-install faults** (seen in the field after `24f9267`): a failed install used to look converged for the whole session. Fixed in `31626ef` — retried in place and on later policy changes; the web UI's "resolver forwards, but NOT redirected" warning is the symptom to watch for during manual verification.
+- **Interaction with LAN Access Through Exit Node (open plan):** in the DoH modes all :53 is redirected to the local resolver and foreign names go to the public provider, so private names inside a gateway's LAN never resolve (and a LAN DNS server cannot be queried by IP); recorded as a limitation in that plan.
 - **Interaction with Per-Domain Rules Take Precedence (open plan):** none on DNS itself — that plan changes which gateway carries traffic, not where :53 goes; `gateway`-mode steering keeps following the selected node (`PickExitPeer()` without a destination).
