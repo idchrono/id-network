@@ -12,14 +12,14 @@ public sealed class GatewayDnsSettings
     private readonly object _gate = new();
     private readonly string _path;
 
-    /// <summary>The built-in providers (plan scope 4): a stored/CLI value may be one of these names OR any https URL.
-    /// AdGuard's unfiltered endpoint — the filtered ones would silently eat domains this mesh is meant to resolve.</summary>
-    public const string CloudflareUrl = "https://cloudflare-dns.com/dns-query";
-    public const string GoogleUrl = "https://dns.google/dns-query";
-    public const string AdGuardUnfilteredUrl = "https://unfiltered.adguard-dns.com/dns-query";
+    /// <summary>The built-in providers (plan scope 4) — the table itself lives in <see cref="DohProviders"/>, shared with the
+    /// client's own DoH modes (plan client-dns-modes); these aliases keep the exit role's existing surface.</summary>
+    public const string CloudflareUrl = DohProviders.CloudflareUrl;
+    public const string GoogleUrl = DohProviders.GoogleUrl;
+    public const string AdGuardUnfilteredUrl = DohProviders.AdGuardUnfilteredUrl;
 
     /// <summary>The default provider when nothing is configured: Cloudflare.</summary>
-    public static readonly string DefaultProvider = CloudflareUrl;
+    public static readonly string DefaultProvider = DohProviders.DefaultUrl;
 
     private sealed record FileShape(bool? Enabled, string? DohUrl);
 
@@ -61,22 +61,8 @@ public sealed class GatewayDnsSettings
         lock (_gate) { _providerUrl = urlOrPreset.Trim(); PersistLocked(); }
     }
 
-    /// <summary>Resolves a stored/CLI value to its canonical endpoint: the preset names map to their URLs; anything else
-    /// must be an http(s) URL (the DoH client POSTs there). Null when unresolvable.</summary>
-    public static string? Resolve(string? urlOrPreset)
-    {
-        if (string.IsNullOrWhiteSpace(urlOrPreset)) return null;
-        var v = urlOrPreset.Trim();
-        switch (v.ToLowerInvariant())
-        {
-            case "cloudflare": return CloudflareUrl;
-            case "google": return GoogleUrl;
-            case "adguard": return AdGuardUnfilteredUrl;
-            default:
-                if (Uri.TryCreate(v, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp)) return v;
-                return null;
-        }
-    }
+    /// <summary>Resolves a stored/CLI value to its canonical endpoint (see <see cref="DohProviders.Resolve"/>). Null when unresolvable.</summary>
+    public static string? Resolve(string? urlOrPreset) => DohProviders.Resolve(urlOrPreset);
 
     private void PersistLocked() // caller holds _gate — same atomic-write convention as the other stores
     {

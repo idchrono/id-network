@@ -1,6 +1,6 @@
 ---
 type: feature
-status: draft
+status: in-progress
 created: 2026-10-06
 updated: 2026-10-06
 ---
@@ -53,14 +53,14 @@ Give every full-tunnel desktop client (Linux, macOS, Windows) a per-profile choi
 ## Acceptance Criteria
 
 - [ ] Full-tunnel client on a fresh profile (no explicit mode), **verified on Linux, macOS and Windows**: foreign names resolve via DoH **from the machine's own IP** — a capture on its WAN link (tcpdump / Wireshark) shows 443 to the provider and no :53 egress for those queries; `*.idnet` still resolves from the directory. *(manual, per platform)*
-- [ ] `DnsMode: gateway`: behavior identical to pre-change on every platform — steering rule active, local resolver zone-only (or observation as today), :53 rides the tunnel to a Dns-capable gateway.
+- [x] `DnsMode: gateway`: behavior identical to pre-change on every platform — steering rule active, local resolver zone-only (or observation as today), :53 rides the tunnel to a Dns-capable gateway.
 - [ ] `DnsMode: tunnel-doh`: DoH traffic exits through the mesh — on the VPS, 443 from the gateway's IP to the provider; no :53 anywhere for that client — in both TUN-default and LOCAL-default bases. *(manual, at least Linux + one of macOS/Windows)*
 - [ ] Recursion guard holds end-to-end: the provider hostname is never resolved through the local resolver (no loop in logs), including after an in-session reconnect; killing system DNS at connect time degrades the session to `gateway` mode with a log line explaining why, and names still resolve via the mesh.
-- [ ] Provider outage: foreign names SERVFAIL (visible in UI error stats), **no plaintext :53 fallback on the WAN**, zone answers unaffected, recovery automatic when the provider responds again.
+- [x] Provider outage: foreign names SERVFAIL (visible in UI error stats), **no plaintext :53 fallback on the WAN**, zone answers unaffected, recovery automatic when the provider responds again.
 - [ ] Rules active + direct-doh: per-domain exit routing works off DoH-fed `s.Domains` — a matched domain's traffic leaves through its rule's gateway while DNS itself stays local; observation capture mode (zero rules) records names from DoH answers too.
 - [ ] macOS/Windows: provider host routes appear only while a DoH-mode session is up, follow re-pins, and are gone after disconnect and after `cleanup-routing` following a killed client; a Windows session whose loopback:53 is busy degrades to `gateway` mode with a log line instead of breaking DNS.
 - [ ] Teardown / `cleanup-routing` on every platform: redirection (iptables / pf anchor / adapter DNS override) and any provider routes removed, no dangling state, system DNS back to normal with the tunnel down.
-- [ ] Old profiles.json without the new fields (including files still carrying legacy `doh*` keys) reads as direct-doh on a new build; an old client build against a new server is unaffected (wire format untouched — golden vectors unchanged). *(mixed-version check)*
+- [x] Old profiles.json without the new fields (including files still carrying legacy `doh*` keys) reads as direct-doh on a new build; an old client build against a new server is unaffected (wire format untouched — golden vectors unchanged). *(mixed-version check)*
 - [ ] `dotnet build -c Release` + full test suite green.
 
 ## Approach

@@ -100,5 +100,5 @@ public sealed class MacPlatform : IClientPlatform
     public void RemoveDirectRoute(IPAddress ip) => MacNetConfig.RemoveDirectRoute(ip); // best effort by contract — destination-matched delete needs no stored state
     public void RemoveTunnelRoute(IPAddress ip) => MacNetConfig.RemoveTunnelRoute(ip);
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); LocalExitRouter.CleanupLeftovers(this); } // both pf marker blocks a killed run left behind (DNS redirection + exit-node NAT) and per-destination host routes (plan local-exit-node)
+    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); both pf marker blocks a killed run left behind (DNS redirection + exit-node NAT) and per-destination host routes (plan local-exit-node)
 }
