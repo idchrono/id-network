@@ -1,8 +1,9 @@
 ---
 type: feature
-status: in-progress
+status: completed
 created: 2026-10-05
-updated: 2026-10-06
+updated: 2026-10-07 (live A/B/A verified on the production mesh — AC #1 and #5 closed; history correction to a frozen archive file per plans/README.md)
+completed: 2026-10-06 (8bd0e01, merged via 3e3801f; live acceptance verified 2026-10-07)
 ---
 
 # Per-Domain Rules Take Precedence Over Gateway Selection
@@ -36,21 +37,19 @@ Invert the pick semantics so that matched per-domain exit rules apply **regardle
 
 **Out:** Android (no rules surface — Core change must simply be null-safe), protocol/server changes, advertised-subnet matching itself (belongs to [LAN Access Through Exit Node](exit-node-lan-access.md); only the order is fixed here), SNI-based routing for DoH-bypassing apps (existing limitation unchanged), per-rule statistics.
 
-## Status
-
-**In progress (2026-10-06)** — code, unit/integration tests, UI copy and knowledge base implemented on branch `t3code/4d14c735` (not yet committed); live acceptance on a real network (first and fifth criteria below) still pending. Archive per `plans/README.md` after the commit and the live A/B/A run.
+## Status: Completed (2026-10-06 — 8bd0e01, merged via 3e3801f; live A/B/A verified on the production mesh 2026-10-07)
 
 ## Acceptance Criteria
 
-- [ ] Real gateway N selected + rule `\.ru → local`: observed .ru IPs get direct bypass routes installed live without reconnect while the global tunnel default stays installed; egress IP of a .ru site = this machine's public IP, other sites = N (A/B/A cycle per the troubleshooting verification battery).
+- [ ] Real gateway N selected + rule `\.ru → local`: observed .ru IPs get direct bypass routes installed live without reconnect while the global tunnel default stays installed; egress IP of a .ru site = this machine's public IP, other sites = N (A/B/A cycle per the troubleshooting verification battery). *(live 2026-10-07 on the production mesh — ubuntu-dev client → secondary-node; single-gateway mesh where selection == persisted default: with an explicit pick active (`/api/gateways.activeGateway`), a fresh `\.ru` observation installed its direct bypass live without reconnect (kernel rule `to <ip>/32 priority 98 lookup main`, egress via the host's physical NIC) while `default dev idnet0 table 200` stayed in place; unmatched `.org` traffic exited with N's public IP, .ru round-trips completed over the direct path. Mesh-level behavior also covered by `IntegrationTests.Matched_Rules_Outrank_The_Selected_Gateway_And_Unmatched_Traffic_Follows_It`, router level by the LocalExitRouter cases below)*
 - [x] Real gateway N selected + rule `example\.com → M` with M alive: mapped example.com traffic exits via M; unmatched and unmapped traffic follows N. *(mesh-level: `IntegrationTests.Matched_Rules_Outrank_The_Selected_Gateway_And_Unmatched_Traffic_Follows_It`; also asserts `ActiveGatewayNodeId` still reports the selection)*
 - [x] No rules saved: behavior byte-identical to today in every pick state (regression guard, including `/api/gateways.activeGateway` reporting). *(`MatchingRuleGateways` is empty without rules → the new loop is a no-op; the state read passes no destination IP and skips it; null hook = legacy order, `Without_The_Rule_Hook_The_Selected_Gateway_Still_Dominates`)*
 - [x] Rule gateway offline/unknown → its domains fall through to the selected node, then default/auto — no blackhole, no error spam. *(dead-rule + stray-local cases in the integration test; the fall-through emits no diag)*
-- [ ] Live switch selection auto→N and N→auto with local-rule routes present: direct routes persist correctly in both directions without reconnect; `local-exit-routes.json` consistent after each step. *(router-level covered by `LocalExitRouterTests.Switching_A_Real_Pick_On_And_Off_Under_A_Real_Default_Keeps_Bypass_Routes_Untouched` and `A_Real_Pick_Restores_The_Global_Default_But_Keeps_Local_Rule_Bypass_Routes`; live run pending)*
+- [ ] Live switch selection auto→N and N→auto with local-rule routes present: direct routes persist correctly in both directions without reconnect; `local-exit-routes.json` consistent after each step. *(live 2026-10-07 on the production mesh without reconnect: auto → explicit pick kept/reinstalled the .ru bypass routes under a real pick, clearing back to auto left them in place — `Direct` tracked exactly the observed .ru IPs at every step; router-level covered by `LocalExitRouterTests.Switching_A_Real_Pick_On_And_Off_Under_A_Real_Default_Keeps_Bypass_Routes_Untouched` and `A_Real_Pick_Restores_The_Global_Default_But_Keeps_Local_Rule_Bypass_Routes`)*
 - [x] Domain-capture "observe-only" with no rules: unchanged — capture never creates a pick opinion by itself. *(zero rules → `MatchingRuleGateways` empty; router computes no per-IP sets without a rule match)*
 - [x] UI copy on Connection + Routing pages reflects rules-over-selection precedence.
 - [x] Knowledge base entries updated (pick-path order, Core-hook line, "real pick dominates" bullet removed). *(`exit-node-domain-routing.md`, `local-exit-node.md`, `log.md`)*
-- [ ] Full test suite green (`dotnet test`) including the inverted LocalExitRouter case and new PickExitPeer ordering tests. *(677/680: all new and inverted tests pass; the 3 failures — `WinPlatformTests.Dns_Redirection_Refuses_Off_Windows_By_Name`, `DnsCaptureIntegrationTests.Observe_Only_Zero_Rules_Captures_End_To_End`, `DesktopWebApiTests.Stats_Idle_Has_The_Documented_Shape` — fail identically on clean `b9b0fbe` on the Windows dev host, i.e. pre-existing/environmental)*
+- [x] Full test suite green (`dotnet test`) including the inverted LocalExitRouter case and new PickExitPeer ordering tests. *(677/680 on the Windows dev host: all new and inverted tests pass; the 3 failures — `WinPlatformTests.Dns_Redirection_Refuses_Off_Windows_By_Name`, `DnsCaptureIntegrationTests.Observe_Only_Zero_Rules_Captures_End_To_End`, `DesktopWebApiTests.Stats_Idle_Has_The_Documented_Shape` — fail identically on clean `b9b0fbe` there, i.e. pre-existing/environmental; **680/680 green on Linux**, verified 2026-10-06)*
 
 ## Approach
 

@@ -14,7 +14,6 @@
 | Feature | Description | Blockers |
 |---------|-------------|----------|
 | [LAN Access Through Exit Node](features/exit-node-lan-access.md) | Let mesh devices reach the physical LAN behind an exit node (e.g. a VM running `idnet-client-linux --exit-node`): manual subnet declaration, `LanSubnets` directory propagation, subnet-aware `PickExitPeer` (rule → advertised subnet → selection) and into-tunnel subnet rules for the LOCAL-default base. v1 = Linux desktop full tunnel; split-mode routes and other platforms deferred to v2. | None — additive optional protocol fields; precedence agreed with Per-Domain Rules Take Precedence |
-| [Per-Domain Rules Take Precedence Over Gateway Selection](features/rules-override-gateway-pick.md) | Matched per-domain exit rules apply regardless of the node selected on the Connection page — selection becomes the fallback for unmatched traffic instead of an absolute override (inverts "a real pick dominates everything"). New `RuleGatewaysFor` core hook + LocalExitRouter unsuppression; no protocol/server changes. | None — combined order with LAN Access Through Exit Node agreed (rule → advertised subnet → selection) |
 | [Per-Client DNS Egress Modes](features/client-dns-modes.md) | Per-profile choice of where foreign-name lookups go: direct DoH from the client's own IP (new default), tunnel DoH through the mesh, or today's gateway-served path — driven by the existing local resolver + system-DNS redirection with `ForwardMode.Doh`, so no protocol/server changes and old builds keep the gateway-steering path. v1 = all desktops (Linux SO_MARK escape, macOS/Windows provider host routes; redirection seams exist since 1ac6da5); Android follow-up revives `TunDnsResponder`. | None — Local Exit Node interaction resolved in the plan (tunnel-doh adds provider routes in LOCAL-default) |
 
 ## Tasks
@@ -58,3 +57,4 @@
 | [Domain Capture Mode](archive/features/exit-node-domain-capture.md) | feature | 2026-10-05 (f26f671) |
 | [Gateway DNS via DoH](archive/features/gateway-doh-dns.md) | feature | 2026-10-06 (0661aab) |
 | [Captured Domains Grouping](archive/features/captured-domains-grouping.md) | feature | 2026-10-06 (d669148; Linux suite verified same day, 680/680) |
+| [Per-Domain Rules Take Precedence Over Gateway Selection](archive/features/rules-override-gateway-pick.md) | feature | 2026-10-07 (8bd0e01, merged via 3e3801f; live A/B/A verified on the production mesh same day) |
