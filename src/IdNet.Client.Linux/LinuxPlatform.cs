@@ -49,5 +49,5 @@ public sealed class LinuxPlatform : IClientPlatform
     public void RemoveDirectRoute(IPAddress ip) => NetConfig.RemoveDirectRoute(ip);
     public void RemoveTunnelRoute(IPAddress ip) => NetConfig.RemoveTunnelRoute(ip);
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node)
+    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + tunnel-doh provider routes (plan client-dns-modes)
 }

@@ -135,7 +135,7 @@ public sealed class WinPlatform : IClientPlatform
 
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: restore any adapter-DNS override a killed process left
     /// behind (state file), flush the full-tunnel /1 halves, and remove per-destination local-exit routes from their state file.</summary>
-    public void CleanupRouting() { WinDnsOverride.Remove(DnsStatePath); WinNetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); }
+    public void CleanupRouting() { WinDnsOverride.Remove(DnsStatePath); WinNetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes)
 
     /// <summary>The DNS-override snapshot's home — next to routing.json, one shared file (only one session runs at a time).</summary>
     private static string DnsStatePath => ConfigPaths.File("dns-override.json");

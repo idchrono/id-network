@@ -74,11 +74,15 @@ public class DesktopProfileTests
 
             ProfileStore.Save(loaded, active, path); // the next save rewrites the file without the legacy fields
             var raw = File.ReadAllText(path);
-            Assert.DoesNotContain("dns", raw);
-            Assert.DoesNotContain("doh", raw);
+            Assert.DoesNotContain("\"Dns\"", raw);      // the legacy per-profile resolver list…
+            Assert.DoesNotContain("\"DohUrl\"", raw);   // …and the legacy doh* keys are gone —
+            Assert.DoesNotContain("\"DohRoute\"", raw);
+            Assert.DoesNotContain("\"DohEnabled\"", raw);
+            Assert.Contains("\"DnsMode\":\"direct-doh\"", raw); // while plan client-dns-modes' own fields take their defaults
+            Assert.Contains("\"DohProvider\":\"cloudflare\"", raw);
             Assert.DoesNotContain("FullTunnel", raw); // the per-profile mode is gone for good — every connection is full tunnel now
             Assert.DoesNotContain("LocalSubnets", raw); // LAN bypass moved to routing.json (RoutingSettings) — not a profile field anymore
-            Assert.DoesNotContain("Mode", raw);        // the selectable mode no longer exists at all
+            Assert.DoesNotContain("\"Mode\"", raw);    // the selectable tunnel mode no longer exists at all
         }
         finally { File.Delete(path); }
     }
