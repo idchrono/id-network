@@ -600,13 +600,21 @@ function renderStats(s) {
 // The "is it actually observing?" panel on the Routing page: whether system DNS is captured through the local resolver,
 // which upstreams answers come from, how many names are mapped right now, and what was observed most recently.
 function renderDnsObs(d) {
+  renderDnsModeLine(d); // the Connection card's DNS-egress line (plan client-dns-modes) rides the same frame
   const box = $("#dns-obs");
   if (!box) return; // not on this page build — nothing to do
   if (!d) { box.classList.add("hidden"); return; } // no session / resolver not running
   box.classList.remove("hidden");
 
   let color, head;
-  if (d.mode === "forwarding" && d.redirectInstalled) {
+  if (d.mode === "doh") {
+    // Plan client-dns-modes: the DoH resolver IS the observation path when rules/capture are on — one resolver, no second forwarder.
+    const observing = state.observeDns || state.exitRules.length;
+    color = d.redirectInstalled ? (observing ? "var(--accent)" : "var(--dim)") : "var(--warn)";
+    head = !d.redirectInstalled ? "DoH resolver up, but system DNS is NOT redirected through it — check the log"
+      : observing ? `observing — system DNS resolved over DoH via local resolver :${d.port}` + (d.forwardedQueries > 0 ? "" : " · no answers seen yet")
+      : `not observing — no active rules (DoH resolver :${d.port})`;
+  } else if (d.mode === "forwarding" && d.redirectInstalled) {
     color = "var(--accent)";
     const modeNote = state.observeDns && !state.exitRules.length ? " · observe-only capture — no rules yet" : ""; // plan exit-node-domain-capture: same plumbing, nothing routed by it
     head = `observing — system DNS captured via local resolver :${d.port}` + (d.forwardedQueries > 0 ? "" : " · no answers seen yet") + modeNote;
@@ -638,6 +646,24 @@ function renderDnsObs(d) {
       const age = Math.max(0, Math.round((now - new Date(r.atUtc).getTime()) / 1000));
       return `${r.domain} → ${r.firstIp} · ${age}s ago`;
     }).join("\n") || "(no observations yet)";
+}
+
+// The Connection card's DNS line (plan client-dns-modes): the session's EFFECTIVE mode (a degraded session says gateway),
+// the DoH provider and its pinned addresses, and the provider's error-only stats when it has failed.
+function renderDnsModeLine(d) {
+  const el = $("#dns-mode-line");
+  if (!el) return;
+  if (!d || !d.dnsMode) { el.classList.add("hidden"); return; }
+  el.classList.remove("hidden");
+  const label = { "direct-doh": "DoH direct (this machine's connection)", "tunnel-doh": "DoH through the mesh", gateway: "served by the exit gateway" }[d.dnsMode] || d.dnsMode;
+  let text = `dns: ${label}`;
+  if (d.dnsMode !== "gateway" && d.dohProvider) {
+    text += ` · ${d.dohProvider}` + ((d.dohPinned || []).length ? ` (${d.dohPinned.join(", ")})` : "") + ` · resolver :${d.port}`;
+    if (d.doH && d.doH.errorCount > 0)
+      text += ` · ${d.doH.errorCount} DoH error(s), last: ${d.doH.lastErrorMessage || "?"}`;
+  }
+  el.textContent = text;
+  el.style.color = d.doH && d.doH.errorCount > 0 && d.doH.lastErrorAtUtc && Date.now() - new Date(d.doH.lastErrorAtUtc).getTime() < 60000 ? "var(--warn)" : "";
 }
 
 // ---- log --------------------------------------------------------------------------------
@@ -685,6 +711,11 @@ function pushSelection() {
 
 function openProfileModal(existing) {
   const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", stealth: false };
+  // Plan client-dns-modes: per-profile DNS egress. Presets map to the shared provider table; anything else is a custom URL.
+  const dnsMode = p.dnsMode || "direct-doh";
+  const presets = ["cloudflare", "google", "adguard"];
+  const provider = p.dohProvider || "cloudflare";
+  const isPreset = presets.includes(provider.toLowerCase());
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -695,14 +726,34 @@ function openProfileModal(existing) {
     </div>
     <div class="field"><label>network PSK <span class="dim">(hex — from the server or an imported config)</span></label>
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
-    <p class="dim hint">DNS is served by the mesh server — nothing to configure here (the client points its system DNS at the mesh automatically while connected). Local subnets are picked on this machine, not per profile.</p>
+    <div class="field"><label>DNS for foreign names <span class="dim">(*.idnet always resolves from the mesh)</span></label>
+      <select id="f-dns-mode">
+        <option value="direct-doh"${dnsMode === "direct-doh" ? " selected" : ""}>DoH, direct — from this machine's own connection (default)</option>
+        <option value="tunnel-doh"${dnsMode === "tunnel-doh" ? " selected" : ""}>DoH through the mesh — leaves from the exit gateway</option>
+        <option value="gateway"${dnsMode === "gateway" ? " selected" : ""}>Served by the exit gateway (DNS rides the tunnel)</option>
+      </select></div>
+    <div class="field" id="f-doh-box"><label>DoH provider</label>
+      <select id="f-doh-preset">
+        ${presets.map((x) => `<option value="${x}"${isPreset && provider.toLowerCase() === x ? " selected" : ""}>${x}</option>`).join("")}
+        <option value="custom"${isPreset ? "" : " selected"}>custom URL…</option>
+      </select>
+      <input id="f-doh-url" class="${isPreset ? "hidden" : ""}" placeholder="https://dns.example/dns-query" value="${isPreset ? "" : esc(provider)}" style="margin-top:6px"></div>
+    <p class="dim hint">Applied at connect time. Direct DoH: lookups are attributed to this machine's IP at the provider; your ISP only sees TLS to it. Gateway: the pre-DoH path. Local subnets are picked on this machine, not per profile.</p>
     <div class="btns">
       <button id="m-save" class="primary">save</button>
       <button id="m-cancel" class="ghost">cancel</button>
       <p id="m-error" class="error"></p>
     </div>`);
   $("#m-cancel").onclick = closeModal;
+  const syncDns = () => {
+    $("#f-doh-box").classList.toggle("hidden", $("#f-dns-mode").value === "gateway");
+    $("#f-doh-url").classList.toggle("hidden", $("#f-doh-preset").value !== "custom");
+  };
+  $("#f-dns-mode").onchange = syncDns;
+  $("#f-doh-preset").onchange = syncDns;
+  syncDns();
   $("#m-save").onclick = async () => {
+    const preset = $("#f-doh-preset").value;
     const body = {
       name: $("#f-name").value.trim(),
       host: $("#f-host").value.trim(),
@@ -710,6 +761,8 @@ function openProfileModal(existing) {
       udpPort: parseInt($("#f-udp").value, 10),
       pskHex: existing && existing.nodeKeyHex ? existing.pskHex : $("#f-psk").value.trim(),
       stealth: true,
+      dnsMode: $("#f-dns-mode").value,
+      dohProvider: preset === "custom" ? $("#f-doh-url").value.trim() : preset,
     };
     try {
       const saved = existing

@@ -227,7 +227,7 @@ $ dig +short @100.65.1.2 office-phone.work.idnet   # from any mesh member — 10
 100.65.1.4
 ```
 
-Full-tunnel clients need no DNS settings at all: `MeshNode` steers their :53 packets at the selected Dns-capable exit
+In a client's `gateway` DNS mode (below), `MeshNode` steers its :53 packets at the selected Dns-capable exit
 node with the same routing rule as any other traffic, so lookups ride inside the encrypted session end-to-end (Noise in
 the mesh + TLS to the provider). The capability is a per-peer directory bit (`Register.Dns`, broadcast on every join) —
 set only while the node can actually bind :53 (a pre-registration probe; if the later real bind fails, it degrades and
@@ -240,6 +240,29 @@ Google / AdGuard presets or any https URL for self-hosting) with start-up overri
 Caveats: mesh DNS exists only while a **Dns-capable exit node is registered and online** — without one, full-tunnel
 members' :53 simply exits through the NAT as ordinary traffic (nothing breaks; foreign lookups just aren't DoH-encrypted).
 The exit node decrypts everything it exits — resolver queries included — so only trust gateways you control.
+
+### Client DNS modes (per profile)
+
+Every full-tunnel desktop client (Linux, macOS, Windows) picks per profile where its **foreign-name** lookups go —
+`*.idnet` always resolves from the mesh directory through the client's loopback resolver:
+
+| mode | foreign names | what sees what |
+|---|---|---|
+| `direct-doh` **(default)** | the local resolver → DoH straight out this machine's own connection | the provider sees this machine's IP; the ISP sees TLS to the provider only |
+| `tunnel-doh` | the same DoH, but the connections ride the mesh and leave from the exit gateway | the provider sees the gateway's IP |
+| `gateway` | system DNS rides the tunnel to a Dns-capable exit node (the section above) | the exit node's provider choice applies |
+
+Set it in the web UI's profile editor (**DNS for foreign names** + **DoH provider**: Cloudflare / Google / AdGuard or any
+https URL); it applies on the next connect. In the doh modes system DNS is redirected through the local resolver (Linux
+IDNETDNS chain, macOS pf anchor, Windows adapter-DNS override — the resolver then sits on loopback:53) and the provider host
+is resolved **once at connect, before the tunnel exists**, then pinned (refreshed every 30 min over DoH itself) — it is never
+looked up through the resolver that is waiting on it. There is **no plain-UDP fallback**: a provider outage is SERVFAIL for
+foreign names until it recovers (visible as DoH errors on the Connection card). A session that cannot pre-resolve the provider,
+bind its resolver or install the redirection falls back to `gateway` for that session, with a log line saying why. On macOS and
+Windows `direct-doh` installs a host route per pinned provider IP — so *all* traffic to that address (e.g. a browser's own DoH
+to the same Cloudflare IP) leaves outside the tunnel; Linux escapes per socket (SO_MARK). Profiles saved by older builds have
+no mode and read as `direct-doh` — pick `gateway` to keep the previous behavior. Details:
+[knowledge-base/features/system-dns/client-dns-modes.md](knowledge-base/features/system-dns/client-dns-modes.md).
 
 ## Helper scripts (recommended)
 
@@ -284,7 +307,7 @@ sudo idnet-client-linux --config 'http://vps.example.com:8787/join/XyZ…'
 How it works & caveats:
 - The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, forwarding + MASQUERADE are enabled automatically at startup (`net.ipv4.ip_forward=1` is persisted in `/etc/sysctl.d/90-idnet.conf`).
 - Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet-client-linux cleanup-routing`.
-- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. Mesh DNS rides the same model: a Dns-capable exit node serves it on its overlay IP and full-tunnel members' :53 is steered there by core routing, so resolver queries ride the tunnel to the exit node end-to-end encrypted (see [DNS](#dns-exit-node-served)). No per-client DNS settings exist. Experimental: validated at the app layer, not against every NAT/firewall setup.
+- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. Mesh DNS rides the same model: a Dns-capable exit node serves it on its overlay IP and full-tunnel members' :53 is steered there by core routing, so resolver queries ride the tunnel to the exit node end-to-end encrypted (see [DNS](#dns-exit-node-served)) — in the `gateway` client DNS mode; the default `direct-doh` resolves foreign names over DoH from the client itself ([client DNS modes](#client-dns-modes-per-profile)). Experimental: validated at the app layer, not against every NAT/firewall setup.
 
 ### Multiple exit nodes
 

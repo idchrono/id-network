@@ -505,7 +505,8 @@ public sealed class DnsServer : IAsyncDisposable
                 if (viaDoh is not null) return viaDoh;
             }
             catch (Exception ex) { _diag?.Invoke($"dns: DoH forward failed: {ex.Message}"); }
-            _diag?.Invoke("dns: DoH failed — falling back to direct UDP");
+            // No plain upstreams (GatewayDns, a client's doh modes — plan client-dns-modes): SERVFAIL, never a plaintext leak.
+            _diag?.Invoke(_upstreams.Count > 0 ? "dns: DoH failed — falling back to direct UDP" : "dns: DoH failed — no plain upstreams configured, answering SERVFAIL");
         }
 
         if (_upstreams.Count == 0) return null;

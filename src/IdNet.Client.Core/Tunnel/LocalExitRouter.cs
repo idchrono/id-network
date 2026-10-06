@@ -23,6 +23,7 @@ public sealed class LocalExitRouter : IDisposable
     private readonly Func<string?> _preferredProvider;         // the mesh node's current preferred gateway (null = auto-pick)
     private readonly Action<string> _diag;
     private readonly string _statePath;
+    private readonly Func<IPAddress, bool>? _excluded;         // IPs another session-owned helper routes (plan client-dns-modes: pinned DoH provider addresses) — never ours to add or remove
 
     private readonly object _gate = new();
     private bool _isLocalMode;          // which base this session runs under — drives Install/RemoveGlobalTunnelDefault on a switch
@@ -30,8 +31,11 @@ public sealed class LocalExitRouter : IDisposable
     private HashSet<IPAddress> _appliedTunnel = [];
 
     /// <param name="initialLocalMode">Whether the session's base install was already done in local-default mode (the engine chose it at connect time).</param>
-    public LocalExitRouter(IClientPlatform platform, Func<ExitRoutingPolicy?> policyProvider, IpDomainMap? map, Func<string?> preferredProvider, Action<string> diag, string statePath, bool initialLocalMode)
+    /// <param name="excluded">Destinations owned by another route owner (the DoH provider routes, plan client-dns-modes) — skipped when computing the per-IP sets, so the two owners never add/remove the same route. Null = none.</param>
+    public LocalExitRouter(IClientPlatform platform, Func<ExitRoutingPolicy?> policyProvider, IpDomainMap? map, Func<string?> preferredProvider, Action<string> diag, string statePath, bool initialLocalMode,
+        Func<IPAddress, bool>? excluded = null)
     {
+        _excluded = excluded;
         _platform = platform;
         _policyProvider = policyProvider;
         _map = map;
@@ -42,7 +46,12 @@ public sealed class LocalExitRouter : IDisposable
         if (_map is { } m) m.Changed += OnMapChanged; // fires outside the map's locks (see IpDomainMap.Record/Sweep), so re-entering it from Apply() cannot deadlock — and Dispose unsubscribes, so a torn-down session never leaks its handler onto a fresh map
     }
 
-    private void OnMapChanged() => Apply(); // marshalled through _gate; a no-op diff is cheap (Record fires on every answer even when only an expiry moved)
+    private void OnMapChanged() => Apply();
+
+    /// <summary>Raised after an <see cref="Apply"/> pass actually switched the base mode (argument: now local-default) — other
+    /// session route owners whose needs depend on the base (the DoH provider routes, plan client-dns-modes) re-apply on it.
+    /// Fires on the applying thread while this router's lock is held: handlers must not call back into this router.</summary>
+    public event Action<bool>? ModeChanged; // marshalled through _gate; a no-op diff is cheap (Record fires on every answer even when only an expiry moved)
 
     /// <summary>Whether the session currently runs in local-default mode (everything direct unless carved into the tunnel).</summary>
     public bool IsLocalDefault { get { lock (_gate) return _isLocalMode; } private set => _isLocalMode = value; }
@@ -69,6 +78,7 @@ public sealed class LocalExitRouter : IDisposable
             }
             catch (Exception e) { _diag($"could not switch the routing mode: {e.Message}"); return; }
         }
+        var switched = wantLocalMode != _isLocalMode;
         IsLocalDefault = wantLocalMode;
 
         var wantDirect = new HashSet<IPAddress>();
@@ -76,6 +86,7 @@ public sealed class LocalExitRouter : IDisposable
         if (_map is { } map)
             foreach (var ip in map.LiveIps())
             {
+                if (_excluded?.Invoke(ip) == true) continue; // another owner's route (plan client-dns-modes) — leave it alone
                 var firstRule = policy?.FirstRuleMatch(map.DomainsFor(ip)); // file order across all of the IP's live domains — PickExitPeer's precedence
                 if (firstRule is null) continue; // no rule opinion → follows the mode default: tunnel in TUN-mode, direct in LOCAL-mode. Nothing to install either way.
                 if (_isLocalMode) { if (firstRule != Gateway.Local) wantTunnel.Add(ip); }   // LOCAL-default: a real-node rule carves it INTO the mesh; local = already direct
@@ -85,6 +96,7 @@ public sealed class LocalExitRouter : IDisposable
         ApplySet(ref _appliedTunnel, wantTunnel, _platform.AddTunnelRoute, _platform.RemoveTunnelRoute, "tunnel");
         ApplySet(ref _appliedDirect, wantDirect, _platform.AddDirectRoute, _platform.RemoveDirectRoute, "direct");
         SaveState();
+        if (switched) try { ModeChanged?.Invoke(wantLocalMode); } catch (Exception e) { _diag($"a mode-change listener failed: {e.Message}"); } // after our own sets converged — the listener's routes never race ours
     }
 
     private void ApplySet(ref HashSet<IPAddress> applied, HashSet<IPAddress> wanted, Action<IPAddress> add, Action<IPAddress> remove, string what)

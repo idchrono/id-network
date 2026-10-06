@@ -4,7 +4,7 @@ title: System-DNS redirection on macOS (pf marker block)
 description: The pf twin of the Linux IDNETDNS chain — one rdr rule in a managed /etc/pf.conf block redirecting apps' loopback-bound DNS to the local resolver, excluded by sender.
 tags: [core, macos, dns, pf]
 status: stable
-generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-03T09:45:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-06T12:00:00Z }
 sources:
   - id: impl
     resource: src/IdNet.Core/Net/PfDnsRedirect.cs
@@ -13,7 +13,7 @@ sources:
 
 # Purpose
 
-Make a macOS machine use the local resolver (`127.0.0.1:<port>`) for DNS without resolv.conf surgery — mDNSResponder regenerates that file on network churn, so the rule lives in `/etc/pf.conf` instead (survives it). Installed while [per-domain exit routing](../exit-routing/exit-node-domain-routing.md) rules are active; removed on disconnect and by crash recovery (`cleanup-routing`). The macOS counterpart of [dns-redirect](dns-redirect.md).
+Make a macOS machine use the local resolver (`127.0.0.1:<port>`) for DNS without resolv.conf surgery — mDNSResponder regenerates that file on network churn, so the rule lives in `/etc/pf.conf` instead (survives it). Installed for every session in a DoH [client DNS mode](client-dns-modes.md) (the default), and in `gateway` mode while [per-domain exit routing](../exit-routing/exit-node-domain-routing.md) wishes observation; removed on disconnect and by crash recovery (`cleanup-routing`). In the DoH modes the resolver has no UDP upstreams, so the 127.0.0.2 sender exclusion is moot there — the rule itself is unchanged; a non-stub host still refuses, which degrades that session to `gateway` DNS. The macOS counterpart of [dns-redirect](dns-redirect.md).
 
 # Design
 

@@ -151,6 +151,9 @@ public sealed class DesktopApp
         version = p.Version,
     };
 
+    /// <summary>One stored profile by id (null when unknown).</summary>
+    public Profile? FindProfile(string id) { lock (_gate) return _profiles.FirstOrDefault(p => p.Id == id); }
+
     public object GetProfiles()
     {
         lock (_gate) return new { profiles = _profiles.ToList(), activeId = _activeId };
@@ -310,7 +313,9 @@ public sealed class DesktopApp
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
             Stealth: p.Stealth, ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets,
             // Plan gateway-doh-dns: the CLI flag ANDs with the machine-local file; both default on.
-            ServeMeshDns: ServeMeshDns && GatewayDns.Enabled, MeshDohUrl: MeshDohUrl));
+            ServeMeshDns: ServeMeshDns && GatewayDns.Enabled, MeshDohUrl: MeshDohUrl,
+            // Plan client-dns-modes: this profile's DNS egress — a profile without an explicit choice reads as direct DoH.
+            DnsMode: ClientDnsModes.ParseOrDefault(p.DnsMode), DohProvider: p.DohProvider));
         if (err is null)
             PersistSelection(p.Id);
         return err;

@@ -20,9 +20,19 @@ public sealed record Profile
     /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
     public bool Stealth { get; init; }
 
-    // No DNS/DoH fields (plan server-controlled-dns): the server is the single DNS authority for the mesh and
-    // delivers the endpoint at registration. Old profiles.json files that still carry dns/doh* fields are
-    // ignored by the deserializer and dropped on the next save.
+    // Per-profile DNS egress (plan client-dns-modes) — deliberately reverses server-controlled-dns' "no DNS fields" stance:
+    // the server still owns the mesh zone, but where THIS client's foreign-name lookups go is a per-connection choice (the
+    // Android FullTunnel/PreferredExitNodeId precedent). The names differ from the legacy dns/doh* keys, which old
+    // profiles.json files may still carry: those stay ignored by the deserializer and are dropped on the next save. A
+    // file without these keys reads as the defaults below; old builds ignore them (the wire format is untouched).
+
+    /// <summary>Where foreign-name lookups go while connected: <c>"direct-doh"</c> (default), <c>"tunnel-doh"</c> or
+    /// <c>"gateway"</c> (see <see cref="IdNet.Client.Tunnel.ClientDnsMode"/>). Unknown values read as the default.</summary>
+    public string DnsMode { get; init; } = IdNet.Client.Tunnel.ClientDnsModes.DirectDoh;
+
+    /// <summary>The DoH provider for the doh modes: a preset name (<c>cloudflare</c> | <c>google</c> | <c>adguard</c>) or an
+    /// https URL — the same table as the exit role's dns.json (<see cref="DohProviders"/>). Default Cloudflare.</summary>
+    public string DohProvider { get; init; } = "cloudflare";
 
     // Per-client identity: set ONLY by importing a server-generated config — never hand-editable.
     // The imported node key IS the device's identity and the PSK is its own.
