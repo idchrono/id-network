@@ -1,10 +1,12 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-10-05
 ---
 
 # Gateway DNS via DoH (encrypted mesh DNS egress)
+
+## Status: Completed (2026-10-06 — 0661aab; full suite 633/633 green. Manual VPS tcpdump / Android device / mixed-version checks remain as deployment-time verification.)
 
 ## Summary
 
