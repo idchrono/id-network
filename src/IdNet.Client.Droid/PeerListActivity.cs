@@ -9,7 +9,7 @@ using Android.Widget;
 using IdNet.Core;
 using OperationCanceledException = System.OperationCanceledException;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>The mesh peer panel (plan mesh-inter-device-access): every connected device with its overlay IP, DNS name
 /// and liveness, plus copy actions (IP / DNS / SSH command) and a per-peer block/unblock quick toggle. Rules persist in

@@ -6,7 +6,7 @@ disable-model-invocation: false
 
 # id-network Troubleshooting
 
-Field guide for debugging live deployments of this mesh VPN system. Everything here is derived from real incidents; the failure-mode catalog (FM1–FM8) is the most valuable part — match symptoms there first, then run the standard workflow to confirm. It covers all three clients: `idnet-client-mac` (`src/IdNet.Client.Mac`, utun), `idnet-client-linux` (`src/IdNet.Client.Linux`, `/dev/net/tun`) and the Android app (`src/IdNet.Droid`, VpnService). They share one core (protocol, handshake, `MeshNode`); where a failure mode is platform-specific it says so.
+Field guide for debugging live deployments of this mesh VPN system. Everything here is derived from real incidents; the failure-mode catalog (FM1–FM8) is the most valuable part — match symptoms there first, then run the standard workflow to confirm. It covers all three clients: `idnet-client-mac` (`src/IdNet.Client.Mac`, utun), `idnet-client-linux` (`src/IdNet.Client.Linux`, `/dev/net/tun`) and the Android app (`src/IdNet.Client.Droid`, VpnService). They share one core (protocol, handshake, `MeshNode`); where a failure mode is platform-specific it says so.
 
 ## System model in 30 seconds
 
@@ -32,7 +32,7 @@ Every node with `--web` exposes a token-gated API on its web port (default 8788,
 
 Both desktop clients share the same web UI — additionally `GET /api/stats` (live session + cumulative counters, drop reasons) and an SSE stream on `/api/events` — plus a CLI: `<binary> peers [--web-port N] [--web-token T]`.
 
-### Android (`IdNet.Droid`)
+### Android (`IdNet.Client.Droid`)
 
 No web API. The diagnostic surface is the app itself: the main screen shows state/peers/exit-node, there's an in-app log panel (500-line ring buffer), and every line is mirrored to logcat — `adb logcat -s idnet` gives you the same `[diag]` vocabulary from below. The foreground notification doubles as a liveness indicator ("reconnecting…" vs connected).
 
@@ -126,7 +126,7 @@ dotnet publish src/IdNet.Client.Mac    -c Release -r osx-arm64  --self-contained
 dotnet publish src/IdNet.Client.Linux  -c Release -r linux-x64  --self-contained true -p:PublishSingleFile=true -o <out-dir>
 
 # Android APK (needs `dotnet workload install android` + JDK 17 + SDK with platforms/android-*)
-export ANDROID_HOME=$HOME/Android && dotnet publish src/IdNet.Droid -c Release   # -> bin/Release/net10.0-android/publish/network.idnet.app-Signed.apk; adb install -r
+export ANDROID_HOME=$HOME/Android && dotnet publish src/IdNet.Client.Droid -c Release   # -> bin/Release/net10.0-android/publish/network.idnet.app-Signed.apk; adb install -r
 
 # full suite (a handful of InstanceSocketTests can fail environmentally on some hosts — compare against a known-good baseline, don't chase them blindly)
 dotnet test

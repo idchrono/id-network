@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Android.Content;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>A saved server configuration the user can name, edit and switch between.</summary>
 public sealed record Profile

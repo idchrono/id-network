@@ -17,7 +17,7 @@ SERVER_PROJ="src/IdNet.Server/IdNet.Server.csproj"              # -> idnet-serve
 DESKTOP_PROJ="src/IdNet.Client.Linux/IdNet.Client.Linux.csproj"  # -> idnet-client-linux (the Linux client: local web UI; also a headless service)
 MAC_PROJ="src/IdNet.Client.Mac/IdNet.Client.Mac.csproj"           # -> idnet-client-mac (macOS client: utun + web UI; also a headless launchd service)
 WIN_PROJ="src/IdNet.Client.Windows/IdNet.Client.Windows.csproj"   # -> idnet-client-win.exe (Windows 10/11 x64 client: Wintun TUN + web UI; one single file, wintun.dll embedded)
-ANDROID_PROJ="src/IdNet.Droid/IdNet.Droid.csproj"
+ANDROID_PROJ="src/IdNet.Client.Droid/IdNet.Client.Droid.csproj"
 CONFIG="Release"
 OUT="$REPO_ROOT/artifacts"
 VERSION=""                 # computed below if unset
@@ -216,7 +216,7 @@ if [[ "$build_apk" == true ]]; then
   # Debug-signed output is fine for sideloading; replace the signing key before any distribution.
   # ApplicationDisplayVersion = the APK's versionName, kept identical to the desktop binary's stamped version.
   # The manifest generator caches aggressively and ignores global property changes, so drop the per-config obj dir first.
-  rm -rf "src/IdNet.Droid/obj/$CONFIG"
+  rm -rf "src/IdNet.Client.Droid/obj/$CONFIG"
   "$DOTNET" publish "$ANDROID_PROJ" -c "$CONFIG" --nologo \
     -p:AndroidSdkDirectory="$sdk" \
     -p:InformationalVersion="$VERSION" \
@@ -224,7 +224,7 @@ if [[ "$build_apk" == true ]]; then
     -p:ApplicationDisplayVersion="$VERSION" \
     -p:Version=1.0   # Version stays valid for AssemblyVersion; versionName carries the full stamp
   # The bin-root APK is rewritten every build; the publish/ subdir copy can be stale with deterministic timestamps.
-  apk="$(find "src/IdNet.Droid/bin/$CONFIG" -name '*-Signed.apk' -not -path '*/publish/*' | head -1)"
+  apk="$(find "src/IdNet.Client.Droid/bin/$CONFIG" -name '*-Signed.apk' -not -path '*/publish/*' | head -1)"
   [[ -n "$apk" ]] || { echo "error: APK not found after publish" >&2; exit 1; }
   cp "$apk" "$OUT/idnet-android.apk"
   echo "Android client (debug-signed, sideload via adb install -r): $OUT/idnet-android.apk"

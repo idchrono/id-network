@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>Process-wide ring buffer of timestamped lines, shown in the app's log panel and mirrored to logcat.
 /// Deliberately static and lock-based: it must be writable from the VPN service's worker threads as well as the UI.</summary>

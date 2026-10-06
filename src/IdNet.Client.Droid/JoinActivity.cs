@@ -4,7 +4,7 @@ using IdNet.Core.Coordination;
 using Android.OS;
 using Android.Widget;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>The landing target of the join page's "Open in idnet app" button (plan join-links): the browser fires
 /// <c>idnet://join?url=&lt;…/join/&lt;token&gt;/config&gt;</c>, this near-transparent activity fetches the config

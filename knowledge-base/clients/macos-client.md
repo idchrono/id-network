@@ -9,7 +9,7 @@ generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-27T
 
 # macOS client (`idnet-client-mac`) — architecture
 
-The `IdNet.Client.Linux` / `IdNet.Droid` analogue for macOS: one self-contained binary (**`idnet-client-mac`**,
+The `IdNet.Client.Linux` / `IdNet.Client.Droid` analogue for macOS: one self-contained binary (**`idnet-client-mac`**,
 `src/IdNet.Client.Mac`) that reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `ClientConfig`)
 **and** the whole client application — profiles, tunnel engine, CLI, web UI — from
 [`src/IdNet.Client.Core`](desktop-client.md). What this project contains is the Darwin platform layer and a

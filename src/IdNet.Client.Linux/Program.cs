@@ -1,7 +1,7 @@
 using IdNet.Client.App;
 using IdNet.Client.Linux;
 
-// idnet-client-linux — the idnet mesh client for Linux desktops (the IdNet.Droid analogue): profiles, one-time config
+// idnet-client-linux — the idnet mesh client for Linux desktops (the IdNet.Client.Droid analogue): profiles, one-time config
 // import, connect/disconnect and a local web UI (same pattern as the server's admin UI).
 // The same binary doubles as a headless service: `idnet-client-linux --config FILE` joins straight from a web-UI
 // config — nothing else to set up.

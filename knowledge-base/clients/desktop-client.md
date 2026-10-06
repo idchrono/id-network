@@ -9,7 +9,7 @@ generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-28T13:14:5
 
 # Linux desktop client (`idnet-client-linux`) — architecture
 
-The `IdNet.Droid` analogue for Linux: one self-contained binary (**`idnet-client-linux`**, `src/IdNet.Client.Linux`) that
+The `IdNet.Client.Droid` analogue for Linux: one self-contained binary (**`idnet-client-linux`**, `src/IdNet.Client.Linux`) that
 reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `LinuxTun`) and wraps it in one process
 with three front doors.
 

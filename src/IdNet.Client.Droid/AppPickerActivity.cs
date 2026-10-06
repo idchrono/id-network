@@ -6,7 +6,7 @@ using Android.Views;
 using Android.Widget;
 using System.Text.Json;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>App allowlist selection in its own window: a live search field over a checkbox list, so a long app list
 /// stays navigable. Row 0 is the implicit ALL (empty allowlist); an empty result means ALL, matching Profile.Apps.

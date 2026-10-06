@@ -6,7 +6,7 @@ using Android.Text;
 using Android.Widget;
 using System.Text.Json;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 [Activity(Label = "Profiles", Theme = "@android:style/Theme.Material.Light.NoActionBar")]
 public sealed class ProfileSettingsActivity : Activity

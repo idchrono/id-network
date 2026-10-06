@@ -1,7 +1,7 @@
 using Android.Content;
 using Android.Database;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>Serves the downloaded update APK as a content:// URI for the system package installer. The installer
 /// requires a URI with granted read permission — a file:// URI is rejected (FileUriExposedException since API 24)

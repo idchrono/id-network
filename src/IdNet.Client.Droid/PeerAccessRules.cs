@@ -2,7 +2,7 @@ using System.Text.Json;
 using Android.Content;
 using IdNet.Core.Mesh;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>The phone's per-peer access rules (plan mesh-inter-device-access): one JSON array in the "idnet"
 /// SharedPreferences file, exposed to every MeshNode of this process through a single shared PeerAccessPolicy. A rule

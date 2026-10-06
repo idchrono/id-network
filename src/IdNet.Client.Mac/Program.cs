@@ -1,7 +1,7 @@
 using IdNet.Client.App;
 using IdNet.Client.Mac;
 
-// idnet-client-mac — the idnet mesh client for macOS (the idnet-client-linux / IdNet.Droid analogue): profiles, one-time
+// idnet-client-mac — the idnet mesh client for macOS (the idnet-client-linux / IdNet.Client.Droid analogue): profiles, one-time
 // join-link/config import, connect/disconnect and a local web UI (same pattern as the server's admin UI). The TUN
 // is a utun unit (com.apple.net.utun_control), routing is ifconfig/route, and the mesh DNS zone is claimed through
 // /etc/resolver/idnet. The same binary doubles as a headless launchd service: `idnet-client-mac --config FILE|URL` joins

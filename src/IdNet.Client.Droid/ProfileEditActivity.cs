@@ -7,7 +7,7 @@ using Android.Widget;
 using System.Net;
 using System.Text.Json;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>The separate edit window for one profile (opened from the main screen's Edit button). Receives the profile as
 /// JSON, returns it via SetResult — Save validates, Delete asks for confirmation and hands a delete flag back. Back discards.</summary>

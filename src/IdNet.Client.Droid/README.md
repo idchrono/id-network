@@ -1,4 +1,4 @@
-# idnet Android client (`IdNet.Droid`)
+# idnet Android client (`IdNet.Client.Droid`)
 
 .NET for Android app reusing `IdNet.Core` verbatim (protocol, handshake, heartbeat/reconnect all live there).
 **Not part of `IdNet.slnx`** — building it needs the Android toolchain; everything else stays SDK-free.
@@ -13,8 +13,8 @@
 
 ```bash
 export ANDROID_HOME=$HOME/Android            # or pass -p:AndroidSdkDirectory=... per command
-dotnet build   src/IdNet.Droid -c Release    # compile check
-dotnet publish src/IdNet.Droid -c Release    # -> bin/Release/net10.0-android/publish/network.idnet.app-Signed.apk (~17 MB, debug-signed)
+dotnet build   src/IdNet.Client.Droid -c Release    # compile check
+dotnet publish src/IdNet.Client.Droid -c Release    # -> bin/Release/net10.0-android/publish/network.idnet.app-Signed.apk (~17 MB, debug-signed)
 adb install -r <the .apk>                    # or: dotnet build ... -t:Run for a connected device/emulator
 ```
 

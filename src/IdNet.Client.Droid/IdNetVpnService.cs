@@ -10,7 +10,7 @@ using OperationCanceledException = System.OperationCanceledException;
 using System.Net;
 using IdNet.Core;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 [Service(Name = "network.idnet.app.IdNetVpnService", Exported = true, Permission = global::Android.Manifest.Permission.BindVpnService,
           ForegroundServiceType = (Android.Content.PM.ForegroundService)(1 << 30))]

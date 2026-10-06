@@ -9,7 +9,7 @@ using Android.Widget;
 using System.Net;
 using System.Text.Json;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 [Activity(Label = "idnet", MainLauncher = true, Theme = "@android:style/Theme.Material.Light.NoActionBar")]
 public sealed class MainActivity : Activity

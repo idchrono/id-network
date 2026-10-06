@@ -4,7 +4,7 @@ using Android.Graphics;
 using Android.OS;
 using Android.Widget;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>The log in its own window: live-updating monospace panel with Copy/Clear actions, so the main screen stays a
 /// clean profile picker instead of scrolling debug output.</summary>

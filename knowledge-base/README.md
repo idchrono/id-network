@@ -39,7 +39,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, /etc/resolver, pf
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
-src/IdNet.Droid/                 # .NET for Android client (VpnService, activities, own ProfileStore) — see its README.md
+src/IdNet.Client.Droid/                 # .NET for Android client (VpnService, activities, own ProfileStore) — see its README.md
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
 scripts/
   build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh deploy-desktop.sh

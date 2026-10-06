@@ -3,7 +3,7 @@ using System.Net.Sockets;
 using IdNet.Core.Coordination;
 using Android.Content;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>Turns a server-issued <see cref="ClientConfig"/> into a saved <see cref="Profile"/> (plan join-links):
 /// the single place where file import, paste-link import and the <c>idnet://</c> deep link create profiles, so all

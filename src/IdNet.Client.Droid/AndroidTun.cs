@@ -4,7 +4,7 @@ using IdNet.Core.Tun;
 using IOException = System.IO.IOException;
 using OperationCanceledException = System.OperationCanceledException;
 
-namespace IdNet.Droid;
+namespace IdNet.Client.Droid;
 
 /// <summary>An ITun backed by the file descriptor VpnService.Builder.Establish() hands us — Android's equivalent of
 /// /dev/net/tun, except already configured and bound to this app (no root needed). Reads block until a packet from any

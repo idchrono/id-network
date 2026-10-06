@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!-- Android client for the idnet mesh. NOT part of IdNet.slnx: building it needs the android workload,
-       JDK and Android SDK (see README.md here). Build standalone with: dotnet build src/IdNet.Droid -c Release -->
+       JDK and Android SDK (see README.md here). Build standalone with: dotnet build src/IdNet.Client.Droid -c Release -->
   <PropertyGroup>
     <TargetFramework>net10.0-android</TargetFramework>
     <OutputType>Exe</OutputType>
