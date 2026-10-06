@@ -55,6 +55,7 @@ public sealed record Register : ControlMessage
     public required string PubKeyHex { get; init; }      // X25519 static public key
     public required string Hostname { get; init; }
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
+    public bool Dns { get; init; }                       // this gateway serves mesh DNS on its overlay IP, forwarding foreign names over DoH (plan gateway-doh-dns); old clients omit → false
     public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics; old clients omit it
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Network { get; init; }                // target network id — REQUIRED: a register without it is a legacy client and is refused
@@ -97,6 +98,7 @@ public sealed record PeerEntry
     public required string OverlayIp { get; init; }
     public string Hostname { get; init; } = "";            // device name reported at registration (display label)
     public bool Gateway { get; init; }                     // advertises itself as an internet exit node for full-tunnel clients
+    public bool Dns { get; init; }                         // serves mesh DNS on its overlay IP with DoH egress (plan gateway-doh-dns); old peers omit → false
     public string? ClientVersion { get; init; }            // app build stamp reported at registration (display/diagnostics)
     public List<string> Endpoints { get; init; } = new();  // "ip:port" candidates (public + punched)
 }

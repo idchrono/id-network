@@ -7,7 +7,7 @@ namespace IdNet.Client.Cli;
 /// (<c>cleanup-routing</c>, <c>peers</c>, <c>access-rules</c>, help/version).</summary>
 public sealed record StartOptions(
     string? ConfigPath, int WebPort, bool WebOff, string WebHost, string? WebToken,
-    bool Stealth, bool ExitNode);
+    bool Stealth, bool ExitNode, bool NoDns = false, string? DohUrl = null); // plan gateway-doh-dns: exit-node mesh-DNS overrides (file defaults otherwise)
 
 /// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
 /// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
@@ -27,6 +27,8 @@ internal static class CliOptions
         string? webToken = null;
         var stealthFlag = false;
         var exitNodeFlag = false;
+        var noDnsFlag = false; // plan gateway-doh-dns: opt out of serving mesh DNS in the exit role (on by default)
+        string? dohUrl = null;  // plan gateway-doh-dns: DoH provider preset name or https URL for the exit node's foreign-name egress
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -53,6 +55,11 @@ internal static class CliOptions
                     break;
                 case "--stealth": stealthFlag = true; break;
                 case "--exit-node": exitNodeFlag = true; break;
+                case "--no-dns": noDnsFlag = true; break; // plan gateway-doh-dns: this machine will not serve mesh DNS as an exit node
+                case "--doh-url":
+                    if (++i >= args.Length) return (null, "error: --doh-url needs a PROVIDER argument");
+                    dohUrl = args[i];
+                    break;
                 default:
                     if (args[i].StartsWith('-')) return (null, $"unknown option: {args[i]}\n{usage}");
                     configPath ??= args[i]; // a bare path = the config file
@@ -61,6 +68,10 @@ internal static class CliOptions
         }
 
         try { _ = IPAddress.Parse(webHost); } catch { return (null, $"error: --web-host '{webHost}' is not an IP address"); }
+
+        // Plan gateway-doh-dns: the provider value must resolve to a real endpoint NOW — a typo should fail at start-up, not mid-session.
+        if (dohUrl is not null && IdNet.Client.Storage.GatewayDnsSettings.Resolve(dohUrl) is null)
+            return (null, $"error: --doh-url '{dohUrl}' is not a provider preset or an http(s) URL (presets: cloudflare, google, adguard)");
 
         // ---- deep link (plan join-links): idnet://join?url=<config url> — the URL-scheme handler's payload -----
         // A bare idnet:// argument (what the join page's "Open in idnet app" button fires) carries the config URL as
@@ -72,7 +83,7 @@ internal static class CliOptions
             configPath = deepLinkUrl;
         }
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, stealthFlag, exitNodeFlag), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, stealthFlag, exitNodeFlag, noDnsFlag, dohUrl), null);
     }
 
     /// <summary>True when the value is an http(s) URL — a one-time join link to fetch, not a config file path.</summary>

@@ -2,8 +2,8 @@
 
 A minimal, dependency-light overlay network that joins several devices into one (or several) private
 IPv4 mesh(es) (`100.64.0.0/16` per network), with end-to-end encryption and NAT traversal via a small
-self-hosted coordination + relay server, plus an embedded web admin UI and server-controlled DNS (the mesh's
-resolver: by-name zone + upstream forwarding).
+self-hosted coordination + relay server, plus an embedded web admin UI. The mesh's DNS — the by-name zone plus
+DoH egress for foreign names — is served by any registered exit node on its overlay IP (see [DNS](#dns-exit-node-served)).
 Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 
 ```
@@ -34,7 +34,7 @@ Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 | project | role |
 |---|---|
 | `src/IdNet.Core`   | crypto (Noise-like handshake, AEAD frames), wire framing, identity, TUN (`LinuxTun` + test-only `LoopbackTun`), control DTOs, `CoordinationServer`, `MeshNode` agent engine, `ClientStore` (clients.json) |
-| `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store, the mesh's DNS (by-name zone + upstream forwarding). The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service-linux.sh server`, or one-SSH via `scripts/deploy-server.sh`). It never joins the mesh — internet exit is a client role. |
+| `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service-linux.sh server`, or one-SSH via `scripts/deploy-server.sh`). It never joins the mesh — internet exit is a client role. |
 | `src/IdNet.Client.Core` | **the client application, OS-neutral** — profiles, the tunnel `Engine`, stats, per-peer access rules, the one-shot CLI and the embedded local web UI + SPA. Everything that differs per OS sits behind one seam, `IClientPlatform`, so the desktop clients cannot drift apart. |
 | `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-client-linux` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables routing, exit-node NAT. Every connection is full tunnel (all traffic via the mesh's advertised exit node). `idnet://` deep link + single instance. |
 | `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No exit-node role (refused with a reason in the UI). See [knowledge-base/macos-client.md](knowledge-base/macos-client.md). |
@@ -57,7 +57,7 @@ The integration test boots a server and two agents entirely in-process (loopback
 The server is the standalone **`idnet-server`** binary, installed as a systemd service. The web UI binds 127.0.0.1
 loopback only and never a public or mesh interface (admin access from outside goes through `ssh -L`). It needs
 **no shared PSK up front** — clients are minted in its admin UI, and a private PSK is generated for the implicit
-`default` network if none is supplied. DNS is on by default — it is configured in the web UI (see [DNS](#dns-server-controlled)).
+`default` network if none is supplied. Mesh DNS rides on exit nodes, not the server (see [DNS](#dns-exit-node-served)).
 
 ```bash
 ./scripts/build.sh                        # -> artifacts/idnet-server (+ idnet-client-linux, idnet-client-mac, + Android APK)
@@ -214,36 +214,32 @@ Bound to **127.0.0.1 by default**; the printed token guards the API (pin it with
 Exposing it on another interface (`--web-host`) is a deliberate operator choice — the token is the only guard.
 API contract: [knowledge-base/web-api-contract.md](./knowledge-base/web-api-contract.md).
 
-## DNS (server-controlled)
+## DNS (exit-node served)
 
-The server is the mesh's DNS authority. With the **gateway (exit node) registered** it answers DNS for the `idnet.`
-zone — `<name>.<network>.idnet` resolves to the member's overlay IP — and **forwards foreign names to an upstream**
-(a DoH provider by default, with an optional plain-UDP fallback). The name is the device name from its config (the web
-UI's "Add device"), sanitized to a DNS label; if two devices in one network share a name the later one gets a short
-node-id suffix, so both stay resolvable. Offline members are NXDOMAIN (their IP lease may already be reused).
+The **exit node** is the mesh's DNS authority: while registered as a gateway it listens on its own overlay IP at port
+53 — answering `<name>.<network>.idnet` to members' overlay IPs from the live directory (TTL 5 s; offline members are
+NXDOMAIN, their lease may already be reused) and **forwarding foreign names over DoH** (TLS straight to the provider).
+The name is the device name from its config (the web UI's "Add device"), sanitized to a DNS label; if two devices in
+one network share a name the later one gets a short node-id suffix, so both stay resolvable.
 
 ```
-$ dig +short @vps.example.com office-phone.work.idnet
+$ dig +short @100.65.1.2 office-phone.work.idnet   # from any mesh member — 100.65.1.2 is an exit node's overlay IP
 100.65.1.4
 ```
 
-DNS is configured **only in the web UI** (the "DNS" card: enable, listen port, DoH provider or custom URL, optional
-plain-UDP upstream) and persisted to `dns.json`. The listener binds `0.0.0.0:<port>` — default **53, which needs
-root**; a non-root server should pick a high port instead (a bind failure is reported in the card and leaves the
-settings saved). The served endpoint (gateway overlay IP + port) is pushed to members in `Registered` and as a
-`DnsPolicy` on change.
+Full-tunnel clients need no DNS settings at all: `MeshNode` steers their :53 packets at the selected Dns-capable exit
+node with the same routing rule as any other traffic, so lookups ride inside the encrypted session end-to-end (Noise in
+the mesh + TLS to the provider). The capability is a per-peer directory bit (`Register.Dns`, broadcast on every join) —
+set only while the node can actually bind :53 (a pre-registration probe; if the later real bind fails, it degrades and
+re-registers without the bit), so clients never steer at a listener that isn't there.
 
-Clients use it without any DNS of their own:
-- **Linux desktop** — routes the system resolver to a local port (an `IDNETDNS` iptables chain) that forwards to the
-  served endpoint; removed again on disconnect.
-- **macOS** — claims the `idnet` zone for its local resolver through `/etc/resolver/idnet` (the only macOS form
-  that carries a port); foreign names keep the system resolver. Removed again on disconnect.
-- **Android** — points the phone's VPN resolver at the gateway's overlay IP (Android queries UDP/53, so use port 53 on
-  the server for full-tunnel phones; a non-53 port is logged as not resolving on the device).
+Configuration lives **on the exit host**, not the server: `<config>/dns.json` (`enabled`, provider — Cloudflare /
+Google / AdGuard presets or any https URL for self-hosting) with start-up overrides `--no-dns` and
+`--doh-url PROVIDER`. DNS is on by default.
 
-Caveats: the endpoint is only served while the **gateway is registered** — without it, members simply keep their
-normal DNS (nothing is broken, just no mesh DNS). On a full-tunnel phone the DNS queries ride inside the tunnel to
-the gateway, so with the gateway offline names stop resolving until it is back.
+Caveats: mesh DNS exists only while a **Dns-capable exit node is registered and online** — without one, full-tunnel
+members' :53 simply exits through the NAT as ordinary traffic (nothing breaks; foreign lookups just aren't DoH-encrypted).
+The exit node decrypts everything it exits — resolver queries included — so only trust gateways you control.
 
 ## Helper scripts (recommended)
 
@@ -288,7 +284,7 @@ sudo idnet-client-linux --config 'http://vps.example.com:8787/join/XyZ…'
 How it works & caveats:
 - The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, forwarding + MASQUERADE are enabled automatically at startup (`net.ipv4.ip_forward=1` is persisted in `/etc/sysctl.d/90-idnet.conf`).
 - Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet-client-linux cleanup-routing`.
-- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS rides the same model: the server serves the mesh's DNS on the gateway and delivers its endpoint to every member (see [DNS](#dns-server-controlled)), so a full-tunnel member's resolver queries — mesh zone and upstream forwarding — ride the tunnel to the exit node. No per-client DNS settings exist any more. Experimental: validated at the app layer, not against every NAT/firewall setup.
+- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. Mesh DNS rides the same model: a Dns-capable exit node serves it on its overlay IP and full-tunnel members' :53 is steered there by core routing, so resolver queries ride the tunnel to the exit node end-to-end encrypted (see [DNS](#dns-exit-node-served)). No per-client DNS settings exist. Experimental: validated at the app layer, not against every NAT/firewall setup.
 
 ### Multiple exit nodes
 
@@ -308,7 +304,7 @@ in the client UIs' device list (badged `exit`) but carry no traffic while anothe
 ## Accessing mesh peers (SSH / RDP / any TCP or UDP)
 
 Members of a network reach each other directly — flat L3, no port forwarding, nothing to configure. Every member has
-an overlay IP and a DNS name `<name>.<network>.idnet` served by the server's gateway ([DNS](#dns-server-controlled)):
+an overlay IP and a DNS name `<name>.<network>.idnet` answered by any Dns-capable exit node ([DNS](#dns-exit-node-served)):
 
 ```bash
 $ ssh user@office-pc.work.idnet        # from any connected member — split or full tunnel

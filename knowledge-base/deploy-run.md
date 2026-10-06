@@ -147,24 +147,24 @@ The server hosts several independent meshes; networks are created/renamed/delete
   join/leave broadcasts, punch hints and relay are per-network; a keypair is rejected on its second network). See
   [security-and-limitations.md](./security-and-limitations.md) for what is *not* partitioned.
 
-### DNS (server-controlled)
+### DNS (exit-node served)
 
-Configured in the web UI's **DNS** card (persisted to `<data>/dns.json`) — the old `--dns` / `--dns-port` /
-`--dns-upstream` / `--dns-forward` serve flags are gone:
+The **exit node** serves the mesh's DNS on its own overlay IP at port 53 while registered as a gateway:
 
-- The listener binds `0.0.0.0:<port>`; default port is **53** (needs root) — a non-root server should pick a high
-  port in the card (a bind failure is shown in the card's status block and leaves the settings saved).
-- The zone: `<name>.<network>.idnet` → member's overlay IP (TTL 5 s; NXDOMAIN when offline). **Foreign names are
-  forwarded** to the upstream — a DoH provider by default (Cloudflare/Google/AdGuard presets or a custom URL),
-  falling back to an optional plain-UDP upstream, then SERVFAIL. The server is a full resolver, not just a zone.
+- The zone: `<name>.<network>.idnet` → member's overlay IP from the live directory (TTL 5 s; NXDOMAIN when offline).
+  **Foreign names are forwarded over DoH** — TLS to a provider, no plain-UDP leg. The exit node is a full resolver, not just a zone.
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
   collision in one network resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
   plain name is stable per device across restarts (re-claim, like IP leases).
-- **The endpoint is served only while a gateway (exit node) is registered** — it is the gateway's overlay IP + port,
-  delivered to members in `Registered` and pushed as a `DnsPolicy` on change. Without a gateway, members keep their
-  normal DNS. Clients need no DNS settings: the Linux desktop redirects its system resolver to a local resolver
-  that forwards through the mesh, and Android points the phone's VPN resolver at the endpoint (port 53 recommended —
-  Android queries UDP/53).
+- **The capability is advertised only while it can actually listen**: `--exit-node` clients probe :53 before registering
+  and set `Register.Dns`; a later bind failure degrades the listener and re-registers without the bit. Full-tunnel members
+  need no DNS settings — core routing steers their :53 at the selected Dns-capable exit node, so lookups ride inside the
+  encrypted session end-to-end (Noise in the mesh + TLS to the provider). Without a capable gateway, :53 exits through
+  the NAT as ordinary traffic.
+- Configuration lives **on the exit host**: `<config>/dns.json` (`enabled`, provider — Cloudflare / Google / AdGuard
+  presets or any https URL), overridable at start-up with `--no-dns` and `--doh-url PROVIDER`. DNS is on by default;
+  binding :53 needs root, which the exit role already requires. The old server-side listener (web UI "DNS" card,
+  `<data>/dns.json`, plain-UDP upstream fallback) is gone — the server only coordinates and relays now.
 
 ## Legacy flow — REMOVED
 

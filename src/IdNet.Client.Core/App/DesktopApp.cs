@@ -40,7 +40,7 @@ public sealed class DesktopApp
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
     public DesktopApp(string? profilesPath = null, string? statsPath = null, string? accessRulesPath = null,
-        string? routingPath = null, IClientPlatform? platform = null)
+        string? routingPath = null, IClientPlatform? platform = null, string? gatewayDnsPath = null)
     {
         Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
@@ -52,12 +52,16 @@ public sealed class DesktopApp
         AccessRules = new AccessRuleStore(accessRulesPath);
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
         Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules): hot reloads reach the live session, incl. DNS-plumbing re-apply
+
+        GatewayDns = new GatewayDnsSettings(gatewayDnsPath); // plan gateway-doh-dns: machine-local mesh-DNS settings for the exit role
+        Engine.GatewayDnsConfig = GatewayDns;                // applied at connect time (no hot reload in v1)
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
 
         Stats = new StatsStore(statsPath);
         Stats.SetCounterSource(() => Engine.Traffic);
         Stats.SetDnsSource(() => Engine.DnsStatus); // DNS-observation verification indicators ride the 1 Hz stats frame (plan exit-node-domain-rules)
+        Stats.SetGwDnsSource(() => Engine.GwDnsStatus); // mesh-DNS service + DoH health ride it too, when this session serves one (plan gateway-doh-dns)
         Engine.SessionStarted += Stats.BeginSession;
         Engine.SessionEnded += e => Stats.EndSession(e.Reason, e.Traffic);
         Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);
@@ -67,6 +71,19 @@ public sealed class DesktopApp
     /// <summary>Run this device as an exit node for the mesh (advertise gateway + enable NAT/forwarding) —
     /// set from the CLI's <c>--exit-node</c> flag; applies to every connection started for its lifetime.</summary>
     public bool ExitNode { get; set; }
+
+    // ---- plan gateway-doh-dns: mesh DNS in the exit role -------------------------------------------
+
+    /// <summary>The machine-local gateway DNS settings (dns.json): enabled + DoH provider. Read at connect time.</summary>
+    public GatewayDnsSettings GatewayDns { get; }
+
+    /// <summary>Serve mesh DNS on this device's overlay IP when running as an exit node — set from the CLI's
+    /// <c>--no-dns</c> flag (default true); ANDed with <see cref="GatewayDns"/>.Enabled at connect time.</summary>
+    public bool ServeMeshDns { get; set; } = true;
+
+    /// <summary>The DoH provider override for the exit node's foreign-name egress — set from the CLI's <c>--doh-url</c>
+    /// (preset name or https URL); null = whatever dns.json holds.</summary>
+    public string? MeshDohUrl { get; set; }
 
     /// <summary>Raised on every tunnel state/status transition (marshalled from the engine's threads).</summary>
     public event Action? StateChanged;
@@ -108,6 +125,13 @@ public sealed class DesktopApp
                 g.Version,
             }),
             activeGateway = e.ActiveGatewayNodeId,
+            // Plan gateway-doh-dns: the exit node's mesh-DNS service — where it listens and whether its DoH path is healthy.
+            gatewayDns = e.GwDnsStatus is { } g ? new
+            {
+                endpoint = g.Endpoint, providerUrl = g.ProviderUrl,
+                queries = g.Queries, answeredLocal = g.AnsweredLocal, forwarded = g.Forwarded, failed = g.Failed,
+                dohErrorCount = g.DoH?.ErrorCount ?? 0, dohLastErrorAtUtc = g.DoH?.LastErrorAtUtc, dohLastErrorMessage = g.DoH?.LastErrorMessage,
+            } : null,
         };
     }
 
@@ -284,7 +308,9 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            Stealth: p.Stealth, ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets));
+            Stealth: p.Stealth, ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets,
+            // Plan gateway-doh-dns: the CLI flag ANDs with the machine-local file; both default on.
+            ServeMeshDns: ServeMeshDns && GatewayDns.Enabled, MeshDohUrl: MeshDohUrl));
         if (err is null)
             PersistSelection(p.Id);
         return err;

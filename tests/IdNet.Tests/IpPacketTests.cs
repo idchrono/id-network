@@ -71,6 +71,98 @@ public class IpPacketTests
     [Fact]
     public void DstPort_Is_Null_When_There_Is_No_Room_For_A_Transport_Header() => Assert.Null(IpV4.DstPort(new byte[20]));
 
+    // ---- IpV4.IsUdpDnsQuery (plan gateway-doh-dns) -------------------------------------------
+
+    [Fact]
+    public void IsUdpDnsQuery_Matches_A_Udp_Dest_Port_53_Packet() => Assert.True(IpV4.IsUdpDnsQuery(UdpPacket(1, 2, 40000, 53, 28, new byte[8])));
+
+    [Fact]
+    public void IsUdpDnsQuery_Rejects_Tcp_Port_53() => Assert.False(IpV4.IsUdpDnsQuery(TcpPacket(53))); // TCP/53 steering is out of scope for now
+
+    [Theory]
+    [InlineData(1)]  // ICMP — no transport port at all
+    public void IsUdpDnsQuery_Rejects_Non_Udp_Protocols(int proto) => Assert.False(IpV4.IsUdpDnsQuery(TcpPacket(53, proto)));
+
+    [Fact]
+    public void IsUdpDnsQuery_Rejects_A_Different_Port() => Assert.False(IpV4.IsUdpDnsQuery(UdpPacket(1, 2, 40000, 54, 28, new byte[8])));
+
+    [Fact]
+    public void IsUdpDnsQuery_Rejects_A_Fragmented_Packet() // a non-first fragment carries no transport ports — we cannot tell what it is
+    {
+        var pkt = UdpPacket(1, 2, 40000, 53, 28, new byte[8]);
+        pkt[7] = 1; // fragment offset != 0 (flags/offset field at bytes 6-7)
+        Assert.False(IpV4.IsUdpDnsQuery(pkt));
+    }
+
+    [Fact]
+    public void IsUdpDnsQuery_Rejects_A_Short_Packet() => Assert.False(IpV4.IsUdpDnsQuery(new byte[20])); // no room for the transport header's ports
+
+    // ---- IpV4.RewriteDestination (plan gateway-doh-dns) ---------------------------------------
+
+    [Fact]
+    public void RewriteDestination_Replaces_The_Dst_And_Keeps_Everything_Else()
+    {
+        var payload = new byte[] { 1, 2, 3 };
+        var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.9.9"), IPAddress.Parse("8.8.8.8"), 40000, 53, payload);
+
+        Assert.True(IpV4.RewriteDestination(pkt.AsSpan(), IPAddress.Parse("100.64.7.2")));
+        Assert.Equal(IPAddress.Parse("100.64.7.2"), new IPAddress(pkt.AsSpan(16, 4))); // dst moved…
+        Assert.Equal(IPAddress.Parse("10.64.9.9"), new IPAddress(pkt.AsSpan(12, 4)));  // …source untouched (replies must match the resolver socket)
+
+        UdpOverIpv4.TryParse(pkt, out _, out var srcPort, out var dstPort, out var parsed);
+        Assert.Equal(40000, srcPort);   // ports preserved — no port rewriting: a reply returns to :53's peer on the same socket
+        Assert.Equal(53, dstPort);      // …and still addressed at DNS (the gateway answers on 53)
+        Assert.Equal(payload, parsed.ToArray()); // payload byte-identical
+    }
+
+    [Fact]
+    public void RewriteDestination_Recomputes_A_Valid_Ip_Checksum()
+    {
+        var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.9.9"), IPAddress.Parse("8.8.8.8"), 40000, 53, [9]);
+
+        Assert.True(IpV4.RewriteDestination(pkt.AsSpan(), IPAddress.Parse("203.0.113.7")));
+        uint sum = 0; // one's-complement over the whole IP header is all ones when valid (same check as Build_Produces_A_Header_Whose_Checksum_Verifies)
+        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        Assert.Equal(0xFFFF, (ushort)(sum & 0xFFFF));
+    }
+
+    [Fact]
+    public void RewriteDestination_Zeros_The_Udp_Checksum_Field() // a valid "no checksum" value for IPv4 — the packet stays well-formed after the rewrite
+    {
+        var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.9.9"), IPAddress.Parse("8.8.8.8"), 40000, 53, [9]);
+        pkt[26] = 0xAB; pkt[27] = 0xCD; // pretend it carried one
+
+        Assert.True(IpV4.RewriteDestination(pkt.AsSpan(), IPAddress.Parse("100.64.7.2")));
+        Assert.Equal(0x00, pkt[26]);
+        Assert.Equal(0x00, pkt[27]);
+    }
+
+    [Fact]
+    public void RewriteDestination_Rejects_And_Touches_Nothing_On_A_Non_V4_Packet()
+    {
+        var pkt = UdpPacket(1, 2, 40000, 53, 28, new byte[8]);
+        pkt[0] = 0x65; // IPv6 version nibble
+        var before = (byte[])pkt.Clone();
+
+        Assert.False(IpV4.RewriteDestination(pkt.AsSpan(), IPAddress.Parse("10.0.0.9")));
+        Assert.Equal(before, pkt);
+    }
+
+    [Fact]
+    public void RewriteDestination_Rejects_A_Fragmented_Packet() // rewriting a fragment would produce an unparseable datagram
+    {
+        var pkt = UdpPacket(1, 2, 40000, 53, 28, new byte[8]);
+        pkt[7] = 1; // fragment offset != 0 (flags/offset field at bytes 6-7)
+        var before = (byte[])pkt.Clone();
+
+        Assert.False(IpV4.RewriteDestination(pkt.AsSpan(), IPAddress.Parse("10.0.0.9")));
+        Assert.Equal(before, pkt);
+    }
+
+    [Fact]
+    public void RewriteDestination_Rejects_A_Short_Packet() => Assert.False(IpV4.RewriteDestination(new byte[27].AsSpan(), IPAddress.Parse("10.0.0.9"))); // no room for the UDP header
+
     // ---- IpV4.IsOverlaySpace ---------------------------------------------------------------
 
     [Theory]
