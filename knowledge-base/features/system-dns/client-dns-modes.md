@@ -4,7 +4,7 @@ title: Client DNS egress modes (direct-doh / tunnel-doh / gateway)
 description: Per-profile choice of where a full-tunnel desktop client's foreign-name lookups go — DoH from the machine itself (default), DoH through the mesh, or gateway-served DNS — with the provider pinned at connect as recursion guard and no plaintext fallback.
 tags: [client, dns, doh, linux, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-07T00:00:00Z }
+generated: { by: agent/opencode-qwen3.8-27b, at: 2026-10-07T14:00:00Z }
 sources:
   - id: plan
     resource: plans/features/client-dns-modes.md
@@ -100,9 +100,12 @@ server changes — the choice is purely client-side and old builds ignore the pr
    - Redirection: Linux [IDNETDNS chain](dns-redirect.md), macOS [pf anchor](pf-dns-redirect.md), Windows
      [adapter-DNS override](win-dns-override.md). The stub-escape flag is still derived from the captured upstreams when
      present. On Windows the resolver binds loopback:53 whenever the override is wanted (adapter DNS has no port).
-   - **Degrade-to-gateway**: a DoH resolver that cannot bind, or whose redirection cannot be installed, flips THIS session
-     to `gateway` — the provider routes are disposed, their IPs handed back to the local-exit router, and the matrix re-runs
-     once (`EnsureLocalDns` loops at most two passes). Reconnect to retry.
+    - **Failed redirection installs are retried**: a failed `SetupDnsRedirect` is NOT converged state — it retries in place with
+      a short backoff (3 attempts × 2 s), then again on every later policy change, without rebuilding an already-healthy resolver;
+      one transient kernel fault at session start cannot leave system DNS unredirected for the whole session. A DoH resolver that
+      cannot bind, or whose redirection still fails after those retries, flips THIS session to `gateway` — the provider routes are
+      disposed, their IPs handed back to the local-exit router, and the matrix re-runs once (`EnsureLocalDns` loops at most two
+      passes). Reconnect to retry.
 4. **Observation composes** ([exit routing](../exit-routing/exit-node-domain-routing.md),
    [capture mode](../exit-routing/domain-capture-mode.md)): the DoH resolver's `onForwardedAnswer` feeds `s.Domains`
    whenever the policy wishes observation — read live, so flipping rules/capture needs no rebuild and no second resolver.

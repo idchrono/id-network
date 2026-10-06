@@ -595,9 +595,12 @@ public sealed class Engine
     /// <c>s.Domains</c>, and the platform redirection makes system DNS flow through it (plan exit-node-domain-rules).</item>
     /// <item><b>exit node</b>: zone-only, never redirected (decision 6).</item>
     /// </list>
-    /// A doh-mode resolver that cannot bind, or whose redirection cannot be installed, degrades THIS session to gateway mode
-    /// with a log line instead of leaving system DNS pointed at nothing. Best effort throughout: any failure logs and
-    /// continues, never taking the tunnel down. Called from the pump thread at session start, from
+    /// A doh-mode resolver that cannot bind, or whose redirection cannot be installed after retries, degrades THIS session to
+    /// gateway mode with a log line instead of leaving system DNS pointed at nothing. Best effort throughout: any failure logs
+    /// and continues, never taking the tunnel down. A FAILED redirection install is not converged state — every later call
+    /// retries it (in place with a short backoff first, then on each policy change) without rebuilding an already-healthy
+    /// resolver, so one transient kernel fault at session start cannot leave system DNS unredirected for the whole session.
+    /// Called from the pump thread at session start, from
     /// <see cref="OnDnsPolicyChanged"/> (hot-swap) and from <see cref="OnExitRoutingChanged"/>; <c>_dnsGate</c> serializes them.</summary>
     private void EnsureLocalDns(Session s, DnsEndpoint? ep)
     {
@@ -628,54 +631,58 @@ public sealed class Engine
         var observeOnly = observe && ExitRouting is { RuleCount: 0 }; // capture mode: recording names, none of them steers anything yet
         var wantRedirect = kind != ResolverKind.ZoneOnly;
 
-        if (Equals(s.DnsEp, ep) && s.Dns is not null && s.DnsKind == kind) return false; // nothing to do
+        var resolverMatches = Equals(s.DnsEp, ep) && s.Dns is not null && s.DnsKind == kind;
+        if (resolverMatches && !(wantRedirect && !s.DnsRedirectInstalled)) return false; // nothing to do — except a redirection that still needs installing or retrying after an earlier failure
 
         // Windows' system-DNS redirection is an ADAPTER DNS override — and an interface's DNS server list has no per-server port: apps always ask <server>:53. So whenever the override will be live (any doh mode, or gateway-mode observation), this resolver must sit at loopback:53 (the elevated client binds it; a busy port fails the build below — a doh session then degrades to gateway mode). Every other platform keeps LocalDnsPort. A test-set DnsBindPort wins so the suite never needs port 53.
         var dnsPort = OperatingSystem.IsWindows() && wantRedirect && DnsBindPort == LocalDnsPort ? WinDnsOverride.OverridePort : DnsBindPort;
 
-        var rebuilt = false;
         try
         {
-            if (s.Dns is { } old) { try { old.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; s.Doh = null; }
-            var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
-            DnsServer dns;
-            DohClient? doh = null;
-            if (kind == ResolverKind.Doh)
+            // The resolver is rebuilt only when it does not already match the desired shape — a pending redirection retry must
+            // NOT tear down and rebind an otherwise-healthy resolver just to ask iptables again.
+            if (!resolverMatches)
             {
-                // Plan client-dns-modes: foreign names over DoH to the pinned provider — direct-doh escapes the full tunnel (Linux:
-                // SO_MARK; macOS/Windows: the provider host routes installed at routing setup), tunnel-doh rides it (mark 0 →
-                // catch-all / split, or the into-tunnel provider routes in LOCAL-default). upstreams: [] — ForwardQueryAsync then
-                // has nothing to fall back to: a provider outage is SERVFAIL, never plaintext :53 on the WAN.
-                var route = s.DnsMode == ClientDnsMode.TunnelDoh ? DohRoute.Tunnel : DohRoute.Direct;
-                Action<string> dohDiag = m => AppLog.Add($"[dns] {m}");
-                doh = DohClientFactory is { } f ? f(s.DohUrl!, route, s.DohPins!, dohDiag)
-                    : new DohClient(s.DohUrl!, TimeSpan.FromSeconds(5), retries: 1, useSocketMark: OperatingSystem.IsLinux(), dohDiag, route: route, pinnedAddresses: s.DohPins);
-                try
+                if (s.Dns is { } old) { try { old.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; s.Doh = null; }
+                var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
+                DnsServer dns;
+                DohClient? doh = null;
+                if (kind == ResolverKind.Doh)
                 {
-                    dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: [], DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback,
-                        onForwardedAnswer: (name, ips, ttl) => { if (ExitRouting is { WantsObservation: true }) s.Domains?.Record(name, ips, ttl); }); // decision 4: observation reads the live wish — no rebuild when it flips
+                    // Plan client-dns-modes: foreign names over DoH to the pinned provider — direct-doh escapes the full tunnel (Linux:
+                    // SO_MARK; macOS/Windows: the provider host routes installed at routing setup), tunnel-doh rides it (mark 0 →
+                    // catch-all / split, or the into-tunnel provider routes in LOCAL-default). upstreams: [] — ForwardQueryAsync then
+                    // has nothing to fall back to: a provider outage is SERVFAIL, never plaintext :53 on the WAN.
+                    var route = s.DnsMode == ClientDnsMode.TunnelDoh ? DohRoute.Tunnel : DohRoute.Direct;
+                    Action<string> dohDiag = m => AppLog.Add($"[dns] {m}");
+                    doh = DohClientFactory is { } f ? f(s.DohUrl!, route, s.DohPins!, dohDiag)
+                        : new DohClient(s.DohUrl!, TimeSpan.FromSeconds(5), retries: 1, useSocketMark: OperatingSystem.IsLinux(), dohDiag, route: route, pinnedAddresses: s.DohPins);
+                    try
+                    {
+                        dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: [], DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback,
+                            onForwardedAnswer: (name, ips, ttl) => { if (ExitRouting is { WantsObservation: true }) s.Domains?.Record(name, ips, ttl); }); // decision 4: observation reads the live wish — no rebuild when it flips
+                    }
+                    catch { doh.Dispose(); throw; } // a failed bind must not leak the client (the server owns it only once constructed)
                 }
-                catch { doh.Dispose(); throw; } // a failed bind must not leak the client (the server owns it only once constructed)
+                else if (kind == ResolverKind.Forwarding)
+                    // Marked upstream socket (Linux): escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN). On macOS there is no SO_MARK — the dedicated 127.0.0.2 source plays that role in the pf rule instead. Either way a foreign query never loops back into this resolver; answers feed the session's IP→domain map.
+                    dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: s.DnsUpstreams!, DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: IPAddress.Loopback, onForwardedAnswer: (name, ips, ttl) => s.Domains?.Record(name, ips, ttl), upstreamBind: OperatingSystem.IsMacOS() ? DnsServer.UpstreamSource : null);
+                else
+                    dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), bind: IPAddress.Loopback);
+                dns.Start();
+                s.Dns = dns;
+                s.Doh = doh;
+                s.DnsEp = ep;
+                s.DnsKind = kind;
+                AppLog.Add(kind switch
+                {
+                    ResolverKind.Doh => $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via DoH to {s.DohUrl} ({(s.DnsMode == ClientDnsMode.TunnelDoh ? "through the mesh" : "straight out this machine's own connection")}; no plain-UDP fallback)" + (observe ? " · answers feed per-domain exit routing" : ""),
+                    // Plan exit-node-domain-capture: same plumbing as rule mode, but nothing is routed by it yet — say so.
+                    ResolverKind.Forwarding when observeOnly => $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names forwarded to {string.Join(", ", s.DnsUpstreams!)} (observe-only capture for rule creation — no rules active)",
+                    ResolverKind.Forwarding => $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names forwarded to {string.Join(", ", s.DnsUpstreams!)} (answers feed per-domain exit routing)",
+                    _ => $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (foreign names REFUSED, system DNS unchanged)",
+                });
             }
-            else if (kind == ResolverKind.Forwarding)
-                // Marked upstream socket (Linux): escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN). On macOS there is no SO_MARK — the dedicated 127.0.0.2 source plays that role in the pf rule instead. Either way a foreign query never loops back into this resolver; answers feed the session's IP→domain map.
-                dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: s.DnsUpstreams!, DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: IPAddress.Loopback, onForwardedAnswer: (name, ips, ttl) => s.Domains?.Record(name, ips, ttl), upstreamBind: OperatingSystem.IsMacOS() ? DnsServer.UpstreamSource : null);
-            else
-                dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), bind: IPAddress.Loopback);
-            dns.Start();
-            s.Dns = dns;
-            s.Doh = doh;
-            s.DnsEp = ep;
-            s.DnsKind = kind;
-            rebuilt = true;
-            AppLog.Add(kind switch
-            {
-                ResolverKind.Doh => $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names via DoH to {s.DohUrl} ({(s.DnsMode == ClientDnsMode.TunnelDoh ? "through the mesh" : "straight out this machine's own connection")}; no plain-UDP fallback)" + (observe ? " · answers feed per-domain exit routing" : ""),
-                // Plan exit-node-domain-capture: same plumbing as rule mode, but nothing is routed by it yet — say so.
-                ResolverKind.Forwarding when observeOnly => $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names forwarded to {string.Join(", ", s.DnsUpstreams!)} (observe-only capture for rule creation — no rules active)",
-                ResolverKind.Forwarding => $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh, foreign names forwarded to {string.Join(", ", s.DnsUpstreams!)} (answers feed per-domain exit routing)",
-                _ => $"local dns: udp 127.0.0.1:{dns.Port} — *.idnet from the mesh only (foreign names REFUSED, system DNS unchanged)",
-            });
         }
         catch (Exception ex)
         {
@@ -690,23 +697,39 @@ public sealed class Engine
         }
 
         // The redirection follows the resolver's actual state, in reverse on teardown. Only installed while a live
-        // DoH/forwarding resolver exists to receive into; removed again when it goes away or the session ends.
-        if (wantRedirect && rebuilt && !s.DnsRedirectInstalled)
+        // DoH/forwarding resolver exists to receive into; removed again when it goes away or the session ends. A failed install is
+        // NOT converged: retry it here (bounded backoff — this method runs off the control path) and again on every later call, so
+        // one transient kernel fault cannot leave system DNS unredirected for the whole session.
+        if (wantRedirect && s.Dns is { } liveDns && !s.DnsRedirectInstalled)
         {
             // Stub upstreams (systemd-resolved / mDNSResponder at 127.0.0.53): that daemon also sends udp/53 toward real DNS — let those escape, or it loops into us forever. A doh session derives the same flag from the upstreams when it has them.
             var escapeNonLocal = s.DnsUpstreams is { Count: > 0 } ups && ups.All(u => IPAddress.IsLoopback(u.Address));
-            try
+            const int maxAttempts = 3; // a kernel not ready yet (nft at boot) heals within seconds — cover that in place…
+            Exception? lastError = null;
+            for (var attempt = 1; attempt <= maxAttempts && !s.DnsRedirectInstalled && !s.Cts.IsCancellationRequested; attempt++)
             {
-                _platform.SetupDnsRedirect(s.Dns!.Port, escapeNonLocal);
-                s.DnsRedirectInstalled = true;
-                AppLog.Add(kind == ResolverKind.Doh ? $"dns: system DNS redirected through the local DoH resolver ({s.DnsMode.ToWire()})"
-                    : observeOnly ? "dns: system DNS redirected through the local resolver — capturing domains for rule creation (no rules active yet)"
-                    : "dns: system DNS redirected through the local resolver — per-domain exit routing is observing");
+                try
+                {
+                    _platform.SetupDnsRedirect(liveDns.Port, escapeNonLocal);
+                    s.DnsRedirectInstalled = true;
+                    AppLog.Add(attempt > 1 ? $"dns: system DNS redirection installed on retry (attempt {attempt}) — an earlier attempt failed" : kind == ResolverKind.Doh ? $"dns: system DNS redirected through the local DoH resolver ({s.DnsMode.ToWire()})"
+                        : observeOnly ? "dns: system DNS redirected through the local resolver — capturing domains for rule creation (no rules active yet)"
+                        : "dns: system DNS redirected through the local resolver — per-domain exit routing is observing");
+                }
+                catch (Exception ex) { lastError = ex; }
+
+                if (s.DnsRedirectInstalled || s.Cts.IsCancellationRequested) break; // installed, or the session is going away — teardown owns what exists
+                if (attempt < maxAttempts)
+                {
+                    AppLog.Add($"dns: could not install system-DNS redirection (attempt {attempt} of {maxAttempts}): {lastError!.Message} — retrying in 2 s");
+                    try { Task.Delay(TimeSpan.FromSeconds(2), s.Cts.Token).GetAwaiter().GetResult(); } catch (OperationCanceledException) { break; } // session torn down mid-retry — teardown owns the rest
+                }
             }
-            catch (Exception ex)
+
+            if (!s.DnsRedirectInstalled && !s.Cts.IsCancellationRequested)
             {
-                if (kind == ResolverKind.Doh) return DegradeToGateway(s, $"system DNS could not be redirected through the local resolver ({ex.Message})"); // nothing points at the DoH resolver — gateway steering is the working path
-                AppLog.Add($"dns: could not install system-DNS redirection: {ex.Message} — only names this machine resolves through 127.0.0.1:{dnsPort} are observed; cleanup-routing removes any partial state");
+                if (kind == ResolverKind.Doh) return DegradeToGateway(s, $"system DNS could not be redirected through the local resolver after {maxAttempts} attempts ({lastError!.Message})"); // nothing points at the DoH resolver — gateway steering is the working path; reconnect retries
+                AppLog.Add($"dns: could not install system-DNS redirection after {maxAttempts} attempts: {lastError.Message} — will retry on the next policy change; only names this machine resolves through 127.0.0.1:{liveDns.Port} are observed meanwhile");
             }
         }
         else if (!wantRedirect)

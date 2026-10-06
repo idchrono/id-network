@@ -54,6 +54,9 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         private readonly object _gate = new();
         private readonly List<string> _calls = [];
 
+        /// <summary>Test hook: the first N SetupDnsRedirect calls throw — a transient kernel fault (nft not ready at boot).</summary>
+        public int FailFirstNDnsRedirects;
+
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; } // the engine owns (and disposes) its end
         public void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
@@ -62,7 +65,18 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         public string? ExitNodeUnsupported => "not needed in this test"; // never an exit node here — the NAT path stays off-limits
         public void SetupExitNodeNat() => throw new NotSupportedException();
 
-        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) => Log($"dns-redirect :{localPort}");
+        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false)
+        {
+            lock (_gate)
+            {
+                if (FailFirstNDnsRedirects > 0)
+                {
+                    FailFirstNDnsRedirects--;
+                    throw new Exception("simulated transient iptables fault"); // the kernel is not ready yet — it will be on a later attempt
+                }
+                Log($"dns-redirect :{localPort}");
+            }
+        }
         public void TeardownDnsRedirect() => Log("teardown-dns-redirect");
 
         // The per-destination machinery is out of scope for a DNS-plumbing test — refuse by name so the engine degrades to plain routing.
@@ -242,6 +256,56 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
             finally { try { engine.Shutdown(); } catch { /* best effort */ } }
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ } }
+    }
+
+    [Fact]
+    public async Task Failed_Redirect_Install_Retries_On_Next_Policy_Change()
+    {
+        // Regression (live incident): the resolver was forwarding but system DNS stayed unredirected for the whole session —
+        // one transient iptables fault at install time looked "converged" and was never retried. A failed install must be a
+        // pending state: it retries on the next policy change WITHOUT reconnecting (and without tearing down the healthy resolver).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        await using var fx = MeshServerFixture.Create();
+        await using var upstream = new FakeUpstream(IPAddress.Parse("203.0.113.9"));
+
+        SystemNameservers.UpstreamSourceOverride = () => [new IPEndPoint(IPAddress.Loopback, upstream.Port)]; // deterministic: forwarding has a target
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-capture-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var platform = new RecordingPlatform { FailFirstNDnsRedirects = 5 }; // more than the in-place retry budget — every attempt at session start fails
+            var settings = new RoutingSettings(Path.Combine(dir, "routing.json"));
+            Assert.Null(settings.SetObserveDns(true));                            // observe-on + zero rules: forwarding resolver wanted from the first packet
+
+            var engine = new Engine(platform) { CapturedDomainsPath = Path.Combine(dir, "captured-domains.json"), DnsBindPort = TakeFreeUdpPort() };
+            try
+            {
+                engine.ExitRouting = settings.Policy;
+                var (cfg, _) = fx.Mint(name: "capture-client");
+                Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null, false)));
+
+                // Session start: the resolver IS forwarding…
+                await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "forwarding" }, cts.Token, 20_000); // headroom for the in-place retry backoff (3 attempts × 2 s)
+                Assert.False(engine.DnsStatus!.RedirectInstalled);                 // …but every install attempt hit the simulated fault — the UI's exact warning state
+
+                // The next policy change that keeps forwarding wanted (a rule added while observe stays on) must trigger a RETRY…
+                var t0 = DateTime.UtcNow;
+                Assert.Null(settings.AddExitRule("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6", "retry.example")); // wantForward stays true — no resolver rebuild, just the install again
+
+                await WaitUntilAsync(() => engine.DnsStatus is { Mode: "forwarding", RedirectInstalled: true }, cts.Token, 5_000);
+                Assert.True((DateTime.UtcNow - t0).TotalMilliseconds < 5_000, $"recovery took too long: {(DateTime.UtcNow - t0).TotalMilliseconds} ms");
+
+                Assert.Equal(TunnelState.Connected, engine.State);   // …without dropping the session…
+                Assert.Equal(1, platform.Count("create-tun"));       // …proven by exactly ONE TUN for the whole test — no reconnect happened
+                Assert.True(platform.Count("dns-redirect") >= 1);    // and the kernel-facing call finally succeeded
+            }
+            finally { try { engine.Shutdown(); } catch { /* best effort */ } settings.Dispose(); }
+        }
+        finally
+        {
+            SystemNameservers.UpstreamSourceOverride = null;
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
     }
 
     [Fact]

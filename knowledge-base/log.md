@@ -1,6 +1,7 @@
 # Knowledge Base Update Log
 
 ## 2026-10-07
+* **Fix** (system-DNS redirection): [dns-redirect](features/system-dns/dns-redirect.md), [client-dns-modes](features/system-dns/client-dns-modes.md) — a failed system-DNS redirection install no longer looks converged for the rest of the session: `Engine.EnsureLocalDns` retries it in place (3 × 2 s backoff) and on every later policy change without rebuilding an already-healthy resolver; DoH mode degrades to gateway only after those attempts are exhausted. Regression test simulates repeated install faults and asserts recovery on the next rule add with no reconnect (`Failed_Redirect_Install_Retries_On_Next_Policy_Change`).
 * **Update** (client DNS modes): [client-dns-modes](features/system-dns/client-dns-modes.md) — brought in line with the implementation: settings & API section (strict vs tolerant parsing, PUT keeps stored values, `ConnectParams` default), full lifecycle incl. teardown order and why tunnel-doh routes exist only in LOCAL-default, an Interface table of the new/changed members (`DohClient` pin seam, `DohProviderRoutes`, `LocalExitRouter` exclusion + `ModeChanged`, `DnsObservationStatus` fields, test seams), a Verification section (automated vs still-manual), more sources; the gateway-DNS link now points at the README section instead of the general mesh-access guide.
 
 ## 2026-10-06

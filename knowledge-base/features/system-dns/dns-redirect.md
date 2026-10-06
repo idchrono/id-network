@@ -4,7 +4,7 @@ title: System-DNS redirection (IDNETDNS nat chain)
 description: Named iptables nat chain redirecting the host's own DNS to the local resolver, with mark + overlay loop avoidance.
 tags: [core, linux, dns, iptables]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-06T12:00:00Z }
+generated: { by: agent/opencode-qwen3.8-27b, at: 2026-10-07T14:00:00Z }
 sources:
   - id: impl
     resource: src/IdNet.Core/Net/DnsRedirect.cs
@@ -25,3 +25,5 @@ Named nat chain `IDNETDNS`, filled in this order (flush first so re-install over
 4. `udp/tcp --dport 53 -j REDIRECT --to-ports <localPort>` — everything else (the host's real DNS) into the local resolver.
 
 Plus two OUTPUT jump rules, added only when absent (idempotent). Removal deletes jumps, flushes and drops the chain; never throws. The command lists are pure data (`InstallCommands`/`OutputJumps`/`TeardownCommands`) — asserted in `tests/IdNet.Tests/DnsRedirectCommandsTests.cs`; execution needs CAP_NET_ADMIN and is Linux-only (other platforms refuse by name).
+
+A failed install does not converge the session's DNS state: the engine retries it with a short backoff, then on every later policy change without rebuilding an already-healthy resolver ([client-dns-modes](client-dns-modes.md)); DoH mode degrades to gateway only once those attempts are exhausted.
