@@ -39,10 +39,15 @@ public sealed class MeshNode : IAsyncDisposable
     /// consulted after a runtime preference, before the anchored/first-available tail. Called with null when no destination is
     /// known (the "which gateway is active" state read). Null delegate or empty result = no opinion: behavior stays byte-identical
     /// to before this feature.</param>
+    /// <param name="RuleGatewaysFor">Optional per-destination RULE gateways (plan rules-override-gateway-pick): only the
+    /// gateways of rules matching the destination's observed domains, file order, never the default. Consulted FIRST in
+    /// the pick — above the runtime preference — so a matched domain follows its rule whatever node is selected; empty
+    /// (unmapped / no match) or a null delegate leaves the legacy order untouched.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
-        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null, bool ServeDns = false);
+        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null, bool ServeDns = false,
+        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -460,13 +465,19 @@ public sealed class MeshNode : IAsyncDisposable
         _exitTraffic[peer.NodeIdHex] = t with { RxBytes = t.RxBytes + bytes };
     }
 
-    /// <summary>Pick the exit peer for internet-bound traffic: preferred gateway (if set and still advertising) → first
-    /// policy candidate that is currently an advertised exit node (<see cref="Options.GatewayCandidatesFor"/>, plan
+    /// <summary>Pick the exit peer for internet-bound traffic: first advertised gateway among the destination's matching
+    /// rules (<see cref="Options.RuleGatewaysFor"/>, plan rules-override-gateway-pick — rules outrank the selection) →
+    /// preferred gateway (if set and still advertising) → first policy candidate that is currently an advertised exit node (<see cref="Options.GatewayCandidatesFor"/>, plan
     /// exit-node-domain-rules — null when no destination IP is known, e.g. the "which gateway is active" state read) →
     /// anchored gateway → first available → null. The preferred gateway is set via <see cref="SetPreferredGateway"/> or
     /// <see cref="Options.PreferredGatewayNodeId"/>.</summary>
     private Peer? PickExitPeer(IPAddress? destinationIp = null)
     {
+        // A matched rule beats the selection; its dead (or "local" sentinel) gateway falls through to the next rule, then to the selection.
+        if (destinationIp is not null && _opt.RuleGatewaysFor is { } ruleGateways)
+            foreach (var id in ruleGateways(destinationIp))
+                if (TryGetAdvertisedGateway(id, out var r)) return r;
+
         var preferred = _preferredGatewayNodeId;
         if (preferred is not null && TryGetAdvertisedGateway(preferred, out var pref)) return pref;
 

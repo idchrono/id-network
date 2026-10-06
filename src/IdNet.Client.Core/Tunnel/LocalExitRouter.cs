@@ -12,7 +12,7 @@ namespace IdNet.Client.Tunnel;
 /// <item><b>TUN-default</b> — a global default-via-tunnel is installed; an IP gets a bypass route only while its first matching rule says <see cref="Gateway.Local"/>.</item>
 /// <item><b>LOCAL-default</b> — no global tunnel rule at all (everything exits directly); an IP gets an into-tunnel route only while its first matching rule names a real node.</item>
 /// </list>
-/// A REAL preferred gateway dominates everything (today's pick semantics: all traffic via that node) and suppresses per-destination routes entirely. "First matching rule" is file order across ALL of the IP's live domains — the same precedence <c>PickExitPeer</c> applies, so kernel state always mirrors what the mesh would do with a packet that reaches it (a CDN address claimed by both kinds of rules follows its earliest rule).
+/// A REAL preferred gateway only replaces the default (plan rules-override-gateway-pick): it keeps the TUN-default base, yet per-destination bypass routes for local rules stay installed — matched rules outrank the selection, which covers unmatched traffic only. "First matching rule" is file order across ALL of the IP's live domains — the same precedence <c>PickExitPeer</c> applies, so kernel state always mirrors what the mesh would do with a packet that reaches it (a CDN address claimed by both kinds of rules follows its earliest rule).
 /// <para/>
 /// Every change source (connect, preferred-gateway switch, policy hot-reload, map <see cref="IpDomainMap.Changed"/>) funnels into one marshalled <see cref="Apply"/> that recomputes the desired sets and applies only the delta — idempotent over failures: an IP whose route add failed stays out of "applied" and is retried on the next change. The applied sets are mirrored to a state file so crash recovery (<c>cleanup-routing</c>, another process) can remove what a killed run left behind.</summary>
 public sealed class LocalExitRouter : IDisposable
@@ -55,7 +55,7 @@ public sealed class LocalExitRouter : IDisposable
         var policy = _policyProvider();
         var preferred = _preferredProvider();
 
-        // A real (non-local) pick dominates everything — today's semantics: all traffic via that node, no per-destination routes.
+        // A real (non-local) pick forces the TUN-default base (it replaces the policy default); per-IP rule routes below still apply.
         var globalPickActive = preferred is not null && preferred != Gateway.Local;
         var wantLocalMode = !globalPickActive && (preferred ?? policy?.Default) == Gateway.Local;
 
@@ -73,7 +73,7 @@ public sealed class LocalExitRouter : IDisposable
 
         var wantDirect = new HashSet<IPAddress>();
         var wantTunnel = new HashSet<IPAddress>();
-        if (!globalPickActive && _map is { } map)
+        if (_map is { } map)
             foreach (var ip in map.LiveIps())
             {
                 var firstRule = policy?.FirstRuleMatch(map.DomainsFor(ip)); // file order across all of the IP's live domains — PickExitPeer's precedence

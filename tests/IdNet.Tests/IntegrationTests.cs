@@ -574,6 +574,114 @@ public class IntegrationTests
     }
 
     [Fact]
+    public async Task Matched_Rules_Outrank_The_Selected_Gateway_And_Unmatched_Traffic_Follows_It()
+    {
+        // Plan rules-override-gateway-pick: with a real node selected (gw1), a mapped destination whose rule names gw2 still
+        // leaves through gw2; a dead rule gateway and unmapped traffic fall to the selection — never to the policy default gw3.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        static async Task<(MeshNode Node, EgressCollector Col)> StartGatewayAsync(MeshServerFixture f, CancellationToken ct)
+        {
+            var (tunGw, obsGw) = LoopbackTun.CreatePair();
+            var col = new EgressCollector();
+            _ = obsGw.RunAsync((pkt, len, _) => { col.Record(System.Text.Encoding.UTF8.GetString(pkt.AsSpan(20, Math.Max(0, len - 20)))); return ValueTask.CompletedTask; }, ct);
+            var node = f.Node(tunGw, with: o => o with { AdvertiseGateway = true });
+            await node.StartAsync(ct);
+            return (node, col);
+        }
+
+        var (gw1, col1) = await StartGatewayAsync(fx, cts.Token); // the Connection-page selection
+        var (gw2, col2) = await StartGatewayAsync(fx, cts.Token); // the .ru rule's gateway
+        var (gw3, col3) = await StartGatewayAsync(fx, cts.Token); // the persisted default — outranked by the selection
+
+        const string DeadId = "0000000000000000deadbeef00000000";
+        var domains = new IdNet.Client.Tunnel.IpDomainMap();
+        domains.Record("example.ru", [IPAddress.Parse("93.184.216.34")], 60);
+        domains.Record("dead.example", [IPAddress.Parse("93.184.216.35")], 60);
+        domains.Record("local.example", [IPAddress.Parse("93.184.216.36")], 60);
+
+        var policy = new IdNet.Client.Tunnel.ExitRoutingPolicy(gw3.NodeIdHex,
+            [new IdNet.Client.Tunnel.ExitNodeRule("r-dead", "dead\\.example$", DeadId),
+             new IdNet.Client.Tunnel.ExitNodeRule("r-ru", "example\\.ru$", gw2.NodeIdHex),
+             new IdNet.Client.Tunnel.ExitNodeRule("r-local", "local\\.example$", IdNet.Client.Tunnel.Gateway.Local)]);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            PreferredGatewayNodeId = gw1.NodeIdHex,
+            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)),
+            RuleGatewaysFor = ip => ip is null ? [] : policy.MatchingRuleGateways(domains.DomainsFor(ip)), // the Engine's closure shape
+        });
+
+        await client.StartAsync(cts.Token);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, timeoutMs: 8_000);
+        Assert.Equal(gw1.NodeIdHex, client.ActiveGatewayNodeId); // the state read (no destination) still reports the selection
+
+        async Task<bool> AwaitMarkerAsync(EgressCollector col, string marker)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(8);
+            while (DateTime.UtcNow < deadline) { if (col.Has(marker)) return true; await Task.Delay(50); }
+            return false;
+        }
+
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "mapped-ru"));   // rule → gw2 beats the selection
+        Assert.True(await AwaitMarkerAsync(col2, "mapped-ru"));
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.35"), "dead-rule"));   // dead rule gateway → the selection
+        Assert.True(await AwaitMarkerAsync(col1, "dead-rule"));
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.36"), "stray-local")); // "local" never advertises (stray packet) → the selection
+        Assert.True(await AwaitMarkerAsync(col1, "stray-local"));
+        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped"));      // no rule at all → the selection
+        Assert.True(await AwaitMarkerAsync(col1, "unmapped"));
+
+        Assert.False(col1.Has("mapped-ru"));
+        foreach (var m in new[] { "mapped-ru", "dead-rule", "stray-local", "unmapped" }) Assert.False(col3.Has(m)); // the default never wins over a live selection
+    }
+
+    [Fact]
+    public async Task Without_The_Rule_Hook_The_Selected_Gateway_Still_Dominates()
+    {
+        // Null RuleGatewaysFor (Android, old hosts) = legacy order: the selection beats even a matching candidate.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        static async Task<(MeshNode Node, EgressCollector Col)> StartGatewayAsync(MeshServerFixture f, CancellationToken ct)
+        {
+            var (tunGw, obsGw) = LoopbackTun.CreatePair();
+            var col = new EgressCollector();
+            _ = obsGw.RunAsync((pkt, len, _) => { col.Record(System.Text.Encoding.UTF8.GetString(pkt.AsSpan(20, Math.Max(0, len - 20)))); return ValueTask.CompletedTask; }, ct);
+            var node = f.Node(tunGw, with: o => o with { AdvertiseGateway = true });
+            await node.StartAsync(ct);
+            return (node, col);
+        }
+
+        var (gw1, col1) = await StartGatewayAsync(fx, cts.Token);
+        var (gw2, col2) = await StartGatewayAsync(fx, cts.Token);
+
+        var domains = new IdNet.Client.Tunnel.IpDomainMap();
+        domains.Record("example.ru", [IPAddress.Parse("93.184.216.34")], 60);
+        var policy = new IdNet.Client.Tunnel.ExitRoutingPolicy(gw1.NodeIdHex, [new IdNet.Client.Tunnel.ExitNodeRule("r-ru", "example\\.ru$", gw2.NodeIdHex)]);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            PreferredGatewayNodeId = gw1.NodeIdHex,
+            GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)),
+        });
+
+        await client.StartAsync(cts.Token);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, timeoutMs: 8_000);
+
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "legacy-ru"));
+        var deadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < deadline && !col1.Has("legacy-ru")) await Task.Delay(50);
+        Assert.True(col1.Has("legacy-ru"));
+        Assert.False(col2.Has("legacy-ru"));
+    }
+
+    [Fact]
     public async Task Full_Tunnel_Stealth_Client_Reach_Stealth_Gateway_Via_Relay()
     {
         // Mirrors an exit-role client (`idnet-client-linux --exit-node`) + a stealth full-tunnel member (the production

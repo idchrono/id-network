@@ -4,11 +4,14 @@ title: Local exit node (direct-internet gateway)
 description: "local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh, driven by DNS observation.
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-04T15:56:29Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-06T12:00:00Z }
 sources:
   - id: plan
     resource: plans/archive/features/local-exit-node.md
     title: Feature plan (semantics + acceptance criteria)
+  - id: override-plan
+    resource: plans/features/rules-override-gateway-pick.md
+    title: Rules take precedence over the Connection-page pick
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: Session lifecycle — SelectGateway sentinel handling, ActiveGatewayNodeId reporting, state frames after async apply
@@ -40,7 +43,7 @@ Make "this machine's own internet" a selectable exit destination, on equal footi
   - **TUN-default mode** — a global default-via-tunnel is installed; each observed IP gets a bypass route only while its first matching rule says `local`.
   - **LOCAL-default mode** — NO global tunnel rule at all (everything exits directly); an IP gets an into-tunnel route only while its first matching rule names a real node.
 - **First matching rule wins, in file order**, across ALL of the IP's live domains (`ExitRoutingPolicy.FirstRuleMatch`) — the same precedence `PickExitPeer` applies, so kernel state always mirrors what the mesh would do with a packet that reaches it (a CDN address claimed by both kinds of rules follows its earliest rule).
-- **A real pick dominates everything** (today's semantics: all traffic via that node) and suppresses per-destination routes entirely; picking `local` live flips the mode back without reconnect.
+- **A real pick replaces only the default** ([plan](../../../plans/features/rules-override-gateway-pick.md)): it forces the TUN-default base (unmatched traffic via that node), but local-rule IPs keep their bypass routes — matched rules outrank the selection. Switching auto ↔ node live keeps those routes without reconnect; picking `local` live flips the mode to LOCAL-default.
 
 # How it works
 
