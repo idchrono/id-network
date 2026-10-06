@@ -137,12 +137,14 @@ public sealed class IdNetVpnService : VpnService
             AddLocalSubnetBypass(builder, cfg);
 
             // No explicit resolver — same behaviour as the desktop clients: name resolution uses the phone's default
-            // resolvers and those :53 packets flow through the full tunnel via PickExitPeer, so DNS follows the
-            // selected exit node automatically. The server's DnsPolicy endpoint (the gateway's overlay IP) is NOT a
-            // listener anything serves — pointing AddDnsServer at it made every lookup fail once a specific gateway
-            // was chosen. It stays informational only here.
+            // resolvers and those :53 packets flow through the full tunnel, where MeshNode steers them at the selected
+            // exit peer when it advertises Dns (plan gateway-doh-dns) — that node serves DNS on its overlay IP and
+            // forwards foreign names over DoH. The server's DnsPolicy endpoint is exactly that listener; pointing
+            // AddDnsServer at it directly would still be wrong — a pinned resolver addresses :53 at one specific peer,
+            // which steering never rewrites (the destination is already a known node), so lookups break the moment that
+            // node stops serving DNS or another exit is picked.
             if (_node.Dns is { } dnsEp)
-                AppLog.Add($"dns: policy says {dnsEp.Ip}:{dnsEp.Port} — informational only; resolvers ride the tunnel via the active gateway");
+                AppLog.Add($"dns: policy says {dnsEp.Ip}:{dnsEp.Port} — resolvers ride the tunnel; :53 is steered to a Dns-capable exit node");
 
             if (cfg.AllowedApps is { Count: > 0 })
                 foreach (var pkg in cfg.AllowedApps)

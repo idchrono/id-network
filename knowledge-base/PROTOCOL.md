@@ -63,7 +63,7 @@ CipherState(key=42x32, counter 0) seal("idnet") =
   0000000000000000 || ct||tag → "000000000000000030028a4e69bbfcd0992cfae27ebf35980c5bebea4e"
 
 control Register JSON (exact bytes, discriminator first; Network is REQUIRED — a register without it is refused):
-  {"t":"register","NodeIdHex":"2397...ec017","PubKeyHex":"7a1a...8522","Hostname":"phone","Gateway":true,"Network":"default","AuthMac":"3eb3...3f0d"}
+  {"t":"register","NodeIdHex":"2397...ec017","PubKeyHex":"7a1a...8522","Hostname":"phone","Gateway":true,"Dns":false,"Network":"default","AuthMac":"3eb3...3f0d"}
 control Ping JSON: {"t":"ping"}
 ```
 

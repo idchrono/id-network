@@ -6,7 +6,8 @@ public sealed record TrafficStats(
     long TunTxBytes, long TunRxBytes, long TunTxPackets, long TunRxPackets,
     long UdpTxBytes, long UdpRxBytes,
     long DropNoPeer, long DropNoExit, long DropUnroutable, long DropQueueOverflow, long RxAuthFailed, long StaleSessions,
-    long DropAccessBlocked); // per-peer access rules dropped it (plan mesh-inter-device-access) — silent by design: no ICMP back
+    long DropAccessBlocked, // per-peer access rules dropped it (plan mesh-inter-device-access) — silent by design: no ICMP back
+    long DnsSteered); // DNS queries rewritten toward the selected gateway's overlay IP (plan gateway-doh-dns)
 
 /// <summary>The mutable counter state behind a MeshNode's <see cref="TrafficStats"/> snapshot. Every method is an
 /// atomic increment from the data-plane hot paths; hosts sample via <see cref="Snapshot"/> without touching this type.</summary>
@@ -20,6 +21,7 @@ internal sealed class TrafficCounters
     private long _dropUnroutable, _dropQueueOverflow;  // split-mode foreign destination / OutQueue full (drop-oldest)
     private long _rxAuthFailed, _staleSessions;        // received but failed AEAD/replay / session torn down as stale
     private long _dropAccessBlocked;                   // per-peer access rules said no
+    private long _dnsSteered;                          // DNS queries rewritten toward the selected gateway (plan gateway-doh-dns)
 
     /// <summary>One IP packet left the TUN toward the mesh (bytes + one packet).</summary>
     public void TunPacketSent(int bytes) { Interlocked.Add(ref _tunTxBytes, bytes); Interlocked.Increment(ref _tunTxPackets); }
@@ -54,6 +56,9 @@ internal sealed class TrafficCounters
     /// <summary>Dropped by per-peer access rules (plan mesh-inter-device-access) — silent by design.</summary>
     public void DropAccessBlocked() => Interlocked.Increment(ref _dropAccessBlocked);
 
+    /// <summary>A DNS query was rewritten toward the selected gateway's overlay IP instead of its original destination (plan gateway-doh-dns).</summary>
+    public void DnsSteered() => Interlocked.Increment(ref _dnsSteered);
+
     /// <summary>UDP frames sent since start (the WhoAmI heartbeat log line).</summary>
     public long UdpFramesSent => Interlocked.Read(ref _udpFramesSent);
 
@@ -68,5 +73,6 @@ internal sealed class TrafficCounters
         Interlocked.Read(ref _dropNoPeer), Interlocked.Read(ref _dropNoExit),
         Interlocked.Read(ref _dropUnroutable), Interlocked.Read(ref _dropQueueOverflow),
         Interlocked.Read(ref _rxAuthFailed), Interlocked.Read(ref _staleSessions),
-        Interlocked.Read(ref _dropAccessBlocked));
+        Interlocked.Read(ref _dropAccessBlocked),
+        Interlocked.Read(ref _dnsSteered));
 }

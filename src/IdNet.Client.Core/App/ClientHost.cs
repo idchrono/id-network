@@ -85,6 +85,9 @@ public static class ClientHost
         AppLog.Add($"{o.Binary} v{AppVersion.Current} starting on {o.Platform.Name}");
         var app = new DesktopApp(platform: o.Platform);
         app.ExitNode = opts.ExitNode || Environment.GetEnvironmentVariable("IDNET_EXIT_NODE") == "1";
+        // Plan gateway-doh-dns: the exit role's mesh-DNS overrides (the machine-local dns.json holds the defaults).
+        app.ServeMeshDns = !opts.NoDns;
+        app.MeshDohUrl = opts.DohUrl;
 
         // The running instance's side of a deep link: fetch + import only (no auto-connect), and the AppLog line is
         // visible live in the web ui's log tail over SSE.

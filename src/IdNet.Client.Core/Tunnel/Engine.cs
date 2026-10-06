@@ -24,7 +24,10 @@ public sealed record ConnectParams(
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool Stealth, bool ExitNode = false,
     IReadOnlyList<string>? LocalSubnets = null,
-    string? PreferredExitNodeId = null);
+    string? PreferredExitNodeId = null,
+    // Gateway DNS (plan gateway-doh-dns): the exit role serves mesh DNS on <overlay IP>:53 with DoH egress when this is
+    // set AND port 53 proves bindable before registration; MeshDohUrl overrides the configured provider endpoint.
+    bool ServeMeshDns = false, string? MeshDohUrl = null);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, full-tunnel policy routing — every connection routes all traffic through the mesh's exit
@@ -40,6 +43,8 @@ public sealed class Engine
         public required ConnectParams Params;
         public required IPAddress ServerIp; // the resolved control endpoint — the platform carves it back out of a full tunnel
         public DnsServer? Dns;    // local resolver (plan server-controlled-dns) on loopback <see cref="LocalDnsPort"/>, stopped before the node
+        public GatewayDns? GwDns;  // exit-node mesh DNS service (plan gateway-doh-dns) bound to <overlay IP>:53, stopped with the session
+        public bool GwDnsEnabled;   // what registration advertised: port-53 pre-check passed for this session's params
         public DnsEndpoint? DnsEp; // the policy endpoint the resolver is currently configured for (hot-swap marker)
         public Action<DnsEndpoint?>? DnsPolicyHandler; // the exact DnsPolicyChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
@@ -129,6 +134,14 @@ public sealed class Engine
     /// <summary>The loopback port this engine's local resolver binds (plan server-controlled-dns). Production keeps
     /// <see cref="LocalDnsPort"/> — tests point it at a free port so the suite never collides with a running client.</summary>
     internal int DnsBindPort { get; set; } = LocalDnsPort;
+
+    /// <summary>The machine-local gateway DNS settings (plan gateway-doh-dns): which DoH provider an exit-node session's
+    /// mesh-DNS listener forwards to. Set by the host app before connecting; null = read from disk once (tests that never
+    /// run an exit node don't touch it at all).</summary>
+    public GatewayDnsSettings? GatewayDnsConfig { get; set; }
+
+    private static readonly Lazy<GatewayDnsSettings> _defaultGwConfig = new(() => new GatewayDnsSettings()); // one disk read per process, only when needed
+    private GatewayDnsSettings GwConfig => GatewayDnsConfig ?? _defaultGwConfig.Value;
 
     /// <summary>The per-domain exit-node routing policy (plan exit-node-domain-rules): shared with every session this
     /// engine starts — the TUN path reads it on every packet, so a hot reload takes effect without reconnect. A change
@@ -234,6 +247,28 @@ public sealed class Engine
         }
     }
 
+    /// <summary>The live status of the exit node's mesh DNS service (plan gateway-doh-dns): where it listens, which DoH
+    /// provider foreign names go to, and its query/error counters. Null when idle or not serving.</summary>
+    public sealed record GatewayDnsStatus(
+        string Endpoint, // "<overlay IP>:53" — the address full-tunnel clients steer :53 toward
+        string ProviderUrl, // the DoH provider endpoint foreign names are forwarded to
+        long Queries, long AnsweredLocal, long Forwarded, long Failed, // resolver counters since session start
+        DohStats? DoH); // error-only provider stats (null while it has not failed)
+
+    /// <summary>The live gateway DNS status (null when idle or the listener is not running) — feeds /api/state and the 1 Hz
+    /// stats frame so the UI can show "is mesh DNS actually serving, and is its DoH path healthy?".</summary>
+    public GatewayDnsStatus? GwDnsStatus
+    {
+        get
+        {
+            Session? s;
+            lock (_gate) s = _session;
+            if (s is null || s.TornDown || s.GwDns is not { } gw || !gw.Running) return null;
+            var c = gw.Counters ?? default; // Running implies a live server — the tuple exists
+            return new GatewayDnsStatus($"{gw.BindAddress}:{gw.Port}", gw.ProviderUrl, c.Queries, c.AnsweredLocal, c.Forwarded, c.Failed, gw.DoH);
+        }
+    }
+
     /// <summary>The active session's full captured-domain registry, most-recently-seen first (plan exit-node-domain-capture):
     /// what GET /api/domains serves. Empty when idle or nothing has resolved yet.</summary>
     public IReadOnlyList<IpDomainMap.CapturedDomain> CapturedDomains
@@ -313,6 +348,15 @@ public sealed class Engine
         try
         {
             var cts = new CancellationTokenSource();
+
+            // Gateway DNS capability decision (plan gateway-doh-dns, plan decision 4): the exit role serves mesh DNS on
+            // <overlay IP>:53 only when configured AND port 53 is actually bindable — a probe now decides what we ADVERTISE
+            // at registration. If the real bind still fails later in PumpAsync (a race), it degrades and re-advertises without it.
+            var serveMeshDns = false;
+            if (p.ExitNode && p.ServeMeshDns)
+                try { using var probe = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Any, 53)); serveMeshDns = true; } // released here — the real bind happens after registration
+                catch (Exception ex) { AppLog.Add($"gateway dns: port 53 is not bindable ({ex.Message}) — registering WITHOUT the DNS capability (clients keep legacy :53 egress through this node's NAT until it can serve)"); }
+
             // Per-domain exit routing (plan exit-node-domain-rules): this session's IP→domain map plus a closure that reads
             // the SHARED policy live — hot reloads and auto-reconnects both keep working without reseeding anything. A null
             // delegate (no policy wired) leaves the pick path byte-identical to before this feature existed. The default is
@@ -324,10 +368,11 @@ public sealed class Engine
             captureLog.FlushNow(); // empty file now; debounced writes follow as names resolve (≤1/s)
             Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
             // No DnsServers: the server is the DNS authority (plan server-controlled-dns) — the delivered endpoint
-            // is the gateway's overlay IP, already a peer in the mesh's ip→node map.
+            // is the gateway's overlay IP, already a peer in the mesh's ip→node map. Full-tunnel clients' :53 packets are
+            // steered to that same address by the core routing rule when the picked gateway serves it with DoH egress (plan gateway-doh-dns).
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
                 tcpEp, udpEp,
-                AdvertiseGateway: p.ExitNode,
+                AdvertiseGateway: p.ExitNode, ServeDns: serveMeshDns, // plan gateway-doh-dns: advertise the capability only while we can actually listen on :53
                 // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
                 FullTunnel: !p.ExitNode, Stealth: p.Stealth, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves
                 Diag: m => AppLog.Add($"[diag] {m}"),
@@ -355,7 +400,7 @@ public sealed class Engine
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler, Domains = domains, Capture = captureLog };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler, Domains = domains, Capture = captureLog, GwDnsEnabled = serveMeshDns };
                     _session = session;
                 }
             }
@@ -561,6 +606,27 @@ public sealed class Engine
                 {
                     AppLog.Add($"exit-node: NAT/forwarding setup failed: {ex.Message} (needs root/CAP_NET_ADMIN — exit egress will not work until fixed)");
                 }
+
+                // Gateway DNS (plan gateway-doh-dns): the registration already advertised the capability (the pre-check in
+                // ConnectCore passed), so bind for real now that we have an overlay IP. A failure here is a race against the
+                // probe — degrade per plan decision 4: keep serving exit egress, stop advertising DNS and re-register without it.
+                if (s.GwDnsEnabled)
+                    try
+                    {
+                        // CLI --doh-url (preset name or URL) overrides the machine-local file; both resolve through one place.
+                        var provider = GatewayDnsSettings.Resolve(s.Params.MeshDohUrl) ?? GwConfig.ProviderUrl;
+                        var gw = new GatewayDns(provider, () => s.Node.GetPeers(), s.Params.NetworkId!, m => AppLog.Add(m));
+                        gw.Start(ip);
+                        s.GwDns = gw;
+                        AppLog.Add($"gateway dns ON: serving mesh DNS at {ip}:53 — *.idnet from the directory, foreign names via DoH to {gw.ProviderUrl}");
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Add($"gateway dns: could not bind {ip}:53 ({ex.Message}) — continuing WITHOUT mesh DNS; re-advertising the registration without the capability so clients fall back to legacy :53 egress");
+                        s.GwDnsEnabled = false; // no retry within this session (the port is taken or we lack permission)
+                        s.Node.SetServeDns(false);
+                        s.Node.ForceReconnect(); // re-register: the directory must reflect Dns=false, not a dead listener
+                    }
             }
             var peers = s.Node.GetPeers();
             AppLog.Add(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}): " +
@@ -619,6 +685,19 @@ public sealed class Engine
                     _platform.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet);
                     s.ConfiguredIp = cur;
                     AppLog.Add($"overlay IP reassigned: {s.Tun.Name} = {cur}/{NetConfig.Prefix(s.Node.OverlaySubnet)}");
+
+                    // Plan gateway-doh-dns: the mesh-DNS listener must follow its address — re-bind to the new overlay IP,
+                    // or clients steering :53 at the old one hit a dead port until this happens.
+                    if (s.GwDnsEnabled && s.GwDns is { } gw)
+                        try { gw.Start(cur); AppLog.Add($"gateway dns: rebound to {cur}:53 after the overlay-IP change"); }
+                        catch (Exception e2)
+                        {
+                            AppLog.Add($"gateway dns: could not rebind to {cur} ({e2.Message}) — mesh DNS down for this session; re-advertising without it so clients fall back to legacy :53 egress");
+                            s.GwDnsEnabled = false; // no further retries within the session
+                            s.Node.SetServeDns(false);
+                            s.Node.ForceReconnect();
+                        }
+
                     if (State == TunnelState.Connected) { Status = $"connected — {cur}"; FireStateChanged(); }
                 }
                 catch (Exception e) { AppLog.Add($"could not apply new overlay IP {cur}: {e.Message}"); }
@@ -800,6 +879,7 @@ public sealed class Engine
                 }
             }
             try { s.LocalExit?.Dispose(); s.LocalExit = null; } catch { /* already gone */ } // per-destination routes go BEFORE the global rule/table flush (plan local-exit-node) — and it unsubscribes from the map first, so a racing Record cannot re-apply mid-teardown
+            if (s.GwDns is { } gwDns) try { await gwDns.DisposeAsync(); s.GwDns = null; } catch { /* already gone */ } // plan gateway-doh-dns: release :53 before the node (and its directory view) goes away
             try { s.Capture?.FlushNow(); } catch { /* best effort */ } // plan exit-node-domain-capture: final snapshot of this round for CLI readers BEFORE the registry goes away…
             try { s.Capture?.Dispose(); s.Capture = null; } catch { /* already gone */ }  // …then stop mirroring (unsubscribes from the map)
             try { s.Domains?.Dispose(); } catch { /* already gone */ } // per-session IP→domain map (plan exit-node-domain-rules)

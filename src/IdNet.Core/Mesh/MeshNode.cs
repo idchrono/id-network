@@ -42,7 +42,7 @@ public sealed class MeshNode : IAsyncDisposable
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
-        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null);
+        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null, bool ServeDns = false);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -165,17 +165,17 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly ConcurrentDictionary<string, Peer> _gateways = new();       // nodeIdHex -> peer for every peer currently advertising exit
     private volatile string? _preferredGatewayNodeId; // user-selected preferred gateway (null = auto-pick)
 
+    /// <summary>The DNS capability advertised in this node's Register frame (plan gateway-doh-dns): true while the host
+    /// serves mesh DNS on its overlay IP with DoH egress. Flipped at runtime via <see cref="SetServeDns"/> when that
+    /// service comes up or goes away — the next registration carries the new value.</summary>
+    private volatile bool _serveDns;
+
+
     /// <summary>Raised when the set of available gateways changes or the active gateway switches. Carries the current
     /// list of gateway peers and the node id of the one currently selected for routing (null when none available).</summary>
     public event Action<IReadOnlyList<MeshPeer>, string?>? GatewaySelectionChanged;
 
     private readonly ConcurrentDictionary<string, ExitTraffic> _exitTraffic = new();
-
-    // DNS tunnel forwarding: pending queries keyed by (srcPort, dstIp) so the TUN reader can match replies back to
-    // the awaiting DnsServer. Each entry is a one-shot TCS that the receive loop completes when a matching UDP
-    // reply arrives from the gateway's TUN side. Expired entries are swept by the keepalive sweep.
-    private readonly ConcurrentDictionary<DnsQueryKey, TaskCompletionSource<byte[]>> _pendingDnsQueries = new();
-    private sealed record DnsQueryKey(IPAddress DstIp, int SrcPort);
 
     public sealed record ExitTraffic(long TxBytes, long RxBytes);
 
@@ -195,6 +195,7 @@ public sealed class MeshNode : IAsyncDisposable
             throw new ArgumentException("Options.NetworkId is required: import a per-client config from the server's web ui (legacy default-network joins without a record are no longer supported)");
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
         _dnsServers = opt.DnsServers;
+        _serveDns = opt.ServeDns && opt.AdvertiseGateway; // the capability is meaningless without exit service — never advertise it alone
         _preferredGatewayNodeId = opt.PreferredGatewayNodeId;
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         NodeIdHex = Identity.Display(kp.Id);
@@ -217,6 +218,7 @@ public sealed class MeshNode : IAsyncDisposable
         public IPAddress? OverlayIp;
         public string Hostname = "";                      // device name from the directory (display label)
         public bool IsGateway;                            // peer advertises internet exit (full-tunnel target)
+        public volatile bool ServesDns;                   // gateway serves mesh DNS on its overlay IP with DoH egress (plan gateway-doh-dns) — the steering rule's gate
         public string? ClientVersion;                     // peer's app build stamp from the directory (diagnostics only)
 
         // Endpoints are read on the TUN/UDP hot paths while the control loop adds to them: copy-on-write behind a
@@ -309,10 +311,10 @@ public sealed class MeshNode : IAsyncDisposable
         if (!string.IsNullOrEmpty(reg.Subnet)) OverlaySubnet = reg.Subnet; // a pre-multi-network server build omits it: stay on the default network's /16
         ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
         SetDnsPolicy(reg.Dns); // seed the DNS policy from the registration (a pre-DNS server omits it -> null)
-        foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion);
+        foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion, p.Dns);
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null)
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null, bool servesDns = false)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
         // A placeholder created by a racing TUN-path lookup (empty pubkey — handshake impossible) must adopt the real
@@ -333,6 +335,7 @@ public sealed class MeshNode : IAsyncDisposable
             peer.IsGateway = false;
             _gateways.TryRemove(nodeIdHex, out _);
         }
+        peer.ServesDns = servesDns && gateway; // same authority as IsGateway — and meaningless for non-gateways (old peers omit it -> false)
         if (!string.IsNullOrEmpty(clientVersion)) peer.ClientVersion = clientVersion;
         if (overlayIpStr is not null && IPAddress.TryParse(overlayIpStr, out var ip))
         {
@@ -373,6 +376,20 @@ public sealed class MeshNode : IAsyncDisposable
         var span = pkt.AsSpan(0, len);
         var ip = IpV4.Destination(span);
         if (ip is null) return;
+
+        // DNS steering (plan gateway-doh-dns): in full-tunnel mode, when the selected exit node serves mesh DNS with DoH
+        // egress, rewrite :53 queries to that gateway's overlay IP and send them straight there. Source address/port are
+        // preserved so replies match the resolver socket; no port rewriting — the gateway answers on 53. Packets addressed
+        // to a known member (dst in the directory) and everything non-UDP/fragmented/non-DNS fall through untouched below,
+        // as does every query when the selected node lacks the capability (legacy plaintext path).
+        if (_opt.FullTunnel && IpV4.IsUdpDnsQuery(span) && !_ipToNode.ContainsKey(ip))
+            if (PickExitPeer() is { ServesDns: true, OverlayIp: not null } gw && ip != gw.OverlayIp)
+            {
+                _stats.DnsSteered();
+                IpV4.RewriteDestination(pkt.AsSpan(0, len), gw.OverlayIp); // in place; both checksums repaired inside
+                await SendIpPacketAsync(gw, pkt.AsSpan(0, len).ToArray(), ct).ConfigureAwait(false);
+                return;
+            }
 
         // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode (or for a configured resolver),
         // route it through an exit node — the policy's rule for the destination's domain when one is set.
@@ -476,6 +493,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// interprets itself (plan local-exit-node's "local") — such values are never advertised gateways, so <see cref="PickExitPeer"/>
     /// falls through to rules/default for them.</summary>
     public string? PreferredGatewayNodeId => _preferredGatewayNodeId;
+
+    /// <summary>Toggles the DNS capability this node advertises in its Register frame (plan gateway-doh-dns) — called by
+    /// the host when its overlay-IP:53 service starts or fails to start. The change takes effect at the NEXT registration,
+    /// so a caller that needs it reflected now must also force a control-link reconnect.</summary>
+    public void SetServeDns(bool serve) => _serveDns = serve;
 
     /// <summary>Sets the preferred exit-node at runtime without reconnecting. Pass null to clear the preference
     /// (auto-pick). Triggers immediate re-evaluation of routing and fires <see cref="GatewaySelectionChanged"/>.
@@ -729,8 +751,6 @@ public sealed class MeshNode : IAsyncDisposable
 
         AccountExitRx(peer, ipPacket.Length);
 
-        if (_opt.AdvertiseGateway && TryCompleteDnsReply(ipPacket.AsSpan())) return;
-
         _stats.TunPacketReceived(ipPacket.Length);
         _tun.Write(ipPacket);
     }
@@ -832,7 +852,7 @@ public sealed class MeshNode : IAsyncDisposable
         var stream = (Stream)new ControlCryptoStream(control.GetStream(), _psk, _opt.Stealth, diag: Diag); // seals every control frame when stealth is on; plain passthrough otherwise
         // The network-bound MAC mixes the target network id into the proof — the only form the server accepts.
         var mac = Membership.ComputeMacForNetwork(_psk, _opt.NetworkId!, NodeIdHex, _kp.Public.ToHex()).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = string.IsNullOrWhiteSpace(_opt.Name) ? System.Net.Dns.GetHostName() : _opt.Name!.Trim(), Gateway = _opt.AdvertiseGateway, ClientVersion = AppVersion.Current, Network = _opt.NetworkId, AuthMac = mac }, ct).ConfigureAwait(false);
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = string.IsNullOrWhiteSpace(_opt.Name) ? System.Net.Dns.GetHostName() : _opt.Name!.Trim(), Gateway = _opt.AdvertiseGateway, Dns = _serveDns, ClientVersion = AppVersion.Current, Network = _opt.NetworkId, AuthMac = mac }, ct).ConfigureAwait(false);
         Diag?.Invoke($"tcp: register sent (stealth={_opt.Stealth}), waiting for answer…");
 
         // A silent server (old build that never answers a rejected register, or a middlebox eating the reply) must not hang us.
@@ -914,7 +934,7 @@ public sealed class MeshNode : IAsyncDisposable
                         {
                             case PeerJoined j:
                                 bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion);
+                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion, j.Peer.Dns);
                                 if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
                                 if (j.Peer.Gateway) FireGatewaySelectionChanged();
                                 break;
@@ -1023,65 +1043,11 @@ public sealed class MeshNode : IAsyncDisposable
 
     private static IPEndPoint ParseEp(string s) { var p = s.Split(':'); return new IPEndPoint(IPAddress.Parse(p[0]), int.Parse(p[1])); }
 
-    /// <summary>Forward a raw DNS query through the mesh's exit gateway: build a UDP/IP packet, inject it into the
-    /// TUN (the gateway's NAT + forwarding sends it out), then wait for the matching reply to arrive back on the
-    /// TUN reader. The caller owns timeout policy — this method returns null when no reply arrives within
-    /// <paramref name="timeout"/> or when no usable gateway exists.</summary>
-    public async Task<byte[]?> ForwardDnsViaTunnelAsync(byte[] dnsQuery, IPAddress upstreamIp, TimeSpan timeout)
-    {
-        if (!_opt.AdvertiseGateway) return null;
-
-        var gwPeer = PickExitPeer();
-        if (gwPeer is null || !gwPeer.SessionReady) return null;
-        if (OverlayIp is null) return null;
-
-        var srcPort = Random.Shared.Next(1024, 65535);
-        var key = new DnsQueryKey(upstreamIp, srcPort);
-        var tcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingDnsQueries[key] = tcs;
-
-        try
-        {
-            var pkt = UdpOverIpv4.Build(OverlayIp, upstreamIp, srcPort, 53, dnsQuery);
-            _tun.Write(pkt);
-            Diag?.Invoke($"dns-tunnel: sent {dnsQuery.Length}B query to {upstreamIp}:53 via gateway");
-
-            using var cts = new CancellationTokenSource(timeout);
-            try { return await tcs.Task.WaitAsync(cts.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { Diag?.Invoke($"dns-tunnel: query to {upstreamIp} timed out after {(int)timeout.TotalSeconds}s"); return null; }
-        }
-        finally
-        {
-            _pendingDnsQueries.TryRemove(key, out _);
-        }
-    }
-
-    /// <summary>Check whether an IP packet arriving on the TUN is a DNS reply matching a pending tunnel-forwarded
-    /// query. If so, complete the awaiting TCS and return true (the packet should NOT be written to the OS stack).</summary>
-    private bool TryCompleteDnsReply(ReadOnlySpan<byte> ipPacket)
-    {
-        if (!UdpOverIpv4.TryParse(ipPacket, out var srcIp, out var srcPort, out var dstPort, out var payload)) return false;
-        // A reply to our tunnel query comes back addressed at the ephemeral source port we picked (>= 1024), and a DNS
-        // message is at least its 12-byte header — anything else is not one of ours.
-        if (dstPort < 1024 || payload.Length < UdpOverIpv4.MinDnsMessageBytes) return false;
-
-        var key = new DnsQueryKey(srcIp, dstPort);
-        if (_pendingDnsQueries.TryRemove(key, out var tcs))
-        {
-            Diag?.Invoke($"dns-tunnel: reply from {srcIp}:{srcPort} ({payload.Length}B)");
-            tcs.TrySetResult(payload.ToArray());
-            return true;
-        }
-        return false;
-    }
-
     public async ValueTask DisposeAsync()
     {
         _udp.Dispose();
         _control?.Dispose(); // closing the control socket makes the server observe our departure and broadcast PeerLeft
         _udpBox.Dispose();
-        foreach (var tcs in _pendingDnsQueries.Values) tcs.TrySetCanceled();
-        _pendingDnsQueries.Clear();
         await Task.CompletedTask;
     }
 }

@@ -26,6 +26,43 @@ public static class IpV4
         return (pkt[ihl + 2] << 8) | pkt[ihl + 3];             // dstPort sits at bytes 2-3 of the transport header
     }
 
+    /// <summary>True when this is an unfragmented IPv4/UDP datagram with destination port 53 — the shape of every DNS
+    /// query a full-tunnel client's resolver emits (plan gateway-doh-dns). Fragmented packets are excluded: their IP
+    /// header no longer carries the transport ports, so we cannot tell what they carry.</summary>
+    public static bool IsUdpDnsQuery(ReadOnlySpan<byte> pkt)
+    {
+        if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return false; // IPv4 only, same gate as Destination
+        var ihl = ((int)(pkt[0] & 0x0F)) * 4;
+        if (ihl < 20 || pkt.Length < ihl + 4) return false;      // no room for the transport header's port fields
+        if (((pkt[6] & 0x1F) << 8 | pkt[7]) != 0) return false;  // fragment offset non-zero -> ports not present in this fragment
+        if (pkt[9] is not 17) return false;                      // UDP only — TCP/53 steering is out of scope for now
+        return ((pkt[ihl + 2] << 8) | pkt[ihl + 3]) == 53;       // dstPort sits at bytes 2-3 of the transport header
+    }
+
+    /// <summary>Replaces the destination IPv4 address in place and repairs both checksums: the IP header checksum is
+    /// recomputed, and the UDP checksum field is zeroed (a valid "no checksum" value for IPv4 — RFC 768), so a packet
+    /// that carried one stays well-formed after the rewrite. False when the packet cannot be rewritten (not an unfragmented
+    /// IPv4/UDP datagram) and it is left untouched.</summary>
+    public static bool RewriteDestination(Span<byte> pkt, IPAddress dst)
+    {
+        if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return false; // IPv4 only, same gate as Destination
+        var ihl = ((int)(pkt[0] & 0x0F)) * 4;
+        if (ihl < 20 || pkt.Length < ihl + UdpOverIpv4.UdpHeaderLen) return false;
+        if (((pkt[6] & 0x1F) << 8 | pkt[7]) != 0) return false;  // never rewrite a fragment — the result would be unparseable
+        if (dst.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false; // IPv4 only, same gate as Destination
+
+        dst.GetAddressBytes().CopyTo(pkt.Slice(16, 4));
+        pkt[10] = 0x00; pkt[11] = 0x00;                          // zero the checksum field before summing — nothing else may change
+        uint sum = 0;                                            // one's-complement sum over the whole IP header, same as UdpOverIpv4.Build
+        for (int i = 0; i < ihl; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        var cksum = (ushort)~sum;
+        pkt[10] = (byte)(cksum >> 8); pkt[11] = (byte)(cksum & 0xFF);
+
+        if (pkt[9] == 17) { pkt[ihl + 6] = 0x00; pkt[ihl + 7] = 0x00; } // UDP checksum optional for IPv4 — zero is always valid
+        return true;
+    }
+
     /// <summary>True when the address is inside the overlay space every hosted network allocates from — the CGNAT
     /// block 100.64.0.0/10 (<see cref="ExitNode.OverlaySpace"/>): a packet addressed there that matches no known peer
     /// is mesh traffic (stale IP or a member that left), not foreign internet traffic.</summary>

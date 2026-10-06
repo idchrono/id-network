@@ -122,6 +122,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         /// shows and what <c>&lt;name&gt;.&lt;network&gt;.idnet</c> resolves.</summary>
         public string DirectoryName = "";
         public bool IsGateway = gateway;        // advertises internet exit for full-tunnel clients
+        public volatile bool ServesDns;         // serves mesh DNS on its overlay IP with DoH egress (plan gateway-doh-dns) — broadcast in the directory
         public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
         public Stream? ControlStream; // the member's MODE-AWARE stream (crypto-wrapped when stealth) — never write raw to ControlConn.GetStream(): broadcasts leaked plaintext into sealed sessions
@@ -332,6 +333,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             if (isNewMember) member.DirectoryName = AssignDirectoryNameLocked(net, member); // first appearance decides the DNS name; stable thereafter
             wasGateway = member.IsGateway;                                              // gateway advertisement may change
             member.IsGateway = reg.Gateway;
+            member.ServesDns = reg.Dns && reg.Gateway;                                  // plan gateway-doh-dns: same authority as IsGateway — and meaningless without it (old clients omit -> false)
             if (!string.IsNullOrEmpty(reg.ClientVersion)) member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
             member.ControlConn = client;   // (re)bind the live control connection
             member.ControlStream = stream; // and its mode-aware wrapper — all server->client writes go through it
@@ -582,7 +584,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     private PeerEntry ToEntry(Member m) => new()
     {
-        NodeIdHex = m.NodeIdHex, PubKeyHex = m.PubKeyHex, OverlayIp = m.OverlayIp, Hostname = m.Hostname ?? "", Gateway = m.IsGateway,
+        NodeIdHex = m.NodeIdHex, PubKeyHex = m.PubKeyHex, OverlayIp = m.OverlayIp, Hostname = m.Hostname ?? "", Gateway = m.IsGateway, Dns = m.ServesDns, // plan gateway-doh-dns: the capability bit rides every directory broadcast
         ClientVersion = string.IsNullOrEmpty(m.ClientVersion) ? null : m.ClientVersion, // omitted on the wire when unknown (old client)
         Endpoints = m.ObservedUdp is null ? [] : [FromEp(m.ObservedUdp)],
     };
