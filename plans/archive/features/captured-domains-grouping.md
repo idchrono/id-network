@@ -1,10 +1,13 @@
 ---
 type: feature
-status: in-progress
+status: completed
 created: 2026-10-05
+completed: 2026-10-06
 ---
 
 # Captured Domains Grouping (Per-Domain Rules Cover All Subdomains)
+
+## Status: Completed (2026-10-06 — d669148; full suite 680/680 green on Linux, verified same day)
 
 ## Summary
 
@@ -40,7 +43,7 @@ The "Captured domains" panel lists every captured name flat, and each selected r
 - [x] Checking only the `google.com` header + a target → save adds exactly ONE rule `(?:^|\.)google\.com$` through `PUT /api/routing`, hot-applied without reconnect (traffic for any captured *.google.com name now leaves via that node); its members uncheck afterwards; re-adding toasts "already have a rule" and changes nothing.
 - [x] Checking individual member rows still adds the narrow per-name rules exactly as before this change (regression guard).
 - [x] A family whose `groupSuggestedPattern` already exists among current rules is skipped on add with today's toast semantics; no duplicate patterns ever land in routing.json.
-- [ ] Full test suite green on Linux (`dotnet test`), no regressions in DNS/routing/capture tests.
+- [x] Full test suite green on Linux (`dotnet test` — 2026-10-06: 680/680 passed, 0 failed), no regressions in DNS/routing/capture tests.
 
 ## Approach
 
