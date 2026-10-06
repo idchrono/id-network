@@ -11,8 +11,9 @@ const state = {
   localSubnets: [],
   exitEnabled: true, // master switch for the whole feature; a pre-toggle file reads as on
   observeDns: false, // capture flag (plan exit-node-domain-capture); a pre-feature file reads as off
-  capturedDomains: [], // [{domain,count,firstSeenUtc,lastSeenUtc,suggestedPattern}] — live session's capture registry
+  capturedDomains: [], // [{domain,count,firstSeenUtc,lastSeenUtc,suggestedPattern,domainGroup,groupSuggestedPattern}] — live session's capture registry
   captureSelected: {}, // domain -> true; survives the ~2 s re-render so polling never wipes the user's checkboxes
+  captureGroupSelected: {}, // registrable domain -> true — checked FAMILY headers (plan captured-domains-grouping), kept apart from member keys
   exitDefault: "",
   exitGroups: [], // [{name, gateway}] in file order — one label + ONE gateway for a set of patterns (plan exit-node-rule-groups)
   exitRules: [], // [{id, pattern, gateway, group?}] — per-domain exit-node routing; canonical layout = each group's block then ungrouped last
@@ -984,10 +985,25 @@ async function refreshCapturedDomains() {
 
 const CAPTURE_RENDER_CAP = 1000; // a pathological round can hold up to 10k names — never build that many rows at once
 
-function visibleCaptured() { // the filter box narrows by substring, case-insensitive
+// Families (plan captured-domains-grouping): every name is bucketed by its registrable domain (server-computed from the
+// Public Suffix List). Groups come out newest-first by their most recently seen member — the server list is already
+// last-seen desc, so first-appearance order IS that order — and members keep server order inside.
+function capturedFamilies() {
+  const byKey = new Map();
+  for (const d of state.capturedDomains) {
+    let fam = byKey.get(d.domainGroup);
+    if (!fam) byKey.set(d.domainGroup, fam = { key: d.domainGroup, pattern: d.groupSuggestedPattern, members: [] });
+    fam.members.push(d);
+  }
+  return [...byKey.values()];
+}
+
+function visibleFamilies() { // the filter matches a family key (→ all its members) OR any member name (→ just those), case-insensitive
   const el = $("#capture-filter");
   const f = (el && el.value || "").toLowerCase();
-  return state.capturedDomains.filter((d) => !f || d.domain.includes(f));
+  return capturedFamilies()
+    .map((fam) => !f || fam.key.includes(f) ? { ...fam, all: fam.members } : { ...fam, all: fam.members, members: fam.members.filter((d) => d.domain.includes(f)) })
+    .filter((fam) => fam.members.length > 0); // .all keeps the WHOLE family for the header's aggregates
 }
 
 function captureGwOptionsHtml(selected) { // live mesh gateways + the local sentinel, like every other gateway picker here
@@ -1011,18 +1027,34 @@ function renderCapture() {
   if (gwSel) { const prev = gwSel.value || state.activeGateway || ""; gwSel.innerHTML = captureGwOptionsHtml(prev); }
   syncCaptureTarget(); // group picked → hide the gateway select, show "→ <gateway>" instead; "(no group)" → back to it
 
-  const rows = visibleCaptured();
-  const shown = rows.slice(0, CAPTURE_RENDER_CAP);
-  tbody.innerHTML = shown.map((d) => `<tr>
+  const fams = visibleFamilies();
+  let html = "", rows = 0, hidden = 0;
+  for (const fam of fams) {
+    if (rows >= CAPTURE_RENDER_CAP) { hidden += fam.members.length; continue; }
+    const first = fam.all.reduce((m, d) => (d.firstSeenUtc < m ? d.firstSeenUtc : m), fam.all[0].firstSeenUtc);
+    html += `<tr class="cap-family">
+    <td><input type="checkbox" class="cap-gcheck" data-group="${esc(fam.key)}"${state.captureGroupSelected[fam.key] ? " checked" : ""} title="one rule for ${esc(fam.key)} and ALL its subdomains"></td>
+    <td class="mono"><strong>${esc(fam.key)}</strong> <span class="dim">×${fam.all.length}</span></td>
+    <td class="mono dim">${fam.all.reduce((n, d) => n + d.count, 0)}</td>
+    <td class="dim mono">${fmtTime(first)}</td>
+    <td class="dim mono">${fmtTime(fam.all[0].lastSeenUtc)}</td>
+  </tr>`; // newest member first → its last-seen is the family's
+    for (const d of fam.members) {
+      if (rows >= CAPTURE_RENDER_CAP) { hidden++; continue; }
+      rows++;
+      html += `<tr class="cap-member">
     <td><input type="checkbox" class="cap-check" data-domain="${esc(d.domain)}"${state.captureSelected[d.domain] ? " checked" : ""}></td>
     <td class="mono">${esc(d.domain)}</td>
     <td class="mono dim">${d.count}</td>
     <td class="dim mono">${fmtTime(d.firstSeenUtc)}</td>
     <td class="dim mono">${fmtTime(d.lastSeenUtc)}</td>
-  </tr>`).join("") + (rows.length > shown.length ? `<tr><td colspan="5" class="dim">…and ${rows.length - shown.length} more — narrow the filter</td></tr>` : "");
+  </tr>`;
+    }
+  }
+  tbody.innerHTML = html + (hidden ? `<tr><td colspan="5" class="dim">…and ${hidden} more — narrow the filter</td></tr>` : "");
 
   const empty = $("#capture-empty");
-  if (empty) empty.style.display = rows.length ? "none" : "";
+  if (empty) empty.style.display = fams.length ? "none" : "";
   syncCaptureSelectAll();
 }
 
@@ -1040,27 +1072,28 @@ function syncCaptureTarget() { // keeps the two target controls honest with each
 const captureGroupEl = $("#capture-group"); // guarded like every other optional element — the SPA asks, never assumes
 if (captureGroupEl) captureGroupEl.addEventListener("change", syncCaptureTarget);
 
-function syncCaptureSelectAll() { // select-all reflects what is SHOWN, like a normal table header box
+function syncCaptureSelectAll() { // select-all reflects the SHOWN family headers — member boxes are fine-grained picks it never touches
   const all = $("#capture-all");
   if (!all) return;
-  const rows = visibleCaptured();
-  all.checked = rows.length > 0 && rows.every((d) => state.captureSelected[d.domain]);
+  const fams = visibleFamilies();
+  all.checked = fams.length > 0 && fams.every((fam) => state.captureGroupSelected[fam.key]);
 }
 
 const captureFilterEl = $("#capture-filter");
 if (captureFilterEl) captureFilterEl.addEventListener("input", renderCapture); // re-render on filter; selection lives in state, so it survives
 
 $("#capture-table").addEventListener("change", (e) => {
-  const cb = e.target.closest(".cap-check");
+  const cb = e.target.closest(".cap-check, .cap-gcheck");
   if (!cb) return;
-  if (cb.checked) state.captureSelected[cb.dataset.domain] = true; else delete state.captureSelected[cb.dataset.domain]; // no re-render: the box already shows its own state, only select-all needs syncing
+  const [sel, key] = cb.classList.contains("cap-gcheck") ? [state.captureGroupSelected, cb.dataset.group] : [state.captureSelected, cb.dataset.domain];
+  if (cb.checked) sel[key] = true; else delete sel[key]; // no re-render: the box already shows its own state, only select-all needs syncing
   syncCaptureSelectAll();
 });
 
 const captureAllEl = $("#capture-all");
 if (captureAllEl) captureAllEl.addEventListener("change", () => {
   const on = captureAllEl.checked;
-  for (const d of visibleCaptured()) if (on) state.captureSelected[d.domain] = true; else delete state.captureSelected[d.domain]; // operates on the SHOWN rows only
+  for (const fam of visibleFamilies()) if (on) state.captureGroupSelected[fam.key] = true; else delete state.captureGroupSelected[fam.key]; // the SHOWN family headers only
   renderCapture();
 });
 
@@ -1070,23 +1103,31 @@ $("#capture-add").onclick = async () => {
   const targetGroup = state.exitGroups.find((g) => g.name === groupName);
   const gateway = targetGroup ? targetGroup.gateway : ($("#capture-gateway").value || "");
   if (!gateway) { toast(targetGroup ? "the group has no exit-node yet — pick one in its row first" : "pick a gateway for the new rules first", true); return; }
-  const chosen = state.capturedDomains.filter((d) => state.captureSelected[d.domain]); // everything selected, not just what the current filter shows
-  if (chosen.length === 0) { toast("select at least one captured domain first", true); return; }
+  const families = capturedFamilies().filter((fam) => state.captureGroupSelected[fam.key]); // everything selected, not just what the current filter shows
+  const chosen = state.capturedDomains.filter((d) => state.captureSelected[d.domain]);
+  if (families.length + chosen.length === 0) { toast("select at least one captured domain or family first", true); return; }
 
   const existing = new Set(state.exitRules.map((r) => r.pattern));
+  const familyKeys = new Set(families.map((fam) => fam.key));
   let added = 0, skipped = 0;
-  for (const d of chosen) { // suggestedPattern comes from the ONE shared generator — exactly what lands in routing.json
-    if (existing.has(d.suggestedPattern)) { skipped++; continue; } // already ruled: re-clicking is idempotent, like add-from-capture on the CLI
-    appendRuleToGroup({ id: "", pattern: d.suggestedPattern, gateway, group: targetGroup ? groupName : null }); // end of its block — table order stays == match priority
-    existing.add(d.suggestedPattern); added++;
-  }
-  if (added === 0) { toast(`all ${skipped} selected domain(s) already have a rule — nothing to add`); return; }
+  const add = (pattern) => { // every pattern comes from the ONE shared generator — exactly what lands in routing.json
+    if (existing.has(pattern)) { skipped++; return; } // already ruled: re-clicking is idempotent, like add-from-capture on the CLI
+    appendRuleToGroup({ id: "", pattern, gateway, group: targetGroup ? groupName : null }); // end of its block — table order stays == match priority
+    existing.add(pattern); added++;
+  };
+  for (const fam of families) add(fam.pattern); // ONE parent-domain rule covers the family's whole subdomain tree
+  for (const d of chosen) if (familyKeys.has(d.domainGroup)) skipped++; else add(d.suggestedPattern); // a member of a checked family is covered by its family rule
+  if (added === 0) { toast(`all ${skipped} selected item(s) already have a rule — nothing to add`); return; }
 
   renderExitRouting(); // the rows are now in the EXISTING editor…
   const ok = await saveExitNodes(); // …and saved through its ONE path (PUT /api/routing, hot-applied without reconnect)
   if (!ok) return; // keep the selection for a retry — nothing was persisted
 
-  for (const d of chosen) delete state.captureSelected[d.domain]; // they are rules now: uncheck on the next render
+  for (const fam of families) { // they are rules now: uncheck on the next render — the family AND every member it covers
+    delete state.captureGroupSelected[fam.key];
+    for (const d of fam.members) delete state.captureSelected[d.domain];
+  }
+  for (const d of chosen) delete state.captureSelected[d.domain];
   renderCapture();
   toast(`added ${added} rule(s)${skipped ? `, skipped ${skipped} already covered` : ""}`);
 };
@@ -1096,6 +1137,7 @@ $("#capture-clear").onclick = async () => {
     await api("/api/domains/clear", { method: "POST" }); // empties the live registry AND its disk mirror, no reconnect — a fresh round starts now
     state.capturedDomains = [];
     state.captureSelected = {};
+    state.captureGroupSelected = {};
     renderCapture();
     toast("captured domains cleared");
   } catch (e) { toast(e.message, true); }

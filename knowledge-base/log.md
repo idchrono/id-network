@@ -1,5 +1,10 @@
 # Knowledge Base Update Log
 
+## 2026-10-06
+* **Update** (captured-domains grouping): [domain-capture-mode](domain-capture-mode.md) — captured names grouped into registrable-domain families: `PublicSuffixList` over an embedded publicsuffix.org snapshot (exact / wildcard / exception rules, last-two-labels fallback when the resource is missing or empty), `GET /api/domains` items gain `domainGroup` + `groupSuggestedPattern`; the web UI renders family header rows, select-all covers families only, one checked family = ONE parent-domain rule for its whole subdomain tree while member rows keep the narrow per-name rules (commit `d669148`).
+* **Update** (captured-domains grouping): [exit-node-domain-routing](exit-node-domain-routing.md) — web-UI paragraph mentions family rules in the capture table.
+* **Fix**: [domain-capture-mode](domain-capture-mode.md) — plan source pointed at a non-existent `plans/archive/archive/features/...` path.
+
 ## 2026-10-05
 * **Update** (named rule groups): [routing-settings](routing-settings.md) — `ExitNodes.Groups` ([{Name,Gateway}]) + optional per-rule `"Group"` membership ref; group validation rules (name non-empty ≤ 64 chars, unique case-insensitively, gateway non-empty, refs must resolve); new tri-state merge semantics (`MergeExitBlock`: absent slot = keep stored, present replaces/clears, validated on the MERGED result under one lock) — commit `6b9340a`.
 * **Update** (named rule groups): [exit-node-domain-routing](exit-node-domain-routing.md) — groups are organizational only (the policy fingerprint ignores names; flat file order stays the single priority truth); UI group header rows in canonical layout ([G1][G2]…[ungrouped last]), new-group modal, delete demotes members instead of cascade-deleting, capture add-selected can target a group; PUT body is per-key tri-state parsed as a raw JSON tree because .NET 10 POCO binding collapses "key absent" with explicit null.

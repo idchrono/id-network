@@ -1,6 +1,6 @@
 ---
 type: feature
-status: draft
+status: in-progress
 created: 2026-10-05
 ---
 
@@ -8,14 +8,14 @@ created: 2026-10-05
 
 ## Summary
 
-The "Captured domains" panel lists every captured name flat, and each selected row becomes one narrow rule (`(?:^|.)name$`). This feature groups the list by registrable domain — `mail.google.com` + `www.google.com` collapse under a `google.com` family header — so checking ONE family adds a single parent-domain rule that covers all of its subdomains at once. That turns "curate 40 CDN/telemetry subdomain rows" into one click per real site. Web UI only; the CLI's `add-from-capture` keeps today's per-name semantics in v1. Resolves the open question deferred to v2 by plan exit-node-domain-capture ("auto-suggest collapsing *.x families").
+The "Captured domains" panel lists every captured name flat, and each selected row becomes one narrow rule (`(?:^|\.)name$`). This feature groups the list by registrable domain — `mail.google.com` + `www.google.com` collapse under a `google.com` family header — so checking ONE family adds a single parent-domain rule that covers all of its subdomains at once. That turns "curate 40 CDN/telemetry subdomain rows" into one click per real site. Web UI only; the CLI's `add-from-capture` keeps today's per-name semantics in v1. Resolves the open question deferred to v2 by plan exit-node-domain-capture ("auto-suggest collapsing *.x families").
 
 ## Context
 
-- **What exists.** Capture mode is implemented (plan exit-node-domain-capture, commit f26f671): a per-session registry in `IpDomainMap` (count + first/last-seen, 10k LRU), disk mirror `~/.config/idnet/captured-domains.json`, and web API `GET /api/domains` returning the flat list with each item's `suggestedPattern` from the ONE shared generator `DomainRulePatterns.For(name)` = `(?:^|.)name$` (matches the name and its subdomains, never a parent).
+- **What exists.** Capture mode is implemented (plan exit-node-domain-capture, commit f26f671): a per-session registry in `IpDomainMap` (count + first/last-seen, 10k LRU), disk mirror `~/.config/idnet/captured-domains.json`, and web API `GET /api/domains` returning the flat list with each item's `suggestedPattern` from the ONE shared generator `DomainRulePatterns.For(name)` = `(?:^|\.)name$` (matches the name and its subdomains, never a parent).
 - **The UI today.** Routing page → "Captured domains" section (`#capture`, index.html:141): filterable checkbox table (~2 s polling), target picker (rule group or raw gateway), "add selected to rules" appending one rule per checked row into the existing editor and saving through `PUT /api/routing` (app.js ~966-1092).
 - **The pain.** One app run resolves hundreds of subdomains under a handful of registrable domains; adding them individually is exactly what the capture plan's Risks section predicted would hurt.
-- **Why PSL, not last-two-labels.** The group key must be the REGISTRABLE domain (eTLD+1). Last-two-labels alone groups `mail.bbc.co.uk` under `co.uk`, and a family rule for that key (`(?:^|.)co\.uk$`) would route an entire TLD through the exit node on one click. The Public Suffix List is embedded as a resource in IdNet.Client.Core; if it is missing/corrupt we fall back to last-two-labels (never crash, never block capture).
+- **Why PSL, not last-two-labels.** The group key must be the REGISTRABLE domain (eTLD+1). Last-two-labels alone groups `mail.bbc.co.uk` under `co.uk`, and a family rule for that key (`(?:^|\.)co\.uk$`) would route an entire TLD through the exit node on one click. The Public Suffix List is embedded as a resource in IdNet.Client.Core; if it is missing/corrupt we fall back to last-two-labels (never crash, never block capture).
 - **Why nothing else moves.** A family rule is just an ordinary pattern produced by the SAME `DomainRulePatterns` generator applied to the group key — routing.json shape, rule semantics, precedence and hot-reload are untouched; no protocol/server changes.
 
 ## Scope
@@ -34,19 +34,19 @@ The "Captured domains" panel lists every captured name flat, and each selected r
 
 ## Acceptance Criteria
 
-- [ ] `Registrable` unit tests: `mail.google.com → google.com`; apex stays (`google.com → google.com`); multi-part TLDs (`a.b.co.uk → b.co.uk`, `bbc.co.uk → bbc.co.uk`); single-label names group under themselves; wildcard and exception entries honored per PSL semantics (test vectors from the list's own examples). With the embedded resource removed/corrupt, fallback returns last-two-labels without throwing.
-- [ ] `GET /api/domains` returns `domainGroup` + `groupSuggestedPattern` for every item, consistent with `DomainRulePatterns` (same generator as today's per-name pattern).
-- [ ] UI: a round capturing `mail.google.com`, `www.google.com`, `api.example.co.uk` renders two families (`google.com` ×2 members; `example.co.uk` ×1) newest-first; filtering by "mail" still shows the google family via member match.
-- [ ] Checking only the `google.com` header + a target → save adds exactly ONE rule `(?:^|.)google\.com$` through `PUT /api/routing`, hot-applied without reconnect (traffic for any captured *.google.com name now leaves via that node); its members uncheck afterwards; re-adding toasts "already have a rule" and changes nothing.
-- [ ] Checking individual member rows still adds the narrow per-name rules exactly as before this change (regression guard).
-- [ ] A family whose `groupSuggestedPattern` already exists among current rules is skipped on add with today's toast semantics; no duplicate patterns ever land in routing.json.
+- [x] `Registrable` unit tests: `mail.google.com → google.com`; apex stays (`google.com → google.com`); multi-part TLDs (`a.b.co.uk → b.co.uk`, `bbc.co.uk → bbc.co.uk`); single-label names group under themselves; wildcard and exception entries honored per PSL semantics (test vectors from the list's own examples). With the embedded resource removed/corrupt, fallback returns last-two-labels without throwing.
+- [x] `GET /api/domains` returns `domainGroup` + `groupSuggestedPattern` for every item, consistent with `DomainRulePatterns` (same generator as today's per-name pattern).
+- [x] UI: a round capturing `mail.google.com`, `www.google.com`, `api.example.co.uk` renders two families (`google.com` ×2 members; `example.co.uk` ×1) newest-first; filtering by "mail" still shows the google family via member match.
+- [x] Checking only the `google.com` header + a target → save adds exactly ONE rule `(?:^|\.)google\.com$` through `PUT /api/routing`, hot-applied without reconnect (traffic for any captured *.google.com name now leaves via that node); its members uncheck afterwards; re-adding toasts "already have a rule" and changes nothing.
+- [x] Checking individual member rows still adds the narrow per-name rules exactly as before this change (regression guard).
+- [x] A family whose `groupSuggestedPattern` already exists among current rules is skipped on add with today's toast semantics; no duplicate patterns ever land in routing.json.
 - [ ] Full test suite green on Linux (`dotnet test`), no regressions in DNS/routing/capture tests.
 
 ## Approach
 
-1. **PSL** — new `src/IdNet.Client.Core/Tunnel/PublicSuffixList.cs` + embedded resource (snapshot of public_suffix_list.dat): parse exact/wildcard/exception entries into a lookup; `Registrable(name)` walks labels from the right, finds the longest matching suffix (exact beats wildcard), eTLD+1 = one label above it; fewer labels than that → name itself. Lazy-load once, thread-safe; any load failure switches to fallback mode (last two labels).
+1. **PSL** — new `src/IdNet.Client.Core/Tunnel/PublicSuffixList.cs` + embedded resource `src/IdNet.Client.Core/Tunnel/public_suffix_list.dat` (snapshot of publicsuffix.org's list; needs its own `<EmbeddedResource ... LogicalName="IdNet.Client.Tunnel.public_suffix_list.dat" />` in IdNet.Client.Core.csproj — the existing item only embeds `Web\static\**`): parse exact/wildcard/exception entries into a lookup (IDN rules converted to punycode — captured names arrive in that form); `Registrable(name)` walks labels from the right and takes the longest matching rule, an exception rule (`!a.x`) winning and dropping its leftmost label, no match = the implicit `*` rule (the TLD); eTLD+1 = one label above the suffix; fewer labels than that → name itself. Lazy-load once, thread-safe; any load failure switches to fallback mode (last two labels).
 2. **API** — `DomainsEndpoints.cs` GET /api/domains projection gains `domainGroup = PublicSuffixList.Registrable(d.Domain)` and `groupSuggestedPattern = DomainRulePatterns.For(domainGroup)`. No other endpoint or file-format changes.
-3. **UI** — app.js: bucket `state.capturedDomains` by `d.domainGroup`; render a header row (checkbox keyed on the group, distinct from member keys in `captureSelected` so poll re-renders preserve both selections) + indented member rows; select-all toggles visible family headers only; the `#capture-add` handler appends ONE rule per checked family via the existing `appendRuleToGroup` path with skip-if-exists over current patterns, then unchecks all members of added families and saves once through `saveExitNodes()` as today. index.html: header-row styling + updated hint paragraph.
+3. **UI** — app.js: bucket `state.capturedDomains` by `d.domainGroup`; render a header row (checkbox keyed on the group, distinct from member keys in `captureSelected` so poll re-renders preserve both selections) + indented member rows; select-all toggles visible family headers only; the `#capture-add` handler appends ONE rule per checked family via the existing `appendRuleToGroup` path with skip-if-exists over current patterns, then unchecks all members of added families and saves once through `saveExitNodes()` as today. style.css: header-row styling (the UI's CSS lives there, next to the rule-group header rows — not in index.html); index.html: updated hint paragraph.
 4. **Tests** — tests/IdNet.Tests: new PublicSuffixList unit suite (cases above incl. fallback mode); extend the capture API/integration coverage for the two new response fields; save path itself is unchanged so no new persistence tests beyond field presence.
 5. **Docs** — after implementation, update `knowledge-base/domain-capture-mode.md` (grouping surface + family-rule semantics) and the capture section of `knowledge-base/exit-node-domain-routing.md`, per repo convention.
 
