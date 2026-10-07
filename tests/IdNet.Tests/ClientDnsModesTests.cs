@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -360,6 +361,32 @@ public sealed class ClientDnsModesTests
             Assert.False(engine.DnsStatus.RedirectInstalled);
             Assert.Equal(1, platform.Count("remove-direct 203.0.113.53")); // the provider IP is handed back
             await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Busy_Resolver_Port_Degrades_The_Session_To_Gateway()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var busyPort = TakeFreeUdpPort();
+        using var blocker = new UdpClient(new IPEndPoint(IPAddress.Loopback, busyPort)); // the Windows shape: a local DNS service squats the resolver's port (:53 there)
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.SocketMarkEscapes = false;
+        engine.DnsBindPort = busyPort;
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh)); // the connect itself never fails on DNS
+            // The degrade drops the provider routes — observable only AFTER the resolver bind failed (the bind runs first).
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && platform.Count("remove-direct 203.0.113.53") == 1, cts.Token, 15_000);
+            Assert.Null(engine.DnsStatus); // no resolver ever came up — the port stayed busy (the gateway-mode rebuild binds it too)
+            Assert.Equal(0, platform.Count("dns-redirect")); // nothing was pointed at a dead resolver
+            var log = AppLog.Snapshot(); // the criterion's "log line explaining why": unique on this test's port
+            Assert.Contains($"could not bind 127.0.0.1:{busyPort}", log);
+            Assert.Contains("falls back to gateway-served DNS", log);
+            await engine.DisconnectAsync(); // the tunnel itself stayed up — DNS degraded, the session did not
         }
         finally { engine.Shutdown(); }
     }
