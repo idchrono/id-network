@@ -1,8 +1,9 @@
 ---
 type: feature
-status: draft
+status: completed
 created: 2026-09-28
 updated: 2026-10-07
+completed: 2026-10-07 (c6d3cf2)
 ---
 
 # LAN Access Through Exit Node (Subnet Router)
@@ -41,6 +42,8 @@ Let mesh devices reach the physical local network behind an exit node — e.g. a
 - DNS names inside remote LANs: not resolvable in v1 in any DNS mode — `direct-doh`/`tunnel-doh` (the default) send foreign names to a public DoH provider, and `gateway` mode reaches the gateway's mesh resolver, which also forwards over DoH rather than to its LAN's DNS server. Querying a LAN DNS server by IP doesn't work either: the redirection (DoH modes) or the steering rule (`gateway`) captures every :53. mDNS/LLMNR do not traverse the tunnel. Users address LAN hosts by IP. Documented limitation, no code; split DNS (per-suffix forwarding to an advertising gateway) is a follow-up.
 - Per-subnet access control (existing per-peer rules apply to peer-addressed traffic only).
 - IPv6.
+
+## Status: Completed (2026-10-07 — c6d3cf2)
 
 ## Acceptance Criteria
 
