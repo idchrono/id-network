@@ -4,7 +4,7 @@ title: Wire protocol
 description: UDP data-plane envelope and TCP control-plane framing with all message types, fields, and membership MAC.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-10-07T00:00:00Z }
 ---
 
 # Wire protocol
@@ -76,7 +76,7 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
-| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `Dns?` (this gateway serves mesh DNS on its overlay IP with DoH egress — plan gateway-doh-dns; absent = false, old clients omit it), `ClientVersion?` (app build stamp for server-side diagnostics; old clients omit it), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below) |
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `LanSubnets?` (CIDRs of the physical LAN behind this gateway, advertised for subnet-aware exit selection + into-tunnel rules — plan lan-subnet-access; absent = none, old clients omit it; server strips it from non-gateways and drops malformed entries), `Dns?` (this gateway serves mesh DNS on its overlay IP with DoH egress — plan gateway-doh-dns; absent = false, old clients omit it), `ClientVersion?` (app build stamp for server-side diagnostics; old clients omit it), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below) |
 | `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `Dns?` (`DnsEndpoint` — the network's DNS endpoint; absent on old servers / while no gateway is registered) |
 | `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
@@ -98,6 +98,7 @@ serialized (it has no wire discriminator).
 ```jsonc
 { "nodeIdHex": "...", "pubKeyHex": "...", "overlayIp": "100.64.x.y", "endpoints": ["ip:port", ...],
   "gateway": true,        // peer advertises internet exit (an exit node in the mesh)
+  "lanSubnets": ["192.168.50.0/24"],   // physical LANs behind this gateway — subnet-aware pick + into-tunnel rules; absent = none (plan lan-subnet-access); server strips it from non-gateways, drops malformed entries
   "dns": false,           // gateway serves mesh DNS on its overlay IP with DoH egress (plan gateway-doh-dns); absent = false
   "clientVersion": "2026.09.18.120000" }
 ```

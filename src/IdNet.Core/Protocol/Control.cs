@@ -56,6 +56,8 @@ public sealed record Register : ControlMessage
     public required string Hostname { get; init; }
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
     public bool Dns { get; init; }                       // this gateway serves mesh DNS on its overlay IP, forwarding foreign names over DoH (plan gateway-doh-dns); old clients omit → false
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? LanSubnets { get; init; }       // physical LAN CIDRs reachable through this exit node (plan exit-node-lan-access) — sent only while the Gateway role is active, sanitized server-side; old clients omit → null. NOT part of the membership MAC: an unverified claim at the same trust level as the Gateway flag
     public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics; old clients omit it
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Network { get; init; }                // target network id — REQUIRED: a register without it is a legacy client and is refused
@@ -99,6 +101,8 @@ public sealed record PeerEntry
     public string Hostname { get; init; } = "";            // device name reported at registration (display label)
     public bool Gateway { get; init; }                     // advertises itself as an internet exit node for full-tunnel clients
     public bool Dns { get; init; }                         // serves mesh DNS on its overlay IP with DoH egress (plan gateway-doh-dns); old peers omit → false
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? LanSubnets { get; init; }         // physical LAN CIDRs this exit node can reach (plan exit-node-lan-access) — sanitized server-side, omitted when empty/absent so old peers keep their exact wire shape
     public string? ClientVersion { get; init; }            // app build stamp reported at registration (display/diagnostics)
     public List<string> Endpoints { get; init; } = new();  // "ip:port" candidates (public + punched)
 }
@@ -108,10 +112,11 @@ public sealed record PeerEntry
 public sealed record MeshPresence(string NodeIdHex, string Name, string? OverlayIp, bool Joined, string Version = "", string NetworkId = "");
 
 /// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.
-/// The last three fields are display-only liveness/identity extras for the peer panels (plan mesh-inter-device-access):
-/// <see cref="LastSeenUtc"/> is when we last authenticated traffic from this peer, <see cref="Online"/> whether it has a live
-/// session or was seen recently, and <see cref="DnsName"/> the name it answers under (<c>&lt;device&gt;.&lt;network&gt;.idnet</c>).</summary>
-public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null);
+/// The last four fields are display-only liveness/identity extras for the peer panels: <see cref="LastSeenUtc"/> is when we last
+/// authenticated traffic from this peer, <see cref="Online"/> whether it has a live session or was seen recently (plan mesh-inter-device-access),
+/// <see cref="DnsName"/> the name it answers under (<c>&lt;device&gt;&lt;network&gt;.idnet</c>), and <see cref="LanSubnets"/> the physical LAN CIDRs its
+/// exit node advertises reaching (plan exit-node-lan-access) — empty for non-gateways.</summary>
+public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null, IReadOnlyList<string>? LanSubnets = null); // nullable (no constant default is allowed for a collection): consumers treat null as "none advertised"
 
 /// <summary>A control frame whose message type this build does not know (a NEWER peer). Produced by
 /// <see cref="ControlFraming.ReadAsync"/> instead of throwing — skipped by both ends, so protocol evolution

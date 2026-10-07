@@ -79,9 +79,13 @@ public interface IClientPlatform
     /// <summary>Add a per-destination route so traffic to this IP enters the tunnel — LOCAL-default mode, for domains whose rule names a real node. Idempotent; throws on failure.</summary>
     void AddTunnelRoute(IPAddress destination);
 
+    /// <summary>Add a route so traffic destined for an ADVERTISED LAN subnet (a CIDR some gateway says it can reach) enters the tunnel — LOCAL-default mode only, plan exit-node-lan-access. Idempotent; throws on failure.</summary>
+    void AddTunnelSubnet(string cidr);
+
     /// <summary>Remove one of each (best effort, never throws) — session teardown and crash recovery go through these too.</summary>
     void RemoveDirectRoute(IPAddress destination);
     void RemoveTunnelRoute(IPAddress destination);
+    void RemoveTunnelSubnet(string cidr);
 
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: remove whatever routing/DNS state a killed
     /// process may have left behind (incl. per-destination local-exit routes).</summary>
@@ -113,7 +117,9 @@ public sealed class NoClientPlatform : IClientPlatform
     public void RemoveGlobalTunnelDefault() { } // nothing was ever installed — best-effort by contract
     public void AddDirectRoute(IPAddress destination) => throw new PlatformNotSupportedException(Reason);
     public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException(Reason);
+    public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException(Reason);
     public void RemoveDirectRoute(IPAddress destination) { }
     public void RemoveTunnelRoute(IPAddress destination) { }
+    public void RemoveTunnelSubnet(string cidr) { }
     public void CleanupRouting() { }
 }

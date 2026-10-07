@@ -659,4 +659,79 @@ public class RoutingSettingsTests
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
+
+    // ---- advertised LAN subnets (plan exit-node-lan-access) ---------------------------------------------------
+
+    [Fact]
+    public void SetAdvertisedSubnets_Normalizes_Dedupes_And_Roundtrips()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Empty(r.AdvertisedSubnets); // a fresh store advertises nothing
+
+            Assert.Null(r.SetAdvertisedSubnets([" 192.168.50.7/24 ", "192.168.50.0/24", "", "   ", "10.10.0.0/16"])); // host bits + a duplicate of the same subnet
+            Assert.Equal(new[] { "192.168.50.0/24", "10.10.0.0/16" }, r.AdvertisedSubnets);
+
+            var raw = File.ReadAllText(path); // canonical form on disk, and the key IS present while non-empty
+            Assert.Contains("\"AdvertisedSubnets\":[\"192.168.50.0/24\",\"10.10.0.0/16\"]", raw);
+
+            using (var reloaded = new RoutingSettings(path)) // a fresh process reads the same list back
+                Assert.Equal(new[] { "192.168.50.0/24", "10.10.0.0/16" }, reloaded.AdvertisedSubnets);
+
+            Assert.Null(r.SetAdvertisedSubnets([])); // an explicit empty list clears it…
+            Assert.Empty(new RoutingSettings(path).AdvertisedSubnets);
+            Assert.DoesNotContain("AdvertisedSubnets", File.ReadAllText(path)); // …and the key disappears again — pre-feature file shape for non-exit machines
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData(null, "192.168.50")]          // bare IP — no explicit prefix
+    [InlineData("not-a-cidr", null)]          // garbage
+    [InlineData("300.1.1.1/24", null)]        // octet out of range
+    [InlineData(null, "0.0.0.0/7")]           // too broad — the policy floor
+    [InlineData(null, "100.64.0.0/12")]       // claims mesh overlay space
+    public void SetAdvertisedSubnets_Rejects_Unacceptable_Entries(string? bad, string? alsoBad)
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetAdvertisedSubnets(["192.168.50.0/24"])); // a good baseline first…
+
+            var entries = new List<string>();
+            if (bad is not null) entries.Add(bad);
+            if (alsoBad is not null) entries.Add(alsoBad);
+            var err = r.SetAdvertisedSubnets(entries);
+            Assert.NotNull(err); // the bad value is refused with its reason…
+            using (var reloaded = new RoutingSettings(path))           // …and nothing was written — a 400 must never leave a partial save
+                Assert.Equal(new[] { "192.168.50.0/24" }, reloaded.AdvertisedSubnets);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void The_Static_Save_Preserves_A_Stored_Advertised_List()
+    {
+        // Save() is the first-start migration path — a read-modify-write that must never wipe an existing policy.
+        var path = TempPath();
+        try
+        {
+            using (var r = new RoutingSettings(path)) Assert.Null(r.SetAdvertisedSubnets(["192.168.50.0/24"]));
+
+            RoutingSettings.Save(path, ["172.16.0.0/12"]); // the migration writes subnets only…
+            using (var reloaded = new RoutingSettings(path))
+            {
+                Assert.Equal(new[] { "172.16.0.0/12" }, reloaded.LocalSubnets);   // …what it was told to write…
+                Assert.Equal(new[] { "192.168.50.0/24" }, reloaded.AdvertisedSubnets); // …without touching the advertised list on disk
+            }
+
+            var bare = TempPath(); // a file that never had an advertised list keeps its exact pre-feature shape after a migration save too
+            try { RoutingSettings.Save(bare, ["172.16.0.0/12"]); Assert.DoesNotContain("AdvertisedSubnets", File.ReadAllText(bare)); }
+            finally { if (File.Exists(bare)) File.Delete(bare); }
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
 }

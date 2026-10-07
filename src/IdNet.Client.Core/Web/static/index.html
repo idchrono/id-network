@@ -112,6 +112,17 @@
       <p class="dim hint">Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations never enters the tunnel — it stays on this machine's physical interface even in full-tunnel mode. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied at connect time.</p>
     </section>
 
+    <section id="advertised-lans-card" class="card-block hidden">
+      <h2>Advertised LANs</h2>
+      <div class="net-head">
+        <span class="dim">CIDRs this device's exit node can reach — other mesh devices route to them through here (plan: exit-node-lan-access)</span>
+        <span class="spacer"></span>
+        <button id="save-advertised-subnets" class="primary">save</button>
+      </div>
+      <input id="advertised-subnets" placeholder="192.168.50.0/24, 10.10.0.0/16" spellcheck="false">
+      <p class="dim hint">Comma-separated CIDRs of the physical networks behind this machine (its LAN, a second NIC's network…). While this device runs as an exit node they are announced in the mesh directory at registration, and peers send traffic for those subnets here — longest prefix wins when several gateways advertise. A change takes effect on the next re-registration; stored locally (<code>~/.config/idnet/routing.json</code>). Hosts inside them must be addressed by IP (their DNS names do not resolve through the mesh in v1).</p>
+    </section>
+
     <section class="card-block">
       <h2>Exit nodes</h2>
       <div class="net-head">
@@ -176,11 +187,12 @@
       <h2>Devices</h2>
       <table id="peers">
         <thead>
-          <tr><th>name</th><th>overlay ip</th><th>dns name</th><th>status</th><th></th></tr>
+          <tr><th>name</th><th>overlay ip</th><th>dns name</th><th>lan subnets</th><th>status</th><th></th></tr>
         </thead>
         <tbody></tbody>
       </table>
       <p id="peers-empty" class="dim">no other devices connected yet.</p>
+      <p id="peers-lan-warn" class="hidden"></p>
 
       <h3 style="margin:16px 0 8px">Access rules</h3>
       <div class="net-head">

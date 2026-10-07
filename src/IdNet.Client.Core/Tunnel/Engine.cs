@@ -26,6 +26,10 @@ public sealed record ConnectParams(
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool Stealth, bool ExitNode = false,
     IReadOnlyList<string>? LocalSubnets = null,
+    // Plan exit-node-lan-access: the LAN CIDRs this device can reach on its physical interfaces — advertised in Register only while
+    // the exit role is active (the node gates it), so peers route per-subnet to us. Captured at connect like LocalSubnets; a settings
+    // change takes effect on the next (re)connect/re-registration (v1).
+    IReadOnlyList<string>? AdvertisedLanSubnets = null,
     string? PreferredExitNodeId = null,
     // Gateway DNS (plan gateway-doh-dns): the exit role serves mesh DNS on <overlay IP>:53 with DoH egress when this is
     // set AND port 53 proves bindable before registration; MeshDohUrl overrides the configured provider endpoint.
@@ -52,6 +56,7 @@ public sealed class Engine
         public bool GwDnsEnabled;   // what registration advertised: port-53 pre-check passed for this session's params
         public DnsEndpoint? DnsEp; // the policy endpoint the resolver is currently configured for (hot-swap marker)
         public Action<DnsEndpoint?>? DnsPolicyHandler; // the exact DnsPolicyChanged delegate — unsubscribed on teardown
+        public Action? SubnetRoutesHandler; // plan exit-node-lan-access: the exact AdvertisedSubnetRoutesChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
@@ -450,6 +455,7 @@ public sealed class Engine
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
                 tcpEp, udpEp,
                 AdvertiseGateway: p.ExitNode, ServeDns: serveMeshDns, // plan gateway-doh-dns: advertise the capability only while we can actually listen on :53
+                LanSubnets: p.AdvertisedLanSubnets, // plan exit-node-lan-access: advertised in Register only while AdvertiseGateway is on (the node gates it)
                 // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
                 FullTunnel: !p.ExitNode, Stealth: p.Stealth, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves
                 Diag: m => AppLog.Add($"[diag] {m}"),
@@ -461,10 +467,12 @@ public sealed class Engine
             // One handler instance, kept on the session: the DnsPolicyChanged event must be unsubscribed with the
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
             Action<DnsEndpoint?> dnsPolicyHandler = ep => OnDnsPolicyChanged(node, ep);
+            Action subnetRoutesHandler = () => OnAdvertisedSubnetsChanged(node); // plan exit-node-lan-access: the directory's advertised LANs moved — re-apply local-exit rules off the control thread
             node.PeerPresenceChanged += ForwardPresence;
             node.LinkLost += ForwardLinkLost;
             node.LinkRestored += ForwardLinkRestored;
             node.DnsPolicyChanged += dnsPolicyHandler; // runtime DNS policy (registration seed + DnsPolicy frames)
+            node.AdvertisedSubnetRoutesChanged += subnetRoutesHandler;
 
             Session? session = null;
             lock (_gate)
@@ -475,10 +483,11 @@ public sealed class Engine
                     node.LinkLost -= ForwardLinkLost;
                     node.LinkRestored -= ForwardLinkRestored;
                     node.DnsPolicyChanged -= dnsPolicyHandler;
+                    node.AdvertisedSubnetRoutesChanged -= subnetRoutesHandler;
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler, Domains = domains, Capture = captureLog, GwDnsEnabled = serveMeshDns, DnsMode = dnsMode, DohUrl = dohUrl, DohPins = dohPins };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler, SubnetRoutesHandler = subnetRoutesHandler, Domains = domains, Capture = captureLog, GwDnsEnabled = serveMeshDns, DnsMode = dnsMode, DohUrl = dohUrl, DohPins = dohPins };
                     _session = session;
                 }
             }
@@ -580,6 +589,16 @@ public sealed class Engine
             ? "dns policy: the server no longer serves DNS for this network — system redirection off, resolver zone-only"
             : $"dns policy: the server now serves DNS at {endpoint.Ip}:{endpoint.Port} — rerouting the local resolver");
         _ = Task.Run(() => EnsureLocalDns(s, endpoint));
+    }
+
+    /// <summary>Advertised LAN subnets changed in the directory (plan exit-node-lan-access) — a gateway joined/left/was demoted or its list moved: re-apply the local-exit router on a worker thread so into-tunnel subnet rules track it. No-op when this session has no router (TUN-default-only platforms).</summary>
+    private void OnAdvertisedSubnetsChanged(MeshNode node)
+    {
+        Session? s;
+        lock (_gate) s = _session;
+        if (s is null || !ReferenceEquals(s.Node, node)) return; // the node no longer owns a session — same guard as the DNS policy handler
+        if (s.LocalExit is not { } le) return;
+        _ = Task.Run(() => { try { le.Apply(); FireStateChanged(); /* plan local-exit-node: LAN destinations may now follow a different gateway — push a fresh frame once applied */ } catch (Exception e) { AppLog.Add($"local-exit: could not re-apply after an advertised-subnet change: {e.Message} — the next observation retry will pick it up"); } });
     }
 
     /// <summary>(Re)builds the session's local DNS resolver and its system-DNS redirection — desired state, not steps. The
@@ -902,7 +921,8 @@ public sealed class Engine
                     if (_platform.LocalExitUnsupported is null)
                     {
                         s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Add($"local-exit: {m}"), LocalExitStatePath ?? ConfigPaths.File("local-exit-routes.json"), wantLocalBase,
-                            excluded: ip => s.ProviderRoutes?.Owns(ip) == true); // plan client-dns-modes: pinned provider IPs belong to the provider routes — never both owners on one route
+                            excluded: ip => s.ProviderRoutes?.Owns(ip) == true, // plan client-dns-modes: pinned provider IPs belong to the provider routes — never both owners on one route
+                            advertisedSubnetsProvider: () => s.Node.AdvertisedSubnetRoutes.Select(r => r.Cidr).ToList()); // plan exit-node-lan-access: the directory's LANs, read live at every apply (the node's event re-applies when they move)
                         s.LocalExit.ModeChanged += local => s.ProviderRoutes?.SetLocalDefault(local); // tunnel-doh routes follow the base live
                     }
 
@@ -1147,6 +1167,7 @@ public sealed class Engine
                 s.Node.LinkLost -= ForwardLinkLost;
                 s.Node.LinkRestored -= ForwardLinkRestored;
                 if (s.DnsPolicyHandler is { } h) s.Node.DnsPolicyChanged -= h;
+                if (s.SubnetRoutesHandler is { } sh) s.Node.AdvertisedSubnetRoutesChanged -= sh; // plan exit-node-lan-access: same exact-delegate rule as the DNS policy handler
             }
             catch { /* never subscribed */ }
             await s.Node.DisposeAsync();

@@ -149,6 +149,7 @@ public sealed class DesktopApp
         lastSeenUtc = p.LastSeenUtc,
         gateway = p.Gateway,
         version = p.Version,
+        lanSubnets = p.LanSubnets ?? [], // plan exit-node-lan-access: the LAN CIDRs this peer's exit node advertises reaching (empty for non-gateways)
     };
 
     /// <summary>One stored profile by id (null when unknown).</summary>
@@ -311,7 +312,7 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            Stealth: p.Stealth, ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets,
+            Stealth: p.Stealth, ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it)
             // Plan gateway-doh-dns: the CLI flag ANDs with the machine-local file; both default on.
             ServeMeshDns: ServeMeshDns && GatewayDns.Enabled, MeshDohUrl: MeshDohUrl,
             // Plan client-dns-modes: this profile's DNS egress — a profile without an explicit choice reads as direct DoH.

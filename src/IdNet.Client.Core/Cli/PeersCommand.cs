@@ -36,13 +36,25 @@ internal static class PeersCommand
         var peersArr = resDoc.RootElement.GetProperty("peers").EnumerateArray().ToArray();
         if (peersArr.Length == 0) { Console.WriteLine("no other devices connected."); return 0; }
 
-        CliOutput.PrintTable(new[] { "NAME", "OVERLAY IP", "DNS NAME", "STATUS" }, peersArr.Select(p => new[] {
+        CliOutput.PrintTable(new[] { "NAME", "OVERLAY IP", "DNS NAME", "LAN SUBNETS", "STATUS" }, peersArr.Select(p => new[] {
             PeerName(p),
             p.TryGetProperty("overlayIp", out var ip) ? ip.ToString() : "—",
             p.TryGetProperty("dnsName", out var dn) ? dn.ToString() : "—",
+            LanSubnetsOf(p), // plan exit-node-lan-access: the LAN CIDRs this peer's exit node advertises reaching — empty for non-gateways
             p.TryGetProperty("online", out var on) && !on.GetBoolean() ? "offline" : "online",
         }).ToArray());
         return 0;
+
+        // The advertised-LAN column: comma-joined CIDRs, or the usual dash (non-gateway peers and old running instances without the field).
+        static string LanSubnetsOf(JsonElement p)
+        {
+            if (p.TryGetProperty("lanSubnets", out var subs) && subs.ValueKind == JsonValueKind.Array)
+            {
+                var list = subs.EnumerateArray().Select(s => s.ToString()).Where(s => !string.IsNullOrEmpty(s)).ToList();
+                return list.Count > 0 ? string.Join(", ", list) : "—";
+            }
+            return "—";
+        }
 
         // The display name: the device hostname, falling back to a short node id.
         static string PeerName(JsonElement p)

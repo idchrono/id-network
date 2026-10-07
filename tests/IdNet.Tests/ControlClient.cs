@@ -25,7 +25,7 @@ internal static class ControlClient
     /// legacy register and the server refuses it before the MAC is ever checked, so any MAC value is fine there.</summary>
     public static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej)> RawRegisterAsync(
         CoordinationServer server, string nodeIdHex, string pubKeyHex, byte[] psk, string? network, string hostname, CancellationToken ct,
-        string? clientVersion = null, string? authMac = null, bool gateway = false, bool dns = false) // plan gateway-doh-dns: the DNS capability bit
+        string? clientVersion = null, string? authMac = null, bool gateway = false, bool dns = false, List<string>? lanSubnets = null) // plan gateway-doh-dns: the DNS capability bit; plan exit-node-lan-access: advertised LANs (server sanitizes per its authority rules)
     {
         var conn = new TcpClient();
         await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), ct);
@@ -35,7 +35,7 @@ internal static class ControlClient
         await ControlFraming.WriteAsync(stream, new Register
         {
             NodeIdHex = nodeIdHex, PubKeyHex = pubKeyHex, Hostname = hostname, Network = network, AuthMac = mac,
-            ClientVersion = clientVersion, Gateway = gateway, Dns = dns,
+            ClientVersion = clientVersion, Gateway = gateway, Dns = dns, LanSubnets = lanSubnets,
         }, ct);
         var reply = await ControlFraming.ReadAsync(stream, ct);
         return (conn, reply as Registered, reply as RegisterRejected);

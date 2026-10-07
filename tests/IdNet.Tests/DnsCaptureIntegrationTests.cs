@@ -86,8 +86,10 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress destination) { }
         public void AddTunnelRoute(IPAddress destination) { }
+        public void AddTunnelSubnet(string cidr) { } // plan exit-node-lan-access: out of scope for a DNS-plumbing test — the router never gets subnets here (no advertised routes in this fixture)
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
+        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() => Log("cleanup-routing");
 
         private void Log(string what) { lock (_gate) _calls.Add(what); }

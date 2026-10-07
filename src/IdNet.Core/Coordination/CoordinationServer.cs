@@ -123,6 +123,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public string DirectoryName = "";
         public bool IsGateway = gateway;        // advertises internet exit for full-tunnel clients
         public volatile bool ServesDns;         // serves mesh DNS on its overlay IP with DoH egress (plan gateway-doh-dns) — broadcast in the directory
+        public List<string>? LanSubnets;        // physical LAN CIDRs this exit node reaches (plan exit-node-lan-access): sanitized at registration, same authority as ServesDns — null for non-gateways and old clients
         public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
         public Stream? ControlStream; // the member's MODE-AWARE stream (crypto-wrapped when stealth) — never write raw to ControlConn.GetStream(): broadcasts leaked plaintext into sealed sessions
@@ -334,6 +335,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             wasGateway = member.IsGateway;                                              // gateway advertisement may change
             member.IsGateway = reg.Gateway;
             member.ServesDns = reg.Dns && reg.Gateway;                                  // plan gateway-doh-dns: same authority as IsGateway — and meaningless without it (old clients omit -> false)
+            member.LanSubnets = SanitizeLanSubnets(reg);                                // plan exit-node-lan-access: advertised only while the gateway role is active; malformed entries are dropped, never fatal to registration
             if (!string.IsNullOrEmpty(reg.ClientVersion)) member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
             member.ControlConn = client;   // (re)bind the live control connection
             member.ControlStream = stream; // and its mode-aware wrapper — all server->client writes go through it
@@ -585,9 +587,24 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private PeerEntry ToEntry(Member m) => new()
     {
         NodeIdHex = m.NodeIdHex, PubKeyHex = m.PubKeyHex, OverlayIp = m.OverlayIp, Hostname = m.Hostname ?? "", Gateway = m.IsGateway, Dns = m.ServesDns, // plan gateway-doh-dns: the capability bit rides every directory broadcast
+        LanSubnets = m.LanSubnets is { Count: > 0 } l ? [..l] : null,                   // plan exit-node-lan-access: the advertised LANs ride every directory broadcast too; omitted when empty so old peers keep their exact wire shape
         ClientVersion = string.IsNullOrEmpty(m.ClientVersion) ? null : m.ClientVersion, // omitted on the wire when unknown (old client)
         Endpoints = m.ObservedUdp is null ? [] : [FromEp(m.ObservedUdp)],
     };
+
+    /// <summary>Plan exit-node-lan-access: sanitize a LAN advertisement before it is stored and broadcast — accepted only while the
+    /// gateway role is active (same authority rule as <c>ServesDns</c>: a non-gateway never advertises, even with a list), and each
+    /// entry must be an acceptable IPv4 CIDR per <see cref="LanCidr"/>. Malformed entries are DROPPED rather than rejecting the whole
+    /// registration (a typo in one subnet must not take the exit service down); duplicates collapse to their canonical form.</summary>
+    private static List<string>? SanitizeLanSubnets(Register reg)
+    {
+        if (!reg.Gateway || reg.LanSubnets is not { Count: > 0 } list) return null;
+        var clean = new List<string>(list.Count);
+        foreach (var raw in list)
+            if (LanCidr.TryParse(raw, out var parsed) && LanCidr.ValidatePolicy(parsed) is null && !clean.Contains(parsed.Cidr))
+                clean.Add(parsed.Cidr); // canonical: host bits masked off — "192.168.50.7/24" and ".0/24" are one subnet
+        return clean.Count > 0 ? clean : null;
+    }
 
     private static string RefusedAddr(TcpClient c) => c.Client.RemoteEndPoint is IPEndPoint ep ? $"{ep.Address}:{ep.Port}" : "unknown";
 

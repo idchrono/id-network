@@ -9,6 +9,7 @@ const state = {
   st: { state: "idle", status: "idle", peers: [] },
   stStats: null,
   localSubnets: [],
+  advertisedSubnets: [], // plan exit-node-lan-access: LAN CIDRs this device's exit node announces to peers (advertised only while the exit role is active)
   exitEnabled: true, // master switch for the whole feature; a pre-toggle file reads as on
   observeDns: false, // capture flag (plan exit-node-domain-capture); a pre-feature file reads as off
   capturedDomains: [], // [{domain,count,firstSeenUtc,lastSeenUtc,suggestedPattern,domainGroup,groupSuggestedPattern}] — live session's capture registry
@@ -143,6 +144,7 @@ function renderProfiles() {
 // The Routing page is always visible; local subnets + exit-node rules are persisted settings.
 function renderRoutingPage() {
   renderLocalSubnets();
+  renderAdvertisedSubnets();
   renderExitRouting();
 }
 
@@ -152,6 +154,16 @@ function renderLocalSubnets() {
   const el = $("#local-subnets");
   if (!el) return;
   el.value = state.localSubnets.join(", ");
+}
+
+// Advertised LANs (plan exit-node-lan-access): the CIDRs this device's exit node says it can reach — relayed to peers at
+// registration so they route per-subnet here. Only meaningful while the exit role is active, so the card shows only then; same store file as local subnets.
+function renderAdvertisedSubnets() {
+  const el = $("#advertised-subnets");
+  if (!el) return;
+  el.value = state.advertisedSubnets.join(", ");
+  const card = $("#advertised-lans-card");
+  if (card) card.classList.toggle("hidden", !state.st.exitNode); // a non-exit device never advertises — don't offer the field at all
 }
 
 // Exit-node routing: master switch + regex rules, same store file. Rows are editable in place — nothing is persisted
@@ -302,6 +314,7 @@ async function refreshRoutingSettings() {
   try {
     const data = await api("/api/routing");
     state.localSubnets = data.localSubnets || [];
+    state.advertisedSubnets = data.advertisedSubnets || []; // plan exit-node-lan-access; [] on pre-feature files — the store omits an empty key
     state.exitEnabled = data.exitRulesEnabled !== false; // missing key (old file) reads as on, like the store does
     state.observeDns = data.observeDns === true; // missing key (pre-feature file) reads as off — observation follows rule presence
     state.exitDefault = (data.exitNodes && data.exitNodes.default) || "";
@@ -310,6 +323,7 @@ async function refreshRoutingSettings() {
     canonicalizeExitRules(); // display order == match priority; dangling refs from a hand edit become ungrouped rows
     const obsCb = $("#observe-dns"); if (obsCb) obsCb.checked = state.observeDns; // the box is in the DOM even while another page shows — keep it honest
     renderLocalSubnets();
+    renderAdvertisedSubnets();
     renderExitRouting();
     renderCapture();
   } catch {}
@@ -367,9 +381,44 @@ async function copyText(text, label) {
   }
 }
 
+// Plan exit-node-lan-access: parse an advertised CIDR the way the server's LanCidr does (/8..32, host bits masked) — for the overlap warning below.
+function parseAdvertised(s) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(String(s || "").trim());
+  if (!m) return null;
+  const o = [+m[1], +m[2], +m[3], +m[4]];
+  if (o.some((x) => x > 255)) return null;
+  const p = +m[5];
+  if (p < 8 || p > 32) return null; // same policy as the server: /0../7 and bare IPs are not acceptable advertisements
+  const ip = ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
+  const mask = p >= 32 ? 0xFFFFFFFF : (0xFFFFFFFF << (32 - p)) >>> 0; // JS shifts mod 32 — /32 needs the explicit branch
+  return { ip: (ip & mask) >>> 0, p };
+}
+
+// Two CIDRs overlap iff their network addresses agree at the SHORTER prefix.
+function cidrsOverlap(a, b) {
+  const m = Math.min(a.p, b.p);
+  const mk = m >= 32 ? 0xFFFFFFFF : (0xFFFFFFFF << (32 - m)) >>> 0;
+  return ((a.ip & mk) >>> 0) === ((b.ip & mk) >>> 0);
+}
+
 function renderPeers() {
   const peers = state.st.peers || [];
   $("#peers-empty").style.display = peers.length ? "none" : "";
+  // Plan exit-node-lan-access: two gateways claiming overlapping prefixes — longest prefix wins, exact ties fall to directory order. Surface the collision instead of letting it silently pick one.
+  const warnEl = $("#peers-lan-warn");
+  if (warnEl) {
+    const gws = peers.filter((p) => p.gateway && (p.lanSubnets || []).length > 0).map((p) => ({ name: p.name || String(p.nodeId).slice(0, 8), subs: (p.lanSubnets || []).map(parseAdvertised).filter(Boolean) }));
+    const hits = [];
+    for (let i = 0; i < gws.length; i++)
+      for (let j = i + 1; j < gws.length; j++) {
+        let hit = false;
+        for (const a of gws[i].subs) for (const b of gws[j].subs) if (cidrsOverlap(a, b)) { hit = true; break; } // one colliding pair per duo is enough to point at it
+        if (hit) hits.push(`${gws[i].name} and ${gws[j].name}`);
+      }
+    warnEl.classList.toggle("hidden", hits.length === 0);
+    warnEl.style.color = "var(--warn)"; // the established inline-warning color — no dedicated class in this stylesheet yet
+    warnEl.textContent = hits.length ? `overlapping advertised LANs: ${hits.join("; ")} — longest prefix wins, exact ties fall to directory order` : "";
+  }
   $("#peers tbody").innerHTML = peers
     .map((p) => {
       const name = p.name || (p.nodeId ? p.nodeId.slice(0, 8) + "…" : "?");
@@ -379,6 +428,7 @@ function renderPeers() {
         <td class="name">${esc(name)}${p.gateway ? ' <span class="badge key">exit</span>' : ""}${p.version ? ` <span class="dim mono" style="font-weight:400">v${esc(p.version)}</span>` : ""}</td>
         <td class="mono">${esc(p.overlayIp || "—")}</td>
         <td class="mono dim">${esc(p.dnsName || "—")}</td>
+        <td class="mono dim" title="${p.gateway ? "LAN subnets this exit node advertises reaching — peers route them here (longest prefix wins)" : ""}">${(p.lanSubnets || []).length ? esc(p.lanSubnets.join(", ")) : "—"}</td>
         <td>${p.online ? '<span class="badge key">online</span>' : `<span class="badge" title="${esc(p.lastSeenUtc || "")}">offline</span>`}</td>
         <td class="row-actions">
           <button data-peer-toggle="${esc(p.nodeId)}" class="${eff === "block" ? "" : "danger"}">${eff === "block" ? "unblock" : "block"}</button>
@@ -920,6 +970,19 @@ if (saveLocalSubnetsBtn) saveLocalSubnetsBtn.onclick = async () => {
     await api("/api/routing", { method: "PUT", body: JSON.stringify({ localSubnets: list }) });
     state.localSubnets = list;
     toast("local subnets saved");
+  } catch (e) { toast(e.message, true); }
+};
+
+// ---- routing: advertised LANs ------------------------------------------------------------------
+const saveAdvertisedBtn = $("#save-advertised-subnets");
+if (saveAdvertisedBtn) saveAdvertisedBtn.onclick = async () => {
+  const list = $("#advertised-subnets").value.split(",").map((s) => s.trim()).filter(Boolean);
+  try {
+    await api("/api/routing", { method: "PUT", body: JSON.stringify({ advertisedSubnets: list }) }); // the server validates each CIDR — a bad one is a 400 with its reason, nothing saved
+    const data = await api("/api/routing");
+    state.advertisedSubnets = data.advertisedSubnets || []; // re-read: entries come back in canonical form ("192.168.50.7/24" → "192.168.50.0/24") and deduped
+    renderAdvertisedSubnets();
+    toast("advertised LANs saved — peers pick them up at the next re-registration"); // plan exit-node-lan-access: captured into Register on (re)connect, not pushed live in v1
   } catch (e) { toast(e.message, true); }
 };
 

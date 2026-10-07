@@ -97,8 +97,12 @@ public sealed class MacPlatform : IClientPlatform
         MacNetConfig.AddTunnelRoute(ip, _overlayIp);
     }
 
+    // Plan exit-node-lan-access v1 scope: advertised-LAN subnet routing ships for Linux desktop only. The router catches this once and degrades to per-IP rules (a macOS `route -net` port is the natural follow-up).
+    public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException("advertised-LAN subnet routing is not supported on macOS in v1");
+
     public void RemoveDirectRoute(IPAddress ip) => MacNetConfig.RemoveDirectRoute(ip); // best effort by contract — destination-matched delete needs no stored state
     public void RemoveTunnelRoute(IPAddress ip) => MacNetConfig.RemoveTunnelRoute(ip);
+    public void RemoveTunnelSubnet(string cidr) { } // nothing was ever installed on this platform — best-effort by contract
 
     public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); both pf marker blocks a killed run left behind (DNS redirection + exit-node NAT) and per-destination host routes (plan local-exit-node)
 }

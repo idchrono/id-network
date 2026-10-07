@@ -13,6 +13,10 @@ public static class Rt
     public const int Table = 200;
     public const int PrioMarked = 99;   // fwmark rule: idnet's own traffic -> main table (loop avoidance)
     public const int PrioTunnel = 100;  // all other traffic -> tunnel table
+
+    /// <summary>Into-tunnel rules for ADVERTISED LAN subnets in LOCAL-default mode (plan exit-node-lan-access). Its own slot, deliberately: it must sit AFTER the fwmark rule so idnet's
+    /// own sockets keep their loop-avoidance escape, and it must NOT share priority 100 — <see cref="NetConfig.InstallGlobalTunnelDefault"/>/<see cref="NetConfig.RemoveGlobalTunnelDefault"/> delete "the first" rule at that priority without a selector, which would eat a subnet rule (or leave the catch-all behind) on a live mode switch.</summary>
+    public const int PrioTunnelSubnet = 101;
 }
 
 /// <summary>Kernel-networking glue shared by the Linux client and the desktop app: address the TUN, route the
@@ -143,6 +147,12 @@ public static class NetConfig
     public static void RemoveDirectRoute(IPAddress ip) => RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioMarked - 1} lookup main");
     public static void AddTunnelRoute(IPAddress ip) { RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}"); RunIpc(TunnelRouteCommand(ip)); } // delete-then-add: idempotent over stale state
     public static void RemoveTunnelRoute(IPAddress ip) => RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}");
+
+    /// <summary>Send an ADVERTISED LAN subnet into the tunnel — LOCAL-default mode only (plan exit-node-lan-access): traffic for a CIDR some gateway says it can reach goes through the mesh to get there. Own priority slot (<see cref="Rt.PrioTunnelSubnet"/>) so these rules coexist with, and are removed independently of, the catch-all at <see cref="Rt.PrioTunnel"/> (whose non-selective delete would eat them). Delete-then-add: idempotent over stale state. Linux-only — other platforms refuse by name in their platform layer.</summary>
+    public static void AddTunnelSubnet(string cidr) { RunIpcQuiet($"rule del to {cidr} priority {Rt.PrioTunnelSubnet} lookup {Rt.Table}"); RunIpc($"rule add to {cidr} priority {Rt.PrioTunnelSubnet} lookup {Rt.Table}"); }
+
+    /// <summary>Remove the into-tunnel rule for an advertised LAN subnet (best effort, never throws) — its gateway left or was demoted.</summary>
+    public static void RemoveTunnelSubnet(string cidr) => RunIpcQuiet($"rule del to {cidr} priority {Rt.PrioTunnelSubnet} lookup {Rt.Table}");
 
     /// <summary>Crash recovery: remove full-tunnel rules/table and the DNS-redirection chain left behind (also
     /// used as systemd ExecStopPost / launchd recovery). No server IP is known here, so on macOS this flushes the

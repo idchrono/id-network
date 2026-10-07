@@ -32,6 +32,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [Exit-node domain routing](features/exit-routing/exit-node-domain-routing.md) — Per-domain regex rules + default steer full-tunnel egress across gateways; hot-reloaded, DNS observation on all three desktop platforms
 * [Domain capture mode (observe-only)](features/exit-routing/domain-capture-mode.md) — Observe DNS with zero exit rules, record every resolved domain per session, bulk-create rules from what was captured
 * [Local exit node (direct internet)](features/exit-routing/local-exit-node.md) — "local" as a first-class exit choice: per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh
+* [LAN access through an exit node](features/exit-routing/lan-subnet-access.md) — reach the physical LAN behind a gateway: manual CIDR declaration, `LanSubnets` directory propagation, subnet-aware pick + into-tunnel rules for LOCAL-default (v1 Linux full tunnel)
 * [Routing settings store (routing.json)](features/exit-routing/routing-settings.md) — Machine-local routing file: LAN-bypass subnets + exit-node block, watcher-hot-reloaded into live sessions
 * [macOS exit-node NAT (pf)](features/exit-routing/pf-nat.md) — Marker block in /etc/pf.conf: NATs the overlay space out the WAN + passes its flows — the pf twin of Linux' MASQUERADE
 

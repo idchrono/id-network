@@ -27,6 +27,7 @@ internal static class RoutingEndpoints
         app.MapGet("/api/routing", (HttpContext ctx) => ApiResults.Authorized(ctx, o.Token) ? ApiResults.Ok(ctx, new
             {
                 localSubnets = o.App.Routing.LocalSubnets,
+                advertisedSubnets = o.App.Routing.AdvertisedSubnets, // plan exit-node-lan-access: the LAN CIDRs this device advertises through its exit node (advertised only while the exit role is active)
                 exitRulesEnabled = o.App.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
                 observeDns = o.App.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
                 exitNodes = new
@@ -59,7 +60,11 @@ internal static class RoutingEndpoints
                         groupDtos = gn.Deserialize<List<ExitGroupDto>>(ApiResults.Json)?.ToList();
                 }
 
-                // The exit block first: it is the only mutation that can fail validation (group names/refs, regexes), and a 400 must never leave a partial save.
+                // Advertised LAN subnets (plan exit-node-lan-access): a present array replaces ([] clears), absent/null keeps. It can FAIL validation like the exit block below, so it lands first — a 400 must never leave a partial save.
+                if (body.TryGetPropertyValue("advertisedSubnets", out var asn) && asn is not null)
+                    if (o.App.Routing.SetAdvertisedSubnets(asn.Deserialize<List<string>>(ApiResults.Json)) is { } aerr) return ApiResults.Err(ctx, aerr, StatusCodes.Status400BadRequest);
+
+                // The exit block: it can fail validation too (group names/refs, regexes), and a 400 must never leave a partial save.
                 if (defPresent || rules is not null || groupDtos is not null)
                     if (o.App.Routing.MergeExitBlock(defPresent, defValue, rules, groupDtos?.Select(g => new ExitNodeGroup(g.Name ?? "", g.Gateway ?? "")).ToList()) is { } err) return ApiResults.Err(ctx, err, StatusCodes.Status400BadRequest);
 

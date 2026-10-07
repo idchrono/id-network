@@ -4,7 +4,7 @@ title: Local exit node (direct-internet gateway)
 description: "local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh, driven by DNS observation.
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-06T12:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-10-07T00:00:00Z }
 sources:
   - id: plan
     resource: plans/archive/features/local-exit-node.md
@@ -60,6 +60,10 @@ Make "this machine's own internet" a selectable exit destination, on equal footi
 
 - Clean disconnect: `TeardownAsync` disposes the router BEFORE `TeardownFullTunnel` (per-destination routes first, then the global rule/table flush) — dispose also unsubscribes from the map so a racing answer cannot re-apply mid-teardown.
 - Crash: applied sets are mirrored to `~/.config/idnet/local-exit-routes.json` on every apply (atomic temp+rename); each platform's `CleanupRouting()` calls `LocalExitRouter.CleanupLeftovers`, which removes whatever the file lists and clears it — idempotent, never throws, corrupt files just get deleted.
+
+## Advertised LAN subnets
+
+The router's second job ([LAN access through an exit node](lan-subnet-access.md)): while running LOCAL-default it also installs each gateway-advertised subnet as a CIDR rule pointing at the tunnel (`PrioTunnelSubnet = 101`, lookup 200 — above `PrioMarked` so SO_MARK escapes never loop, and off slot 100 because global-default install/remove delete non-selectively there). The applied set is mirrored into the same state file (crash-recovered + removed by `cleanup-routing`) and tracks live changes via `MeshNode.AdvertisedSubnetRoutesChanged`. On platforms whose `AddTunnelSubnet` throws `PlatformNotSupportedException` (macOS/Windows in v1) it logs once, sets a session-lifetime flag and skips subnets entirely — per-IP routing keeps working.
 
 # Interface & capability flag
 

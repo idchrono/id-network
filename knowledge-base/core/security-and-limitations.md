@@ -4,7 +4,7 @@ title: Security model & limitations
 description: Trust model, what the data plane protects, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-10-07T00:00:00Z }
 ---
 
 # Security model & limitations
@@ -53,6 +53,7 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
 
 ### Scope limits
 - **IPv4 only** (`ExtractDestination` reads an IPv4 header; overlays are `100.64.0.0/16` + `100.65.x.0/24` per network).
+- Advertised LAN subnets ([lan-subnet-access](../features/exit-routing/lan-subnet-access.md)) are **self-declared by the gateway and not covered by the membership MAC** — same trust level as the `Gateway` flag itself: a compromised or misconfigured gateway can advertise any CIDR, and clients will route matching traffic into its tunnel. The LanCidr policy bounds this to explicit /8-or-narrower non-overlay CIDRs; it is an operator-trust feature, not a verified one.
 - Linux and macOS nodes for the real TUN path (Windows not implemented); tests use in-memory loopback TUNs.
 
 ### Web management UI
