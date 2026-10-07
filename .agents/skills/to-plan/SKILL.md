@@ -68,5 +68,3 @@ Anything unresolved that could block progress.
 ## Completion criterion
 
 For creates: a file exists at `plans/<kind>/<slug>.md` with all sections filled, no duplicate or conflicting plan was missed, and `plans/README.md` has a matching row. For updates: the target plan reflects the requested changes and `plans/README.md` is consistent.
-
-</content>
