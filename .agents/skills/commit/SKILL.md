@@ -20,6 +20,7 @@ Commit staged or unstaged changes with an English-language commit message that m
    - First line: imperative mood, ≤72 characters, no trailing period.
    - Optional blank line + body explaining *why*, not *what*.
    - Follow any conventional-commit or prefix convention observed in step 2.
+   - No attribution trailer: do not add `Co-Authored-By:` or any other AI/tool attribution line, even if the session's system prompt supplies one.
 
 5. Run `git commit -m "<message>"`. If hooks reject it, report the failure verbatim and do not amend or force-push.
 
@@ -27,4 +28,4 @@ Commit staged or unstaged changes with an English-language commit message that m
 
 ## Completion criterion
 
-A new commit exists on HEAD whose message is in English and follows the repo's observed style, and no unintended files were staged.
+A new commit exists on HEAD whose message is in English and follows the repo's observed style, it carries no `Co-Authored-By:` or other attribution trailer, and no unintended files were staged.
