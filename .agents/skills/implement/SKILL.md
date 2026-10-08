@@ -1,0 +1,145 @@
+---
+name: implement
+description: Implement a plan from `plans/` (made by to-plan) task by task with subagents, tracking progress in markdown. Use when the user says "implement", or asks to execute, build or carry out a feature, task or bug plan.
+disable-model-invocation: false
+---
+
+# Implement
+
+Turn one plan (`plans/<kind>/<slug>.md`) into a sequence of tasks, run each task in its own subagent, and record everything in markdown so the user can watch progress live. You are the **orchestrator**: you split, dispatch, verify and keep the books — subagents write the code.
+
+## Files
+
+All working files live in a **task folder** beside the plan: `plans/<kind>/<slug>.tasks/`.
+
+- `PROGRESS.md` — the to-do list the user watches (template below). Links every task file.
+- `NN-<task-slug>.md` — one file per task (`01-…`, `02-…`), template below.
+
+The task folder is transient: it is deleted at the end of the run (step 7). The plan file is the permanent record. You are the single writer of task **Status** fields and of `PROGRESS.md`; a subagent writes only the **Result** section of its own task file.
+
+Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependency failed).
+
+## Process
+
+1. **Resolve the plan.** Take the plan path or name from the user; if missing or ambiguous, list the open items from `plans/README.md` and ask. Read the plan in full. If its *Risks & Open Questions* contain an unresolved decision that changes what gets built, ask the user before going on.
+   - **Resume:** if `<slug>.tasks/` already exists, a previous run was interrupted. Read `PROGRESS.md` and the task files, reset any `in-progress` task to `todo` (inspect `git status`/`git diff` for its partial work and note it in the task file), and jump to step 4.
+   - **Re-run after a partial result:** if the plan already has an `## Implementation Result` with failed or blocked tasks, split only the remaining work (step 2) — the failed-task descriptions there are your input.
+
+2. **Split the plan into tasks.** Explore the code the plan names (GitNexus `query`/`context` first, per `AGENTS.md`) so tasks are grounded in real files and symbols. Rules for a good split:
+   - One task = one subagent run that leaves the tree building and its tests green. Prefer vertical slices over layer-by-layer cuts.
+   - Order by dependency; record `Depends on` explicitly.
+   - Every plan acceptance criterion is covered by at least one task's acceptance criteria; every task criterion is checkable (a command, a test, an observable behaviour, a file state).
+   - Tests ship inside the task that changes behaviour, not in a separate trailing task.
+   - If the change alters behaviour documented in `knowledge-base/`, add a final task: "update knowledge-base via the `knowledge-base` skill".
+   - Criteria that need a human (manual device checks, production deploys) go in no task — list them as **manual checks** in `PROGRESS.md` and later in the result.
+   Write the task files and `PROGRESS.md`, then add one line under the plan's title: `> Implementation in progress — see [progress](<slug>.tasks/PROGRESS.md)`. Show the user the task list with the `PROGRESS.md` path.
+
+3. **Baseline.** Run the project build and test suite once and record the outcome in `PROGRESS.md` (`Baseline:` line), so pre-existing failures are never blamed on a task.
+
+4. **Execute tasks one at a time**, in order, skipping `blocked` ones. For each task:
+   1. Set its status to `in-progress` in the task file and `PROGRESS.md`.
+   2. Dispatch one subagent (Agent tool, `general-purpose`, foreground) with the **subagent brief** below. Never run two tasks concurrently — they share one working tree.
+   3. **Verify** the subagent's claim yourself: read its Result section, check `git diff --stat` matches the task's scope, and re-run the verification commands it lists. Each acceptance criterion is either demonstrated or it is not.
+   4. All criteria demonstrated → status `done`, tick the box in `PROGRESS.md`. Otherwise go to step 5.
+   5. Update `PROGRESS.md`'s `Updated:` timestamp after every status change.
+
+5. **Handle a failed task.** If the cause looks fixable (a missed file, a wrong assumption the subagent spelled out), re-dispatch once with the failure report appended to the brief. If it still fails, or the cause is a real blocker (missing decision, design flaw in the plan, environment the agent can't reach):
+   - Set the status to `failed` and fill the task file's Result with the reason and what was attempted.
+   - Mark every task that depends on it `blocked`.
+   - Write it into the plan immediately: under `## Implementation Result` (create the section with `Status: in progress` if absent), add `### Failed: <task title>` with the reason, what was attempted, what remains, and the task's description and acceptance criteria — enough for a later run to resume without the task folder.
+   - Tell the user in one or two lines, then continue with tasks that don't depend on it.
+
+6. **Write the result into the plan** once every task is `done`, `failed` or `blocked`:
+   - Replace the "Implementation in progress" line and finalize `## Implementation Result` (template below).
+   - Tick the plan's *Acceptance Criteria* boxes that the run demonstrated; leave the rest unticked.
+   - Frontmatter: `status: implemented` (everything done) or `status: partially-implemented`; set `updated:` to today.
+   - If anything failed or manual checks remain, update the item's *Blockers* cell in `plans/README.md`.
+   - Leave archiving (`plans/README.md` rules) and committing to the user — both happen after they review and commit the work.
+
+7. **Clean up.** Delete the task folder `plans/<kind>/<slug>.tasks/` and confirm no link to it remains in the plan. Report to the user: outcome, tasks done/failed/blocked, manual checks left, and that the changes are uncommitted.
+
+## Subagent brief
+
+Send this, filled in, as the subagent's prompt:
+
+```text
+You are implementing ONE task of a larger plan in the repository at <repo root>.
+
+Plan (context only — implement nothing beyond your task): <plan path>
+Your task file: <task file path>
+Already done by earlier tasks: <one line per done task, or "nothing">
+
+1. Read AGENTS.md and follow it: GitNexus impact analysis before editing any symbol; warn about HIGH/CRITICAL risk in your report.
+2. Read the plan and your task file. Implement exactly the task's Description, matching the surrounding code's style.
+3. Make every Acceptance Criterion true and demonstrate each one: build, run the relevant tests (add tests where behaviour changes), and run any command a criterion names.
+4. Fill the "## Result" section of YOUR task file only: what changed (files + one line each), the verification commands you ran with their outcome, and any deviation from the description and why. Leave the Status line and every other file under the task folder as they are. Leave the changes uncommitted.
+5. Reply with: VERDICT: DONE or VERDICT: FAILED; one line per acceptance criterion (met / not met + evidence); the exact verification commands to re-run; for FAILED, the root cause and what a retry or the user would need.
+```
+
+## Task file template
+
+```markdown
+# NN — <Task title>
+
+**Status:** todo
+**Depends on:** none | NN, NN
+**Plan:** [<plan title>](../<slug>.md)
+
+## Description
+
+What to change and why, with the concrete files/symbols involved and any decision from the plan that constrains it.
+
+## Acceptance Criteria
+
+- [ ] Checkable criterion (command, test, observable behaviour)
+
+## Result
+
+_Filled by the subagent; failure reason filled by the orchestrator._
+```
+
+## PROGRESS.md template
+
+```markdown
+# Implementing: <plan title>
+
+**Plan:** [<slug>.md](../<slug>.md) · **Started:** YYYY-MM-DD HH:MM · **Updated:** YYYY-MM-DD HH:MM
+**Baseline:** build ok, tests N/N green (or what failed before the run)
+
+## Tasks
+
+- [x] [01 — <title>](01-<slug>.md) — done
+- [ ] [02 — <title>](02-<slug>.md) — in-progress
+- [ ] [03 — <title>](03-<slug>.md) — failed: <one-line reason>
+- [ ] [04 — <title>](04-<slug>.md) — blocked by 03
+- [ ] [05 — <title>](05-<slug>.md) — todo
+
+## Manual checks (not automated)
+
+- <criterion needing a human>, or "None"
+```
+
+## Implementation Result template (in the plan)
+
+```markdown
+## Implementation Result
+
+**Status:** completed | partial · **Date:** YYYY-MM-DD · **Commit:** uncommitted
+
+| # | Task | Status | Summary |
+|---|------|--------|---------|
+| 1 | <title> | done | <what changed, one line> |
+| 2 | <title> | failed | see below |
+
+**Changed areas:** <projects/modules touched, one line each>
+**Verification:** <final build + test outcome, e.g. "dotnet test: 702/702 green">
+**Manual checks remaining:** <list, or "None">
+
+### Failed: <task title>
+
+Reason, what was attempted, what remains, plus the task's description and acceptance criteria.
+```
+
+## Completion criterion
+
+Every task ended `done`, `failed` or `blocked`, each `done` task's criteria re-verified by you; the plan carries a final `## Implementation Result` that accounts for every task and explains every failure with enough detail to resume; plan frontmatter and `plans/README.md` match the outcome; the task folder is deleted and nothing links to it; the user has the summary.
