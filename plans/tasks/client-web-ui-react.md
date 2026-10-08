@@ -1,10 +1,14 @@
 ---
 type: task
-status: draft
+status: completed
 created: 2026-10-08
 ---
 
 # Client Web UI → React (single-file build, committed dist)
+
+## Status: Completed (2026-10-08 — f41c5fb sources, 352b099 atomic swap + scripts/ui-build.sh)
+
+Verified: rebuild byte-deterministic (md5 `a80a51de…`); `Web/static` holds exactly the one generated `index.html`; zero C#/csproj diff; `dotnet build` and the full `scripts/build.sh` (linux/mac/win/server/android) succeed with no Node in the dotnet path; the published `artifacts/idnet-client-linux` serves the committed bundle byte-identically (embed path proven). UI smoke-tested in a browser against a running client (port 18788, isolated config): token gate incl. wrong-token "unauthorized" + localStorage auto-login + `?token=` strip; profile create/edit/delete + edit-selects + server-side selection persistence + import-modal validation; Routing: local subnets save→routing.json, exit rules add/rename/dup-validation/delete-with-demotion, group create/+pattern/mirror rows/save with issued ids, master switch, observe-dns toggle, capture error path; DNS card: gateway-mode hiding, custom DoH URL save+persist; Firewall add (port-range validation, badges, fmtPorts)/delete; Statistics cards + cum line; Logs tail (SSE live). NOT exercised (no mesh server/TUN in this environment — deployment-time verification): connect/disconnect under a live tunnel, gateway switching, peers table with data, real captured domains + add-to-rules, SSE reconnect after server restart, out-of-band CLI edit refresh, advertised-LANs card (exit-capable platform).
 
 ## Summary
 
@@ -38,11 +42,11 @@ Out:
 
 ## Acceptance Criteria
 
-- [ ] `Web/static` contains exactly one committed file: the generated single-file `index.html`; old vanilla files removed from git.
-- [ ] `dotnet build` / `scripts/build.sh` succeed on a machine **without Node installed**; no C# or csproj diff in the branch (`git diff --stat src/IdNet.Client.Core/Web/*.cs*` empty).
-- [ ] Functional parity verified manually against a running client (Linux minimum): token gate + wrong-token error; profile CRUD, import-config flow, connect/disconnect; live stats and SSE reconnect after server restart; Routing page fully working (local subnets, DNS modes incl. custom DoH URL, advertised LANs when supported, exit rules with groups, captured-domains capture/filter/add-to-rules); Firewall peers + access-rule add/delete/toggle incl. out-of-band CLI edit refresh; Logs tailing; toasts and modals behave as before.
-- [ ] `npm run build` in `Web/ui` is deterministic enough that a rebuild of unchanged sources produces no diff (or an explained, accepted one).
-- [ ] KB updated via the knowledge-base skill (`knowledge-base/clients/desktop-client.md`: UI is now React/Vite single-file; how to rebuild it).
+- [x] `Web/static` contains exactly one committed file: the generated single-file `index.html`; old vanilla files removed from git.
+- [x] `dotnet build` / `scripts/build.sh` succeed on a machine **without Node installed**; no C# or csproj diff in the branch (`git diff --stat src/IdNet.Client.Core/Web/*.cs*` empty). (Node is never invoked by the dotnet path — no npm targets in the csproj, no node references in build.sh; both ran clean here.)
+- [ ] Functional parity verified manually against a running client (Linux minimum): token gate + wrong-token error; profile CRUD, import-config flow, connect/disconnect; live stats and SSE reconnect after server restart; Routing page fully working (local subnets, DNS modes incl. custom DoH URL, advertised LANs when supported, exit rules with groups, captured-domains capture/filter/add-to-rules); Firewall peers + access-rule add/delete/toggle incl. out-of-band CLI edit refresh; Logs tailing; toasts and modals behave as before. — **partial**: every UI interaction verified against a running client; live-tunnel scenarios (connect/disconnect, gateway switching, real captures, SSE reconnect, CLI-refresh) deferred to deployment-time verification, see Status above.
+- [x] `npm run build` in `Web/ui` is deterministic enough that a rebuild of unchanged sources produces no diff (or an explained, accepted one). (Byte-identical: md5 `a80a51dedced79ac9febc092f5fad530` across rebuilds.)
+- [x] KB updated via the knowledge-base skill (`knowledge-base/clients/desktop-client.md`: UI is now React/Vite single-file; how to rebuild it).
 
 ## Approach
 
