@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI, service mode, full-tunnel connections with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T05:30:00Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-10-08T08:57:39Z }
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -113,7 +113,8 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 |---|---|
  | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` capability boolean + reason string — the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
 | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
- | `POST /api/connect` | `{profileId?}` → 202 when starting (every connection is full tunnel); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
+| `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
+  | `POST /api/connect` | `{profileId?}` → 202 when starting (every connection is full tunnel); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
  | `GET /api/profiles` | `{profiles:[…], activeId}` — `activeId` is the persisted selection (see above) |
  | `POST /api/selection` | `{profileId?}` — persist which profile to connect with next; the UI calls it on every dropdown change so a reopened window restores it → 200 `{ok}`; **400** unknown target. A legacy `mode` field in the body is ignored |
@@ -129,7 +130,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
  route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=` query parameter, which the UI consumes on load. The page splits into five views behind a nav bar — **Connection** (the connection card with
   profiles, the machine-wide DNS egress card, and the Exit Node panel while connected), **Routing** (local subnets — the LAN bypass list),
- **Firewall** (mesh devices + per-peer access rules), **Statistics** (live speed/traffic counters and the drop history) and **Logs**; Connection is the default on load and after every
+ **Firewall** (mesh devices + per-peer access rules), **Statistics** (live speed/traffic counters, the drop history, plus a "clear" button that resets the persistent journal) and **Logs**; Connection is the default on load and after every
  token entry. All views share one SSE stream, so log lines, stats and peer updates keep flowing while another page
  is shown.
 
@@ -194,8 +195,10 @@ A `StatsStore` (owned by `DesktopApp`, wired to the `Engine`) samples the active
 - **Lifetime cumulative + history** — delta-once totals accumulated across sessions, persisted to
   **`~/.config/idnet/stats.json`** (`{"version":1,"cumulative":{…},"sessions":[…],"drops":[…]}`), atomic
   tmp+rename, 0600, lists capped at 200 entries (the cumulative is unbounded; a wrong `version` reseeds fresh).
-  Flushed every 10 s when the counters moved, on session start/end, on drop/restore, and once more in
-  `Shutdown` — a crash loses at most one flush interval.
+   Flushed every 10 s when the counters moved, on session start/end, on drop/restore, and once more in
+   `Shutdown` — a crash loses at most one flush interval.
+- **Clearing** (`StatsStore.Clear`, behind `POST /api/stats/clear`) — the Statistics page's "clear" button resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately). A live session is untouched — its counters are since-session-start and keep flowing; accounting is delta-based, so only post-clear deltas land in the new baseline.
+
 
 Counted (`TrafficStats`, raised by `MeshNode`):
 
