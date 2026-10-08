@@ -161,6 +161,68 @@ public class StatsTests : IDisposable
 
     private const int StatsStoreMaxListed = 200; // mirrors StatsStore.MaxListed — keep the cap visible in the test
 
+    // ---- clearing ------------------------------------------------------------------------------
+
+    [Fact]
+    public void Clear_Resets_The_Journal_And_Counting_Starts_Fresh_From_Now()
+    {
+        var now = 0L;
+        long tx = 0, rx = 0;
+        using var store = new StatsStore(PathIn(_dir, "clear.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
+        store.SetCounterSource(() => Ts(txBytes: tx, rxBytes: rx));
+        store.BeginSession(Session());
+        tx = 1000; rx = 500; now = 1000; store.Tick();
+
+        var t = DateTime.UtcNow;
+        store.RecordLinkLost(t, "no-reply", null, 2.0, 1);
+        Assert.Equal(1000, store.Snapshot().Cumulative.TxBytes);
+        Assert.Single(store.Snapshot().Drops);
+
+        tx = 2500; rx = 900; now = 2000; store.Tick(); // pre-clear traffic lands in the journal first…
+        var fired = 0;
+        store.Updated += _ => Interlocked.Increment(ref fired);
+        store.Clear();
+
+        Assert.Equal(1, fired); // pushes a frame right away so the UI zeroes without waiting for the next tick
+        var snap = store.Snapshot();
+        Assert.Equal(0, snap.Cumulative.TxBytes);
+        Assert.Equal(0, snap.Cumulative.RxBytes);
+        Assert.Equal(0, snap.Cumulative.ControlDrops);
+        Assert.Empty(snap.Drops);
+
+        tx = 3500; rx = 1400; now = 3000; store.Tick(); // only post-clear deltas count from here on
+        var c = store.Snapshot().Cumulative;
+        Assert.Equal(1000, c.TxBytes); // 3500 - 2500 — the pre-clear traffic is gone for good
+        Assert.Equal(500, c.RxBytes);
+
+        store.EndSession("disconnected", Ts(3500, 1400));
+        var rec = store.Snapshot().Sessions[0]; // a live session keeps its since-session-start counters — clear does not re-baseline it
+        Assert.Single(store.Snapshot().Sessions);
+        Assert.Equal(3500, rec.TxBytes);
+    }
+
+    [Fact]
+    public void Clear_Persists_The_Reset_To_Disk()
+    {
+        var path = PathIn(_dir, "clear-persist.json");
+        using (var store = new StatsStore(path, tickInterval: TimeSpan.Zero, nowMs: () => 0))
+        {
+            store.SetCounterSource(() => Ts(txBytes: 1000));
+            store.BeginSession(Session());
+            store.EndSession("disconnected", Ts(1000));
+            Assert.Equal(1000, store.Snapshot().Cumulative.TxBytes);
+
+            store.Clear(); // flushes the zeroed journal itself — no FinalFlush needed for it to stick
+        }
+
+        using var reloaded = new StatsStore(path, tickInterval: TimeSpan.Zero, nowMs: () => 0);
+        var c = reloaded.Snapshot().Cumulative;
+        Assert.Equal(0, c.TxBytes);
+        Assert.Equal(0, c.ControlDrops);
+        Assert.Empty(reloaded.Snapshot().Sessions);
+        Assert.Empty(reloaded.Snapshot().Drops);
+    }
+
     // ---- persistence --------------------------------------------------------------------------
 
     [Fact]

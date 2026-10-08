@@ -214,6 +214,26 @@ public sealed class StatsStore : IDisposable
         Updated?.Invoke(Snapshot());
     }
 
+    // ---- clearing ---------------------------------------------------------------------------
+
+    /// <summary>Resets the journal — cumulative totals plus drop/session history, in memory AND on disk — so counting starts fresh from now. A live session is untouched: its counters are since-session-start and keep flowing as-is; only deltas after the clear land in the new baseline (accounting is delta-based).</summary>
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            _cumTxBytes = 0; _cumRxBytes = 0; _cumTxPackets = 0; _cumRxPackets = 0;
+            _cumUdpTxBytes = 0; _cumUdpRxBytes = 0;
+            _cumNoPeer = 0; _cumNoExit = 0; _cumUnroutable = 0; _cumQueueOverflow = 0;
+            _cumRxAuthFailed = 0; _cumStaleSessions = 0; _cumAccessBlocked = 0;
+            _cumControlDrops = 0; _cumSessions = 0;
+            _sessions.Clear();
+            _drops.Clear();
+            _dirty = true;
+        }
+        Flush(); // persist the reset immediately — a crash right after must not resurrect the old journal
+        Updated?.Invoke(Snapshot()); // push the zeroed frame now, even when idle (Tick only pushes while a session is live)
+    }
+
     // ---- sampling + snapshot -------------------------------------------------------------
 
     /// <summary>One sample: add the live counters' delta to the cumulative, push the window, and (while a session

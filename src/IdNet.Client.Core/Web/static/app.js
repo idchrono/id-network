@@ -670,6 +670,14 @@ function renderStats(s) {
   renderDnsObs(s.dns); // DNS-observation verification indicators (plan exit-node-domain-rules), refreshed at 1 Hz with the frame
 }
 
+$("#stats-clear").onclick = async () => { // wipes the persistent journal only; live session counters are since-session-start and keep flowing as-is
+  if (!confirm("reset all-time statistics?")) return;
+  try {
+    await api("/api/stats/clear", { method: "POST" }); // zeroes cumulative + drop history in memory AND on disk — the SSE frame from Clear() re-renders without waiting for the next tick
+    toast("statistics cleared");
+  } catch (e) { toast(e.message, true); }
+};
+
 // The "is it actually observing?" panel on the Routing page: whether system DNS is captured through the local resolver,
 // which upstreams answers come from, how many names are mapped right now, and what was observed most recently.
 function renderDnsObs(d) {
