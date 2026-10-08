@@ -38,7 +38,7 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
 
 4. **Execute tasks one at a time**, in order, skipping `blocked` ones. For each task:
    1. Set its status to `in-progress` in the task file and `PROGRESS.md`.
-   2. Dispatch one subagent (Agent tool, `general-purpose`, foreground) with the **subagent brief** below. Never run two tasks concurrently — they share one working tree.
+    2. Dispatch one subagent (Agent tool, `general-purpose`, foreground) with the **subagent brief** below. Execute strictly one task at a time: never launch more than one subagent in parallel and wait for it to finish before dispatching the next — tasks share one working tree.
    3. **Verify** the subagent's claim yourself: read its Result section, check `git diff --stat` matches the task's scope, and re-run the verification commands it lists. Each acceptance criterion is either demonstrated or it is not.
    4. All criteria demonstrated → status `done`, tick the box in `PROGRESS.md`. Otherwise go to step 5.
    5. Update `PROGRESS.md`'s `Updated:` timestamp after every status change.
