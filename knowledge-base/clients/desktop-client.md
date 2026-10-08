@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI, service mode, full-tunnel connections with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-10-08T08:57:39Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T19:22:18Z }
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -127,12 +127,21 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
  | `GET/PUT /api/routing` | machine-local routing settings: `GET` `{localSubnets:[…]}`; `PUT {localSubnets:[…]}` replaces the whole list (entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time) → 200 `{ok}`. Persisted to `routing.json`, applied at connect |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
-Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
- route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=` query parameter, which the UI consumes on load. The page splits into five views behind a nav bar — **Connection** (the connection card with
-  profiles, the machine-wide DNS egress card, and the Exit Node panel while connected), **Routing** (local subnets — the LAN bypass list),
- **Firewall** (mesh devices + per-peer access rules), **Statistics** (live speed/traffic counters, the drop history, plus a "clear" button that resets the persistent journal) and **Logs**; Connection is the default on load and after every
- token entry. All views share one SSE stream, so log lines, stats and peer updates keep flowing while another page
- is shown.
+The SPA is a **single generated file** — `Web/static/index.html`, a React 19 + TypeScript + Vite bundle (JS + CSS inlined
+by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web/ui/`; it replaced the hand-written vanilla
+`app.js` + `style.css` in 2026-10 (a 1-for-1 behavior port that keeps every element id). It is served from **embedded resources**
+through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
+query parameter, which the UI consumes on load. The page splits into five views behind a nav bar — **Connection** (the connection
+card with profiles, the machine-wide DNS egress card, and the Exit Node panel while connected), **Routing** (local subnets —
+the LAN bypass list), **Firewall** (mesh devices + per-peer access rules), **Statistics** (live speed/traffic counters, the drop
+history, plus a "clear" button that resets the persistent journal) and **Logs**; Connection is the default on load and after
+every token entry. All views share one SSE stream, so log lines, stats and peer updates keep flowing while another page is
+shown; every page stays mounted and is only class-hidden, so form drafts survive navigation.
+
+**Rebuilding the UI**: run `scripts/ui-build.sh` (needs Node.js 20+; `npm ci` + `npm run build`) and commit the regenerated
+`Web/static/index.html` together with the `Web/ui` change — dotnet builds never invoke Node and embed whatever is committed,
+so a forgotten regeneration ships the old UI. The build is deterministic (unchanged sources → byte-identical dist);
+`Web/ui/node_modules/` is git-ignored.
 
 ## DNS (plan server-controlled-dns)
 

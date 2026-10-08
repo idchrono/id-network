@@ -35,14 +35,14 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs RoutingSettings.cs GatewayDnsSettings.cs CapturedDomainsFile.cs
   Tunnel/        Engine.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
                  LocalExitRouter.cs GatewayDns.cs SystemNameservers.cs PublicSuffixList.cs public_suffix_list.dat
-  Web/           ClientWebServer.cs *Endpoints.cs EmbeddedUi.cs ApiResults.cs static/
+  Web/           ClientWebServer.cs *Endpoints.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (React sources → scripts/ui-build.sh)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, /etc/resolver, pf
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
 src/IdNet.Client.Droid/                 # .NET for Android client (VpnService, activities, own ProfileStore) — see its README.md
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
 scripts/
-  build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh deploy-desktop.sh
+  build.sh ui-build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh deploy-desktop.sh
   deploy-client-exit.sh deploy-client-node.sh url-scheme.sh
   build.ps1 install-service-windows.ps1 url-scheme-windows.ps1   # Windows: cross-build (+wintun.dll), LocalSystem service, idnet:// scheme
 ```

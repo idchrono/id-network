@@ -4,7 +4,7 @@ title: Client DNS egress modes (direct-doh / tunnel-doh / gateway)
 description: Machine-wide choice of where a full-tunnel desktop client's foreign-name lookups go — DoH from the machine itself (default), DoH through the mesh, or gateway-served DNS — with the provider pinned at connect as recursion guard and no plaintext fallback.
 tags: [client, dns, doh, linux, macos, windows]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T05:30:00Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T19:22:18Z }
 sources:
   - id: plan
     resource: plans/features/client-dns-modes.md
@@ -36,9 +36,12 @@ sources:
   - id: api
     resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
     title: dnsMode / dohProvider slots on GET/PUT /api/routing
-  - id: ui
-    resource: src/IdNet.Client.Core/Web/static/app.js
-    title: Connection-page DNS card, Connection-card dns line, Routing-page doh-aware observation panel
+  - id: ui-conn
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/ConnectionPage.tsx
+    title: Connection-page DNS card, Connection-card dns line (React SPA sources; built into Web/static/index.html)
+  - id: ui-routing
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/RoutingPage.tsx
+    title: Routing-page doh-aware observation panel
   - id: tests
     resource: tests/IdNet.Tests/ClientDnsModesTests.cs
     title: Pinning, no-fallback, provider routes, exclusion, engine mode matrix (settings store covered by RoutingSettingsTests)
