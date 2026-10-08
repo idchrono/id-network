@@ -1,10 +1,10 @@
 ---
 type: Domain
 title: Client DNS egress modes (direct-doh / tunnel-doh / gateway)
-description: Per-profile choice of where a full-tunnel desktop client's foreign-name lookups go — DoH from the machine itself (default), DoH through the mesh, or gateway-served DNS — with the provider pinned at connect as recursion guard and no plaintext fallback.
+description: Machine-wide choice of where a full-tunnel desktop client's foreign-name lookups go — DoH from the machine itself (default), DoH through the mesh, or gateway-served DNS — with the provider pinned at connect as recursion guard and no plaintext fallback.
 tags: [client, dns, doh, linux, macos, windows]
 status: stable
-generated: { by: agent/opencode-qwen3.8-27b, at: 2026-10-07T14:00:00Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T00:00:00Z }
 sources:
   - id: plan
     resource: plans/features/client-dns-modes.md
@@ -30,25 +30,25 @@ sources:
   - id: providers
     resource: src/IdNet.Client.Core/Storage/DohProviders.cs
     title: Provider preset table shared with the exit role (GatewayDnsSettings delegates)
-  - id: profile
-    resource: src/IdNet.Client.Core/Storage/ProfileStore.cs
-    title: Profile.DnsMode / Profile.DohProvider
+  - id: routing
+    resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
+    title: RoutingSettings.DnsMode / DohProvider, SetDns, SeedFromLegacyProfiles migration
   - id: api
-    resource: src/IdNet.Client.Core/Web/ProfilesEndpoints.cs
-    title: dnsMode / dohProvider on POST/PUT /api/profiles
+    resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
+    title: dnsMode / dohProvider slots on GET/PUT /api/routing
   - id: ui
     resource: src/IdNet.Client.Core/Web/static/app.js
-    title: Profile-editor DNS block, Connection-card dns line, doh-aware observation panel
+    title: Routing-page DNS section, Connection-card dns line, doh-aware observation panel
   - id: tests
     resource: tests/IdNet.Tests/ClientDnsModesTests.cs
-    title: Settings, pinning, no-fallback, provider routes, exclusion, engine mode matrix
+    title: Pinning, no-fallback, provider routes, exclusion, engine mode matrix (settings store covered by RoutingSettingsTests)
 ---
 
 # Purpose
 
 Every full-tunnel desktop session (Linux, macOS, Windows) runs a loopback resolver that answers `*.idnet` from the mesh
-directory. The profile's **DNS mode** decides what happens to every other name — and whether system DNS is redirected
-through that resolver at all:
+directory. The machine-wide **DNS mode** — one choice for every profile, configured on the web UI's Routing page — decides
+what happens to every other name, and whether system DNS is redirected through that resolver at all:
 
 | mode | local resolver | system DNS | foreign-name egress | provider sees |
 |---|---|---|---|---|
@@ -57,22 +57,30 @@ through that resolver at all:
 | `gateway` | zone-only, or forwarding to the captured upstreams while observation is wished | redirected only for observation | :53 rides the TUN; `MeshNode` steers it to a Dns-capable exit node ([gateway-served DNS](../../../README.md#dns-exit-node-served)) | the exit node's IP (its own provider choice) |
 
 An exit-node session never full-tunnels itself: zone-only resolver, no redirection, the mode is ignored. No protocol or
-server changes — the choice is purely client-side and old builds ignore the profile fields. Android is out of scope (v1).
+server changes — the choice is purely client-side machine state and the wire format is untouched. Android is out of scope (v1).
 
 # Settings & API
 
-- **Profile fields** — `Profile.DnsMode` (`"direct-doh"` | `"tunnel-doh"` | `"gateway"`; missing/unknown/null → `direct-doh`)
-  and `Profile.DohProvider` (preset `cloudflare` | `google` | `adguard` or an http(s) URL; default `cloudflare`). The legacy
-  `Dns`/`Doh*` keys of the archived dns-over-https profiles stay ignored and are dropped on the next save.
+- **Routing settings, not profile fields** — `RoutingSettings.DnsMode` (`"direct-doh"` | `"tunnel-doh"` | `"gateway"`;
+  missing/unknown → `direct-doh`) and `RoutingSettings.DohProvider` (preset `cloudflare` | `google` | `adguard` or an
+  http(s) URL; default `cloudflare`), stored as the `DnsMode`/`DohProvider` keys of `~/.config/idnet/routing.json`
+  ([store](../exit-routing/routing-settings.md)). DNS egress shapes every connection this device makes and has no
+  server-side meaning, so it lives with the LAN-bypass subnets, not in a saved *server* configuration. Never-set keys
+  are omitted from the file (pre-move shape kept). The brief per-profile shape this feature first landed in (`24f9267`)
+  moved here 2026-10-08: `SeedFromLegacyProfiles` migrates the ACTIVE profile's choice (else the first profile carrying
+  the keys) into routing.json once and never overwrites a configured value; profiles.json `DnsMode`/`DohProvider` keys
+  are ignored on load and dropped on the next save, as are the legacy `Dns`/`Doh*` keys of the archived dns-over-https
+  profiles.
 - **Provider table** — `DohProviders.Resolve(urlOrPreset)` (AdGuard = the *unfiltered* endpoint); `GatewayDnsSettings`
   (the exit role's `dns.json` / `--doh-url`) delegates to it, so both roles accept the same values.
-- **Wire names** — `ClientDnsModes.TryParse` (strict, the API's validation), `ParseOrDefault` (tolerant, stored profiles),
-  `ToWire()`.
-- **API** — `POST/PUT /api/profiles` accept `dnsMode` + `dohProvider`: omitted on PUT = keep the stored values, omitted on
-  POST = defaults, an unknown mode or unresolvable provider = 400.
+- **Wire names** — `ClientDnsModes.TryParse` (strict, the `SetDns`/API validation), `ParseOrDefault` (tolerant, stored
+  files), `ToWire()`.
+- **API** — `GET/PUT /api/routing` carry the `dnsMode` + `dohProvider` slots: present sets, absent keeps, an unknown
+  mode or unresolvable provider is a 400 (validated before anything is written). `POST/PUT /api/profiles` no longer
+  accept them — a pre-move UI's keys stay ignored.
 - **Engine input** — `ConnectParams.DnsMode` / `DohProvider`. `ConnectParams.DnsMode` defaults to `Gateway` so callers that
-  never choose keep the pre-feature path; `DesktopApp.RequestConnect` passes the profile's (parsed) value.
-- **Applied at connect time** — no mid-session hot-swap; edit the profile and reconnect.
+  never choose keep the pre-feature path; `DesktopApp.RequestConnect` passes `Routing.DnsMode`/`Routing.DohProvider`.
+- **Applied at connect time** — no mid-session hot-swap; save on the Routing page and reconnect.
 
 # Lifecycle
 
@@ -136,23 +144,29 @@ server changes — the choice is purely client-side and old builds ignore the pr
 
 The 1 Hz stats frame's `dns` object carries the fields above (`doH` = error-only DoH stats: count, last time, last
 message). The Connection card shows a `dns:` line (effective mode, provider, pinned IPs, resolver port, DoH errors —
-highlighted for a minute after the last one). The Routing page's observation panel understands the `doh` resolver. The
-profile editor has the mode selector and the provider presets / custom URL (hidden for `gateway`).
+highlighted for a minute after the last one). The Routing page's observation panel understands the `doh` resolver, and
+its **DNS** section holds the mode selector and the provider presets / custom URL (hidden for `gateway`) — one
+machine-wide choice for every profile.
 
 # Verification
 
-Automated (`ClientDnsModesTests`, recording platform + real `CoordinationServer`, no root): settings tolerance incl.
-legacy keys, strict/tolerant parsing, shared preset table, SERVFAIL without upstreams, pinned connect to an unresolvable
-host over real sockets, re-pin semantics, provider-route add/remove/retry/crash cleanup, local-exit exclusion +
-`ModeChanged`, and the engine matrix (direct-doh with host routes, Linux direct/tunnel without routes, gateway = no
-redirect and no pre-resolution, degrade on pre-resolution and on redirect failure, observation fed by DoH answers,
-re-pin over DoH moving routes). Still manual (plan acceptance criteria): WAN captures per platform, `tunnel-doh` in both
-bases, `cleanup-routing` after a killed client, Windows busy :53.
+Automated (`ClientDnsModesTests`, recording platform + real `CoordinationServer`, no root): strict/tolerant mode parsing,
+shared preset table, SERVFAIL without upstreams, pinned connect to an unresolvable host over real sockets, re-pin
+semantics, provider-route add/remove/retry/crash cleanup, local-exit exclusion + `ModeChanged`, and the engine matrix
+(direct-doh with host routes, Linux direct/tunnel without routes, gateway = no redirect and no pre-resolution, degrade
+on pre-resolution and on redirect failure, observation fed by DoH answers, re-pin over DoH moving routes). The settings
+surface lives in `RoutingSettingsTests` (defaults, `SetDns` validation/merge, file shape, garbage tolerance, the
+legacy-profiles migration incl. the DesktopApp first-start path) plus the `/api/routing` slot roundtrip in
+`DesktopWebApiTests` and the drop-the-ignored-keys coverage in `DesktopProfileTests`/`ClientDnsModesTests`. Still manual
+(plan acceptance criteria): WAN captures per platform, `tunnel-doh` in both bases, `cleanup-routing` after a killed
+client, Windows busy :53.
 
 # Caveats
 
-- **Upgrade behavior change**: profiles without the field become `direct-doh` — lookups are attributed to the client's own
-  IP at the provider; the ISP sees TLS to a public DoH endpoint. One-click `gateway` restores the old path.
+- **Upgrade behavior change**: machines without a stored choice become `direct-doh` — lookups are attributed to the
+  client's own IP at the provider; the ISP sees TLS to a public DoH endpoint. One-click `gateway` on the Routing page
+  restores the old path. A 24f9267-era install keeps the ACTIVE profile's explicit choice through the one-time
+  migration; profiles that disagreed lose their individual choices (one machine, one DNS egress).
 - **Provider outage** = SERVFAIL for foreign names until it recovers (zone answers unaffected) — no plain-UDP fallback in v1.
 - **Bootstrap**: system DNS broken at connect → `gateway`, which needs a live Dns-capable exit node.
 - macOS/Windows host routes cover ALL traffic to a pinned provider IP (e.g. a browser's own DoH to the same address).

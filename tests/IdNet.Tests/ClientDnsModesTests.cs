@@ -13,33 +13,34 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan client-dns-modes: per-profile DNS egress (direct-doh default, tunnel-doh, gateway). Settings tolerance, the
-/// DohClient pinning seam (recursion guard), no-plaintext-fallback, the provider-route owner, the local-exit exclusion, and
-/// the Engine's mode matrix end-to-end against a real CoordinationServer behind a recording platform (no root needed).</summary>
+/// <summary>Plan client-dns-modes: machine-wide DNS egress (direct-doh default, tunnel-doh, gateway — a routing setting,
+/// not a profile field). Settings tolerance, the DohClient pinning seam (recursion guard), no-plaintext-fallback, the
+/// provider-route owner, the local-exit exclusion, and the Engine's mode matrix end-to-end against a real
+/// CoordinationServer behind a recording platform (no root needed). The store itself is covered by RoutingSettingsTests.</summary>
 public sealed class ClientDnsModesTests
 {
     // ---- settings -------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public void Profile_Without_Dns_Fields_Reads_As_Direct_Doh_And_Legacy_Doh_Keys_Are_Ignored()
+    public void Profiles_Carry_No_Dns_Fields_And_Legacy_Keys_Are_Dropped_On_Save()
     {
         var path = Path.Combine(Path.GetTempPath(), $"idnet-profiles-{Guid.NewGuid():N}.json");
         try
         {
-            // A pre-feature file that still carries the archived dns-over-https keys (doh.enabled/url/route).
-            File.WriteAllText(path, """{"Profiles":[{"Id":"a","Name":"old","Host":"h","Doh":{"Enabled":false,"Url":"https://x/dns-query","Route":"tunnel"},"DohUrl":"https://y"}],"Active":"a"}""");
+            // A pre-server-controlled-dns file still carries the archived dns-over-https keys (doh.enabled/url/route); a
+            // 24f9267-era one the brief per-profile DnsMode/DohProvider. Both are ignored on load and dropped on save —
+            // the DNS egress choice lives in the machine-wide routing settings now (RoutingSettingsTests covers it).
+            File.WriteAllText(path, """{"Profiles":[{"Id":"a","Name":"old","Host":"h","Doh":{"Enabled":false,"Url":"https://x/dns-query","Route":"tunnel"},"DohUrl":"https://y","DnsMode":"gateway","DohProvider":"google"}],"Active":"a"}""");
             var (list, _) = ProfileStore.Load(path);
             var p = Assert.Single(list);
-            Assert.Equal(ClientDnsMode.DirectDoh, ClientDnsModes.ParseOrDefault(p.DnsMode));
-            Assert.Equal("cloudflare", p.DohProvider);
+            Assert.Equal("old", p.Name); // the legacy keys never surface on the record
 
-            ProfileStore.Save([p with { DnsMode = "tunnel-doh", DohProvider = "https://dns.example/dns-query" }], "a", path);
+            ProfileStore.Save([p], "a", path);
             var raw = File.ReadAllText(path);
-            Assert.DoesNotContain("\"Doh\"", raw);   // legacy keys dropped on save
+            Assert.DoesNotContain("\"Doh\"", raw);       // archived dns-over-https keys dropped on save
             Assert.DoesNotContain("\"DohUrl\"", raw);
-            var (back, _) = ProfileStore.Load(path);
-            Assert.Equal("tunnel-doh", back[0].DnsMode);
-            Assert.Equal("https://dns.example/dns-query", back[0].DohProvider);
+            Assert.DoesNotContain("\"DnsMode\"", raw);   // …and so is the per-profile shape of this plan's first landing
+            Assert.DoesNotContain("\"DohProvider\"", raw);
         }
         finally { try { File.Delete(path); } catch { /* best effort */ } }
     }

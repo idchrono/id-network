@@ -33,7 +33,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [Domain capture mode (observe-only)](features/exit-routing/domain-capture-mode.md) — Observe DNS with zero exit rules, record every resolved domain per session, bulk-create rules from what was captured
 * [Local exit node (direct internet)](features/exit-routing/local-exit-node.md) — "local" as a first-class exit choice: per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh
 * [LAN access through an exit node](features/exit-routing/lan-subnet-access.md) — reach the physical LAN behind a gateway: manual CIDR declaration, `LanSubnets` directory propagation, subnet-aware pick + into-tunnel rules for LOCAL-default (v1 Linux full tunnel)
-* [Routing settings store (routing.json)](features/exit-routing/routing-settings.md) — Machine-local routing file: LAN-bypass subnets + exit-node block, watcher-hot-reloaded into live sessions
+* [Routing settings store (routing.json)](features/exit-routing/routing-settings.md) — Machine-local routing file: LAN-bypass subnets, machine-wide DNS egress keys + exit-node block, watcher-hot-reloaded into live sessions
 * [macOS exit-node NAT (pf)](features/exit-routing/pf-nat.md) — Marker block in /etc/pf.conf: NATs the overlay space out the WAN + passes its flows — the pf twin of Linux' MASQUERADE
 
 ## Feature: system-DNS redirection (`features/system-dns/`)
@@ -41,7 +41,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [System-DNS redirection (IDNETDNS, Linux)](features/system-dns/dns-redirect.md) — Named iptables nat chain redirecting the host's DNS to the local resolver, with mark + overlay loop avoidance
 * [macOS system-DNS redirection (pf)](features/system-dns/pf-dns-redirect.md) — One pf rdr rule in a managed /etc/pf.conf block; loop avoidance by sender (dedicated 127.0.0.2 forward source), stub-resolver hosts only
 * [Windows adapter-DNS override](features/system-dns/win-dns-override.md) — Default-route adapter's DNS list pointed at this host via one iphlpapi call; exact snapshot/restore + state-file crash recovery, no kernel mode
-* [Client DNS egress modes](features/system-dns/client-dns-modes.md) — Per-profile direct-doh (default) / tunnel-doh / gateway: DoH resolver without plaintext fallback, provider pinned at connect (recursion guard), provider host/into-tunnel routes, degrade-to-gateway
+* [Client DNS egress modes](features/system-dns/client-dns-modes.md) — Machine-wide direct-doh (default) / tunnel-doh / gateway choice (Routing → DNS, routing.json): DoH resolver without plaintext fallback, provider pinned at connect (recursion guard), provider host/into-tunnel routes, degrade-to-gateway
 
 ## Guides — deployment & usage (`guides/`)
 

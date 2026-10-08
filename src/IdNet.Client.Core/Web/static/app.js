@@ -12,6 +12,8 @@ const state = {
   advertisedSubnets: [], // plan exit-node-lan-access: LAN CIDRs this device's exit node announces to peers (advertised only while the exit role is active)
   exitEnabled: true, // master switch for the whole feature; a pre-toggle file reads as on
   observeDns: false, // capture flag (plan exit-node-domain-capture); a pre-feature file reads as off
+  dnsMode: "direct-doh", // machine-wide DNS egress (plan client-dns-modes); a pre-move file reads as the default
+  dohProvider: "cloudflare", // preset name or custom https URL
   capturedDomains: [], // [{domain,count,firstSeenUtc,lastSeenUtc,suggestedPattern,domainGroup,groupSuggestedPattern}] — live session's capture registry
   captureSelected: {}, // domain -> true; survives the ~2 s re-render so polling never wipes the user's checkboxes
   captureGroupSelected: {}, // registrable domain -> true — checked FAMILY headers (plan captured-domains-grouping), kept apart from member keys
@@ -141,9 +143,10 @@ function renderProfiles() {
     .join("");
 }
 
-// The Routing page is always visible; local subnets + exit-node rules are persisted settings.
+// The Routing page is always visible; local subnets + DNS egress + exit-node rules are persisted settings.
 function renderRoutingPage() {
   renderLocalSubnets();
+  renderDnsSettings();
   renderAdvertisedSubnets();
   renderExitRouting();
 }
@@ -154,6 +157,22 @@ function renderLocalSubnets() {
   const el = $("#local-subnets");
   if (!el) return;
   el.value = state.localSubnets.join(", ");
+}
+
+// DNS egress (plan client-dns-modes): machine-wide like the subnets, same store file — one choice for every profile,
+// applied at connect time. Presets map to the shared provider table; anything else is a custom URL.
+const DNS_PRESETS = ["cloudflare", "google", "adguard"];
+function renderDnsSettings() {
+  const modeEl = $("#dns-mode");
+  if (!modeEl) return;
+  modeEl.value = state.dnsMode;
+  const provider = String(state.dohProvider || "cloudflare");
+  const isPreset = DNS_PRESETS.includes(provider.toLowerCase());
+  $("#dns-provider").value = isPreset ? provider.toLowerCase() : "custom";
+  const url = $("#dns-provider-url");
+  url.value = isPreset ? "" : provider;
+  url.classList.toggle("hidden", isPreset);
+  $("#dns-provider-box").classList.toggle("hidden", modeEl.value === "gateway"); // gateway mode has no provider choice
 }
 
 // Advertised LANs (plan exit-node-lan-access): the CIDRs this device's exit node says it can reach — relayed to peers at
@@ -317,12 +336,15 @@ async function refreshRoutingSettings() {
     state.advertisedSubnets = data.advertisedSubnets || []; // plan exit-node-lan-access; [] on pre-feature files — the store omits an empty key
     state.exitEnabled = data.exitRulesEnabled !== false; // missing key (old file) reads as on, like the store does
     state.observeDns = data.observeDns === true; // missing key (pre-feature file) reads as off — observation follows rule presence
+    state.dnsMode = data.dnsMode || "direct-doh"; // missing key (pre-move file) reads as the default, like the store does
+    state.dohProvider = data.dohProvider || "cloudflare";
     state.exitDefault = (data.exitNodes && data.exitNodes.default) || "";
     state.exitGroups = ((data.exitNodes && data.exitNodes.groups) || []).map((g) => ({ name: g.name, gateway: g.gateway })); // [] on pre-groups files — the store omits an empty key
     state.exitRules = (data.exitNodes && data.exitNodes.rules) || [];
     canonicalizeExitRules(); // display order == match priority; dangling refs from a hand edit become ungrouped rows
     const obsCb = $("#observe-dns"); if (obsCb) obsCb.checked = state.observeDns; // the box is in the DOM even while another page shows — keep it honest
     renderLocalSubnets();
+    renderDnsSettings();
     renderAdvertisedSubnets();
     renderExitRouting();
     renderCapture();
@@ -761,11 +783,6 @@ function pushSelection() {
 
 function openProfileModal(existing) {
   const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "", stealth: false };
-  // Plan client-dns-modes: per-profile DNS egress. Presets map to the shared provider table; anything else is a custom URL.
-  const dnsMode = p.dnsMode || "direct-doh";
-  const presets = ["cloudflare", "google", "adguard"];
-  const provider = p.dohProvider || "cloudflare";
-  const isPreset = presets.includes(provider.toLowerCase());
   showModal(`
     <h2>${existing ? "Edit profile" : "New profile"}</h2>
     <div class="field"><label>name</label><input id="f-name" value="${esc(p.name)}"></div>
@@ -776,34 +793,14 @@ function openProfileModal(existing) {
     </div>
     <div class="field"><label>network PSK <span class="dim">(hex — from the server or an imported config)</span></label>
       <input id="f-psk" value="${esc(p.pskHex)}" placeholder="${existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}"></div>
-    <div class="field"><label>DNS for foreign names <span class="dim">(*.idnet always resolves from the mesh)</span></label>
-      <select id="f-dns-mode">
-        <option value="direct-doh"${dnsMode === "direct-doh" ? " selected" : ""}>DoH, direct — from this machine's own connection (default)</option>
-        <option value="tunnel-doh"${dnsMode === "tunnel-doh" ? " selected" : ""}>DoH through the mesh — leaves from the exit gateway</option>
-        <option value="gateway"${dnsMode === "gateway" ? " selected" : ""}>Served by the exit gateway (DNS rides the tunnel)</option>
-      </select></div>
-    <div class="field" id="f-doh-box"><label>DoH provider</label>
-      <select id="f-doh-preset">
-        ${presets.map((x) => `<option value="${x}"${isPreset && provider.toLowerCase() === x ? " selected" : ""}>${x}</option>`).join("")}
-        <option value="custom"${isPreset ? "" : " selected"}>custom URL…</option>
-      </select>
-      <input id="f-doh-url" class="${isPreset ? "hidden" : ""}" placeholder="https://dns.example/dns-query" value="${isPreset ? "" : esc(provider)}" style="margin-top:6px"></div>
-    <p class="dim hint">Applied at connect time. Direct DoH: lookups are attributed to this machine's IP at the provider; your ISP only sees TLS to it. Gateway: the pre-DoH path. Local subnets are picked on this machine, not per profile.</p>
+    <p class="dim hint">A profile is a saved SERVER configuration. DNS egress and local subnets are machine-wide settings on the Routing page, not per profile.</p>
     <div class="btns">
       <button id="m-save" class="primary">save</button>
       <button id="m-cancel" class="ghost">cancel</button>
       <p id="m-error" class="error"></p>
     </div>`);
   $("#m-cancel").onclick = closeModal;
-  const syncDns = () => {
-    $("#f-doh-box").classList.toggle("hidden", $("#f-dns-mode").value === "gateway");
-    $("#f-doh-url").classList.toggle("hidden", $("#f-doh-preset").value !== "custom");
-  };
-  $("#f-dns-mode").onchange = syncDns;
-  $("#f-doh-preset").onchange = syncDns;
-  syncDns();
   $("#m-save").onclick = async () => {
-    const preset = $("#f-doh-preset").value;
     const body = {
       name: $("#f-name").value.trim(),
       host: $("#f-host").value.trim(),
@@ -811,8 +808,6 @@ function openProfileModal(existing) {
       udpPort: parseInt($("#f-udp").value, 10),
       pskHex: existing && existing.nodeKeyHex ? existing.pskHex : $("#f-psk").value.trim(),
       stealth: true,
-      dnsMode: $("#f-dns-mode").value,
-      dohProvider: preset === "custom" ? $("#f-doh-url").value.trim() : preset,
     };
     try {
       const saved = existing
@@ -970,6 +965,24 @@ if (saveLocalSubnetsBtn) saveLocalSubnetsBtn.onclick = async () => {
     await api("/api/routing", { method: "PUT", body: JSON.stringify({ localSubnets: list }) });
     state.localSubnets = list;
     toast("local subnets saved");
+  } catch (e) { toast(e.message, true); }
+};
+
+// ---- routing: DNS (plan client-dns-modes) ------------------------------------------------------
+const dnsModeEl = $("#dns-mode");
+if (dnsModeEl) dnsModeEl.onchange = () => $("#dns-provider-box").classList.toggle("hidden", dnsModeEl.value === "gateway");
+const dnsPresetEl = $("#dns-provider");
+if (dnsPresetEl) dnsPresetEl.onchange = () => $("#dns-provider-url").classList.toggle("hidden", dnsPresetEl.value !== "custom");
+const saveDnsBtn = $("#save-dns");
+if (saveDnsBtn) saveDnsBtn.onclick = async () => {
+  const preset = $("#dns-provider").value;
+  const provider = preset === "custom" ? $("#dns-provider-url").value.trim() : preset;
+  try {
+    await api("/api/routing", { method: "PUT", body: JSON.stringify({ dnsMode: $("#dns-mode").value, dohProvider: provider }) }); // the server validates mode + provider — an invalid pair is a 400 with its reason, nothing saved
+    state.dnsMode = $("#dns-mode").value;
+    state.dohProvider = provider;
+    renderDnsSettings();
+    toast("DNS settings saved — applied at the next connect");
   } catch (e) { toast(e.message, true); }
 };
 

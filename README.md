@@ -241,10 +241,11 @@ Caveats: mesh DNS exists only while a **Dns-capable exit node is registered and 
 members' :53 simply exits through the NAT as ordinary traffic (nothing breaks; foreign lookups just aren't DoH-encrypted).
 The exit node decrypts everything it exits — resolver queries included — so only trust gateways you control.
 
-### Client DNS modes (per profile)
+### Client DNS modes (machine-wide)
 
-Every full-tunnel desktop client (Linux, macOS, Windows) picks per profile where its **foreign-name** lookups go —
-`*.idnet` always resolves from the mesh directory through the client's loopback resolver:
+Every full-tunnel desktop client (Linux, macOS, Windows) picks — once for the whole machine, the same for every
+profile — where its **foreign-name** lookups go. `*.idnet` always resolves from the mesh directory through the
+client's loopback resolver:
 
 | mode | foreign names | what sees what |
 |---|---|---|
@@ -252,16 +253,19 @@ Every full-tunnel desktop client (Linux, macOS, Windows) picks per profile where
 | `tunnel-doh` | the same DoH, but the connections ride the mesh and leave from the exit gateway | the provider sees the gateway's IP |
 | `gateway` | system DNS rides the tunnel to a Dns-capable exit node (the section above) | the exit node's provider choice applies |
 
-Set it in the web UI's profile editor (**DNS for foreign names** + **DoH provider**: Cloudflare / Google / AdGuard or any
-https URL); it applies on the next connect. In the doh modes system DNS is redirected through the local resolver (Linux
+Set it in the web UI's **Routing → DNS** section (**DNS for foreign names** + **DoH provider**: Cloudflare / Google /
+AdGuard or any https URL); it applies on the next connect. It is machine-local state (`~/.config/idnet/routing.json`,
+next to the LAN-bypass subnets), not part of a profile: DNS egress shapes every connection this device makes and has
+no server-side meaning. In the doh modes system DNS is redirected through the local resolver (Linux
 IDNETDNS chain, macOS pf anchor, Windows adapter-DNS override — the resolver then sits on loopback:53) and the provider host
 is resolved **once at connect, before the tunnel exists**, then pinned (refreshed every 30 min over DoH itself) — it is never
 looked up through the resolver that is waiting on it. There is **no plain-UDP fallback**: a provider outage is SERVFAIL for
 foreign names until it recovers (visible as DoH errors on the Connection card). A session that cannot pre-resolve the provider,
 bind its resolver or install the redirection falls back to `gateway` for that session, with a log line saying why. On macOS and
 Windows `direct-doh` installs a host route per pinned provider IP — so *all* traffic to that address (e.g. a browser's own DoH
-to the same Cloudflare IP) leaves outside the tunnel; Linux escapes per socket (SO_MARK). Profiles saved by older builds have
-no mode and read as `direct-doh` — pick `gateway` to keep the previous behavior. Details:
+to the same Cloudflare IP) leaves outside the tunnel; Linux escapes per socket (SO_MARK). Machines that never configured a
+mode read as `direct-doh` — pick `gateway` to keep the previous behavior; an install from the brief per-profile era (2026-10)
+keeps its active profile's explicit choice through a one-time migration into routing.json. Details:
 [knowledge-base/features/system-dns/client-dns-modes.md](knowledge-base/features/system-dns/client-dns-modes.md).
 
 ## Helper scripts (recommended)

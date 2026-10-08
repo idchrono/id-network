@@ -20,7 +20,7 @@ public enum TunnelState { Idle, Connecting, Connected }
 /// The server still delivers the mesh DNS endpoint at registration (plan server-controlled-dns); <see cref="DnsMode"/> only
 /// decides where THIS client's foreign-name lookups go (plan client-dns-modes). Its default here is
 /// <see cref="ClientDnsMode.Gateway"/> — the pre-feature path — so callers that never choose keep today's behavior; the
-/// desktop app passes the profile's choice, whose own default is direct DoH.</summary>
+/// desktop app passes the machine's routing-settings choice (Routing → DNS), whose own default is direct DoH.</summary>
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
@@ -34,7 +34,7 @@ public sealed record ConnectParams(
     // Gateway DNS (plan gateway-doh-dns): the exit role serves mesh DNS on <overlay IP>:53 with DoH egress when this is
     // set AND port 53 proves bindable before registration; MeshDohUrl overrides the configured provider endpoint.
     bool ServeMeshDns = false, string? MeshDohUrl = null,
-    // Client DNS egress (plan client-dns-modes): the profile's mode and DoH provider (preset name or URL; null = Cloudflare).
+    // Client DNS egress (plan client-dns-modes): the machine's routing-settings mode and DoH provider (preset name or URL; null = Cloudflare).
     // Ignored for an exit-node session (it never full-tunnels itself — decision 6).
     ClientDnsMode DnsMode = ClientDnsMode.Gateway, string? DohProvider = null);
 

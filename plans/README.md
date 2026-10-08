@@ -13,7 +13,7 @@
 
 | Feature | Description | Blockers |
 |---------|-------------|----------|
-| [Per-Client DNS Egress Modes](features/client-dns-modes.md) | Per-profile choice of where foreign-name lookups go: direct DoH from the client's own IP (new default), tunnel DoH through the mesh, or today's gateway-served path — driven by the existing local resolver + system-DNS redirection with `ForwardMode.Doh`, so no protocol/server changes and old builds keep the gateway-steering path. v1 = all desktops (Linux SO_MARK escape, macOS/Windows provider host routes; redirection seams exist since 1ac6da5); Android follow-up revives `TunDnsResponder`. **Implemented** in `24f9267` + `31626ef`; open = manual per-platform WAN/teardown checks. | None — remaining work is manual verification on Linux, macOS, Windows |
+| [Per-Client DNS Egress Modes](features/client-dns-modes.md) | Machine-wide choice (Routing → DNS, `routing.json`) of where foreign-name lookups go: direct DoH from the client's own IP (new default), tunnel DoH through the mesh, or today's gateway-served path — driven by the existing local resolver + system-DNS redirection with `ForwardMode.Doh`, so no protocol/server changes and old builds keep the gateway-steering path. v1 = all desktops (Linux SO_MARK escape, macOS/Windows provider host routes; redirection seams exist since 1ac6da5); Android follow-up revives `TunDnsResponder`. **Implemented** in `24f9267` + `31626ef`, settings moved out of profiles 2026-10-08; open = manual per-platform WAN/teardown checks. | None — remaining work is manual verification on Linux, macOS, Windows |
 
 ## Tasks
 

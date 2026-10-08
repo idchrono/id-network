@@ -112,6 +112,30 @@
       <p class="dim hint">Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations never enters the tunnel — it stays on this machine's physical interface even in full-tunnel mode. Stored locally (<code>~/.config/idnet/routing.json</code>) and applied at connect time.</p>
     </section>
 
+    <section class="card-block">
+      <h2>DNS</h2>
+      <div class="net-head">
+        <span class="dim">Where foreign-name lookups go while connected — one machine-wide choice for every profile (<code>*.idnet</code> always resolves from the mesh)</span>
+        <span class="spacer"></span>
+        <button id="save-dns" class="primary">save</button>
+      </div>
+      <div class="field"><label>DNS for foreign names</label>
+        <select id="dns-mode">
+          <option value="direct-doh">DoH, direct — from this machine's own connection (default)</option>
+          <option value="tunnel-doh">DoH through the mesh — leaves from the exit gateway</option>
+          <option value="gateway">Served by the exit gateway (DNS rides the tunnel)</option>
+        </select></div>
+      <div class="field" id="dns-provider-box"><label>DoH provider</label>
+        <select id="dns-provider">
+          <option value="cloudflare">cloudflare</option>
+          <option value="google">google</option>
+          <option value="adguard">adguard</option>
+          <option value="custom">custom URL…</option>
+        </select>
+        <input id="dns-provider-url" class="hidden" placeholder="https://dns.example/dns-query" spellcheck="false" style="margin-top:6px"></div>
+      <p class="dim hint">Machine-local (<code>~/.config/idnet/routing.json</code>) and applied at connect time — a live session keeps the mode it connected with, so reconnect after saving. Not per profile: DNS egress shapes every connection this device makes. Direct DoH: lookups are attributed to this machine's IP at the provider; your ISP only sees TLS to it. Gateway: the pre-DoH path (needs a Dns-capable exit node).</p>
+    </section>
+
     <section id="advertised-lans-card" class="card-block hidden">
       <h2>Advertised LANs</h2>
       <div class="net-head">

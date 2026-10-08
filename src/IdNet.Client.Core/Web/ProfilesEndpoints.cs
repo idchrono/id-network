@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using IdNet.Client.Storage;
-using IdNet.Client.Tunnel;
 
 namespace IdNet.Client.Web;
 
@@ -11,13 +10,11 @@ internal static class ProfilesEndpoints
 {
     // Old UIs may still send a "mode" field ("split"/"full"/"extended") — it no longer exists, so it is ignored.
     private sealed record SelectionBody(string? ProfileId);
-    // DNS egress (plan client-dns-modes): dnsMode ("direct-doh" | "tunnel-doh" | "gateway") + dohProvider (preset name or
-    // https URL) — omitted on an update = keep the stored values, on a create = the defaults; invalid values are a 400. The
-    // legacy dns/doh* fields of pre-server-controlled-dns UIs stay ignored. No fullTunnel either — the mode is a
-    // connection-time selection (POST /api/selection), not a profile field. And no localSubnets: LAN bypass is
-    // machine-local routing state, configured via GET/PUT /api/routing, never per server config.
-    private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex,
-        bool? Stealth, string? DnsMode = null, string? DohProvider = null);
+    // dnsMode/dohProvider of a pre-move UI stay ignored too: the DNS egress choice (plan client-dns-modes) moved out of
+    // the per-profile shape into GET/PUT /api/routing — machine-local state that applies to every profile, like the LAN
+    // bypass. The legacy dns/doh* fields of pre-server-controlled-dns UIs stay ignored. No fullTunnel either — the mode
+    // is a connection-time selection (POST /api/selection), not a profile field.
+    private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex, bool? Stealth);
 
     public static void Map(WebApplication app, WebOptions o)
     {
@@ -42,7 +39,7 @@ internal static class ProfilesEndpoints
             var b = await ctx.Request.ReadFromJsonAsync<ProfileBody>(ApiResults.Json);
             if (b is null || string.IsNullOrWhiteSpace(b.Name) || string.IsNullOrWhiteSpace(b.Host))
                 return ApiResults.Err(ctx, "'name' and 'host' are required", StatusCodes.Status400BadRequest);
-            try { return ApiResults.Ok(ctx, new { profile = o.App.UpsertProfile(FromBody(null, b!, null)) }, StatusCodes.Status201Created); }
+            try { return ApiResults.Ok(ctx, new { profile = o.App.UpsertProfile(FromBody(null, b!)) }, StatusCodes.Status201Created); }
             catch (Exception e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
         });
 
@@ -56,7 +53,7 @@ internal static class ProfilesEndpoints
             {
                 // Identity fields (node key / client id / network / device name) are import-only — a hand edit
                 // must not change WHO the device is.
-                return o.App.UpsertProfile(FromBody(id, b, o.App.FindProfile(id))) is { } up ? ApiResults.Ok(ctx, new { profile = up }) : ApiResults.Err(ctx, $"unknown profile '{id}'", StatusCodes.Status404NotFound);
+                return o.App.UpsertProfile(FromBody(id, b)) is { } up ? ApiResults.Ok(ctx, new { profile = up }) : ApiResults.Err(ctx, $"unknown profile '{id}'", StatusCodes.Status404NotFound);
             }
             catch (Exception e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
         });
@@ -67,16 +64,7 @@ internal static class ProfilesEndpoints
             return o.App.DeleteProfile(id) ? Results.NoContent() : ApiResults.Err(ctx, $"unknown profile '{id}'", StatusCodes.Status404NotFound);
         });
 
-        static Profile FromBody(string? id, ProfileBody b, Profile? existing)
-        {
-            var mode = b.DnsMode is null ? ClientDnsModes.ParseOrDefault(existing?.DnsMode)
-                : ClientDnsModes.TryParse(b.DnsMode) ?? throw new ArgumentException($"unknown dnsMode '{b.DnsMode}' — use direct-doh, tunnel-doh or gateway");
-            var provider = string.IsNullOrWhiteSpace(b.DohProvider) ? existing?.DohProvider ?? new Profile().DohProvider : b.DohProvider.Trim();
-            if (DohProviders.Resolve(provider) is null) throw new ArgumentException($"unknown DoH provider '{provider}' — use cloudflare, google, adguard or an https URL");
-            return FromBodyCore(id, b) with { DnsMode = mode.ToWire(), DohProvider = provider };
-        }
-
-        static Profile FromBodyCore(string? id, ProfileBody b) => new()
+        static Profile FromBody(string? id, ProfileBody b) => new()
         {
             Id = id ?? Guid.NewGuid().ToString("N"),
             Name = b.Name!.Trim(),

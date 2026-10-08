@@ -186,9 +186,10 @@ public class DesktopWebApiTests : IAsyncLifetime
     public async Task Profile_Legacy_Dns_And_Doh_Fields_Are_Ignored()
     {
         // Old UIs / old profiles.json entries still carry dns + doh.* — the deserializer must ignore them
-        // (the server is the DNS authority now) and the saved profile must not echo them back.
+        // (the server is the DNS authority now) and the saved profile must not echo them back. A pre-move UI of the
+        // 24f9267 era still sends dnsMode/dohProvider too — the choice moved to /api/routing, so they are ignored alike.
         var created = await SendAsync(HttpMethod.Post, "/api/profiles",
-            new { name = "office", host = "192.0.2.10", pskHex = PskHex, dns = new[] { "9.9.9.9" }, dohEnabled = true, dohUrl = "https://dns.adguard-dns.com/dns-query", dohRoute = "tunnel" });
+            new { name = "office", host = "192.0.2.10", pskHex = PskHex, dns = new[] { "9.9.9.9" }, dohEnabled = true, dohUrl = "https://dns.adguard-dns.com/dns-query", dohRoute = "tunnel", dnsMode = "gateway", dohProvider = "google" });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var p = doc.RootElement.GetProperty("profile");
@@ -197,6 +198,8 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(p.TryGetProperty("dohEnabled", out _));
         Assert.False(p.TryGetProperty("dohUrl", out _));
         Assert.False(p.TryGetProperty("dohRoute", out _));
+        Assert.False(p.TryGetProperty("dnsMode", out _));     // DNS egress is a machine-wide routing setting now…
+        Assert.False(p.TryGetProperty("dohProvider", out _)); // …so a profile never echoes a per-profile choice
     }
 
     // ---- profiles CRUD --------------------------------------------------------------------
@@ -631,6 +634,51 @@ public class DesktopWebApiTests : IAsyncLifetime
         var orphan = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, orphan.StatusCode);
         Assert.Contains("unknown group 'YT'", await orphan.Content.ReadAsStringAsync());
+    }
+
+    // ---- /api/routing: machine-wide DNS egress (plan client-dns-modes) ---------------------------
+
+    [Fact]
+    public async Task Routing_Dns_Slots_Roundtrip_Validate_And_Keep_On_Absent_Keys()
+    {
+        // a fresh machine reads the defaults (a pre-move file has no DNS keys at all)
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("direct-doh", doc.RootElement.GetProperty("dnsMode").GetString());
+            Assert.Equal("cloudflare", doc.RootElement.GetProperty("dohProvider").GetString());
+        }
+
+        // present sets both slots (the Routing page's DNS save shape)…
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"tunnel-doh","dohProvider":"google"}""");
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("tunnel-doh", doc.RootElement.GetProperty("dnsMode").GetString());
+            Assert.Equal("google", doc.RootElement.GetProperty("dohProvider").GetString());
+        }
+
+        // …an absent slot keeps the stored choice — another section's save cannot wipe it…
+        var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"localSubnets":["10.0.0.0/8"]}""");
+        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+            Assert.Equal("tunnel-doh", doc.RootElement.GetProperty("dnsMode").GetString());
+
+        // …a custom https URL is accepted…
+        var custom = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProvider":"https://dns.example/dns-query"}""");
+        Assert.Equal(HttpStatusCode.OK, custom.StatusCode);
+
+        // …and an unknown mode or unresolvable provider is a 400 that leaves nothing half-saved
+        var badMode = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"split"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, badMode.StatusCode);
+        Assert.Contains("unknown DNS mode", await badMode.Content.ReadAsStringAsync());
+        var badProvider = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProvider":"ftp://nope/"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, badProvider.StatusCode);
+        Assert.Contains("unknown DoH provider", await badProvider.Content.ReadAsStringAsync());
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("tunnel-doh", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing…
+            Assert.Equal("https://dns.example/dns-query", doc.RootElement.GetProperty("dohProvider").GetString());
+        }
     }
 
     // ---- static UI ---------------------------------------------------------------------------

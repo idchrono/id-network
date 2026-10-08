@@ -7,9 +7,10 @@ using IdNet.Client.Tunnel;
 
 namespace IdNet.Client.Web;
 
-/// <summary>The routing area of the web API: local-subnet LAN bypass + per-domain exit-node rules (plan
-/// exit-node-domain-rules). A purely machine-local setting — it has no server-side meaning, so (unlike profiles) it is
-/// never imported and lives in its own store file (<see cref="RoutingSettings"/>), hot-reloaded into the live session.</summary>
+/// <summary>The routing area of the web API: local-subnet LAN bypass + the machine-wide DNS egress choice (plan
+/// client-dns-modes) + per-domain exit-node rules (plan exit-node-domain-rules). Purely machine-local settings — they
+/// have no server-side meaning, so (unlike profiles) they are never imported and live in their own store file
+/// (<see cref="RoutingSettings"/>), hot-reloaded into the live session (the DNS choice excepted: it applies at connect).</summary>
 internal static class RoutingEndpoints
 {
     private sealed record ExitRuleDto(string? Id, string? Pattern, string? Gateway, string? Group);
@@ -30,6 +31,8 @@ internal static class RoutingEndpoints
                 advertisedSubnets = o.App.Routing.AdvertisedSubnets, // plan exit-node-lan-access: the LAN CIDRs this device advertises through its exit node (advertised only while the exit role is active)
                 exitRulesEnabled = o.App.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
                 observeDns = o.App.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
+                dnsMode = o.App.Routing.DnsMode.ToWire(), // plan client-dns-modes: machine-wide DNS egress — a pre-move file reads as direct-doh
+                dohProvider = o.App.Routing.DohProvider,  // preset name or https URL — a pre-move file reads as cloudflare
                 exitNodes = new
                 {
                     @default = o.App.Routing.DefaultExitNodeId, // 'default' is a C# keyword — the serialized key stays plain
@@ -67,6 +70,13 @@ internal static class RoutingEndpoints
                 // The exit block: it can fail validation too (group names/refs, regexes), and a 400 must never leave a partial save.
                 if (defPresent || rules is not null || groupDtos is not null)
                     if (o.App.Routing.MergeExitBlock(defPresent, defValue, rules, groupDtos?.Select(g => new ExitNodeGroup(g.Name ?? "", g.Gateway ?? "")).ToList()) is { } err) return ApiResults.Err(ctx, err, StatusCodes.Status400BadRequest);
+
+                // DNS egress (plan client-dns-modes): present sets, absent keeps — validated like the two blocks above (unknown mode / unresolvable provider = 400, nothing saved).
+                string? dnsMode = null, dohProvider = null;
+                if (body.TryGetPropertyValue("dnsMode", out var dm) && dm is not null) dnsMode = dm.GetValue<string>();
+                if (body.TryGetPropertyValue("dohProvider", out var dp) && dp is not null) dohProvider = dp.GetValue<string>();
+                if ((dnsMode is not null || dohProvider is not null)
+                    && o.App.Routing.SetDns(dnsMode, dohProvider) is { } derr) return ApiResults.Err(ctx, derr, StatusCodes.Status400BadRequest);
 
                 // The other three slots: present sets, absent keeps — plain value semantics.
                 if (body.TryGetPropertyValue("localSubnets", out var ls) && ls is not null) o.App.Routing.SetLocalSubnets(ls.Deserialize<List<string>>(ApiResults.Json) ?? []);

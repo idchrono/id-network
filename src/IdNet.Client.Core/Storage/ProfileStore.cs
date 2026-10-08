@@ -20,20 +20,6 @@ public sealed record Profile
     /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
     public bool Stealth { get; init; }
 
-    // Per-profile DNS egress (plan client-dns-modes) — deliberately reverses server-controlled-dns' "no DNS fields" stance:
-    // the server still owns the mesh zone, but where THIS client's foreign-name lookups go is a per-connection choice (the
-    // Android FullTunnel/PreferredExitNodeId precedent). The names differ from the legacy dns/doh* keys, which old
-    // profiles.json files may still carry: those stay ignored by the deserializer and are dropped on the next save. A
-    // file without these keys reads as the defaults below; old builds ignore them (the wire format is untouched).
-
-    /// <summary>Where foreign-name lookups go while connected: <c>"direct-doh"</c> (default), <c>"tunnel-doh"</c> or
-    /// <c>"gateway"</c> (see <see cref="IdNet.Client.Tunnel.ClientDnsMode"/>). Unknown values read as the default.</summary>
-    public string DnsMode { get; init; } = IdNet.Client.Tunnel.ClientDnsModes.DirectDoh;
-
-    /// <summary>The DoH provider for the doh modes: a preset name (<c>cloudflare</c> | <c>google</c> | <c>adguard</c>) or an
-    /// https URL — the same table as the exit role's dns.json (<see cref="DohProviders"/>). Default Cloudflare.</summary>
-    public string DohProvider { get; init; } = "cloudflare";
-
     // Per-client identity: set ONLY by importing a server-generated config — never hand-editable.
     // The imported node key IS the device's identity and the PSK is its own.
     // Empty = a pre-per-client profile on disk — it can no longer connect; re-import a fresh config.
@@ -54,6 +40,12 @@ public sealed record Profile
     // RoutingSettings (~/.config/idnet/routing.json) and applies to every profile. Old profiles.json files that still
     // carry a per-profile LocalSubnets are ignored by the deserializer and dropped on the next save; DesktopApp seeds
     // routing.json from them once so an upgrade does not lose the machine's LAN bypass.
+
+    // No DNS fields: where foreign-name lookups go (plan client-dns-modes) is machine-local routing state too — one
+    // choice for every connection this device makes, in RoutingSettings (DnsMode/DohProvider). The brief per-profile
+    // shape (24f9267) moved there 2026-10-08; old profiles.json files that still carry DnsMode/DohProvider keys are
+    // ignored by the deserializer and dropped on the next save, and RoutingSettings.SeedFromLegacyProfiles carries the
+    // active profile's choice into routing.json once so an upgrade does not lose it.
 }
 
 /// <summary>Named profiles persisted as one JSON file at <c>~/.config/idnet/profiles.json</c> (same shape the

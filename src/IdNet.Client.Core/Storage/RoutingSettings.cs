@@ -9,12 +9,13 @@ namespace IdNet.Client.Storage;
 /// <summary>The machine-local routing settings: what shapes how THIS device routes traffic while connected but has no
 /// server-side meaning — so it is deliberately NOT part of a profile (a saved *server* configuration) and can only be
 /// configured locally. Persisted as one JSON object at <c>~/.config/idnet/routing.json</c>, next to profiles.json: the
-/// LAN-bypass subnets (CIDRs that must stay on the physical interface even in full-tunnel mode — LAN, printer, NAS…)
-/// and the per-domain exit-node routing block (<see cref="ExitRules"/> + <see cref="DefaultExitNodeId"/>, plan
-/// exit-node-domain-rules). Hot-reloaded through a FileSystemWatcher when edited externally (the CLI's
-/// <c>exit-rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped in place so live
-/// sessions see edits on their next packet without reconnect. Memory is authoritative: a failed or partial disk read
-/// keeps the last good state.</summary>
+/// LAN-bypass subnets (CIDRs that must stay on the physical interface even in full-tunnel mode — LAN, printer, NAS…),
+/// the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DohProvider"/>, plan client-dns-modes — one
+/// for every profile, applied at connect time) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
+/// <see cref="DefaultExitNodeId"/>, plan exit-node-domain-rules). Hot-reloaded through a FileSystemWatcher when edited
+/// externally (the CLI's <c>exit-rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped
+/// in place so live sessions see edits on their next packet without reconnect. Memory is authoritative: a failed or
+/// partial disk read keeps the last good state.</summary>
 public sealed class RoutingSettings : IDisposable
 {
     private readonly object _gate = new();
@@ -23,6 +24,8 @@ public sealed class RoutingSettings : IDisposable
     private List<string> _advertisedSubnets; // LAN CIDRs this device advertises as reachable through its exit node (plan exit-node-lan-access) — sent at registration only while the exit role is active
     private bool? _exitEnabled; // null = never set on this machine — treated as ON, so pre-toggle files keep working
     private bool? _observeDns;  // null = never set (pre-feature file) — treated as OFF: observation follows rule presence only
+    private string? _dnsMode;     // null = never set (pre-move file) — reads as direct-doh; wire name, normalized on load/save (plan client-dns-modes)
+    private string? _dohProvider; // null = never set — reads as the default preset; preset name or http(s) URL, validated on load/save
     private string? _defaultExitNode;
     private List<ExitNodeRule> _exitRules;
     private List<ExitNodeGroup> _exitGroups;
@@ -48,7 +51,7 @@ public sealed class RoutingSettings : IDisposable
         _path = path ?? DefaultPath;
         var dir = Path.GetDirectoryName(_path);
         if (dir is not null) try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
-        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _defaultExitNode, _exitRules, _exitGroups) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -88,6 +91,45 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
+    /// <summary>Where this machine's foreign-name lookups go while connected (plan client-dns-modes): one machine-wide
+    /// choice for every profile, applied at connect time (no mid-session hot-swap — a live session keeps the mode it
+    /// connected with). A never-set key reads as the default (<see cref="ClientDnsModes.Default"/>); an unparseable
+    /// hand edit reads as the default too.</summary>
+    public ClientDnsMode DnsMode { get { lock (_gate) return ClientDnsModes.ParseOrDefault(_dnsMode); } }
+
+    /// <summary>The DoH provider for the doh modes: a preset name (<see cref="DohProviders.PresetNames"/>) or an http(s)
+    /// URL. A never-set key reads as <see cref="DohProviders.DefaultPreset"/>.</summary>
+    public string DohProvider { get { lock (_gate) return _dohProvider ?? DohProviders.DefaultPreset; } }
+
+    /// <summary>Merges one DNS-egress write (the web PUT's path): each non-null argument replaces its slot, a null keeps
+    /// what is stored; a present-but-blank provider resets to the default preset. BOTH values are validated before
+    /// anything is written, so a rejected edit never leaves a half-applied state on disk or in memory. The policy is
+    /// not touched — the choice applies at connect time only. Returns an error message, or null when persisted.</summary>
+    public string? SetDns(string? dnsMode, string? dohProvider)
+    {
+        ClientDnsMode? mode = null;
+        if (dnsMode is not null)
+        {
+            mode = ClientDnsModes.TryParse(dnsMode);
+            if (mode is null) return $"unknown DNS mode '{dnsMode.Trim()}' — use direct-doh, tunnel-doh or gateway";
+        }
+        string? provider = null;
+        if (dohProvider is not null)
+        {
+            provider = dohProvider.Trim();
+            if (provider.Length == 0) provider = DohProviders.DefaultPreset; // an explicit blank resets to the default
+            else if (DohProviders.Resolve(provider) is null) return $"unknown DoH provider '{provider}' — use {string.Join(", ", DohProviders.PresetNames)} or an https URL";
+        }
+
+        lock (_gate)
+        {
+            if (mode is not null) _dnsMode = mode.Value.ToWire(); // normalized: a tolerant input (" Tunnel-DOH ") lands canonical
+            if (provider is not null) _dohProvider = provider;
+            PersistLocked();
+        }
+        return null;
+    }
+
     /// <summary>Swaps the shared policy to match current state: stored default+rules when enabled, EMPTY when disabled. The
     /// observation wish is "enabled AND (≥1 rule OR observe flag)" — so a bare observe-on with zero rules still turns on the
     /// plumbing while expressing NO routing opinion at all (plan exit-node-domain-capture). Called with <c>_gate</c> held from every mutation and reload.</summary>
@@ -103,6 +145,9 @@ public sealed class RoutingSettings : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? AdvertisedSubnets,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ExitRulesEnabled,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ObserveDns,
+        // DNS egress (plan client-dns-modes): omitted while never set, so a pre-move file keeps its exact old shape.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DnsMode,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DohProvider,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes);
 
     /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule nor any
@@ -297,6 +342,8 @@ public sealed class RoutingSettings : IDisposable
             _advertisedSubnets = fresh.Value.Advertised; // a hand edit / CLI write that drops the key clears it — same last-good-state rule as subnets themselves
             _exitEnabled = fresh.Value.Enabled;
             _observeDns = fresh.Value.Observe;
+            _dnsMode = fresh.Value.Dns;         // a hand edit that drops the key resets to the default at the next connect
+            _dohProvider = fresh.Value.Provider;
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
             _exitGroups = fresh.Value.Groups; // a hand edit / CLI write that drops the key clears groups — same last-good-state rule as rules themselves
@@ -305,10 +352,11 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. A pre-groups
-    /// file simply yields an empty group list — every old shape still parses.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups)? TryLoadAll(string path)
+    /// file simply yields an empty group list — every old shape still parses. DNS values are normalized here: an unknown
+    /// mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never reaches connect.</summary>
+    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups)? TryLoadAll(string path)
     {
-        if (!File.Exists(path)) return ([DefaultLan], [], null, null, null, [], []);
+        if (!File.Exists(path)) return ([DefaultLan], [], null, null, null, null, null, [], []);
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
@@ -317,6 +365,8 @@ public sealed class RoutingSettings : IDisposable
                 shape?.AdvertisedSubnets is { } adv ? [.. adv.Select(s => s.Trim()).Where(s => s.Length > 0)] : [],
                 shape?.ExitRulesEnabled,
                 shape?.ObserveDns,
+                ClientDnsModes.TryParse(shape?.DnsMode)?.ToWire(),
+                shape?.DohProvider is { } dp && dp.Trim().Length > 0 && DohProviders.Resolve(dp.Trim()) is not null ? dp.Trim() : null,
                 CleanId(shape?.ExitNodes?.Default),
                 shape?.ExitNodes?.Rules is { } rules && rules.Count > 0 ? new List<ExitNodeRule>(rules.Where(r => r is not null)) : [],
                 // Trim on read so a hand-edited file with stray whitespace still resolves its rule refs (matched case-insensitively).
@@ -326,18 +376,21 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
-    private static (List<string>, List<string>, bool?, bool?, string?, List<ExitNodeRule>, List<ExitNodeGroup>) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, [], []);
+    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, null, [], []);
 
     public static List<string> Load(string path) => LoadAll(path).Item1;
 
-    /// <summary>Persists the subnets while preserving whatever advertised list and exit-node block are already on disk
-    /// (read-modify-write — only the first-start migration calls this, but it must never wipe a configured policy).</summary>
-    public static void Save(string path, List<string> localSubnets)
+    /// <summary>Persists the subnets (and optionally the DNS egress keys — the first-start migration's seed path) while
+    /// preserving whatever advertised list, DNS choice and exit-node block are already on disk
+    /// (read-modify-write — only the migration calls this, but it must never wipe a configured value).</summary>
+    public static void Save(string path, List<string> localSubnets, string? dnsMode = null, string? dohProvider = null)
     {
         var existing = TryLoadAll(path); // null when corrupt: nothing worth preserving over what we are told to write
         WriteFile(path, new FileShape(localSubnets,
             existing?.Advertised is { Count: > 0 } a ? [..a] : null, // an empty list serializes as NO key (WhenWritingNull takes an actual null) — pre-feature files keep their exact old shape
-            existing?.Enabled, existing?.Observe, BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : [])));
+            existing?.Enabled, existing?.Observe,
+            dnsMode ?? existing?.Dns, dohProvider ?? existing?.Provider, // an explicit seed wins; otherwise the stored choice survives
+            BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : [])));
     }
 
     /// <summary>Atomic tmp+move so an external reader (the CLI, a hand edit) never sees a half-written file.</summary>
@@ -347,7 +400,7 @@ public sealed class RoutingSettings : IDisposable
         {
             var dir = Path.GetDirectoryName(_path);
             if (dir is not null) Directory.CreateDirectory(dir);
-            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.._advertisedSubnets] : null, _exitEnabled, _observeDns, BuildBlock(_defaultExitNode, _exitGroups, _exitRules)));
+            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.._advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, BuildBlock(_defaultExitNode, _exitGroups, _exitRules)));
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }
@@ -431,19 +484,22 @@ public sealed class RoutingSettings : IDisposable
         // Debounce: one save fires several events (and our own atomic move fires Renamed+Created); settle before re-reading.
         _ = Task.Delay(TimeSpan.FromMilliseconds(150)).ContinueWith(_ => ReloadFromDisk());
 
-    /// <summary>One-time migration for the move out of profiles: a pre-move <c>profiles.json</c> still carries a
-    /// per-profile <c>LocalSubnets</c>. When no routing file exists yet, seed it with the order-preserving deduped UNION
-    /// across all legacy profiles — an upgrade must not silently drop this machine's LAN bypass. No-op when the routing
-    /// file already exists (never overwrite a configured value) or nothing was found; best effort throughout.</summary>
+    /// <summary>One-time migration for the moves out of profiles: a pre-move <c>profiles.json</c> still carries a
+    /// per-profile <c>LocalSubnets</c> (and a 24f9267-era one the per-profile <c>DnsMode</c>/<c>DohProvider</c> of plan
+    /// client-dns-modes). When no routing file exists yet, seed it with the order-preserving deduped subnet UNION across
+    /// all legacy profiles plus the DNS choice — an upgrade must not silently drop this machine's configuration. The
+    /// ACTIVE profile's DNS choice wins (it is what the next connect would have used), else the first profile carrying
+    /// one. When the routing file already exists its subnets are never touched and the DNS keys are merged in only if it
+    /// has none (never overwrite a configured value). No-op when nothing was found; best effort throughout.</summary>
     public static void SeedFromLegacyProfiles(string profilesPath, string? routingPath = null)
     {
         var target = routingPath ?? DefaultPath;
-        if (File.Exists(target)) return;
-
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(profilesPath));
             if (!doc.RootElement.TryGetProperty("Profiles", out var profiles) || profiles.ValueKind != JsonValueKind.Array) return;
+            string? activeId = null;
+            if (doc.RootElement.TryGetProperty("Active", out var act) && act.ValueKind == JsonValueKind.String) activeId = act.GetString();
 
             // An explicit array — even empty ("no bypass") — is migrated; a missing key contributes nothing.
             var seen = new List<string>();
@@ -460,8 +516,47 @@ public sealed class RoutingSettings : IDisposable
                         }
                 }
 
-            // No key anywhere -> nothing to migrate. A key present but all-empty is still migrated (the user cleared it).
-            if (sawKey || seen.Count > 0) Save(target, [.. seen]);
+            // The DNS choice: the active profile wins; else the first profile carrying either key. Values are normalized
+            // like a load does — an unparseable mode or unresolvable provider migrates as "not set" (= the defaults).
+            var pick = (JsonElement?)null;
+            foreach (var p in profiles.EnumerateArray())
+            {
+                if (!p.TryGetProperty("DnsMode", out _) && !p.TryGetProperty("DohProvider", out _)) continue;
+                var id = p.TryGetProperty("Id", out var pid) && pid.ValueKind == JsonValueKind.String ? pid.GetString() : null;
+                if (activeId is not null && id == activeId) { pick = p; break; }
+                pick ??= p;
+            }
+            string? dnsMode = null, dohProvider = null;
+            if (pick is { } prof)
+            {
+                if (prof.TryGetProperty("DnsMode", out var dm) && dm.ValueKind == JsonValueKind.String)
+                    dnsMode = ClientDnsModes.TryParse(dm.GetString())?.ToWire();
+                if (prof.TryGetProperty("DohProvider", out var dp) && dp.ValueKind == JsonValueKind.String)
+                {
+                    var v = (dp.GetString() ?? "").Trim();
+                    dohProvider = v.Length > 0 && DohProviders.Resolve(v) is not null ? v : null;
+                }
+            }
+
+            if (!File.Exists(target))
+            {
+                // No key anywhere -> nothing to migrate. A key present but all-empty is still migrated (the user cleared it).
+                if (sawKey || seen.Count > 0 || dnsMode is not null || dohProvider is not null)
+                    Save(target, [.. seen], dnsMode, dohProvider);
+                return;
+            }
+
+            // An existing routing file: its subnets and any configured DNS choice stay exactly as they are — only a
+            // file WITHOUT the DNS keys gains the migrated choice (read-modify-write through the typed shape).
+            if (dnsMode is null && dohProvider is null) return;
+            var existing = TryLoadAll(target);
+            if (existing is null) return; // corrupt — leave it alone
+            if (existing.Value.Dns is not null || existing.Value.Provider is not null) return; // already configured here — never overwrite
+            WriteFile(target, new FileShape(existing.Value.Subnets,
+                existing.Value.Advertised.Count > 0 ? [.. existing.Value.Advertised] : null,
+                existing.Value.Enabled, existing.Value.Observe,
+                dnsMode, dohProvider,
+                BuildBlock(existing.Value.Default, existing.Value.Groups, existing.Value.Rules)));
         }
         catch (Exception) { /* missing/corrupt profiles.json — best effort */ }
     }

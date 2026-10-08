@@ -734,4 +734,184 @@ public class RoutingSettingsTests
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
+
+    // ---- machine-wide DNS egress (plan client-dns-modes, moved out of profiles 2026-10-08) -------------
+
+    [Fact]
+    public void Dns_Keys_Read_As_Defaults_Until_Set_And_Roundtrip()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode); // a pre-move file has no DNS keys — the defaults apply…
+            Assert.Equal("cloudflare", r.DohProvider);
+            r.SetLocalSubnets(["10.9.8.0/24"]); // …and an unrelated save must not start writing them (old shape kept)
+            var shape = File.ReadAllText(path);
+            Assert.DoesNotContain("DnsMode", shape);
+            Assert.DoesNotContain("DohProvider", shape);
+
+            Assert.Null(r.SetDns("tunnel-doh", "google"));
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, r.DnsMode);
+            Assert.Equal("google", r.DohProvider);
+            var raw = File.ReadAllText(path); // once set, the keys land in the store's PascalCase shape…
+            Assert.Contains("\"DnsMode\":\"tunnel-doh\"", raw);
+            Assert.Contains("\"DohProvider\":\"google\"", raw);
+            Assert.Contains("\"LocalSubnets\":[\"10.9.8.0/24\"]", raw); // …without disturbing the other slots
+
+            using var reloaded = new RoutingSettings(path); // a fresh process reads the same choice back
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, reloaded.DnsMode);
+            Assert.Equal("google", reloaded.DohProvider);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void SetDns_Validates_Before_Writing_And_Merges_Per_Slot()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetDns("gateway", null)); // a configured baseline
+
+            Assert.Contains("unknown DNS mode", r.SetDns("split", null));       // strict mode parse…
+            Assert.Contains("unknown DoH provider", r.SetDns(null, "ftp://nope/")); // …and the shared provider table both reject…
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, r.DnsMode); // …and a rejection changes nothing on disk or in memory
+            Assert.Equal("cloudflare", r.DohProvider);
+
+            Assert.Null(r.SetDns(" TUNNEL-DOH ", "https://dns.example/dns-query")); // a tolerant input lands canonical…
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, r.DnsMode);
+            Assert.Equal("https://dns.example/dns-query", r.DohProvider);
+            Assert.Contains("\"DnsMode\":\"tunnel-doh\"", File.ReadAllText(path));
+
+            Assert.Null(r.SetDns(null, "   ")); // an explicit blank provider resets to the default…
+            Assert.Equal("cloudflare", r.DohProvider);
+            Assert.Null(r.SetDns(null, null));  // …and an all-absent write is a persisted no-op that keeps both slots
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, r.DnsMode);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Hand_Edited_Garbage_Dns_Values_Read_As_Defaults()
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"DnsMode":"nonsense","DohProvider":"ftp://x/"}""");
+            using var r = new RoutingSettings(path);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode); // unknown → the default, never a crash
+            Assert.Equal("cloudflare", r.DohProvider);                            // unresolvable → the default preset
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void SeedFromLegacyProfiles_Migrates_The_Active_Profiles_Dns_Choice()
+    {
+        var profiles = TempPath("profiles");
+        var routing = TempPath();
+        try
+        {
+            // A 24f9267-era profiles.json: two profiles disagree — the ACTIVE one's choice is what the next connect
+            // would have used, so it wins over file order.
+            File.WriteAllText(profiles, """
+            {"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"},{"Id":"p2","Name":"b","DnsMode":"tunnel-doh","DohProvider":"adguard"}],"Active":"p2"}
+            """);
+
+            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
+
+            using var r = new RoutingSettings(routing);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, r.DnsMode);
+            Assert.Equal("adguard", r.DohProvider);
+        }
+        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+    }
+
+    [Fact]
+    public void SeedFromLegacyProfiles_Falls_Back_To_The_First_Profile_Carrying_Dns_Keys()
+    {
+        var profiles = TempPath("profiles");
+        var routing = TempPath();
+        try
+        {
+            // The active profile has no DNS keys (a pre-move profile) — the first one carrying them is migrated instead.
+            File.WriteAllText(profiles, """
+            {"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"},{"Id":"p2","Name":"b"}],"Active":"p2"}
+            """);
+
+            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
+
+            using var r = new RoutingSettings(routing);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, r.DnsMode);
+            Assert.Equal("google", r.DohProvider);
+        }
+        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+    }
+
+    [Fact]
+    public void SeedFromLegacyProfiles_Merges_Dns_Into_An_Existing_Routing_File_Without_Overwriting()
+    {
+        var profiles = TempPath("profiles");
+        var routing = TempPath();
+        try
+        {
+            new RoutingSettings(routing).SetLocalSubnets(["172.16.0.0/12"]); // the machine already has a routing file, but no DNS keys…
+            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"}],"Active":"p1"}""");
+
+            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
+
+            using (var r = new RoutingSettings(routing))
+            {
+                Assert.Equal(new[] { "172.16.0.0/12" }, r.LocalSubnets); // …so the subnets stay exactly as configured…
+                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, r.DnsMode); // …and only the missing DNS keys are merged in
+                Assert.Equal("google", r.DohProvider);
+            }
+
+            // A machine that HAS a DNS choice is never overwritten by the migration — even with legacy keys still around.
+            using (var r = new RoutingSettings(routing)) Assert.Null(r.SetDns("direct-doh", null));
+            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, new RoutingSettings(routing).DnsMode);
+        }
+        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+    }
+
+    [Fact]
+    public void SeedFromLegacyProfiles_Ignores_Garbage_Legacy_Dns_Values()
+    {
+        var profiles = TempPath("profiles");
+        var routing = TempPath();
+        try
+        {
+            // Unparseable values migrate as "not set" — with nothing else to seed, no routing file is created at all.
+            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"split","DohProvider":"ftp://x/"}],"Active":"p1"}""");
+
+            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
+
+            Assert.False(File.Exists(routing));
+        }
+        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+    }
+
+    [Fact]
+    public void DesktopApp_Seeds_Dns_From_A_Legacy_Profiles_File_On_First_Start()
+    {
+        var profiles = TempPath("profiles");
+        var routing = TempPath();
+        try
+        {
+            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"}],"Active":"p1"}""");
+
+            var app = new DesktopApp(profilesPath: profiles, statsPath: TempPath("stats"),
+                accessRulesPath: TempPath("access"), routingPath: routing);
+            try
+            {
+                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, app.Routing.DnsMode); // the explicit choice survived the upgrade…
+                Assert.Equal("google", app.Routing.DohProvider);
+            }
+            finally { app.Dispose(); }
+        }
+        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+    }
 }

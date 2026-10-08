@@ -61,9 +61,10 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            // The store's own shape (PascalCase, per ProfileStore.FileShape) with the pre-feature fields still present.
+            // The store's own shape (PascalCase, per ProfileStore.FileShape) with the pre-feature fields still present
+            // — including the brief per-profile DnsMode/DohProvider of 24f9267 (moved to routing.json 2026-10-08).
             var legacy = """
-            {"Profiles":[{"Id":"p1","Name":"old","Host":"192.0.2.3","TcpPort":7443,"UdpPort":7443,"PskHex":"00","FullTunnel":true,"ProxyPort":1080,"Stealth":true,"Dns":["9.9.9.9"],"LocalSubnets":["192.168.1.0/24"],"DohUrl":"https://cloudflare-dns.com/dns-query","DohRoute":"tunnel","DohEnabled":true,"NodeKeyHex":"","ClientId":"","Network":"","DeviceName":""}],"Active":"p1","Mode":"extended"}
+            {"Profiles":[{"Id":"p1","Name":"old","Host":"192.0.2.3","TcpPort":7443,"UdpPort":7443,"PskHex":"00","FullTunnel":true,"ProxyPort":1080,"Stealth":true,"Dns":["9.9.9.9"],"LocalSubnets":["192.168.1.0/24"],"DohUrl":"https://cloudflare-dns.com/dns-query","DohRoute":"tunnel","DohEnabled":true,"DnsMode":"gateway","DohProvider":"google","NodeKeyHex":"","ClientId":"","Network":"","DeviceName":""}],"Active":"p1","Mode":"extended"}
             """;
             File.WriteAllText(path, legacy);
             var (loaded, active) = ProfileStore.Load(path);
@@ -78,8 +79,8 @@ public class DesktopProfileTests
             Assert.DoesNotContain("\"DohUrl\"", raw);   // …and the legacy doh* keys are gone —
             Assert.DoesNotContain("\"DohRoute\"", raw);
             Assert.DoesNotContain("\"DohEnabled\"", raw);
-            Assert.Contains("\"DnsMode\":\"direct-doh\"", raw); // while plan client-dns-modes' own fields take their defaults
-            Assert.Contains("\"DohProvider\":\"cloudflare\"", raw);
+            Assert.DoesNotContain("\"DnsMode\"", raw);    // DNS egress moved to routing.json (RoutingSettings) too —
+            Assert.DoesNotContain("\"DohProvider\"", raw); // profiles carry no DNS keys at all any more
             Assert.DoesNotContain("FullTunnel", raw); // the per-profile mode is gone for good — every connection is full tunnel now
             Assert.DoesNotContain("LocalSubnets", raw); // LAN bypass moved to routing.json (RoutingSettings) — not a profile field anymore
             Assert.DoesNotContain("\"Mode\"", raw);    // the selectable tunnel mode no longer exists at all

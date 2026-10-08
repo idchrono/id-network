@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI, service mode, full-tunnel connections with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-28T13:14:51Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T00:00:00Z }
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -62,12 +62,15 @@ Machine-local routing settings live in a separate file, **`~/.config/idnet/routi
 0600) — owned by `RoutingSettings`, not the profile store. The LAN-bypass subnets (CIDRs that stay on the physical
 interface even though every connection is full tunnel: LAN, printer, NAS…) used to be a per-profile field; they have no
 server-side meaning and are configured only locally now, so they moved out of `profiles.json` into this file and
-apply to **every** profile. Missing/corrupt file → the default `192.168.1.0/24`; an explicit list — even empty
-("route everything through the mesh") — is respected as-is. On first start after upgrading, a pre-move
-`profiles.json` that still carries per-profile `LocalSubnets` seeds this file once (order-preserving deduped union
-across all profiles) so an upgrade never silently drops the machine's LAN bypass; it never overwrites an existing
-file. The web UI edits them on its Routing page (`GET/PUT /api/routing`); they are read at connect time, so a change
-applies to the next connection.
+apply to **every** profile — as does the machine-wide DNS egress choice (`DnsMode`/`DohProvider`, plan
+client-dns-modes, moved out of the brief per-profile shape 2026-10-08; see
+[client DNS modes](../features/system-dns/client-dns-modes.md)). Missing/corrupt file → the default `192.168.1.0/24`;
+an explicit list — even empty ("route everything through the mesh") — is respected as-is. On first start after
+upgrading, a pre-move `profiles.json` that still carries per-profile `LocalSubnets` seeds this file once
+(order-preserving deduped union across all profiles), and a 24f9267-era one's per-profile `DnsMode`/`DohProvider`
+seeds the DNS keys once (the ACTIVE profile's choice wins) — an upgrade never silently drops either, and configured
+values are never overwritten. The web UI edits them on its Routing page (`GET/PUT /api/routing`); they are read at
+connect time, so a change applies to the next connection.
 
 A `Profile` is field-for-field the Android client's (minus the Android-only per-app allowlist, which has no Linux
 equivalent) plus a stable `Id` the API addresses it by:
@@ -75,8 +78,11 @@ equivalent) plus a stable `Id` the API addresses it by:
 - **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `Stealth`. **No mode field** — every
   consumer connection is full tunnel (the exit-node role excepted); old files with a per-profile `FullTunnel` key load fine (ignored) and
   the key is dropped on the next save.
-  No DNS fields (plan server-controlled-dns — the server is the DNS authority; old profiles with `dns`/`doh*`
-  keys are ignored on load and dropped on the next save; see [the DNS section](#dns-plan-server-controlled-dns)).
+  No DNS fields: the mesh zone is server-authoritative (plan server-controlled-dns) and foreign-name egress is a
+  machine-wide routing setting (plan client-dns-modes, `routing.json` — above), so old profiles with `dns`/`doh*` keys
+  — or the brief per-profile `DnsMode`/`DohProvider` of 24f9267 — are ignored on load and dropped on the next save
+  (see [the DNS section](#dns-plan-server-controlled-dns) and
+  [client DNS modes](../features/system-dns/client-dns-modes.md)).
   And no local-subnet field: LAN bypass moved to machine-local routing settings (`routing.json`, above) — a body or
   file `localSubnets` key is likewise ignored on load and dropped on the next save.
 - **Identity (import-only)**: `NodeKeyHex` (the server-minted private key), `ClientId` (revocation target in the

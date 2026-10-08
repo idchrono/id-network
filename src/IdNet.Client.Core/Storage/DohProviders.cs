@@ -2,7 +2,7 @@ namespace IdNet.Client.Storage;
 
 /// <summary>The DoH provider preset table shared by both roles that speak DoH (plan client-dns-modes, scope 1): the exit
 /// node's mesh-DNS service (<see cref="GatewayDnsSettings"/>, dns.json / <c>--doh-url</c>) and a full-tunnel client's own
-/// local resolver (the profile's <see cref="Profile.DohProvider"/>). A stored value may be one of the preset names OR any
+/// local resolver (the machine-wide routing setting <see cref="RoutingSettings.DohProvider"/>). A stored value may be one of the preset names OR any
 /// http(s) URL. AdGuard's unfiltered endpoint — the filtered ones would silently eat domains this mesh is meant to resolve.</summary>
 public static class DohProviders
 {
@@ -12,6 +12,9 @@ public static class DohProviders
 
     /// <summary>The default provider when nothing is configured: Cloudflare.</summary>
     public const string DefaultUrl = CloudflareUrl;
+
+    /// <summary>The preset name that reads as <see cref="DefaultUrl"/> — the stored default of a never-configured machine.</summary>
+    public const string DefaultPreset = "cloudflare";
 
     /// <summary>The preset names the UI/CLI offer, in display order.</summary>
     public static readonly IReadOnlyList<string> PresetNames = ["cloudflare", "google", "adguard"];

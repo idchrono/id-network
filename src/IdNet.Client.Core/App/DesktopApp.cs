@@ -46,8 +46,7 @@ public sealed class DesktopApp
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         var routingFile = routingPath ?? RoutingSettings.DefaultPath;
-        if (!File.Exists(routingFile)) // one-time: rescue the per-profile LocalSubnets a pre-move profiles.json still carries
-            RoutingSettings.SeedFromLegacyProfiles(_profilesPath, routingFile);
+        RoutingSettings.SeedFromLegacyProfiles(_profilesPath, routingFile); // one-time: rescue the per-profile LocalSubnets / DnsMode+DohProvider a pre-move profiles.json still carries
         Routing = new RoutingSettings(routingFile);
         AccessRules = new AccessRuleStore(accessRulesPath);
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
@@ -315,8 +314,8 @@ public sealed class DesktopApp
             Stealth: p.Stealth, ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it)
             // Plan gateway-doh-dns: the CLI flag ANDs with the machine-local file; both default on.
             ServeMeshDns: ServeMeshDns && GatewayDns.Enabled, MeshDohUrl: MeshDohUrl,
-            // Plan client-dns-modes: this profile's DNS egress — a profile without an explicit choice reads as direct DoH.
-            DnsMode: ClientDnsModes.ParseOrDefault(p.DnsMode), DohProvider: p.DohProvider));
+            // Plan client-dns-modes: this machine's DNS egress (Routing → DNS) — one choice for every profile; never set → direct DoH.
+            DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider));
         if (err is null)
             PersistSelection(p.Id);
         return err;
