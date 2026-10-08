@@ -19,6 +19,7 @@
 
 | Task | Description | Blockers |
 |------|-------------|----------|
+| [Client Web UI → React](tasks/client-web-ui-react.md) | Replace the desktop client's embedded vanilla-JS control plane (`Web/static`) with a React + Vite app built into ONE self-contained `index.html` (vite-plugin-singlefile); generated dist committed back to `Web/static`, so zero C#/csproj diff and dotnet builds never need Node. Atomic swap at the end; API contract untouched. | None — stale-dist risk mitigated by documented rebuild + script until CI exists |
 
 ## Bugs
 
