@@ -4,7 +4,7 @@ title: Client DNS egress modes (direct-doh / tunnel-doh / gateway)
 description: Machine-wide choice of where a full-tunnel desktop client's foreign-name lookups go — DoH from the machine itself (default), DoH through the mesh, or gateway-served DNS — with the provider pinned at connect as recursion guard and no plaintext fallback.
 tags: [client, dns, doh, linux, macos, windows]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T00:00:00Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T05:30:00Z }
 sources:
   - id: plan
     resource: plans/features/client-dns-modes.md
@@ -38,7 +38,7 @@ sources:
     title: dnsMode / dohProvider slots on GET/PUT /api/routing
   - id: ui
     resource: src/IdNet.Client.Core/Web/static/app.js
-    title: Routing-page DNS section, Connection-card dns line, doh-aware observation panel
+    title: Connection-page DNS card, Connection-card dns line, Routing-page doh-aware observation panel
   - id: tests
     resource: tests/IdNet.Tests/ClientDnsModesTests.cs
     title: Pinning, no-fallback, provider routes, exclusion, engine mode matrix (settings store covered by RoutingSettingsTests)
@@ -47,7 +47,7 @@ sources:
 # Purpose
 
 Every full-tunnel desktop session (Linux, macOS, Windows) runs a loopback resolver that answers `*.idnet` from the mesh
-directory. The machine-wide **DNS mode** — one choice for every profile, configured on the web UI's Routing page — decides
+directory. The machine-wide **DNS mode** — one choice for every profile, configured on the web UI's Connection page (its own card) — decides
 what happens to every other name, and whether system DNS is redirected through that resolver at all:
 
 | mode | local resolver | system DNS | foreign-name egress | provider sees |
@@ -80,7 +80,7 @@ server changes — the choice is purely client-side machine state and the wire f
   accept them — a pre-move UI's keys stay ignored.
 - **Engine input** — `ConnectParams.DnsMode` / `DohProvider`. `ConnectParams.DnsMode` defaults to `Gateway` so callers that
   never choose keep the pre-feature path; `DesktopApp.RequestConnect` passes `Routing.DnsMode`/`Routing.DohProvider`.
-- **Applied at connect time** — no mid-session hot-swap; save on the Routing page and reconnect.
+- **Applied at connect time** — no mid-session hot-swap; save on the Connection page (DNS card) and reconnect.
 
 # Lifecycle
 
@@ -144,9 +144,9 @@ server changes — the choice is purely client-side machine state and the wire f
 
 The 1 Hz stats frame's `dns` object carries the fields above (`doH` = error-only DoH stats: count, last time, last
 message). The Connection card shows a `dns:` line (effective mode, provider, pinned IPs, resolver port, DoH errors —
-highlighted for a minute after the last one). The Routing page's observation panel understands the `doh` resolver, and
-its **DNS** section holds the mode selector and the provider presets / custom URL (hidden for `gateway`) — one
-machine-wide choice for every profile.
+highlighted for a minute after the last one) and its **DNS** card holds the mode selector and the provider presets /
+custom URL (hidden for `gateway`) — one machine-wide choice for every profile. The Routing page's observation panel
+(in the Exit nodes section) understands the `doh` resolver.
 
 # Verification
 
@@ -164,7 +164,7 @@ client, Windows busy :53.
 # Caveats
 
 - **Upgrade behavior change**: machines without a stored choice become `direct-doh` — lookups are attributed to the
-  client's own IP at the provider; the ISP sees TLS to a public DoH endpoint. One-click `gateway` on the Routing page
+  client's own IP at the provider; the ISP sees TLS to a public DoH endpoint. One-click `gateway` on the Connection page
   restores the old path. A 24f9267-era install keeps the ACTIVE profile's explicit choice through the one-time
   migration; profiles that disagreed lose their individual choices (one machine, one DNS egress).
 - **Provider outage** = SERVFAIL for foreign names until it recovers (zone answers unaffected) — no plain-UDP fallback in v1.

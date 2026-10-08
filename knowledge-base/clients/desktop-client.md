@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI, service mode, full-tunnel connections with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T00:00:00Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T05:30:00Z }
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -127,11 +127,11 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
 Static SPA (`index.html` + `app.js` + `style.css`) is served from **embedded resources** through a flat catch-all
- route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=` query parameter, which the UI consumes on load. The page splits into four views behind a nav bar — **Connection** (the connection card with
- profiles, the Exit Node panel while connected, and Statistics), **Routing** (local subnets — the LAN bypass list),
-**Firewall** (mesh devices + per-peer access rules) and **Logs**; Connection is the default on load and after every
-token entry. All views share one SSE stream, so log lines, stats and peer updates keep flowing while another page
-is shown.
+ route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=` query parameter, which the UI consumes on load. The page splits into five views behind a nav bar — **Connection** (the connection card with
+  profiles, the machine-wide DNS egress card, and the Exit Node panel while connected), **Routing** (local subnets — the LAN bypass list),
+ **Firewall** (mesh devices + per-peer access rules), **Statistics** (live speed/traffic counters and the drop history) and **Logs**; Connection is the default on load and after every
+ token entry. All views share one SSE stream, so log lines, stats and peer updates keep flowing while another page
+ is shown.
 
 ## DNS (plan server-controlled-dns)
 

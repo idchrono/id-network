@@ -41,7 +41,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [System-DNS redirection (IDNETDNS, Linux)](features/system-dns/dns-redirect.md) — Named iptables nat chain redirecting the host's DNS to the local resolver, with mark + overlay loop avoidance
 * [macOS system-DNS redirection (pf)](features/system-dns/pf-dns-redirect.md) — One pf rdr rule in a managed /etc/pf.conf block; loop avoidance by sender (dedicated 127.0.0.2 forward source), stub-resolver hosts only
 * [Windows adapter-DNS override](features/system-dns/win-dns-override.md) — Default-route adapter's DNS list pointed at this host via one iphlpapi call; exact snapshot/restore + state-file crash recovery, no kernel mode
-* [Client DNS egress modes](features/system-dns/client-dns-modes.md) — Machine-wide direct-doh (default) / tunnel-doh / gateway choice (Routing → DNS, routing.json): DoH resolver without plaintext fallback, provider pinned at connect (recursion guard), provider host/into-tunnel routes, degrade-to-gateway
+* [Client DNS egress modes](features/system-dns/client-dns-modes.md) — Machine-wide direct-doh (default) / tunnel-doh / gateway choice (Connection page's DNS card, stored in routing.json): DoH resolver without plaintext fallback, provider pinned at connect (recursion guard), provider host/into-tunnel routes, degrade-to-gateway
 
 ## Guides — deployment & usage (`guides/`)
 
