@@ -14,7 +14,7 @@ public sealed record ClientConfig
     [JsonPropertyName("udpPort")] public int UdpPort { get; init; } = 7443;
     [JsonPropertyName("pskHex")] public required string PskHex { get; init; }          // the NETWORK's shared PSK, lowercase hex (authorization MAC + stealth key; same for every client of the network)
     [JsonPropertyName("stealth")] public bool Stealth { get; init; }                    // anti-DPI obfuscation on by default when the server build supports it
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] [JsonPropertyName("name")] public string? Name { get; init; } // optional profile hint (also the device's DNS label)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][JsonPropertyName("name")] public string? Name { get; init; } // optional profile hint (also the device's DNS label)
     [JsonPropertyName("network")] public required string Network { get; init; } // target hosted network — the client registers into it (legacy configs without a network are rejected by Parse)
     [JsonPropertyName("clientId")] public required string ClientId { get; init; } // stable id from the server's clients store (the revocation target)
     /// <summary>The client's X25519 PRIVATE key (server-generated), 32 bytes lowercase hex. The client's identity —
@@ -36,13 +36,28 @@ public sealed record ClientConfig
         ClientConfig? cfg;
         try { cfg = JsonSerializer.Deserialize<ClientConfig>(json); }
         catch (JsonException ex) { throw new ArgumentException($"client config is invalid: {ex.Message.Trim()} — configs without nodeKeyHex/clientId/network are the removed legacy form; re-generate the config in the server's web ui", ex); }
-        if (cfg is null) throw new ArgumentException("client config is empty");
-        if (string.IsNullOrWhiteSpace(cfg.Server)) throw new ArgumentException("client config: server is required");
+        if (cfg is null)
+        {
+            throw new ArgumentException("client config is empty");
+        }
+
+        if (string.IsNullOrWhiteSpace(cfg.Server))
+        {
+            throw new ArgumentException("client config: server is required");
+        }
+
         Convert.FromHexString(cfg.PskHex); // fail fast with FormatException on garbage keys, not at connect time
         var key = Convert.FromHexString(cfg.NodeKeyHex); // fail fast on garbage keys, not at connect time
-        if (key.Length != 32) throw new ArgumentException("client config: nodeKeyHex must be a 32-byte X25519 secret key");
+        if (key.Length != 32)
+        {
+            throw new ArgumentException("client config: nodeKeyHex must be a 32-byte X25519 secret key");
+        }
+
         if (!NetworkInfo.IsSafeLabel(cfg.Network))
+        {
             throw new ArgumentException($"client config: network '{cfg.Network}' is not a valid network id");
+        }
+
         return cfg;
     }
 
@@ -67,9 +82,15 @@ public sealed record ClientConfig
         {
             var text = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             if (res.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
                 throw new Exception("join link is expired, already used, or unknown — generate a new one in the server web ui");
+            }
+
             if (!res.IsSuccessStatusCode)
+            {
                 throw new Exception($"fetching the config failed: HTTP {(int)res.StatusCode} from {uri}");
+            }
+
             return Parse(text);
         }
     }
@@ -79,16 +100,25 @@ public sealed record ClientConfig
     /// urls) passes through untouched.</summary>
     internal static Uri NormalizeJoinUrl(string url)
     {
-        if (string.IsNullOrWhiteSpace(url)) throw new ArgumentException("config url is empty");
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            throw new ArgumentException("config url is empty");
+        }
+
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
             || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
             throw new ArgumentException($"config url '{url}' must be an absolute http(s) url");
+        }
+
         var path = uri.AbsolutePath.TrimEnd('/');
         if (path.StartsWith("/join/", StringComparison.Ordinal))
         {
             var rest = path["/join/".Length..];
             if (rest.Length > 0 && !rest.Contains('/')) // /join/<token> (page) -> /join/<token>/config
+            {
                 path += "/config";
+            }
         }
         return new UriBuilder(uri) { Path = path }.Uri;
     }

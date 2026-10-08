@@ -87,7 +87,11 @@ public class UnixInstanceChannelTests
     [Fact]
     public void Create_Picks_The_Unix_Channel_On_This_Host()
     {
-        if (OperatingSystem.IsWindows()) return; // the Windows half is exercised on a Windows runner (named pipes do not exist here)
+        if (OperatingSystem.IsWindows())
+        {
+            return; // the Windows half is exercised on a Windows runner (named pipes do not exist here)
+        }
+
         using var channel = InstanceChannels.Create();
         Assert.IsType<UnixInstanceChannel>(channel);
     }

@@ -23,15 +23,26 @@ public sealed class MeshDeviceDirectory : IDeviceDirectory
     public bool TryResolve(string networkId, string deviceName, out string? overlayIp)
     {
         overlayIp = null;
-        if (string.IsNullOrEmpty(deviceName) || !string.Equals(networkId, _networkId, StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.IsNullOrEmpty(deviceName) || !string.Equals(networkId, _networkId, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         var name = DnsServer.NormalizeName(deviceName);
-        if (name.Length == 0) return false;
+        if (name.Length == 0)
+        {
+            return false;
+        }
+
         foreach (var p in _peers())
+        {
             if (p.OverlayIp is not null && DnsServer.NormalizeName(p.Name) == name)
             {
                 overlayIp = p.OverlayIp;
                 return true;
             }
+        }
+
         return false;
     }
 }

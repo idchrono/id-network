@@ -21,16 +21,22 @@ public static class AppLog
         lock (Gate)
         {
             Lines.Enqueue(line);
-            while (Lines.Count > MaxLines) Lines.Dequeue();
+            while (Lines.Count > MaxLines)
+            {
+                Lines.Dequeue();
+            }
         }
         try { Console.Error.WriteLine(line); } catch { /* console may be gone (daemonized) — the buffer still keeps the line */ }
         Changed?.Invoke();
     }
 
-    public static int LineCount { get { lock (Gate) return Lines.Count; } }
+    public static int LineCount { get { lock (Gate) { return Lines.Count; } } }
 
     public static string Snapshot()
     {
-        lock (Gate) return new StringBuilder().AppendJoin('\n', Lines).ToString();
+        lock (Gate)
+        {
+            return new StringBuilder().AppendJoin('\n', Lines).ToString();
+        }
     }
 }

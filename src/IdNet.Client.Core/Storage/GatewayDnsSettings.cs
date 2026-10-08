@@ -31,22 +31,29 @@ public sealed class GatewayDnsSettings
         _path = path ?? ConfigPaths.File("dns.json");
         try
         {
-            if (!File.Exists(_path)) return; // fresh machine: defaults stand
+            if (!File.Exists(_path))
+            {
+                return; // fresh machine: defaults stand
+            }
+
             var f = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(_path), new JsonSerializerOptions(JsonSerializerDefaults.Web));
             lock (_gate)
             {
                 _enabled = f?.Enabled ?? true; // missing key (pre-feature file) reads as on — the feature's default stance
-                if (!string.IsNullOrWhiteSpace(f?.DohUrl)) _providerUrl = Resolve(f!.DohUrl!) ?? DefaultProvider;
+                if (!string.IsNullOrWhiteSpace(f?.DohUrl))
+                {
+                    _providerUrl = Resolve(f!.DohUrl!) ?? DefaultProvider;
+                }
             }
         }
         catch { /* corrupt/unreadable -> defaults, same reseed convention as the other stores */ }
     }
 
     /// <summary>Whether this machine serves mesh DNS in the exit role (plan decision 4: on by default).</summary>
-    public bool Enabled { get { lock (_gate) return _enabled; } }
+    public bool Enabled { get { lock (_gate) { return _enabled; } } }
 
     /// <summary>The configured DoH provider endpoint — a preset name or URL, resolved to its canonical https form.</summary>
-    public string ProviderUrl { get { lock (_gate) return Resolve(_providerUrl); } }
+    public string ProviderUrl { get { lock (_gate) { return Resolve(_providerUrl); } } }
 
     /// <summary>Sets the enabled flag and persists (atomic write; memory stays authoritative on disk failure).</summary>
     public void SetEnabled(bool enabled)
@@ -57,7 +64,11 @@ public sealed class GatewayDnsSettings
     /// <summary>Sets the provider (preset name or https URL) and persists. Throws when unresolvable.</summary>
     public void SetProviderUrl(string urlOrPreset)
     {
-        if (Resolve(urlOrPreset) is null) throw new ArgumentException($"unknown DoH provider '{urlOrPreset}' — use cloudflare, google, adguard or an https URL");
+        if (Resolve(urlOrPreset) is null)
+        {
+            throw new ArgumentException($"unknown DoH provider '{urlOrPreset}' — use cloudflare, google, adguard or an https URL");
+        }
+
         lock (_gate) { _providerUrl = urlOrPreset.Trim(); PersistLocked(); }
     }
 
@@ -69,7 +80,11 @@ public sealed class GatewayDnsSettings
         try
         {
             var dir = Path.GetDirectoryName(_path);
-            if (dir is not null) Directory.CreateDirectory(dir);
+            if (dir is not null)
+            {
+                Directory.CreateDirectory(dir);
+            }
+
             var json = JsonSerializer.Serialize(new FileShape(_enabled, _providerUrl), new JsonSerializerOptions(JsonSerializerDefaults.Web));
             var tmp = _path + ".tmp";
             File.WriteAllText(tmp, json);

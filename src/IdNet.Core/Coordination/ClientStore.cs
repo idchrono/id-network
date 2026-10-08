@@ -83,8 +83,15 @@ public sealed class ClientStore : IClientAdmin
 
     public ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost)
     {
-        if (string.IsNullOrWhiteSpace(serverHost)) throw new ArgumentException("serverHost is required: the address clients dial (the web layer passes its request Host)");
-        if (!NetworkInfo.IsSafeLabel(name)) throw new ArgumentException($"client name '{name}' is not a safe DNS label (want a-z, 0-9 and '-', 1..32 chars)");
+        if (string.IsNullOrWhiteSpace(serverHost))
+        {
+            throw new ArgumentException("serverHost is required: the address clients dial (the web layer passes its request Host)");
+        }
+
+        if (!NetworkInfo.IsSafeLabel(name))
+        {
+            throw new ArgumentException($"client name '{name}' is not a safe DNS label (want a-z, 0-9 and '-', 1..32 chars)");
+        }
 
         byte[] networkPsk = _networkPsk(networkId); // throws KeyNotFoundException for an unknown network -> 404 upstream
 
@@ -93,13 +100,19 @@ public sealed class ClientStore : IClientAdmin
         lock (_gate)
         {
             if (_rows.Any(r => !r.Revoked && r.Network == networkId && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
                 throw new ArgumentException($"a client named '{name}' already exists in network '{networkId}' (revoke it first)");
+            }
+
             var kp = KeyPair.Generate();
             nodeKeyHex = kp.Private.ToHex(); // the private key leaves the server exactly once, inside this config (the per-client secret)
             var row = new Row
             {
-                ClientId = NewClientIdLocked(), Name = name, Network = networkId,
-                NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(),
+                ClientId = NewClientIdLocked(),
+                Name = name,
+                Network = networkId,
+                NodeIdHex = Identity.Display(kp.Id),
+                PubKeyHex = kp.Public.ToHex(),
                 CreatedAtUtc = DateTime.UtcNow,
             };
             entry = row.Entry;
@@ -109,18 +122,26 @@ public sealed class ClientStore : IClientAdmin
 
         return new ClientConfig
         {
-            Server = serverHost.Trim(), TcpPort = _tcpPort, UdpPort = _udpPort,
-            PskHex = networkPsk.ToHex(), Stealth = stealth, Name = name, // the NETWORK's PSK: the MAC + stealth key (shared per network)
-            Network = networkId, ClientId = entry.ClientId, NodeKeyHex = nodeKeyHex,
+            Server = serverHost.Trim(),
+            TcpPort = _tcpPort,
+            UdpPort = _udpPort,
+            PskHex = networkPsk.ToHex(),
+            Stealth = stealth,
+            Name = name, // the NETWORK's PSK: the MAC + stealth key (shared per network)
+            Network = networkId,
+            ClientId = entry.ClientId,
+            NodeKeyHex = nodeKeyHex,
         };
     }
 
     public IReadOnlyList<ClientRecord> GetClients(string networkId)
     {
         lock (_gate)
+        {
             return _rows.Where(r => r.Network == networkId)
                 .Select(r => new ClientRecord(r.ClientId, r.Name, r.Network, r.NodeIdHex, r.CreatedAtUtc, r.Revoked))
                 .ToArray();
+        }
     }
 
     public bool RevokeClient(string networkId, string clientId)
@@ -129,7 +150,11 @@ public sealed class ClientStore : IClientAdmin
         lock (_gate)
         {
             var row = _rows.FirstOrDefault(r => r.Network == networkId && r.ClientId == clientId);
-            if (row is null) return false;
+            if (row is null)
+            {
+                return false;
+            }
+
             if (!row.Revoked)
             {
                 row.Revoked = true;
@@ -139,7 +164,10 @@ public sealed class ClientStore : IClientAdmin
             }
         }
         if (nodeId is not null)
+        {
             ClientRevoked?.Invoke(new ClientRevokedEvent(networkId, clientId, nodeId)); // outside the lock: the server evicts the live session
+        }
+
         return true;
     }
 
@@ -152,18 +180,36 @@ public sealed class ClientStore : IClientAdmin
     public ClientEntry EnsureClient(string networkId, string name, string nodeIdHex, string pubKeyHex)
     {
         _networkPsk(networkId); // throws KeyNotFoundException for an unknown network
-        if (Identity.FromDisplay(nodeIdHex).Length != 16) throw new ArgumentException("bad node id: want a 16-byte hex fingerprint");
-        if (!NetworkInfo.IsSafeLabel(name)) throw new ArgumentException($"client name '{name}' is not a safe DNS label (want a-z, 0-9 and '-', 1..32 chars)");
+        if (Identity.FromDisplay(nodeIdHex).Length != 16)
+        {
+            throw new ArgumentException("bad node id: want a 16-byte hex fingerprint");
+        }
+
+        if (!NetworkInfo.IsSafeLabel(name))
+        {
+            throw new ArgumentException($"client name '{name}' is not a safe DNS label (want a-z, 0-9 and '-', 1..32 chars)");
+        }
+
         lock (_gate)
         {
             var existing = _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex);
-            if (existing is not null) return existing.Entry;
+            if (existing is not null)
+            {
+                return existing.Entry;
+            }
+
             if (_rows.Any(r => !r.Revoked && r.Network == networkId && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
                 throw new ArgumentException($"a client named '{name}' already exists in network '{networkId}'");
+            }
+
             var row = new Row
             {
-                ClientId = NewClientIdLocked(), Name = name, Network = networkId,
-                NodeIdHex = nodeIdHex, PubKeyHex = pubKeyHex,
+                ClientId = NewClientIdLocked(),
+                Name = name,
+                Network = networkId,
+                NodeIdHex = nodeIdHex,
+                PubKeyHex = pubKeyHex,
                 CreatedAtUtc = DateTime.UtcNow,
             };
             _rows.Add(row);
@@ -178,7 +224,10 @@ public sealed class ClientStore : IClientAdmin
     /// path checks the record is not revoked, the pubkey matches, and the MAC verifies against the NETWORK's PSK.</summary>
     public ClientEntry? FindByNodeId(string networkId, string nodeIdHex)
     {
-        lock (_gate) return _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex)?.Entry;
+        lock (_gate)
+        {
+            return _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex)?.Entry;
+        }
     }
 
     /// <summary>Persists an assigned overlay IP for a client so it survives server restarts. The coordination server
@@ -188,7 +237,11 @@ public sealed class ClientStore : IClientAdmin
         lock (_gate)
         {
             var row = _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex);
-            if (row is null || row.Revoked) return;
+            if (row is null || row.Revoked)
+            {
+                return;
+            }
+
             row.AssignedIp = ip;
             PersistLocked();
         }
@@ -199,9 +252,11 @@ public sealed class ClientStore : IClientAdmin
     public IReadOnlyList<(string NodeIdHex, string Ip)> GetAssignedIps(string networkId)
     {
         lock (_gate)
+        {
             return _rows.Where(r => r.Network == networkId && !r.Revoked && r.AssignedIp is not null)
                 .Select(r => (r.NodeIdHex, r.AssignedIp!))
                 .ToArray();
+        }
     }
 
     // ---- internals (callers hold _gate unless noted) ----------------------------------------
@@ -213,7 +268,10 @@ public sealed class ClientStore : IClientAdmin
         for (int attempt = 0; attempt < 64; attempt++)
         {
             var id = "c-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(3)).ToLowerInvariant(); // "c-" + 6 hex
-            if (_rows.All(r => r.ClientId != id)) return id;
+            if (_rows.All(r => r.ClientId != id))
+            {
+                return id;
+            }
         }
         throw new InvalidOperationException("could not allocate a unique client id");
     }
@@ -223,17 +281,36 @@ public sealed class ClientStore : IClientAdmin
         var seenIds = new HashSet<string>();
         foreach (var r in _rows)
         {
-            if (!seenIds.Add(r.ClientId)) throw new InvalidDataException($"clients file: duplicate client id '{r.ClientId}'");
-            if (!NetworkInfo.IsSafeLabel(r.Network)) throw new InvalidDataException($"clients file: network '{r.Network}' is not a safe label");
-            if (!NetworkInfo.IsSafeLabel(r.Name)) throw new InvalidDataException($"clients file: client name '{r.Name}' is not a safe label");
+            if (!seenIds.Add(r.ClientId))
+            {
+                throw new InvalidDataException($"clients file: duplicate client id '{r.ClientId}'");
+            }
+
+            if (!NetworkInfo.IsSafeLabel(r.Network))
+            {
+                throw new InvalidDataException($"clients file: network '{r.Network}' is not a safe label");
+            }
+
+            if (!NetworkInfo.IsSafeLabel(r.Name))
+            {
+                throw new InvalidDataException($"clients file: client name '{r.Name}' is not a safe label");
+            }
+
             Convert.FromHexString(r.PubKeyHex); // throws on garbage
-            if (Identity.FromDisplay(r.NodeIdHex).Length != 16) throw new InvalidDataException($"clients file: client '{r.ClientId}' has a bad node id");
+            if (Identity.FromDisplay(r.NodeIdHex).Length != 16)
+            {
+                throw new InvalidDataException($"clients file: client '{r.ClientId}' has a bad node id");
+            }
         }
     }
 
     private void PersistLocked()
     {
-        if (_path is null) return;
+        if (_path is null)
+        {
+            return;
+        }
+
         var tmp = _path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(new StoredFile { Clients = [.. _rows] }, Json) + "\n");
         File.Move(tmp, _path, overwrite: true); // atomic on POSIX: a crash mid-write can't corrupt the live file

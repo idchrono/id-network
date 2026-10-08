@@ -25,11 +25,19 @@ internal static class EventsEndpoint
             var address = o.ServerAddress; // null in tests that don't wire the detector — no address events then
             Action? onAddress = address is null ? null
                 : () => _ = Push(ctx, gate, "address", new { host = address.Current, source = address.Source });
-            if (onAddress is not null) address!.Changed += onAddress;
+            if (onAddress is not null)
+            {
+                address!.Changed += onAddress;
+            }
+
             var backups = o.Backups; // null in tests that don't wire the service — no backup events then
             Action<BackupResult>? onBackup = backups is null ? null
                 : r => _ = Push(ctx, gate, "backup", new { status = r.Status, fileName = r.FileName });
-            if (onBackup is not null) backups!.Completed += onBackup;
+            if (onBackup is not null)
+            {
+                backups!.Completed += onBackup;
+            }
+
             try
             {
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so clients see the stream as open (not after the first 15 s ping)
@@ -44,8 +52,15 @@ internal static class EventsEndpoint
             finally
             {
                 o.Registry.PresenceChanged -= onPresence;
-                if (onAddress is not null) address!.Changed -= onAddress;
-                if (onBackup is not null) backups!.Completed -= onBackup;
+                if (onAddress is not null)
+                {
+                    address!.Changed -= onAddress;
+                }
+
+                if (onBackup is not null)
+                {
+                    backups!.Completed -= onBackup;
+                }
             }
         });
 

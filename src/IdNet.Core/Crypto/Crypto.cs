@@ -74,7 +74,11 @@ public static class Crypto
     /// <summary>ChaCha20-Poly1305 open. Input is ciphertext||tag.</summary>
     public static byte[]? Open(ReadOnlySpan<byte> key, ulong counter, ReadOnlySpan<byte> aad, ReadOnlySpan<byte> sealed_)
     {
-        if (sealed_.Length < TagLen) return null;
+        if (sealed_.Length < TagLen)
+        {
+            return null;
+        }
+
         var nonce = CounterNonce(counter);
         int ctLen = sealed_.Length - TagLen;
         var pt = new byte[ctLen];

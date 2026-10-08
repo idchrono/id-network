@@ -67,11 +67,17 @@ public static class ProfileStore
         path ??= DefaultPath;
         FileShape? shape = null;
         if (File.Exists(path))
+        {
             try { shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path)); }
             catch (JsonException) { /* corrupt -> reseed below */ }
+        }
 
         var list = (shape?.Profiles is { Count: > 0 } p ? p : []).ToList();
-        if (list.Count == 0) list.Add(new Profile());
+        if (list.Count == 0)
+        {
+            list.Add(new Profile());
+        }
+
         var active = shape?.Active is string a && list.Any(p => p.Id == a) ? a : list[0].Id;
         return (list, active);
     }
@@ -82,7 +88,9 @@ public static class ProfileStore
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, JsonSerializer.Serialize(new FileShape(profiles, activeId), new JsonSerializerOptions { WriteIndented = false }));
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid())
+        {
             try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
+        }
     }
 
     /// <summary>Build a profile from a server-generated one-time config (the "Add device" JSON): the config IS the
@@ -105,7 +113,11 @@ public static class ProfileStore
     public static string UniqueName(IEnumerable<Profile> profiles, string baseName)
     {
         var name = baseName;
-        for (var n = 2; profiles.Any(p => p.Name == name); n++) name = $"{baseName}-{n}";
+        for (var n = 2; profiles.Any(p => p.Name == name); n++)
+        {
+            name = $"{baseName}-{n}";
+        }
+
         return name;
     }
 }

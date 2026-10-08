@@ -18,12 +18,15 @@ public class StealthSoakTests
         await using var node = fx.Node(tunA, with: o => o with
         {
             Stealth = true,
-            Diag = m => { lock (diags) diags.Add(DateTime.Now.ToString("HH:mm:ss.fff ") + m); if (m.Contains("FAILED")) failedAuthSeen = true; if (m.Contains("reconnect attempt")) Interlocked.Increment(ref reconnects); }
+            Diag = m => { lock (diags) { diags.Add(DateTime.Now.ToString("HH:mm:ss.fff ") + m); } if (m.Contains("FAILED")) { failedAuthSeen = true; } if (m.Contains("reconnect attempt")) { Interlocked.Increment(ref reconnects); } }
         });
         await node.StartAsync(cts.Token);
         var t0 = DateTime.UtcNow;
         while ((DateTime.UtcNow - t0).TotalSeconds < 32 && !cts.IsCancellationRequested)
+        {
             try { await Task.Delay(500, cts.Token); } catch (OperationCanceledException) { break; }
+        }
+
         Assert.True(!failedAuthSeen, $"soak diags:\n{string.Join("\n", diags)}");
         Assert.Equal(0, reconnects);
     }

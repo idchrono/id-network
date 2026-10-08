@@ -45,7 +45,11 @@ public static class Wire
     /// arrived so replies can mirror the peer's mode (a stealth-off peer holds no box and could never open a sealed reply).</summary>
     public static bool TryParseAny(ReadOnlySpan<byte> data, StealthBox? box, out Parsed parsed)
     {
-        if (TryParse(data, out parsed)) return true;
+        if (TryParse(data, out parsed))
+        {
+            return true;
+        }
+
         if (box is not null && box.TryOpen(data, out var inner) && TryParse(inner, out var open))
         {
             parsed = open with { Sealed = true };
@@ -58,8 +62,15 @@ public static class Wire
     public static bool TryParse(ReadOnlySpan<byte> data, out Parsed parsed)
     {
         parsed = default;
-        if (data.Length < HeaderLen) return false;
-        if (BinaryPrimitives.ReadUInt32BigEndian(data[..4]) != Magic) return false;
+        if (data.Length < HeaderLen)
+        {
+            return false;
+        }
+
+        if (BinaryPrimitives.ReadUInt32BigEndian(data[..4]) != Magic)
+        {
+            return false;
+        }
 
         var type = (UdpType)data[4];
         // Body is copied out so callers can reuse the receive buffer.
@@ -86,10 +97,18 @@ public static class Wire
 
     public static IPEndPoint? DecodeEndpoint(ReadOnlySpan<byte> data)
     {
-        if (data.Length < 3) return null;
+        if (data.Length < 3)
+        {
+            return null;
+        }
+
         byte family = data[0];
         int addrLen = family == 0 ? 4 : 16;
-        if (data.Length < 1 + addrLen + 2) return null;
+        if (data.Length < 1 + addrLen + 2)
+        {
+            return null;
+        }
+
         var ip = new IPAddress(data.Slice(1, addrLen).ToArray());
         ushort port = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(1 + addrLen));
         return new IPEndPoint(ip, port);
@@ -107,14 +126,22 @@ public static class Wire
     public static List<IPEndPoint> DecodeEndpoints(ReadOnlySpan<byte> data)
     {
         var list = new List<IPEndPoint>();
-        if (data.Length < 1) return list;
+        if (data.Length < 1)
+        {
+            return list;
+        }
+
         int count = data[0], off = 1;
         for (int i = 0; i < count && off < data.Length; i++)
         {
             byte family = data[off];
             int addrLen = family == 0 ? 4 : 16;
             var ep = DecodeEndpoint(data.Slice(off, 1 + addrLen + 2));
-            if (ep is null) break;
+            if (ep is null)
+            {
+                break;
+            }
+
             list.Add(ep); off += 1 + addrLen + 2;
         }
         return list;

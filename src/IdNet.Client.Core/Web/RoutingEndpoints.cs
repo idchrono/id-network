@@ -26,24 +26,27 @@ internal static class RoutingEndpoints
     public static void Map(WebApplication app, WebOptions o)
     {
         app.MapGet("/api/routing", (HttpContext ctx) => ApiResults.Authorized(ctx, o.Token) ? ApiResults.Ok(ctx, new
+        {
+            localSubnets = o.App.Routing.LocalSubnets,
+            advertisedSubnets = o.App.Routing.AdvertisedSubnets, // plan exit-node-lan-access: the LAN CIDRs this device advertises through its exit node (advertised only while the exit role is active)
+            exitRulesEnabled = o.App.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
+            observeDns = o.App.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
+            dnsMode = o.App.Routing.DnsMode.ToWire(), // plan client-dns-modes: machine-wide DNS egress — a pre-move file reads as direct-doh
+            dohProvider = o.App.Routing.DohProvider,  // preset name or https URL — a pre-move file reads as cloudflare
+            exitNodes = new
             {
-                localSubnets = o.App.Routing.LocalSubnets,
-                advertisedSubnets = o.App.Routing.AdvertisedSubnets, // plan exit-node-lan-access: the LAN CIDRs this device advertises through its exit node (advertised only while the exit role is active)
-                exitRulesEnabled = o.App.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
-                observeDns = o.App.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
-                dnsMode = o.App.Routing.DnsMode.ToWire(), // plan client-dns-modes: machine-wide DNS egress — a pre-move file reads as direct-doh
-                dohProvider = o.App.Routing.DohProvider,  // preset name or https URL — a pre-move file reads as cloudflare
-                exitNodes = new
-                {
-                    @default = o.App.Routing.DefaultExitNodeId, // 'default' is a C# keyword — the serialized key stays plain
-                    groups = o.App.Routing.ExitGroups.Select(g => new { name = g.Name, gateway = g.Gateway }), // plan exit-node-rule-groups; [] when none
-                    rules = o.App.Routing.ExitRules.Select(r => new { r.Id, pattern = r.Pattern, gateway = r.Gateway, group = r.Group }),
-                },
-            }) : ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+                @default = o.App.Routing.DefaultExitNodeId, // 'default' is a C# keyword — the serialized key stays plain
+                groups = o.App.Routing.ExitGroups.Select(g => new { name = g.Name, gateway = g.Gateway }), // plan exit-node-rule-groups; [] when none
+                rules = o.App.Routing.ExitRules.Select(r => new { r.Id, pattern = r.Pattern, gateway = r.Gateway, group = r.Group }),
+            },
+        }) : ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
         app.MapPut("/api/routing", async (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
 
             JsonObject body;
             try { body = await ctx.Request.ReadFromJsonAsync<JsonObject>(ApiResults.Json) ?? throw new JsonException("body is required"); }
@@ -58,30 +61,67 @@ internal static class RoutingEndpoints
                 {
                     if (eno.TryGetPropertyValue("default", out var dn)) { defPresent = true; defValue = dn?.GetValueKind() == JsonValueKind.String ? dn.GetValue<string>() : null; }
                     if (eno.TryGetPropertyValue("rules", out var rn) && rn is not null) // an element with no group key stays ungrouped, like a file rule without the key
+                    {
                         rules = rn.Deserialize<List<ExitRuleDto>>(ApiResults.Json)?.Select(r => new ExitNodeRule(r.Id ?? "", r.Pattern ?? "", r.Gateway ?? "", r.Group)).ToList();
+                    }
+
                     if (eno.TryGetPropertyValue("groups", out var gn) && gn is not null) // present array replaces ([] clears); absent/null keeps stored — the pre-groups client's save path
+                    {
                         groupDtos = gn.Deserialize<List<ExitGroupDto>>(ApiResults.Json)?.ToList();
+                    }
                 }
 
                 // Advertised LAN subnets (plan exit-node-lan-access): a present array replaces ([] clears), absent/null keeps. It can FAIL validation like the exit block below, so it lands first — a 400 must never leave a partial save.
                 if (body.TryGetPropertyValue("advertisedSubnets", out var asn) && asn is not null)
-                    if (o.App.Routing.SetAdvertisedSubnets(asn.Deserialize<List<string>>(ApiResults.Json)) is { } aerr) return ApiResults.Err(ctx, aerr, StatusCodes.Status400BadRequest);
+                {
+                    if (o.App.Routing.SetAdvertisedSubnets(asn.Deserialize<List<string>>(ApiResults.Json)) is { } aerr)
+                    {
+                        return ApiResults.Err(ctx, aerr, StatusCodes.Status400BadRequest);
+                    }
+                }
 
                 // The exit block: it can fail validation too (group names/refs, regexes), and a 400 must never leave a partial save.
                 if (defPresent || rules is not null || groupDtos is not null)
-                    if (o.App.Routing.MergeExitBlock(defPresent, defValue, rules, groupDtos?.Select(g => new ExitNodeGroup(g.Name ?? "", g.Gateway ?? "")).ToList()) is { } err) return ApiResults.Err(ctx, err, StatusCodes.Status400BadRequest);
+                {
+                    if (o.App.Routing.MergeExitBlock(defPresent, defValue, rules, groupDtos?.Select(g => new ExitNodeGroup(g.Name ?? "", g.Gateway ?? "")).ToList()) is { } err)
+                    {
+                        return ApiResults.Err(ctx, err, StatusCodes.Status400BadRequest);
+                    }
+                }
 
                 // DNS egress (plan client-dns-modes): present sets, absent keeps — validated like the two blocks above (unknown mode / unresolvable provider = 400, nothing saved).
                 string? dnsMode = null, dohProvider = null;
-                if (body.TryGetPropertyValue("dnsMode", out var dm) && dm is not null) dnsMode = dm.GetValue<string>();
-                if (body.TryGetPropertyValue("dohProvider", out var dp) && dp is not null) dohProvider = dp.GetValue<string>();
+                if (body.TryGetPropertyValue("dnsMode", out var dm) && dm is not null)
+                {
+                    dnsMode = dm.GetValue<string>();
+                }
+
+                if (body.TryGetPropertyValue("dohProvider", out var dp) && dp is not null)
+                {
+                    dohProvider = dp.GetValue<string>();
+                }
+
                 if ((dnsMode is not null || dohProvider is not null)
-                    && o.App.Routing.SetDns(dnsMode, dohProvider) is { } derr) return ApiResults.Err(ctx, derr, StatusCodes.Status400BadRequest);
+                    && o.App.Routing.SetDns(dnsMode, dohProvider) is { } derr)
+                {
+                    return ApiResults.Err(ctx, derr, StatusCodes.Status400BadRequest);
+                }
 
                 // The other three slots: present sets, absent keeps — plain value semantics.
-                if (body.TryGetPropertyValue("localSubnets", out var ls) && ls is not null) o.App.Routing.SetLocalSubnets(ls.Deserialize<List<string>>(ApiResults.Json) ?? []);
-                if (body.TryGetPropertyValue("observeDns", out var od) && od is not null) o.App.Routing.SetObserveDns(od.GetValue<bool>()); // capture flag — independent of everything else; a live session re-applies its DNS plumbing on the policy swap it causes
-                if (body.TryGetPropertyValue("exitRulesEnabled", out var ee) && ee is not null) o.App.Routing.SetExitRoutingEnabled(ee.GetValue<bool>()); // master switch — independent of the block above
+                if (body.TryGetPropertyValue("localSubnets", out var ls) && ls is not null)
+                {
+                    o.App.Routing.SetLocalSubnets(ls.Deserialize<List<string>>(ApiResults.Json) ?? []);
+                }
+
+                if (body.TryGetPropertyValue("observeDns", out var od) && od is not null)
+                {
+                    o.App.Routing.SetObserveDns(od.GetValue<bool>()); // capture flag — independent of everything else; a live session re-applies its DNS plumbing on the policy swap it causes
+                }
+
+                if (body.TryGetPropertyValue("exitRulesEnabled", out var ee) && ee is not null)
+                {
+                    o.App.Routing.SetExitRoutingEnabled(ee.GetValue<bool>()); // master switch — independent of the block above
+                }
             }
             catch (Exception e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
 

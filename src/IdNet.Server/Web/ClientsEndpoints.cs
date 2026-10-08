@@ -17,8 +17,16 @@ internal static class ClientsEndpoints
         // ---- devices (live) + clients (configured, plan SPLIT T6) ---------------------------
         app.MapGet("/api/networks/{id}/devices", (HttpContext ctx, string id) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            if (o.Registry.FindNetwork(id) is null) return ApiResults.Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.Registry.FindNetwork(id) is null)
+            {
+                return ApiResults.Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            }
+
             return ApiResults.Ok(ctx, new { devices = o.Registry.GetDevices(id) });
         });
 
@@ -27,13 +35,27 @@ internal static class ClientsEndpoints
         // carries the config, so the device's private key never reaches the admin UI or the clipboard.
         app.MapPost("/api/networks/{id}/clients", async (HttpContext ctx, string id) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            if (o.Registry.FindNetwork(id) is null) return ApiResults.Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
-            if (o.JoinLinks is null) return ApiResults.Err(ctx, "join links are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.Registry.FindNetwork(id) is null)
+            {
+                return ApiResults.Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            }
+
+            if (o.JoinLinks is null)
+            {
+                return ApiResults.Err(ctx, "join links are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            }
+
             var body = await ctx.Request.ReadFromJsonAsync<ClientBody>(ApiResults.Json);
             var name = body?.Name?.Trim() ?? "";
             if (!NetworkInfo.IsSafeLabel(name))
+            {
                 return ApiResults.Err(ctx, "'name' must be a DNS-safe label: a-z, 0-9 and '-' (1..32 chars, no leading/trailing '-')", StatusCodes.Status400BadRequest);
+            }
             // The device dials the server's own WAN address (plan auto-server-address: pin > http > observed);
             // the request's Host header is only the last resort (a tunnel where the Host is a loopback) — the
             // UI shows that case as a warning, and the body field is gone from the API.
@@ -62,18 +84,33 @@ internal static class ClientsEndpoints
         app.MapGet("/join/{token}", (HttpContext ctx, string token) =>
         {
             ctx.Response.Headers.CacheControl = "no-store";
-            if (o.JoinLinks is null || !o.JoinLinks.IsLive(token)) return Results.NotFound();
-            if (ui.TryGet("join.html") is not { } template) return Results.NotFound();
+            if (o.JoinLinks is null || !o.JoinLinks.IsLive(token))
+            {
+                return Results.NotFound();
+            }
+
+            if (ui.TryGet("join.html") is not { } template)
+            {
+                return Results.NotFound();
+            }
+
             var page = System.Text.Encoding.UTF8.GetString(template).Replace("{{TOKEN}}", EscapeHtml(token));
             return Results.Content(page, "text/html; charset=utf-8");
         });
 
         app.MapGet("/join/{token}/config", (HttpContext ctx, string token) =>
         {
-            if (o.JoinLinks is null) return ApiResults.Err(ctx, "join links are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            if (o.JoinLinks is null)
+            {
+                return ApiResults.Err(ctx, "join links are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            }
             // Revocation check at redemption: the record must exist and not be revoked (over IClientAdmin — no interface change).
             var (cfg, error) = o.JoinLinks.Redeem(token, (net, cid) => o.Clients.GetClients(net).Any(c => c.ClientId == cid && !c.Revoked));
-            if (cfg is null) return ApiResults.Err(ctx, error!, StatusCodes.Status404NotFound); // never logged: the token is the credential
+            if (cfg is null)
+            {
+                return ApiResults.Err(ctx, error!, StatusCodes.Status404NotFound); // never logged: the token is the credential
+            }
+
             ctx.Response.Headers.CacheControl = "no-store";
             ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"idnet-{cfg.Name ?? "device"}.json\"";
             return Results.File(System.Text.Encoding.UTF8.GetBytes(cfg.ToJson()), "application/json");
@@ -84,8 +121,16 @@ internal static class ClientsEndpoints
         // Configured clients merged with live presence (joined by nodeIdHex): the UI's clients table.
         app.MapGet("/api/networks/{id}/clients", (HttpContext ctx, string id) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            if (o.Registry.FindNetwork(id) is null) return ApiResults.Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.Registry.FindNetwork(id) is null)
+            {
+                return ApiResults.Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            }
+
             var live = o.Registry.GetDevices(id).Where(d => !string.IsNullOrEmpty(d.NodeIdHex)).ToDictionary(d => d.NodeIdHex);
             var clients = o.Clients.GetClients(id).Select(r =>
             {
@@ -107,8 +152,16 @@ internal static class ClientsEndpoints
         // Revoke: the store marks the record (persisted) and the server-side wiring evicts the live session.
         app.MapDelete("/api/networks/{id}/clients/{clientId}", (HttpContext ctx, string id, string clientId) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
-            if (o.Registry.FindNetwork(id) is null) return ApiResults.Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.Registry.FindNetwork(id) is null)
+            {
+                return ApiResults.Err(ctx, $"unknown network '{id}'", StatusCodes.Status404NotFound);
+            }
+
             return o.Clients.RevokeClient(id, clientId) ? Results.NoContent() : ApiResults.Err(ctx, $"unknown client '{clientId}'", StatusCodes.Status404NotFound);
         });
     }

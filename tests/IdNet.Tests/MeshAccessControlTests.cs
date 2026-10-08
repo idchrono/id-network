@@ -42,7 +42,11 @@ public class MeshAccessControlTests
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met in time");
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("condition not met in time");
+            }
+
             await Task.Delay(20);
         }
     }
@@ -132,7 +136,11 @@ public class MeshAccessControlTests
         var receivedByB = new ConcurrentQueue<string>();
         _ = obsB.RunAsync((pkt, len, _) =>
         {
-            if (len >= 20) receivedByB.Enqueue(System.Text.Encoding.UTF8.GetString(pkt.AsSpan(20, len - 20)));
+            if (len >= 20)
+            {
+                receivedByB.Enqueue(System.Text.Encoding.UTF8.GetString(pkt.AsSpan(20, len - 20)));
+            }
+
             return ValueTask.CompletedTask;
         }, cts.Token);
 
@@ -177,7 +185,11 @@ public class MeshAccessControlTests
         var receivedByB = new ConcurrentQueue<string>();
         _ = obsB.RunAsync((pkt, len, _) =>
         {
-            if (len >= 24) receivedByB.Enqueue(System.Text.Encoding.UTF8.GetString(pkt.AsSpan(24, len - 24)));
+            if (len >= 24)
+            {
+                receivedByB.Enqueue(System.Text.Encoding.UTF8.GetString(pkt.AsSpan(24, len - 24)));
+            }
+
             return ValueTask.CompletedTask;
         }, cts.Token);
 
@@ -294,7 +306,9 @@ public class AccessRuleStoreTests : IDisposable
     {
         var path = Path.Combine(_dir, "persist.json");
         using (var s1 = new AccessRuleStore(path))
+        {
             Assert.NotNull(s1.Add("aa", PeerAccessAction.Block, [new PortRange(80, 90)]));
+        }
 
         using var s2 = new AccessRuleStore(path); // a fresh process reads the same file back in
         var r = Assert.Single(s2.Rules);
@@ -317,7 +331,11 @@ public class AccessRuleStoreTests : IDisposable
         }));
 
         var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is ~150 ms; allow CI slowness
-        while (s.Rules.Count == 0 && DateTime.UtcNow < deadline) Thread.Sleep(25);
+        while (s.Rules.Count == 0 && DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(25);
+        }
+
         Assert.Single(s.Rules);
         Assert.False(s.Policy.IsAllowed("aa", null)); // the running policy picked it up — no restart, no reconnect
     }

@@ -16,7 +16,11 @@ internal static class ApiResults
 
     public static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
-        if (status != StatusCodes.Status200OK) ctx.Response.StatusCode = status;
+        if (status != StatusCodes.Status200OK)
+        {
+            ctx.Response.StatusCode = status;
+        }
+
         return Results.Json(JsonSerializer.SerializeToElement(payload, Json));
     }
 
@@ -29,9 +33,20 @@ internal static class ApiResults
         string? provided = null;
         if (System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(ctx.Request.Headers.Authorization, out var auth)
             && string.Equals(auth.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
+        {
             provided = auth.Parameter;
-        if (string.IsNullOrEmpty(provided)) provided = ctx.Request.Query["token"]; // EventSource cannot set headers — the SSE stream falls back to ?token=
-        if (string.IsNullOrEmpty(provided)) return false;
+        }
+
+        if (string.IsNullOrEmpty(provided))
+        {
+            provided = ctx.Request.Query["token"]; // EventSource cannot set headers — the SSE stream falls back to ?token=
+        }
+
+        if (string.IsNullOrEmpty(provided))
+        {
+            return false;
+        }
+
         return CryptographicOperations.FixedTimeEquals(
             System.Text.Encoding.UTF8.GetBytes(provided), System.Text.Encoding.UTF8.GetBytes(expected));
     }

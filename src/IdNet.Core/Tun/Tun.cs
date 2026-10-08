@@ -41,7 +41,9 @@ public sealed class LoopbackTun : ITun
         try
         {
             await foreach (var pkt in _inbound.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
                 await onPacket(pkt, pkt.Length, ct).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) { /* normal shutdown */ }
     }
@@ -74,7 +76,10 @@ public sealed class LinuxTun : ITun
         // O_RDWR only. We deliberately omit O_CLOEXEC (its value is arch-specific and easy to get wrong;
         // leaking the fd across exec is irrelevant here) so an incorrect flag bit can't corrupt open().
         int fd = open("/dev/net/tun", O_RDWR);
-        if (fd < 0) throw new TunException(Marshal.GetLastWin32Error(), "open /dev/net/tun failed (need root/CAP_NET_ADMIN?)");
+        if (fd < 0)
+        {
+            throw new TunException(Marshal.GetLastWin32Error(), "open /dev/net/tun failed (need root/CAP_NET_ADMIN?)");
+        }
 
         var ifr = new byte[40]; // struct ifreq: char ifr_name[16] @0, short ifr_flags @16
         var nameBytes = System.Text.Encoding.ASCII.GetBytes(desiredName);
@@ -125,7 +130,11 @@ public sealed class LinuxTun : ITun
             if (n < 0)
             {
                 const int EINTR = 4;
-                if (Marshal.GetLastWin32Error() == EINTR && !ct.IsCancellationRequested && Volatile.Read(ref _fd) >= 0) continue;
+                if (Marshal.GetLastWin32Error() == EINTR && !ct.IsCancellationRequested && Volatile.Read(ref _fd) >= 0)
+                {
+                    continue;
+                }
+
                 break; // device closed -> exit cleanly
             }
             if (n == 0) { Thread.Sleep(1); continue; }
@@ -142,16 +151,25 @@ public sealed class LinuxTun : ITun
         var arr = ipPacket.ToArray(); // P/Invoke needs a managed array here
         lock (_writeLock)
         {
-            if (Volatile.Read(ref _fd) < 0) throw new ObjectDisposedException(nameof(LinuxTun));
+            if (Volatile.Read(ref _fd) < 0)
+            {
+                throw new ObjectDisposedException(nameof(LinuxTun));
+            }
+
             if ((int)write(_fd, arr, (nuint)arr.Length) != arr.Length)
+            {
                 throw new TunException(Marshal.GetLastWin32Error(), "tun write failed");
+            }
         }
     }
 
     public void Dispose()
     {
         int fd = Interlocked.Exchange(ref _fd, -1); // closing unblocks the reader's read() with EBADF
-        if (fd >= 0) close(fd);
+        if (fd >= 0)
+        {
+            close(fd);
+        }
     }
 }
 
@@ -181,9 +199,17 @@ public sealed class DeferredTun : ITun
     {
         lock (_gate)
         {
-            if (_disposed || _inner is not null) throw new InvalidOperationException("DeferredTun already attached or disposed");
+            if (_disposed || _inner is not null)
+            {
+                throw new InvalidOperationException("DeferredTun already attached or disposed");
+            }
+
             _inner = inner;
-            while (_buffered.Count > 0) inner.Write(_buffered.Dequeue()); // preserve order of anything that arrived early
+            while (_buffered.Count > 0)
+            {
+                inner.Write(_buffered.Dequeue()); // preserve order of anything that arrived early
+            }
+
             _attached.SetResult(inner);
         }
     }
@@ -195,7 +221,11 @@ public sealed class DeferredTun : ITun
         ITun? old;
         lock (_gate)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(DeferredTun));
+            if (_disposed)
+            {
+                throw new ObjectDisposedException(nameof(DeferredTun));
+            }
+
             old = _inner;
             _inner = newInner;
             _generation++;
@@ -212,11 +242,21 @@ public sealed class DeferredTun : ITun
             int gen;
             ITun inner;
             lock (_gate) { gen = _generation; inner = _inner!; }
-            if (inner is null) inner = await _attached.Task.WaitAsync(ct).ConfigureAwait(false);
+            if (inner is null)
+            {
+                inner = await _attached.Task.WaitAsync(ct).ConfigureAwait(false);
+            }
+
             try { await inner.RunAsync(onPacket, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
             catch { /* inner disposed or errored — check for swap */ }
-            lock (_gate) { if (_generation == gen || _disposed) return; } // no swap happened → permanent exit
+            lock (_gate)
+            {
+                if (_generation == gen || _disposed)
+                {
+                    return;
+                }
+            } // no swap happened → permanent exit
         }
     }
 
@@ -224,20 +264,31 @@ public sealed class DeferredTun : ITun
     {
         lock (_gate)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(DeferredTun));
+            if (_disposed)
+            {
+                throw new ObjectDisposedException(nameof(DeferredTun));
+            }
+
             if (_inner is null)
             {
-                if (_buffered.Count >= MaxBufferedPackets) _buffered.Dequeue(); // tunnel not up yet: drop oldest rather than grow unbounded
+                if (_buffered.Count >= MaxBufferedPackets)
+                {
+                    _buffered.Dequeue(); // tunnel not up yet: drop oldest rather than grow unbounded
+                }
+
                 _buffered.Enqueue(ipPacket.ToArray());
             }
-            else _inner.Write(ipPacket);
+            else
+            {
+                _inner.Write(ipPacket);
+            }
         }
     }
 
     public void Dispose()
     {
         ITun? inner;
-        lock (_gate) { if (_disposed) return; _disposed = true; inner = _inner; _buffered.Clear(); }
+        lock (_gate) { if (_disposed) { return; } _disposed = true; inner = _inner; _buffered.Clear(); }
         try { inner?.Dispose(); } catch { /* best effort */ } // closing the real device unblocks its reader (and ours via delegation)
     }
 }

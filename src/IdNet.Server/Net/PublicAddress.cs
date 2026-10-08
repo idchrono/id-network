@@ -59,12 +59,19 @@ public sealed class PublicAddress : IServerAddress
     public static PublicAddress Create(string? pinned, HttpClient? http = null, TimeSpan? refreshEvery = null, Action<string>? diag = null)
     {
         refreshEvery ??= DefaultRefreshEvery;
-        if (refreshEvery <= TimeSpan.Zero) throw new ArgumentException("refreshEvery must be positive");
+        if (refreshEvery <= TimeSpan.Zero)
+        {
+            throw new ArgumentException("refreshEvery must be positive");
+        }
+
         var det = new PublicAddress(http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(5) }, refreshEvery.Value, diag);
         if (pinned is not null)
         {
             if (!IPAddress.TryParse(pinned.Trim(), out var ip) || ip.AddressFamily != AddressFamily.InterNetwork)
+            {
                 throw new ArgumentException($"--public-ip '{pinned}' is not an IPv4 address");
+            }
+
             det._host = ip.ToString();
             det._source = "pin";
         }
@@ -72,11 +79,11 @@ public sealed class PublicAddress : IServerAddress
     }
 
     /// <summary>Best-known WAN host, or null (the caller then falls back to the request's Host header).</summary>
-    public string? Current { get { lock (_gate) return _host; } }
+    public string? Current { get { lock (_gate) { return _host; } } }
 
     /// <summary>Where <see cref="Current"/> came from: "pin" | "http" | "observed" | "none" (nothing detected yet).
     /// The request-Host fallback is not a state here — it is decided per request in the web layer.</summary>
-    public string Source { get { lock (_gate) return _source; } }
+    public string Source { get { lock (_gate) { return _source; } } }
 
     /// <summary>Raised (from the observing thread) whenever <see cref="Current"/> actually changes — re-observation
     /// of the same value never fires (no event storm from the UDP loop).</summary>
@@ -88,13 +95,25 @@ public sealed class PublicAddress : IServerAddress
     public void Observe(IPEndPoint from)
     {
         var ip = from.Address;
-        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
-        if (!IsPublicIp(ip)) return;
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
+        if (!IsPublicIp(ip))
+        {
+            return;
+        }
+
         var host = ip.ToString();
         Action? changed;
         lock (_gate)
         {
-            if (_host is not null) return; // the pin or an http result already wins — observed never overrides
+            if (_host is not null)
+            {
+                return; // the pin or an http result already wins — observed never overrides
+            }
+
             _host = host;
             _source = "observed";
             changed = Changed;
@@ -108,7 +127,11 @@ public sealed class PublicAddress : IServerAddress
     /// stays) and diag-logged only — a dead egress must not take the server down.</summary>
     public async Task RefreshFromHttpAsync()
     {
-        if (_source == "pin") return; // the pin always wins — probing would be wasted egress
+        if (_source == "pin")
+        {
+            return; // the pin always wins — probing would be wasted egress
+        }
+
         foreach (var url in EchoUrls)
         {
             try
@@ -135,7 +158,11 @@ public sealed class PublicAddress : IServerAddress
     /// IP follows along. A no-op while pinned. Never throws.</summary>
     public void StartRefreshLoop(CancellationToken ct)
     {
-        if (_source == "pin") return;
+        if (_source == "pin")
+        {
+            return;
+        }
+
         _ = Task.Run(async () =>
         {
             while (!ct.IsCancellationRequested)
@@ -152,8 +179,16 @@ public sealed class PublicAddress : IServerAddress
         Action? changed;
         lock (_gate)
         {
-            if (_source == "pin") return;
-            if (_host == host) return; // the same value re-asserted on a refresh — no event
+            if (_source == "pin")
+            {
+                return;
+            }
+
+            if (_host == host)
+            {
+                return; // the same value re-asserted on a refresh — no event
+            }
+
             _host = host;
             _source = "http";
             changed = Changed;
@@ -168,7 +203,11 @@ public sealed class PublicAddress : IServerAddress
     /// link-local, CGNAT). (The pin is validated separately and may be any IPv4 on purpose.)</summary>
     public static bool IsPublicIp(IPAddress ip)
     {
-        if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+        if (ip.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
         byte[] b = ip.GetAddressBytes();
         return b[0] is not (0 or 10 or 127 or 240 or 255)
             && !(b[0] == 169 && b[1] == 254)
@@ -180,7 +219,11 @@ public sealed class PublicAddress : IServerAddress
     private static bool TryParsePublicIp(string text, [NotNullWhen(true)] out IPAddress? ip)
     {
         ip = null;
-        if (!IPAddress.TryParse(text, out var parsed) || parsed is null || !IsPublicIp(parsed)) return false;
+        if (!IPAddress.TryParse(text, out var parsed) || parsed is null || !IsPublicIp(parsed))
+        {
+            return false;
+        }
+
         ip = parsed;
         return true;
     }

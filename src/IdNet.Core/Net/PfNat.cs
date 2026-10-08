@@ -52,7 +52,11 @@ public static class PfNat
             if (!inBlock && line.TrimStart().StartsWith(MarkerBegin, StringComparison.Ordinal)) { inBlock = true; continue; }
             if (inBlock)
             {
-                if (line.TrimStart().StartsWith(MarkerEnd, StringComparison.Ordinal)) inBlock = false;
+                if (line.TrimStart().StartsWith(MarkerEnd, StringComparison.Ordinal))
+                {
+                    inBlock = false;
+                }
+
                 continue; // drop the whole block incl. markers — re-install converges on one fresh copy
             }
             kept.Add(line);
@@ -65,7 +69,11 @@ public static class PfNat
     internal static string BuildFileContent(string existing, string wan)
     {
         var pristine = StripBlock(existing);
-        if (pristine.Length > 0 && !pristine.EndsWith('\n')) pristine += "\n";
+        if (pristine.Length > 0 && !pristine.EndsWith('\n'))
+        {
+            pristine += "\n";
+        }
+
         return pristine + Block(wan);
     }
 
@@ -74,11 +82,15 @@ public static class PfNat
     public static void Install()
     {
         if (!OperatingSystem.IsMacOS())
+        {
             throw new PlatformNotSupportedException("exit-node NAT setup needs macOS (pf) — run it on a Mac");
+        }
 
         var wan = MacNetConfig.ResolveDefaultInterface(); // fail fast BEFORE touching anything: no uplink → nothing to NAT onto
         if (wan is null)
+        {
             throw new Exception("could not resolve the default-route interface for exit-node NAT (`route -n get default` returned nothing) — check that this host has an active uplink");
+        }
 
         MacNetConfig.RunIpc("sysctl", "-w net.inet.ip.forwarding=1"); // runtime; persistence across reboots is the exit profile's job (install-service-macos.sh), same split as Linux' ExitNode
         PfDnsRedirect.EnsurePfEnabled(); // pf must be RUNNING for our rules to mean anything — shared with the DNS-redirect block
@@ -93,7 +105,11 @@ public static class PfNat
     /// there is nothing to roll back (and deleting a file we may not have created would be worse).</summary>
     public static void Remove()
     {
-        if (!OperatingSystem.IsMacOS()) return;
+        if (!OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
         try
         {
             var existing = File.Exists(PfDnsRedirect.PfConfPath) ? File.ReadAllText(PfDnsRedirect.PfConfPath) : "";

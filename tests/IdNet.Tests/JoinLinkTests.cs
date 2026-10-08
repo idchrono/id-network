@@ -12,7 +12,11 @@ public class JoinLinkTests
 
     private static ClientConfig Cfg(string clientId = "c-abc123", string network = "default") => new()
     {
-        Server = "203.0.113.7", PskHex = "ab", Network = network, ClientId = clientId, NodeKeyHex = Key32,
+        Server = "203.0.113.7",
+        PskHex = "ab",
+        Network = network,
+        ClientId = clientId,
+        NodeKeyHex = Key32,
     };
 
     private static bool AlwaysUsable(string networkId, string clientId) => true;
@@ -90,7 +94,10 @@ public class JoinLinkTests
     {
         var store = new JoinLinkStore();
         for (var i = 0; i < JoinLinkStore.MaxPending - 1; i++)
+        {
             store.Create(Cfg($"c-{i:x6}"), ttl: TimeSpan.FromHours(1));
+        }
+
         store.Create(Cfg("c-expiring"), ttl: TimeSpan.FromMilliseconds(30)); // brings the table to the cap
         Assert.Equal(JoinLinkStore.MaxPending, store.Count);
 

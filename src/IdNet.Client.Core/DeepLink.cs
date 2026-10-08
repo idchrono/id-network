@@ -12,9 +12,17 @@ public static class DeepLink
     /// <summary>The config url a deep link carries, or null when the link is not in the expected form.</summary>
     public static string? ConfigUrl(string? deepLink)
     {
-        if (string.IsNullOrWhiteSpace(deepLink)) return null;
+        if (string.IsNullOrWhiteSpace(deepLink))
+        {
+            return null;
+        }
+
         if (!Uri.TryCreate(deepLink, UriKind.Absolute, out var uri) ||
-            !uri.Scheme.Equals(Scheme, StringComparison.OrdinalIgnoreCase)) return null;
+            !uri.Scheme.Equals(Scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
         var url = HttpUtility.ParseQueryString(uri.Query)["url"];
         return string.IsNullOrWhiteSpace(url) ? null : url!;
     }

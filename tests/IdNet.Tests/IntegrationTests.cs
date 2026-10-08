@@ -34,19 +34,36 @@ public class IntegrationTests
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met in time");
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("condition not met in time");
+            }
+
             await Task.Delay(20);
         }
     }
 
     /// <summary>Collects the FakeIpv4 payload markers a gateway's TUN sees — per-gateway egress accounting for the
     /// exit-routing tests (plan exit-node-domain-rules).</summary>
-    private sealed class EgressCollector {
+    private sealed class EgressCollector
+    {
         private readonly object _gate = new();
         private readonly List<string> _markers = [];
 
-        public void Record(string marker) { lock (_gate) _markers.Add(marker); }
-        public bool Has(string marker) { lock (_gate) return _markers.Contains(marker); }
+        public void Record(string marker)
+        {
+            lock (_gate)
+            {
+                _markers.Add(marker);
+            }
+        }
+        public bool Has(string marker)
+        {
+            lock (_gate)
+            {
+                return _markers.Contains(marker);
+            }
+        }
     }
 
     private static async Task RunDeliveryScenarioAsync(bool forceRelay)
@@ -123,13 +140,13 @@ public class IntegrationTests
         var server = fx.Server;
 
         var serverEvents = new List<(string id, bool joined)>();
-        server.PresenceChanged += p => { lock (serverEvents) serverEvents.Add((p.NodeIdHex, p.Joined)); };
+        server.PresenceChanged += p => { lock (serverEvents) { serverEvents.Add((p.NodeIdHex, p.Joined)); } };
 
         // Observer connects first so it is present when the joiner arrives.
         var (tunObs, _) = LoopbackTun.CreatePair();
         await using var observer = fx.Node(tunObs);
         var obsEvents = new List<(string id, bool joined)>();
-        observer.PeerPresenceChanged += p => { lock (obsEvents) obsEvents.Add((p.NodeIdHex, p.Joined)); };
+        observer.PeerPresenceChanged += p => { lock (obsEvents) { obsEvents.Add((p.NodeIdHex, p.Joined)); } };
         await observer.StartAsync(cts.Token);
 
         // Joiner arrives while the observer is connected. Not `using` — we dispose it mid-test to trigger a leave.
@@ -140,8 +157,8 @@ public class IntegrationTests
             await joiner.StartAsync(cts.Token);
 
             // Server saw both joins; the observer saw the joiner's join.
-            await WaitUntilAsync(() => { lock (serverEvents) return serverEvents.Any(e => e.id == observer.NodeIdHex && e.joined) && serverEvents.Any(e => e.id == joiner.NodeIdHex && e.joined); });
-            await WaitUntilAsync(() => { lock (obsEvents) return obsEvents.Any(e => e.id == joiner.NodeIdHex && e.joined); });
+            await WaitUntilAsync(() => { lock (serverEvents) { return serverEvents.Any(e => e.id == observer.NodeIdHex && e.joined) && serverEvents.Any(e => e.id == joiner.NodeIdHex && e.joined); } });
+            await WaitUntilAsync(() => { lock (obsEvents) { return obsEvents.Any(e => e.id == joiner.NodeIdHex && e.joined); } });
 
             // The observer's directory lists the joiner by device name (hostname), i.e. GetPeers() is populated for display.
             await WaitUntilAsync(() => observer.GetPeers().Any(p => p.NodeIdHex == joiner.NodeIdHex && !string.IsNullOrEmpty(p.Name)));
@@ -153,8 +170,8 @@ public class IntegrationTests
 
             // Joiner leaves -> server and observer both get exactly one leave notice.
             await joiner.DisposeAsync();
-            await WaitUntilAsync(() => { lock (serverEvents) return serverEvents.Any(e => e.id == joiner.NodeIdHex && !e.joined); });
-            await WaitUntilAsync(() => { lock (obsEvents) return obsEvents.Any(e => e.id == joiner.NodeIdHex && !e.joined); });
+            await WaitUntilAsync(() => { lock (serverEvents) { return serverEvents.Any(e => e.id == joiner.NodeIdHex && !e.joined); } });
+            await WaitUntilAsync(() => { lock (obsEvents) { return obsEvents.Any(e => e.id == joiner.NodeIdHex && !e.joined); } });
 
             Assert.Equal(1, Count(serverEvents, e => e.id == joiner.NodeIdHex && !e.joined));
         }
@@ -189,7 +206,7 @@ public class IntegrationTests
         var server = fx.Server;
 
         var presences = new List<MeshPresence>();
-        server.PresenceChanged += p => { lock (presences) presences.Add(p); };
+        server.PresenceChanged += p => { lock (presences) { presences.Add(p); } };
 
         // Raw control client (no MeshNode): a minted per-client record, then behave like the heartbeat expects.
         var (cfg, kp) = fx.Mint();
@@ -227,21 +244,21 @@ public class IntegrationTests
         var server = fx.Server;
 
         var presences = new List<MeshPresence>();
-        server.PresenceChanged += p => { lock (presences) presences.Add(p); };
+        server.PresenceChanged += p => { lock (presences) { presences.Add(p); } };
 
         var (tunA, _) = LoopbackTun.CreatePair();
         await using var node = fx.Node(tunA);
         var lostTcs = new TaskCompletionSource<ControlLinkLost>(TaskCreationOptions.RunContinuationsAsynchronously);
-        node.LinkLost += d => { if (d.Reason == "server-closed") lostTcs.TrySetResult(d); };
+        node.LinkLost += d => { if (d.Reason == "server-closed") { lostTcs.TrySetResult(d); } };
         var restoredTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         node.LinkRestored += _ => restoredTcs.TrySetResult(true);
 
         await node.StartAsync(cts.Token);
         Assert.NotNull(node.OverlayIp);
-        await WaitUntilAsync(() => { lock (presences) return presences.Any(p => p.Joined && p.NodeIdHex == node.NodeIdHex); });
+        await WaitUntilAsync(() => { lock (presences) { return presences.Any(p => p.Joined && p.NodeIdHex == node.NodeIdHex); } });
 
         // The reaper evicts the silent member while its socket is still open...
-        await WaitUntilAsync(() => { lock (presences) return presences.Any(p => !p.Joined && p.NodeIdHex == node.NodeIdHex); }, 10_000);
+        await WaitUntilAsync(() => { lock (presences) { return presences.Any(p => !p.Joined && p.NodeIdHex == node.NodeIdHex); } }, 10_000);
 
         // ...and that eviction must reach us as a clean EOF — pre-fix the connection stayed open and this never fired.
         var lost = await lostTcs.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
@@ -249,7 +266,7 @@ public class IntegrationTests
 
         // The node re-registers on its own: no server restart, no ForceReconnect — the second join proves it.
         await restoredTcs.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
-        await WaitUntilAsync(() => { lock (presences) return presences.Count(p => p.Joined && p.NodeIdHex == node.NodeIdHex) >= 2; }, 10_000);
+        await WaitUntilAsync(() => { lock (presences) { return presences.Count(p => p.Joined && p.NodeIdHex == node.NodeIdHex) >= 2; } }, 10_000);
     }
 
     /// <summary>Regression for a silently dead control loop: ControlSupervisorAsync runs fire-and-forget, so an unhandled
@@ -298,7 +315,7 @@ public class IntegrationTests
             NetworkId: "default", Name: "badframe"));
 
         var lostTcs = new TaskCompletionSource<ControlLinkLost>(TaskCreationOptions.RunContinuationsAsynchronously);
-        node.LinkLost += d => { if (d.Reason == "bad-frame") lostTcs.TrySetResult(d); };
+        node.LinkLost += d => { if (d.Reason == "bad-frame") { lostTcs.TrySetResult(d); } };
 
         try
         {
@@ -376,7 +393,7 @@ public class IntegrationTests
         await using var fx = MeshServerFixture.Create(Psk);
         var server = fx.Server;
         MeshPresence? joined = null;
-        server.PresenceChanged += p => { if (p.Joined) joined = p; };
+        server.PresenceChanged += p => { if (p.Joined) { joined = p; } };
 
         // Raw client declaring a version: the reply must carry the server's stamp and presence must keep the client's.
         var (cfg, kp) = fx.Mint();
@@ -417,7 +434,7 @@ public class IntegrationTests
         var presences2 = new List<MeshPresence>();
         await using (var fx2 = MeshServerFixture.Create(networks, clients, tcpPort: TcpPort, udpPort: UdpPort))
         {
-            fx2.Server.PresenceChanged += p => { lock (presences2) presences2.Add(p); };
+            fx2.Server.PresenceChanged += p => { lock (presences2) { presences2.Add(p); } };
 
             // The supervisor must notice the dead link and re-register against the fresh server with no manual intervention.
             await WaitUntilAsync(() => Count(presences2, p => p.Joined && p.NodeIdHex == nodeA.NodeIdHex) == 1, 8_000);
@@ -437,7 +454,7 @@ public class IntegrationTests
         // A gets a short keepalive so stale-session detection (3x) fires in ~2 s instead of the production minute.
         var diagsA = new List<string>();
         var (tunA, obsA) = LoopbackTun.CreatePair();
-        await using var a = fx.Node(tunA, with: o => o with { KeepaliveInterval = TimeSpan.FromMilliseconds(600), Diag = m => { lock (diagsA) diagsA.Add(m); } });
+        await using var a = fx.Node(tunA, with: o => o with { KeepaliveInterval = TimeSpan.FromMilliseconds(600), Diag = m => { lock (diagsA) { diagsA.Add(m); } } });
 
         var (cfgB, kpB) = fx.Mint(); // same identity across the restart — only its session state is recreated
         MeshNode.Options BOpts() => new(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), NetworkId: cfgB.Network, Name: cfgB.Name);
@@ -475,7 +492,10 @@ public class IntegrationTests
 
         Assert.NotNull(got); // traffic to the restarted member flows again with no manual intervention on A...
         Assert.StartsWith("recover-", got);
-        lock (diagsA) Assert.Contains(diagsA, m => m.Contains("stale")); // ...and it was the stale-session teardown that healed it
+        lock (diagsA)
+        {
+            Assert.Contains(diagsA, m => m.Contains("stale")); // ...and it was the stale-session teardown that healed it
+        }
     }
 
     [Fact]
@@ -553,7 +573,11 @@ public class IntegrationTests
             var deadline = DateTime.UtcNow.AddSeconds(8);
             while (DateTime.UtcNow < deadline)
             {
-                if (col.Has(marker)) return marker;
+                if (col.Has(marker))
+                {
+                    return marker;
+                }
+
                 await Task.Delay(50);
             }
             return null;
@@ -622,7 +646,7 @@ public class IntegrationTests
         async Task<bool> AwaitMarkerAsync(EgressCollector col, string marker)
         {
             var deadline = DateTime.UtcNow.AddSeconds(8);
-            while (DateTime.UtcNow < deadline) { if (col.Has(marker)) return true; await Task.Delay(50); }
+            while (DateTime.UtcNow < deadline) { if (col.Has(marker)) { return true; } await Task.Delay(50); }
             return false;
         }
 
@@ -636,7 +660,10 @@ public class IntegrationTests
         Assert.True(await AwaitMarkerAsync(col1, "unmapped"));
 
         Assert.False(col1.Has("mapped-ru"));
-        foreach (var m in new[] { "mapped-ru", "dead-rule", "stray-local", "unmapped" }) Assert.False(col3.Has(m)); // the default never wins over a live selection
+        foreach (var m in new[] { "mapped-ru", "dead-rule", "stray-local", "unmapped" })
+        {
+            Assert.False(col3.Has(m)); // the default never wins over a live selection
+        }
     }
 
     [Fact]
@@ -676,7 +703,11 @@ public class IntegrationTests
 
         obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "legacy-ru"));
         var deadline = DateTime.UtcNow.AddSeconds(8);
-        while (DateTime.UtcNow < deadline && !col1.Has("legacy-ru")) await Task.Delay(50);
+        while (DateTime.UtcNow < deadline && !col1.Has("legacy-ru"))
+        {
+            await Task.Delay(50);
+        }
+
         Assert.True(col1.Has("legacy-ru"));
         Assert.False(col2.Has("legacy-ru"));
     }
@@ -767,7 +798,7 @@ public class IntegrationTests
 
         var deferred = new DeferredTun("deferred-test");
         var arrived = new List<string>();
-        _ = obs.RunAsync((pkt, len, _) => { lock (arrived) arrived.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
+        _ = obs.RunAsync((pkt, len, _) => { lock (arrived) { arrived.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); } return ValueTask.CompletedTask; }, cts.Token);
 
         deferred.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "early-1")); // written before attach: buffered, not lost
         deferred.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "early-2"));
@@ -776,7 +807,7 @@ public class IntegrationTests
 
         deferred.Attach(inner);              // flushes buffered packets in order, then forwards live
         deferred.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "late-3"));
-        await WaitUntilAsync(() => { lock (arrived) return arrived.Count == 3; }, 5_000);
+        await WaitUntilAsync(() => { lock (arrived) { return arrived.Count == 3; } }, 5_000);
         Assert.Equal(new[] { "early-1", "early-2", "late-3" }, arrived.ToArray());
 
         // Reads delegate through the attached device: a packet from the network side reaches the deferred reader.
@@ -814,7 +845,7 @@ public class IntegrationTests
         var server = fx.Server;
 
         var joins = new List<MeshPresence>();
-        server.PresenceChanged += p => { lock (joins) if (p.Joined) joins.Add(p); }; // genuine joins only (re-registers of a live member don't re-fire it... but our socket close evicts first)
+        server.PresenceChanged += p => { lock (joins) { if (p.Joined) { joins.Add(p); } } }; // genuine joins only (re-registers of a live member don't re-fire it... but our socket close evicts first)
 
         var (tunA, _) = LoopbackTun.CreatePair();
         await using var node = fx.Node(tunA);
@@ -831,5 +862,11 @@ public class IntegrationTests
         Assert.NotNull(node.OverlayIp); // and it came back as a member of the mesh again
     }
 
-    private static int Count<T>(List<T> list, Func<T, bool> pred) { lock (list) return list.Count(pred); }
+    private static int Count<T>(List<T> list, Func<T, bool> pred)
+    {
+        lock (list)
+        {
+            return list.Count(pred);
+        }
+    }
 }

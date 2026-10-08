@@ -14,7 +14,11 @@ internal static class ImportEndpoints
         // ---- one-time config import (the web UI's "Add device" JSON is the credential) ----
         app.MapPost("/api/import", async (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             var text = await new System.IO.StreamReader(ctx.Request.Body).ReadToEndAsync();
             try
             {
@@ -28,9 +32,17 @@ internal static class ImportEndpoints
         // on this fetch, so a failed import (bad/expired link) has already cost the admin a re-add ----
         app.MapPost("/api/import-link", async (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             var body = await ctx.Request.ReadFromJsonAsync<ImportLinkBody>(ApiResults.Json);
-            if (string.IsNullOrWhiteSpace(body?.Url)) return ApiResults.Err(ctx, "'url' (the one-time join link) is required", StatusCodes.Status400BadRequest);
+            if (string.IsNullOrWhiteSpace(body?.Url))
+            {
+                return ApiResults.Err(ctx, "'url' (the one-time join link) is required", StatusCodes.Status400BadRequest);
+            }
+
             try
             {
                 var profile = await o.App.ImportFromUrlAsync(body!.Url!);

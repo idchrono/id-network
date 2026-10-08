@@ -15,7 +15,11 @@ internal static class StatsLogEndpoints
         // POST /api/stats/clear — resets the journal (cumulative + drop/session history, memory AND disk); a live session keeps counting from its own start.
         app.MapPost("/api/stats/clear", (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             o.App.Stats.Clear();
             return ApiResults.Ok(ctx, new { ok = true });
         });

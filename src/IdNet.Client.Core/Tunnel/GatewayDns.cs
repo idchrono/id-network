@@ -36,7 +36,11 @@ public sealed class GatewayDns : IAsyncDisposable
     internal GatewayDns(string providerUrl, Func<IReadOnlyList<MeshPeer>> peers, string networkId, int port, Action<string>? diag = null,
         Func<string, Action<string>?, DohClient>? dohFactory = null)
     {
-        if (string.IsNullOrWhiteSpace(providerUrl)) throw new ArgumentException("DoH provider url is empty", nameof(providerUrl));
+        if (string.IsNullOrWhiteSpace(providerUrl))
+        {
+            throw new ArgumentException("DoH provider url is empty", nameof(providerUrl));
+        }
+
         _providerUrl = providerUrl;
         _peers = peers ?? throw new ArgumentNullException(nameof(peers));
         _networkId = networkId;
@@ -49,25 +53,37 @@ public sealed class GatewayDns : IAsyncDisposable
     public string ProviderUrl => _providerUrl;
 
     /// <summary>The address this listener is bound to (null when stopped) — clients steer :53 here.</summary>
-    public IPAddress? BindAddress { get { lock (_gate) return _bind; } }
+    public IPAddress? BindAddress { get { lock (_gate) { return _bind; } } }
 
     /// <summary>The port the current listener answers on (the configured one; 0 when stopped).</summary>
     public int Port => Volatile.Read(ref _portLive);
     private volatile int _portLive;
 
     /// <summary>True while a listener is bound and answering.</summary>
-    public bool Running { get { lock (_gate) return _server is not null; } }
+    public bool Running { get { lock (_gate) { return _server is not null; } } }
 
     /// <summary>The resolver's query counters (queries / zone answers / DoH forwards / failures).</summary>
     public (long Queries, long AnsweredLocal, long Forwarded, long Failed)? Counters
     {
-        get { lock (_gate) return _server?.Counters; }
+        get
+        {
+            lock (_gate)
+            {
+                return _server?.Counters;
+            }
+        }
     }
 
     /// <summary>The provider's error-only stats (null when stopped or never started — DnsServer disposes its client).</summary>
     public DohStats? DoH
     {
-        get { lock (_gate) return _doh?.Stats; }
+        get
+        {
+            lock (_gate)
+            {
+                return _doh?.Stats;
+            }
+        }
     }
 
     private readonly object _gate = new();
@@ -104,7 +120,10 @@ public sealed class GatewayDns : IAsyncDisposable
     /// <summary>Stops answering and releases the port (idempotent). The DoH client goes with its DnsServer.</summary>
     public void Stop()
     {
-        lock (_gate) StopLocked();
+        lock (_gate)
+        {
+            StopLocked();
+        }
     }
 
     private void StopLocked()
@@ -121,7 +140,11 @@ public sealed class GatewayDns : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        lock (_gate) StopLocked();
+        lock (_gate)
+        {
+            StopLocked();
+        }
+
         await Task.CompletedTask;
     }
 }

@@ -64,7 +64,13 @@ public class RoutingSettingsTests
 
             Assert.Equal(new[] { "192.168.1.0/24", "10.0.0.0/8" }, new RoutingSettings(routing).LocalSubnets); // deduped union
         }
-        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+        finally
+        {
+            File.Delete(profiles); if (File.Exists(routing))
+            {
+                File.Delete(routing);
+            }
+        }
     }
 
     [Fact]
@@ -81,7 +87,13 @@ public class RoutingSettingsTests
 
             Assert.Equal(new[] { "172.16.0.0/12" }, new RoutingSettings(routing).LocalSubnets);
         }
-        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+        finally
+        {
+            File.Delete(profiles); if (File.Exists(routing))
+            {
+                File.Delete(routing);
+            }
+        }
     }
 
     [Fact]
@@ -98,7 +110,13 @@ public class RoutingSettingsTests
             Assert.False(File.Exists(routing));
             Assert.Equal(new[] { "192.168.1.0/24" }, new RoutingSettings(TempPath()).LocalSubnets); // default still applies
         }
-        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+        finally
+        {
+            File.Delete(profiles); if (File.Exists(routing))
+            {
+                File.Delete(routing);
+            }
+        }
     }
 
     [Fact]
@@ -118,7 +136,13 @@ public class RoutingSettingsTests
             }
             finally { app.Dispose(); }
         }
-        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+        finally
+        {
+            File.Delete(profiles); if (File.Exists(routing))
+            {
+                File.Delete(routing);
+            }
+        }
     }
 
     // ---- exit-node routing block (plan exit-node-domain-rules) ---------------------------------
@@ -148,7 +172,13 @@ public class RoutingSettingsTests
             Assert.Contains("\"LocalSubnets\":[\"192.168.1.0/24\"]", raw); // subnets survive a policy save (read-modify-write)
             Assert.Contains("\"ExitNodes\"", raw);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -176,7 +206,13 @@ public class RoutingSettingsTests
             new RoutingSettings(path).SetExitNodes(null, []);
             Assert.DoesNotContain("ExitNodes", File.ReadAllText(path));
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -204,7 +240,13 @@ public class RoutingSettingsTests
             Assert.Equal("gw-1", r.DefaultExitNodeId);
             Assert.Equal(0, r.Policy.RuleCount);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -232,7 +274,13 @@ public class RoutingSettingsTests
             Assert.True(r.RemoveExitRule("two\\.")); // or every rule with that exact pattern
             Assert.Single(r.ExitRules);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -251,7 +299,13 @@ public class RoutingSettingsTests
             Assert.Null(r.SetDefaultExitNode(null));
             Assert.Null(r.DefaultExitNodeId);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -271,7 +325,10 @@ public class RoutingSettingsTests
             File.Move(path + ".tmp", path, overwrite: true);
 
             var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
-            while (r.DefaultExitNodeId != "gw-2" && r.Policy.RuleCount == 0 && DateTime.UtcNow < deadline) await Task.Delay(50);
+            while (r.DefaultExitNodeId != "gw-2" && r.Policy.RuleCount == 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50);
+            }
 
             Assert.Equal("gw-2", r.DefaultExitNodeId); // the live store picked up the external edit...
             Assert.Single(r.ExitRules);                 // ...without a reconnect or re-read by anyone else
@@ -282,7 +339,13 @@ public class RoutingSettingsTests
             await Task.Delay(700);
             Assert.Equal("gw-2", r.DefaultExitNodeId);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -291,7 +354,10 @@ public class RoutingSettingsTests
         var path = TempPath();
         try
         {
-            using (var r = new RoutingSettings(path)) Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-2")]));
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-2")]));
+            }
 
             // The first-start migration's writer must not wipe a configured policy.
             RoutingSettings.Save(path, ["10.0.0.0/8"]);
@@ -300,7 +366,13 @@ public class RoutingSettingsTests
             Assert.Equal(new[] { "10.0.0.0/8" }, reloaded.LocalSubnets);
             Assert.Equal("gw-1", reloaded.DefaultExitNodeId); // the policy survived a subnets-only static save
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -343,7 +415,13 @@ public class RoutingSettingsTests
             Assert.True(final.ExitRoutingEnabled);
             Assert.Equal(2, final.Policy.RuleCount);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     // ---- observe-only capture flag + bulk add-from-capture (plan exit-node-domain-capture) -------------------
@@ -376,7 +454,13 @@ public class RoutingSettingsTests
             Assert.Null(r.SetObserveDns(false));
             Assert.False(new RoutingSettings(path).ObserveDns);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -405,7 +489,13 @@ public class RoutingSettingsTests
             using var reloaded = new RoutingSettings(path); // and a fresh process sees the same state: flag off, zero rules — no observation (the pre-feature default)
             Assert.False(reloaded.ObserveDns);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -425,7 +515,13 @@ public class RoutingSettingsTests
             Assert.Null(r.SetExitRoutingEnabled(true)); // re-enabling restores observation per the stored state (rules OR flag)
             Assert.True(r.Policy.WantsObservation);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -457,7 +553,13 @@ public class RoutingSettingsTests
             var empty = r.AddExitRules("gw-1", []);                    // an empty capture list is a reported no-op, not a silent success
             Assert.NotNull(empty.Error);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     // ---- rule groups: one label + ONE gateway per named set of patterns (plan exit-node-rule-groups) -------------
@@ -486,7 +588,13 @@ public class RoutingSettingsTests
             Assert.Contains("\"Groups\":[{\"Name\":\"Youtube Video\",\"Gateway\":\"gw-ru\"}]", raw); // PascalCase like every other key…
             Assert.Contains("\"Group\":\"Youtube Video\"", raw);                                    // …and the ref rides on the rule itself
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -510,7 +618,13 @@ public class RoutingSettingsTests
 
             // An empty group list is written as NO key too — clearing groups restores the pre-groups shape.
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -531,7 +645,13 @@ public class RoutingSettingsTests
             Assert.Empty(r.ExitGroups);
             Assert.DoesNotContain("\"Groups\"", File.ReadAllText(path));
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -558,7 +678,13 @@ public class RoutingSettingsTests
             // Rejections never touch disk or memory: the original group is intact.
             Assert.Equal(new[] { ("Work", "gw-w") }, r.ExitGroups.Select(g => (g.Name, g.Gateway)));
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -588,7 +714,13 @@ public class RoutingSettingsTests
             Assert.Null(blank);
             Assert.Null(r.ExitRules[0].Group);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -605,7 +737,13 @@ public class RoutingSettingsTests
 
             Assert.Equal("gw-2", r.Policy.FirstRuleMatch(["b.example"])); // the FIRST rule in file order wins, even though its group is listed second
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -629,7 +767,13 @@ public class RoutingSettingsTests
             using var reloaded = new RoutingSettings(path);
             Assert.Equal(new[] { ("Work", "gw-w") }, reloaded.ExitGroups.Select(g => (g.Name, g.Gateway)));
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -650,14 +794,22 @@ public class RoutingSettingsTests
             var err = r.MergeExitBlock(false, null, null, []);
             Assert.Equal("rule #1: unknown group 'yt'", err);
             using (var reloaded = new RoutingSettings(path)) // the failed merge left disk exactly as it was
+            {
                 Assert.Equal(new[] { ("YT", "gw-yt") }, reloaded.ExitGroups.Select(g => (g.Name, g.Gateway)));
+            }
 
             // the demote-then-clear pattern (what the UI's group delete does) lands in one merged write: refless rules + empty groups
             Assert.Null(r.MergeExitBlock(false, null, [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-x")], []));
             Assert.Equal("gw-def", r.DefaultExitNodeId); // still kept…
             Assert.Empty(r.ExitGroups);                  // …while the explicit empty list cleared groups
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     // ---- advertised LAN subnets (plan exit-node-lan-access) ---------------------------------------------------
@@ -678,13 +830,21 @@ public class RoutingSettingsTests
             Assert.Contains("\"AdvertisedSubnets\":[\"192.168.50.0/24\",\"10.10.0.0/16\"]", raw);
 
             using (var reloaded = new RoutingSettings(path)) // a fresh process reads the same list back
+            {
                 Assert.Equal(new[] { "192.168.50.0/24", "10.10.0.0/16" }, reloaded.AdvertisedSubnets);
+            }
 
             Assert.Null(r.SetAdvertisedSubnets([])); // an explicit empty list clears it…
             Assert.Empty(new RoutingSettings(path).AdvertisedSubnets);
             Assert.DoesNotContain("AdvertisedSubnets", File.ReadAllText(path)); // …and the key disappears again — pre-feature file shape for non-exit machines
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Theory]
@@ -702,14 +862,30 @@ public class RoutingSettingsTests
             Assert.Null(r.SetAdvertisedSubnets(["192.168.50.0/24"])); // a good baseline first…
 
             var entries = new List<string>();
-            if (bad is not null) entries.Add(bad);
-            if (alsoBad is not null) entries.Add(alsoBad);
+            if (bad is not null)
+            {
+                entries.Add(bad);
+            }
+
+            if (alsoBad is not null)
+            {
+                entries.Add(alsoBad);
+            }
+
             var err = r.SetAdvertisedSubnets(entries);
             Assert.NotNull(err); // the bad value is refused with its reason…
             using (var reloaded = new RoutingSettings(path))           // …and nothing was written — a 400 must never leave a partial save
+            {
                 Assert.Equal(new[] { "192.168.50.0/24" }, reloaded.AdvertisedSubnets);
+            }
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -719,7 +895,10 @@ public class RoutingSettingsTests
         var path = TempPath();
         try
         {
-            using (var r = new RoutingSettings(path)) Assert.Null(r.SetAdvertisedSubnets(["192.168.50.0/24"]));
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.Null(r.SetAdvertisedSubnets(["192.168.50.0/24"]));
+            }
 
             RoutingSettings.Save(path, ["172.16.0.0/12"]); // the migration writes subnets only…
             using (var reloaded = new RoutingSettings(path))
@@ -730,9 +909,21 @@ public class RoutingSettingsTests
 
             var bare = TempPath(); // a file that never had an advertised list keeps its exact pre-feature shape after a migration save too
             try { RoutingSettings.Save(bare, ["172.16.0.0/12"]); Assert.DoesNotContain("AdvertisedSubnets", File.ReadAllText(bare)); }
-            finally { if (File.Exists(bare)) File.Delete(bare); }
+            finally
+            {
+                if (File.Exists(bare))
+                {
+                    File.Delete(bare);
+                }
+            }
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     // ---- machine-wide DNS egress (plan client-dns-modes, moved out of profiles 2026-10-08) -------------
@@ -763,7 +954,13 @@ public class RoutingSettingsTests
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, reloaded.DnsMode);
             Assert.Equal("google", reloaded.DohProvider);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -790,7 +987,13 @@ public class RoutingSettingsTests
             Assert.Null(r.SetDns(null, null));  // …and an all-absent write is a persisted no-op that keeps both slots
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, r.DnsMode);
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -804,7 +1007,13 @@ public class RoutingSettingsTests
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode); // unknown → the default, never a crash
             Assert.Equal("cloudflare", r.DohProvider);                            // unresolvable → the default preset
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]
@@ -826,7 +1035,13 @@ public class RoutingSettingsTests
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, r.DnsMode);
             Assert.Equal("adguard", r.DohProvider);
         }
-        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+        finally
+        {
+            File.Delete(profiles); if (File.Exists(routing))
+            {
+                File.Delete(routing);
+            }
+        }
     }
 
     [Fact]
@@ -847,7 +1062,13 @@ public class RoutingSettingsTests
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, r.DnsMode);
             Assert.Equal("google", r.DohProvider);
         }
-        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+        finally
+        {
+            File.Delete(profiles); if (File.Exists(routing))
+            {
+                File.Delete(routing);
+            }
+        }
     }
 
     [Fact]
@@ -870,11 +1091,21 @@ public class RoutingSettingsTests
             }
 
             // A machine that HAS a DNS choice is never overwritten by the migration — even with legacy keys still around.
-            using (var r = new RoutingSettings(routing)) Assert.Null(r.SetDns("direct-doh", null));
+            using (var r = new RoutingSettings(routing))
+            {
+                Assert.Null(r.SetDns("direct-doh", null));
+            }
+
             RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, new RoutingSettings(routing).DnsMode);
         }
-        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+        finally
+        {
+            File.Delete(profiles); if (File.Exists(routing))
+            {
+                File.Delete(routing);
+            }
+        }
     }
 
     [Fact]
@@ -891,7 +1122,13 @@ public class RoutingSettingsTests
 
             Assert.False(File.Exists(routing));
         }
-        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+        finally
+        {
+            File.Delete(profiles); if (File.Exists(routing))
+            {
+                File.Delete(routing);
+            }
+        }
     }
 
     [Fact]
@@ -912,6 +1149,12 @@ public class RoutingSettingsTests
             }
             finally { app.Dispose(); }
         }
-        finally { File.Delete(profiles); if (File.Exists(routing)) File.Delete(routing); }
+        finally
+        {
+            File.Delete(profiles); if (File.Exists(routing))
+            {
+                File.Delete(routing);
+            }
+        }
     }
 }

@@ -42,7 +42,10 @@ public static class NetConfig
     {
         var slash = subnetCidr.IndexOf('/');
         if (slash >= 0 && slash + 1 < subnetCidr.Length && int.TryParse(subnetCidr[(slash + 1)..], out var p))
+        {
             return p;
+        }
+
         return 16;
     }
 
@@ -56,8 +59,16 @@ public static class NetConfig
     {
         if (OperatingSystem.IsMacOS())
         {
-            if (serverIp is null) throw new Exception("full tunnel on macOS needs the resolved server IP (for the loop-avoidance escape route)");
-            if (overlayIp is null) throw new Exception("full tunnel on macOS needs the overlay IP (macOS 26 route(8) no longer accepts interface names as gateways)");
+            if (serverIp is null)
+            {
+                throw new Exception("full tunnel on macOS needs the resolved server IP (for the loop-avoidance escape route)");
+            }
+
+            if (overlayIp is null)
+            {
+                throw new Exception("full tunnel on macOS needs the overlay IP (macOS 26 route(8) no longer accepts interface names as gateways)");
+            }
+
             MacNetConfig.SetupFullTunnel(iface, serverIp, overlayIp, localSubnets);
             return;
         }
@@ -69,7 +80,11 @@ public static class NetConfig
             foreach (var cidr in localSubnets)
             {
                 var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
                 try { RunIpc($"rule add to {trimmed} priority {Rt.PrioMarked - 1} lookup main"); }
                 catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"local subnet bypass failed for {trimmed}: {ex.Message}"); }
             }
@@ -88,7 +103,11 @@ public static class NetConfig
             foreach (var cidr in localSubnets)
             {
                 var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
                 RunIpcQuiet($"rule del to {trimmed} priority {Rt.PrioMarked - 1}");
             }
         }
@@ -113,13 +132,20 @@ public static class NetConfig
     public static void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets = null)
     {
         if (localSubnets is not null)
+        {
             foreach (var cidr in localSubnets)
             {
                 var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
                 try { RunIpc($"rule add to {trimmed} priority {Rt.PrioMarked - 1} lookup main"); }
                 catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"local subnet bypass failed for {trimmed}: {ex.Message}"); } // one bad CIDR must not block the mode switch — same tolerance as SetupFullTunnel
             }
+        }
+
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}"); // absent in the normal case — this makes 'add' converge regardless of what a crashed run left behind
         RunIpc($"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");
     }
@@ -129,12 +155,18 @@ public static class NetConfig
     {
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}");
         if (localSubnets is not null)
+        {
             foreach (var cidr in localSubnets)
             {
                 var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
                 RunIpcQuiet($"rule del to {trimmed} priority {Rt.PrioMarked - 1}"); // stale ones are harmless either way — this keeps `ip rule` honest
             }
+        }
     }
 
     /// <summary>The <c>ip</c> arguments carving one destination OUT of the tunnel (direct exit) — TUN-default mode, for domains whose rule says local. Same priority slot as LAN bypass rules: first match wins over the catch-all.</summary>
@@ -161,7 +193,10 @@ public static class NetConfig
     {
         TeardownFullTunnel();
         DnsRedirect.Remove(); // Linux-only, best effort (no-op elsewhere)
-        if (OperatingSystem.IsMacOS()) MacNetConfig.RemoveResolver(); // the mesh zone goes back to the system resolver
+        if (OperatingSystem.IsMacOS())
+        {
+            MacNetConfig.RemoveResolver(); // the mesh zone goes back to the system resolver
+        }
     }
 
     /// <summary>Wait for an overlay IP to appear — the server hands one out at registration (success), so this polls
@@ -172,7 +207,11 @@ public static class NetConfig
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            if (overlayIp() is { } ip) return ip;
+            if (overlayIp() is { } ip)
+            {
+                return ip;
+            }
+
             await Task.Delay(100);
         }
         return null;
@@ -191,7 +230,10 @@ public static class NetConfig
         using var p = Process.Start(psi)!;
         string err = p.StandardError.ReadToEnd();
         p.WaitForExit();
-        if (p.ExitCode != 0) throw new Exception($"`ip {arguments}` failed: {err.Trim()}");
+        if (p.ExitCode != 0)
+        {
+            throw new Exception($"`ip {arguments}` failed: {err.Trim()}");
+        }
     }
 
     /// <summary>Best-effort <c>ip</c> command that never throws (teardown / cleanup paths).</summary>

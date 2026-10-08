@@ -170,7 +170,10 @@ public class WinNetConfigTests
     [InlineData(typeof(WinTun))]
     public void Every_System_PInvoke_Resolves_To_A_Real_Export(Type owner)
     {
-        if (!OperatingSystem.IsWindows()) return; // the exports only exist on Windows
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // the exports only exist on Windows
+        }
 
         var imports = owner.GetMethods(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
             .Select(m => (Method: m, Import: m.GetCustomAttributes(typeof(DllImportAttribute), false).Cast<DllImportAttribute>().SingleOrDefault()))
@@ -200,7 +203,10 @@ public class WinNetConfigTests
     [Fact]
     public void Live_Route_Table_Decodes_Every_Row()
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
 
         var rows = WinNetConfig.ForwardTable4();
         Assert.NotEmpty(rows);
@@ -211,7 +217,10 @@ public class WinNetConfigTests
     [Fact]
     public void Best_Route_Resolves_To_An_Interface_In_The_Live_Table()
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
 
         var best = WinNetConfig.GetBestRoute4(IPAddress.Loopback);
         Assert.NotNull(best);
@@ -250,11 +259,18 @@ public class WinNetConfigTests
     [Fact]
     public void Best_Route_To_The_Internet_Carries_The_Default_Gateway()
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         var dflt = WinNetConfig.ForwardTable4()
             .Where(r => r.DestinationPrefix.PrefixLength == 0 && r.NextHop.Address() is { } nh && !nh.Equals(IPAddress.Any))
             .OrderBy(r => r.Metric).FirstOrDefault();
-        if (dflt.NextHop._rest is null) return; // no default gateway on this host — nothing to compare
+        if (dflt.NextHop._rest is null)
+        {
+            return; // no default gateway on this host — nothing to compare
+        }
 
         var best = WinNetConfig.GetBestRoute4(IPAddress.Parse("198.51.100.1")); // TEST-NET-2: routed via the default, never on-link
         Assert.NotNull(best);
@@ -280,7 +296,10 @@ public class WinNetConfigTests
     [Fact]
     public void Live_Address_Table_Decodes_Every_Row()
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
 
         var rows = WinNetConfig.UnicastTable4();
         Assert.NotEmpty(rows);

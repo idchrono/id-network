@@ -78,7 +78,11 @@ public class DnsDohForwardTests
     {
         handler = new ScriptedHandler(req =>
         {
-            if (failStatus is { } code) return new HttpResponseMessage(code) { Content = new ByteArrayContent([]) };
+            if (failStatus is { } code)
+            {
+                return new HttpResponseMessage(code) { Content = new ByteArrayContent([]) };
+            }
+
             var body = req.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult();
             if (DnsWire.TryParseQuery(body, out var id, out var name, out var qtype, out _))
             {

@@ -27,7 +27,11 @@ internal static class TunnelEndpoints
 
         app.MapPost("/api/gateway/select", async (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             var body = await ctx.Request.ReadFromJsonAsync<SelectGatewayBody>(ApiResults.Json);
             var err = o.App.Engine.SelectGateway(body?.NodeIdHex);
             return err is null ? ApiResults.Ok(ctx, new { ok = true }) : ApiResults.Err(ctx, err, StatusCodes.Status400BadRequest);
@@ -35,7 +39,11 @@ internal static class TunnelEndpoints
 
         app.MapPost("/api/connect", async (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             var body = await ctx.Request.ReadFromJsonAsync<ConnectBody>(ApiResults.Json);
             var err = o.App.RequestConnect(body?.ProfileId);
             return err is null ? ApiResults.Ok(ctx, new { ok = true }, StatusCodes.Status202Accepted) : ApiResults.Err(ctx, err, StatusCodes.Status409Conflict);
@@ -43,7 +51,11 @@ internal static class TunnelEndpoints
 
         app.MapPost("/api/disconnect", (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             _ = Task.Run(() => o.App.RequestDisconnect()); // teardown is async (cancellation + dispose); the UI follows state via SSE
             return ApiResults.Ok(ctx, new { ok = true }, StatusCodes.Status202Accepted);
         });

@@ -21,7 +21,11 @@ internal sealed class EmbeddedUi
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in assembly.GetManifestResourceNames())
         {
-            if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            if (!name.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             using var s = assembly.GetManifestResourceStream(name)!;
             using var ms = new MemoryStream();
             s.CopyTo(ms);
@@ -33,8 +37,16 @@ internal sealed class EmbeddedUi
     public IResult Serve(string path)
     {
         var file = path.TrimStart('/');
-        if (file.Length == 0 || file.Contains('/') || file.Contains('\\') || file.Contains("..")) return Results.NotFound(); // flat layout, no traversal
-        if (!_files.TryGetValue(file, out var data)) return Results.NotFound();
+        if (file.Length == 0 || file.Contains('/') || file.Contains('\\') || file.Contains(".."))
+        {
+            return Results.NotFound(); // flat layout, no traversal
+        }
+
+        if (!_files.TryGetValue(file, out var data))
+        {
+            return Results.NotFound();
+        }
+
         return Results.File(data, Types.TryGetContentType(file, out var ct) ? ct : "application/octet-stream");
     }
 
@@ -42,7 +54,11 @@ internal sealed class EmbeddedUi
     public byte[]? TryGet(string path)
     {
         var file = path.TrimStart('/');
-        if (file.Length == 0 || file.Contains('/') || file.Contains('\\') || file.Contains("..")) return null; // flat layout, no traversal
+        if (file.Length == 0 || file.Contains('/') || file.Contains('\\') || file.Contains(".."))
+        {
+            return null; // flat layout, no traversal
+        }
+
         return _files.TryGetValue(file, out var data) ? data : null;
     }
 }

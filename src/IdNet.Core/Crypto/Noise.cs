@@ -57,7 +57,9 @@ public sealed class Handshake
 
             var expectedTag = Crypto.Seal(k2, 0, transcript, ReadOnlySpan<byte>.Empty); // ct empty -> tag only
             if (!CryptographicOperations.FixedTimeEquals(expectedTag, tag))
+            {
                 throw new CryptographicFailure("m2 authentication failed");
+            }
 
             var (ka, kb) = Crypto.HkdfSplit(k2);
             return new Handshake { IsInitiator = true, SendKey = ka, RecvKey = kb, TranscriptHash = transcript, PeerStaticPub = Rs };

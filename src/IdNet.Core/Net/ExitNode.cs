@@ -17,17 +17,27 @@ public static class ExitNode
     public static void SetupNat()
     {
         if (!OperatingSystem.IsLinux())
+        {
             throw new PlatformNotSupportedException("exit-node NAT setup needs Linux (iptables) — run it on a Linux host");
+        }
+
         RunQuiet("sysctl", "-w net.ipv4.ip_forward=1"); // persisted across reboots by the exit profile (compose sysctl / install-service-linux.sh); this covers the runtime
         RunQuiet("iptables", "-t nat -N IDNET");
         RunQuiet("iptables", "-t nat -F IDNET");
         RunQuiet("iptables", $"-t nat -A IDNET -s {OverlaySpace} -j MASQUERADE");
-        if (RunQuiet("iptables", "-t nat -C POSTROUTING -g IDNET") != 0) RunQuiet("iptables", "-t nat -A POSTROUTING -g IDNET"); // jump once, idempotently
+        if (RunQuiet("iptables", "-t nat -C POSTROUTING -g IDNET") != 0)
+        {
+            RunQuiet("iptables", "-t nat -A POSTROUTING -g IDNET"); // jump once, idempotently
+        }
+
         RunQuiet("iptables", "-N IDFWD");
         RunQuiet("iptables", "-F IDFWD");
         RunQuiet("iptables", $"-A IDFWD -s {OverlaySpace} -j ACCEPT");
         RunQuiet("iptables", $"-A IDFWD -d {OverlaySpace} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT");
-        if (RunQuiet("iptables", "-C FORWARD -g IDFWD") != 0) RunQuiet("iptables", "-A FORWARD -g IDFWD");
+        if (RunQuiet("iptables", "-C FORWARD -g IDFWD") != 0)
+        {
+            RunQuiet("iptables", "-A FORWARD -g IDFWD");
+        }
     }
 
     private static int RunQuiet(string file, string arguments)

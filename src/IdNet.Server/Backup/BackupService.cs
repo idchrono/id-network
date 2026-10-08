@@ -108,12 +108,24 @@ public class BackupService
     /// <summary>The effective backup directory: the configured one, or <c>&lt;data&gt;/backups</c>.</summary>
     public string BackupDirectory
     {
-        get { lock (_gate) return EffectiveDirectoryLocked(); }
+        get
+        {
+            lock (_gate)
+            {
+                return EffectiveDirectoryLocked();
+            }
+        }
     }
 
     public BackupConfig Config
     {
-        get { lock (_gate) return SnapshotConfigLocked(); }
+        get
+        {
+            lock (_gate)
+            {
+                return SnapshotConfigLocked();
+            }
+        }
     }
 
     /// <summary>true while a backup run is in progress (the UI disables "Create now" on it).</summary>
@@ -126,17 +138,42 @@ public class BackupService
     public BackupConfig UpdateConfig(bool? enabled = null, int? intervalHours = null, int? keep = null, string? directory = null)
     {
         if (intervalHours is int i && i is < MinIntervalHours or > MaxIntervalHours)
+        {
             throw new ArgumentException($"intervalHours must be {MinIntervalHours}..{MaxIntervalHours}, got {i}");
+        }
+
         if (keep is int k && k is < MinKeep or > MaxKeep)
+        {
             throw new ArgumentException($"keep must be {MinKeep}..{MaxKeep}, got {k}");
+        }
+
         if (directory is { Length: > 0 } d && !Path.IsPathRooted(d.Trim()))
+        {
             throw new ArgumentException("'directory' must be an absolute path (or empty for the data-dir default)");
+        }
+
         lock (_gate)
         {
-            if (enabled is bool e) _file.Enabled = e;
-            if (intervalHours is int ih) _file.IntervalHours = ih;
-            if (keep is int kp) _file.Keep = kp;
-            if (directory is not null) _file.Directory = directory.Trim();
+            if (enabled is bool e)
+            {
+                _file.Enabled = e;
+            }
+
+            if (intervalHours is int ih)
+            {
+                _file.IntervalHours = ih;
+            }
+
+            if (keep is int kp)
+            {
+                _file.Keep = kp;
+            }
+
+            if (directory is not null)
+            {
+                _file.Directory = directory.Trim();
+            }
+
             _file.Entries = [.. _entries];
             PersistLocked();
             return SnapshotConfigLocked();
@@ -152,7 +189,10 @@ public class BackupService
     public async Task<BackupInfo> CreateAsync(CancellationToken ct = default)
     {
         if (Interlocked.Exchange(ref _creating, 1) != 0)
+        {
             throw new InvalidOperationException("a backup is already running");
+        }
+
         BackupResult result = new(false, null, "cancelled");
         try
         {
@@ -171,7 +211,9 @@ public class BackupService
         {
             Interlocked.Exchange(ref _creating, 0);
             if (!ct.IsCancellationRequested)
+            {
                 Completed?.Invoke(result); // the web UI bridges this to the SSE `backup` event (shutdown: no event)
+            }
         }
     }
 
@@ -196,7 +238,10 @@ public class BackupService
     public BackupInfo? Find(string fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName) || fileName.Contains('/') || fileName.Contains('\\') || fileName.Contains(".."))
+        {
             return null;
+        }
+
         lock (_gate)
         {
             var e = _entries.FirstOrDefault(x => x.FileName == fileName);
@@ -208,11 +253,18 @@ public class BackupService
     public bool Delete(string fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName) || fileName.Contains('/') || fileName.Contains('\\') || fileName.Contains(".."))
+        {
             return false;
+        }
+
         lock (_gate)
         {
             var i = _entries.FindIndex(e => e.FileName == fileName);
-            if (i < 0) return false;
+            if (i < 0)
+            {
+                return false;
+            }
+
             var e = _entries[i];
             _entries.RemoveAt(i);
             var path = Path.Combine(EffectiveDirectoryLocked(), fileName);
@@ -245,7 +297,11 @@ public class BackupService
             }
             try { await _delay(wait, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
-            if (!due) continue; // the clock or the config moved while waiting — recompute
+            if (!due)
+            {
+                continue; // the clock or the config moved while waiting — recompute
+            }
+
             try { await CreateAsync(ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException) { Log($"scheduled run failed: {ex.Message}"); }
         }
@@ -267,15 +323,24 @@ public class BackupService
     private void ValidateConfigLocked()
     {
         if (_file.IntervalHours is < MinIntervalHours or > MaxIntervalHours)
+        {
             throw new InvalidDataException($"backups file: intervalHours {_file.IntervalHours} out of range {MinIntervalHours}..{MaxIntervalHours}");
+        }
+
         if (_file.Keep is < MinKeep or > MaxKeep)
+        {
             throw new InvalidDataException($"backups file: keep {_file.Keep} out of range {MinKeep}..{MaxKeep}");
+        }
     }
 
     /// <summary>Next run = the newest archive's time + the interval; no archives yet = now.</summary>
     private DateTimeOffset NextRunLocked(DateTimeOffset now)
     {
-        if (_entries.Count == 0) return now;
+        if (_entries.Count == 0)
+        {
+            return now;
+        }
+
         var newest = _entries.Max(e => new DateTimeOffset(e.CreatedAtUtc, TimeSpan.Zero));
         return newest.AddHours(_file.IntervalHours);
     }
@@ -297,7 +362,10 @@ public class BackupService
             string sha;
             CreateArchive(dir, fileName, part, out size, out sha);
             if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            {
                 File.SetUnixFileMode(part, (UnixFileMode)(0x100 | 0x040 | 0x020)); // 0600: a credential dump
+            }
+
             File.Move(part, Path.Combine(dir, fileName), overwrite: false);
             var created = _clock().UtcDateTime;
             var info = new BackupInfo(fileName, created, size, sha);
@@ -311,7 +379,7 @@ public class BackupService
         }
         finally
         {
-            try { if (File.Exists(part)) File.Delete(part); } catch { /* already renamed or gone */ }
+            try { if (File.Exists(part)) { File.Delete(part); } } catch { /* already renamed or gone */ }
         }
     }
 
@@ -320,7 +388,10 @@ public class BackupService
         for (int k = 0; k < 1000; k++)
         {
             var name = $"{DefaultFileNamePrefix}{now.AddSeconds(k):yyyy.MM.dd-HHmmss}.tar.gz";
-            if (!File.Exists(Path.Combine(EffectiveDirectoryLocked(), name))) return name;
+            if (!File.Exists(Path.Combine(EffectiveDirectoryLocked(), name)))
+            {
+                return name;
+            }
         }
         throw new InvalidOperationException("could not allocate a free backup file name (1000 consecutive seconds taken)");
     }
@@ -374,7 +445,11 @@ public class BackupService
     {
         var keep = _file.Keep;
         var excess = _entries.Count - keep;
-        if (excess <= 0) return;
+        if (excess <= 0)
+        {
+            return;
+        }
+
         var doomed = _entries.OrderBy(e => e.CreatedAtUtc).Take(excess).ToArray(); // oldest first
         foreach (var e in doomed)
         {
@@ -387,7 +462,12 @@ public class BackupService
     {
         var dir = EffectiveDirectoryLocked();
         for (int i = _entries.Count - 1; i >= 0; i--)
-            if (!File.Exists(Path.Combine(dir, _entries[i].FileName))) _entries.RemoveAt(i);
+        {
+            if (!File.Exists(Path.Combine(dir, _entries[i].FileName)))
+            {
+                _entries.RemoveAt(i);
+            }
+        }
     }
 
     private void PersistLocked()
@@ -400,7 +480,10 @@ public class BackupService
 
     private void Log(string message)
     {
-        if (_log is not null) _log($"[backup] {message}");
+        if (_log is not null)
+        {
+            _log($"[backup] {message}");
+        }
     }
 
     /// <summary>Copies every write to the inner stream AND feeds the hash (the archive's SHA-256 in one pass).</summary>
@@ -422,7 +505,11 @@ public class BackupService
         }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            if (disposing)
+            {
+                hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            }
+
             base.Dispose(disposing);
         }
     }

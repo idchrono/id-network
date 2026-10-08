@@ -41,7 +41,11 @@ public sealed class LocalExitRouterTests : IDisposable
 
         private bool ShouldFail(IPAddress ip, string what)
         {
-            if (FailAddsFor is null || !FailAddsFor.Contains(ip)) return false;
+            if (FailAddsFor is null || !FailAddsFor.Contains(ip))
+            {
+                return false;
+            }
+
             FailAddsFor.Remove(ip); // one failed attempt per IP — the next change retries clean
             Log($"{what}-FAILED", ip);
             throw new Exception($"simulated kernel failure for {ip}");
@@ -51,13 +55,17 @@ public sealed class LocalExitRouterTests : IDisposable
 
         private void ShouldFailSubnet(string cidr, string what)
         {
-            if (!SubnetsRefused) return;
+            if (!SubnetsRefused)
+            {
+                return;
+            }
+
             Log($"{what}-FAILED", null);
             throw new PlatformNotSupportedException("simulated: no CIDR routing on this platform");
         }
 
-        public void AddDirectRoute(IPAddress destination) { if (ShouldFail(destination, "add-direct")) return; Log("add-direct", destination); }
-        public void AddTunnelRoute(IPAddress destination) { if (ShouldFail(destination, "add-tunnel")) return; Log("add-tunnel", destination); }
+        public void AddDirectRoute(IPAddress destination) { if (ShouldFail(destination, "add-direct")) { return; } Log("add-direct", destination); }
+        public void AddTunnelRoute(IPAddress destination) { if (ShouldFail(destination, "add-tunnel")) { return; } Log("add-tunnel", destination); }
         public void AddTunnelSubnet(string cidr) { ShouldFailSubnet(cidr, "add-subnet"); Log($"add-subnet {cidr}"); } // plan exit-node-lan-access: recorded like the /32s so tests can assert on it
         public void RemoveDirectRoute(IPAddress destination) => Log("remove-direct", destination); // best effort by contract — never throws here either
         public void RemoveTunnelRoute(IPAddress destination) => Log("remove-tunnel", destination);
@@ -177,7 +185,7 @@ public sealed class LocalExitRouterTests : IDisposable
         using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => preferred, _ => { }, _statePath, initialLocalMode: false);
         r.Apply();
         preferred = "gw-real"; r.Apply(); // auto → N
-        preferred = null;      r.Apply(); // N → auto
+        preferred = null; r.Apply(); // N → auto
 
         Assert.Equal(1, p.Count("add-direct 198.51.100.7")); // installed once and never torn down across both switches
         Assert.Equal(0, p.Count("remove-direct 198.51.100.7"));

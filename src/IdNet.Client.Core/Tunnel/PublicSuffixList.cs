@@ -37,7 +37,11 @@ public sealed class PublicSuffixList
         try
         {
             using var stream = assembly.GetManifestResourceStream(resourceName);
-            if (stream is null) return Fallback("resource missing");
+            if (stream is null)
+            {
+                return Fallback("resource missing");
+            }
+
             using var reader = new StreamReader(stream);
             return Parse(reader);
         }
@@ -56,14 +60,24 @@ public sealed class PublicSuffixList
             for (var line = reader.ReadLine(); line is not null; line = reader.ReadLine())
             {
                 var t = line.Trim();
-                if (t.Length == 0 || t.StartsWith("//", StringComparison.Ordinal)) continue;
+                if (t.Length == 0 || t.StartsWith("//", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
                 var sp = t.IndexOfAny([' ', '\t']);
-                if (sp > 0) t = t[..sp];
+                if (sp > 0)
+                {
+                    t = t[..sp];
+                }
 
                 var set = list._exact;
                 if (t.StartsWith("!", StringComparison.Ordinal)) { set = list._exception; t = t[1..]; }
                 else if (t.StartsWith("*.", StringComparison.Ordinal)) { set = list._wildcard; t = t[2..]; }
-                if (t.Length == 0 || t.Contains('*')) continue; // the list only uses a leading "*." — anything else is not a rule we understand
+                if (t.Length == 0 || t.Contains('*'))
+                {
+                    continue; // the list only uses a leading "*." — anything else is not a rule we understand
+                }
 
                 string ascii;
                 try { ascii = idn.GetAscii(t).ToLowerInvariant(); }
@@ -88,9 +102,16 @@ public sealed class PublicSuffixList
     public string RegistrableDomain(string name)
     {
         var n = (name ?? "").TrimEnd('.').ToLowerInvariant();
-        if (n.Length == 0) return n;
+        if (n.Length == 0)
+        {
+            return n;
+        }
+
         var labels = n.Split('.');
-        if (IsFallback) return labels.Length <= 2 ? n : labels[^2] + "." + labels[^1];
+        if (IsFallback)
+        {
+            return labels.Length <= 2 ? n : labels[^2] + "." + labels[^1];
+        }
 
         var suffixLabels = 1; // the implicit "*" rule: the TLD is a public suffix even when the list does not name it
         for (var k = labels.Length; k >= 1; k--) // longest candidate first: the first hit IS the longest matching rule

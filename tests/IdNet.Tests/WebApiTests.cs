@@ -44,7 +44,10 @@ public class WebApiTests : IAsyncLifetime
     {
         var req = new HttpRequestMessage(m, path);
         if (body is not null)
+        {
             req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        }
+
         return _http.SendAsync(req);
     }
 
@@ -55,7 +58,10 @@ public class WebApiTests : IAsyncLifetime
             Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token) },
         };
         if (body is not null)
+        {
             req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        }
+
         return _http.SendAsync(req);
     }
 
@@ -188,7 +194,9 @@ public class WebApiTests : IAsyncLifetime
     {
         string clientId;
         using (var created = await AuthAsync(HttpMethod.Post, "/api/networks/home-net/clients", new { name = "office-phone" }))
+        {
             clientId = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("client").GetProperty("clientId").GetString()!;
+        }
         // The client's node id is not live yet — the record in the store carries it; then simulate its registration.
         var liveId = _clients.GetClients("home-net").Single(c => c.ClientId == clientId).NodeIdHex;
         _registry.UpsertDevice("home-net", new DeviceStatus(liveId, "office-phone", "100.64.1.2",
@@ -215,7 +223,10 @@ public class WebApiTests : IAsyncLifetime
     {
         string clientId;
         using (var created = await AuthAsync(HttpMethod.Post, "/api/networks/home-net/clients", new { name = "doomed" }))
+        {
             clientId = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("client").GetProperty("clientId").GetString()!;
+        }
+
         Assert.Equal(HttpStatusCode.NoContent, (await AuthAsync(HttpMethod.Delete, $"/api/networks/home-net/clients/{clientId}")).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await AuthAsync(HttpMethod.Delete, $"/api/networks/home-net/clients/{clientId}")).StatusCode); // idempotent
 
@@ -269,7 +280,11 @@ public class WebApiTests : IAsyncLifetime
     {
         var (token, _) = _joinLinks.Create(new ClientConfig
         {
-            Server = "127.0.0.1", PskHex = "ab", Network = "home-net", ClientId = "c-expired", NodeKeyHex = Key32,
+            Server = "127.0.0.1",
+            PskHex = "ab",
+            Network = "home-net",
+            ClientId = "c-expired",
+            NodeKeyHex = Key32,
         }, TimeSpan.FromMilliseconds(200));
         Thread.Sleep(400);
         var res = await SendAsync(HttpMethod.Get, $"/join/{token}/config");
@@ -327,7 +342,11 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, "/join/AAAAAAAAAAAAAAAAAAAAAAAA")).StatusCode);
         var (token, _) = _joinLinks.Create(new ClientConfig
         {
-            Server = "127.0.0.1", PskHex = "ab", Network = "home-net", ClientId = "c-page-expired", NodeKeyHex = Key32,
+            Server = "127.0.0.1",
+            PskHex = "ab",
+            Network = "home-net",
+            ClientId = "c-page-expired",
+            NodeKeyHex = Key32,
         }, TimeSpan.FromMilliseconds(200));
         Thread.Sleep(400);
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, $"/join/{token}")).StatusCode);
@@ -361,7 +380,10 @@ public class WebApiTests : IAsyncLifetime
         }
         finally
         {
-            foreach (var r in responses) r.Dispose();
+            foreach (var r in responses)
+            {
+                r.Dispose();
+            }
         }
     }
 
@@ -636,22 +658,34 @@ public class WebApiTests : IAsyncLifetime
             lock (_gate)
             {
                 if (_records.Any(r => !r.Revoked && r.NetworkId == networkId && r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                {
                     throw new ArgumentException($"a client named '{name}' already exists in network '{networkId}' (revoke it first)");
+                }
+
                 var kp = KeyPair.Generate();
                 var id = $"c-{(++_n).ToString("x")}{Guid.NewGuid():N}"[..8]; // "c-" + 6 hex
                 _records.Add(new ClientRecord(id, name, networkId, Identity.Display(kp.Id), DateTime.UtcNow, false));
                 return new ClientConfig
                 {
-                    Server = serverHost, TcpPort = 7443, UdpPort = 7443, PskHex = "ab", Stealth = stealth, Name = name,
+                    Server = serverHost,
+                    TcpPort = 7443,
+                    UdpPort = 7443,
+                    PskHex = "ab",
+                    Stealth = stealth,
+                    Name = name,
                     Network = networkId,
-                    ClientId = id, NodeKeyHex = kp.Private.ToHex(),
+                    ClientId = id,
+                    NodeKeyHex = kp.Private.ToHex(),
                 };
             }
         }
 
         public IReadOnlyList<ClientRecord> GetClients(string networkId)
         {
-            lock (_gate) return _records.Where(r => r.NetworkId == networkId).ToArray();
+            lock (_gate)
+            {
+                return _records.Where(r => r.NetworkId == networkId).ToArray();
+            }
         }
 
         public bool RevokeClient(string networkId, string clientId)
@@ -659,7 +693,11 @@ public class WebApiTests : IAsyncLifetime
             lock (_gate)
             {
                 var at = _records.FindIndex(r => r.NetworkId == networkId && r.ClientId == clientId);
-                if (at < 0) return false;
+                if (at < 0)
+                {
+                    return false;
+                }
+
                 _records[at] = _records[at] with { Revoked = true };
                 return true;
             }

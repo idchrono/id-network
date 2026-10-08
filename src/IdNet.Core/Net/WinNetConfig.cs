@@ -34,14 +34,19 @@ public static class WinNetConfig
     {
         var list = new List<RouteEntry>();
         if (localSubnets is not null)
+        {
             foreach (var cidr in localSubnets)
             {
                 var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
                 // LAN bypass: keep the listed subnets on the physical egress. Directly-connected ones already win by
                 // prefix length over the /1 halves — these rows matter for non-direct CIDRs in routing.json.
                 list.Add(new RouteEntry(physIf.AsUlong, trimmed, physicalGateway, 0));
             }
+        }
 
         // Host escape: idnet's own control/data traffic to the server must stay on the wire (Windows has no SO_MARK /
         // fwmark exemption — same reason macOS needs this). A /32 beats both /1 halves by prefix length.
@@ -59,22 +64,40 @@ public static class WinNetConfig
     /// world installs 0.0.0.0/1 + 128.0.0.0/1 pairs; escape/bypass rows match by destination.</summary>
     internal static bool IsOurRoute(IPAddress? destAddr, int prefixLength, IPAddress? serverIp, IReadOnlyList<string>? localSubnets)
     {
-        if (destAddr is null || destAddr.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false; // v4 table only — skip anything else
+        if (destAddr is null || destAddr.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return false; // v4 table only — skip anything else
+        }
 
         // The /1 halves — always ours.
-        if (prefixLength == 1 && (destAddr.Equals(IPAddress.Any) || destAddr.GetAddressBytes()[0] == 128)) return true;
+        if (prefixLength == 1 && (destAddr.Equals(IPAddress.Any) || destAddr.GetAddressBytes()[0] == 128))
+        {
+            return true;
+        }
 
         // The per-server host escape.
-        if (serverIp is not null && prefixLength == 32 && destAddr.Equals(serverIp)) return true;
+        if (serverIp is not null && prefixLength == 32 && destAddr.Equals(serverIp))
+        {
+            return true;
+        }
 
         // LAN-bypass rows: exact destination+prefix match against the configured CIDRs.
         if (localSubnets is not null)
+        {
             foreach (var cidr in localSubnets)
             {
                 var trimmed = cidr.Trim();
-                if (trimmed.Length == 0 || !TryParseCidr(trimmed, out var netAddr, out var len)) continue;
-                if (len == prefixLength && destAddr.Equals(netAddr)) return true;
+                if (trimmed.Length == 0 || !TryParseCidr(trimmed, out var netAddr, out var len))
+                {
+                    continue;
+                }
+
+                if (len == prefixLength && destAddr.Equals(netAddr))
+                {
+                    return true;
+                }
             }
+        }
 
         return false;
     }
@@ -88,7 +111,10 @@ public static class WinNetConfig
         // Mask to the network address so "192.168.1.5/24" matches a route installed for 192.168.1.0/24.
         var maskBytes = new byte[4];
         for (var i = 0; i < 4; i++)
+        {
             maskBytes[i] = prefixLength >= i * 8 + 8 ? (byte)0xFF : prefixLength <= i * 8 ? (byte)0x00 : (byte)(0xFF << (8 - (prefixLength - i * 8)));
+        }
+
         var a = addr.GetAddressBytes();
         netAddr = new IPAddress([(byte)(a[0] & maskBytes[0]), (byte)(a[1] & maskBytes[1]), (byte)(a[2] & maskBytes[2]), (byte)(a[3] & maskBytes[3])]);
         return true;
@@ -146,7 +172,11 @@ public static class WinNetConfig
         {
             foreach (var r in UnicastTable4())
             {
-                if (r.InterfaceLuid != luid.AsUlong) continue;
+                if (r.InterfaceLuid != luid.AsUlong)
+                {
+                    continue;
+                }
+
                 var row = r;
                 DeleteUnicastIpAddressEntry(ref row); // matches on address+LUID — OnLinkPrefixLength is ignored by the API
             }
@@ -168,7 +198,9 @@ public static class WinNetConfig
         var best = GetBestRoute4(serverIp) ?? throw new InvalidOperationException($"could not resolve a physical route for {serverIp}");
 
         foreach (var entry in FullTunnelRoutes(tunIf, best.IfLuid, serverIp, best.NextHop, localSubnets))
+        {
             InstallRoute(entry);
+        }
     }
 
     private static void InstallRoute(RouteEntry e)
@@ -176,7 +208,11 @@ public static class WinNetConfig
         var row = new MibIpForwardRow2();
         InitializeIpForwardEntry(ref row); // OS defaults: Protocol etc. (wireguard's Init())
         row.InterfaceLuid = e.IfLuid;
-        if (!TryParseCidr(e.DestCidr, out var destAddr, out var prefixLength)) throw new Exception($"bad route destination '{e.DestCidr}'");
+        if (!TryParseCidr(e.DestCidr, out var destAddr, out var prefixLength))
+        {
+            throw new Exception($"bad route destination '{e.DestCidr}'");
+        }
+
         row.DestinationPrefix.Prefix.SetAddress(destAddr);
         row.DestinationPrefix.PrefixLength = (byte)prefixLength;
         // 0.0.0.0 next hop on the tunnel interface = "no gateway" — the driver takes whole packets
@@ -192,11 +228,13 @@ public static class WinNetConfig
         try
         {
             foreach (var r in ForwardTable4())
+            {
                 if (IsOurRoute(r.DestinationPrefix.Prefix.Address(), r.DestinationPrefix.PrefixLength, serverIp, localSubnets))
                 {
                     var row = r; // copy: the API takes ref, and a struct copy IS the exact table row — matches unambiguously
                     DeleteIpForwardEntry2(ref row);
                 }
+            }
         }
         catch { /* teardown/cleanup path */ }
     }
@@ -231,7 +269,10 @@ public static class WinNetConfig
     {
         var egress = GetEgress(serverIp) ?? throw new InvalidOperationException($"could not resolve a physical route for {serverIp}"); // pre-/1: the lookup still answers with the real default path
         foreach (var entry in FullTunnelRoutes(tunIf, egress.IfLuid, serverIp, egress.NextHop, localSubnets))
+        {
             InstallRoute(entry);
+        }
+
         return egress;
     }
 
@@ -257,8 +298,12 @@ public static class WinNetConfig
         try
         {
             foreach (var r in ForwardTable4())
+            {
                 if (r.DestinationPrefix.PrefixLength == 32 && ip.Equals(r.DestinationPrefix.Prefix.Address()))
+                {
                     DeleteRowCopyQuietly(r); // the exact table row — unambiguous match, whatever interface it sits on
+                }
+            }
         }
         catch { /* teardown/cleanup path */ }
     }
@@ -303,7 +348,10 @@ public static class WinNetConfig
             var size = Marshal.SizeOf<T>();
             var rows = new List<T>(count);
             for (var i = 0; i < count; i++)
+            {
                 rows.Add(Marshal.PtrToStructure<T>(tablePtr + 8 + i * size));
+            }
+
             return rows;
         }
         finally { FreeMibTable(tablePtr); }
@@ -321,7 +369,11 @@ public static class WinNetConfig
     {
         var sa = new SockaddrInet();
         sa.SetAddress(dest);
-        if (GetBestRoute2(IntPtr.Zero, 0, IntPtr.Zero, ref sa, 0, out var row, out _) != 0) return null;
+        if (GetBestRoute2(IntPtr.Zero, 0, IntPtr.Zero, ref sa, 0, out var row, out _) != 0)
+        {
+            return null;
+        }
+
         return new Egress(row.NextHop.Address() ?? IPAddress.Any, NetLuid.FromUlong(row.InterfaceLuid), row.InterfaceIndex);
     }
 
@@ -333,15 +385,26 @@ public static class WinNetConfig
     {
         MibIpForwardRow2? best = null;
         foreach (var r in ForwardTable4())
+        {
             if (r.DestinationPrefix.PrefixLength == 0 && !IPAddress.Any.Equals(r.NextHop.Address()))
-                if (best is not { } b || r.Metric < b.Metric) best = r; // lowest metric wins — the route Windows actually uses for internet traffic
+            {
+                if (best is not { } b || r.Metric < b.Metric)
+                {
+                    best = r; // lowest metric wins — the route Windows actually uses for internet traffic
+                }
+            }
+        }
+
         return best is { } row ? new Egress(row.NextHop.Address() ?? IPAddress.Any, NetLuid.FromUlong(row.InterfaceLuid), row.InterfaceIndex) : null;
     }
 
     /// <summary>NETIO_STATUS success is ERROR_SUCCESS(0); anything else IS the Win32 error code.</summary>
     private static void Check(uint status, string what)
     {
-        if (status != 0) throw new Exception($"{what} failed: Win32 error={status}{(status == 5 ? " — run as administrator" : "")}");
+        if (status != 0)
+        {
+            throw new Exception($"{what} failed: Win32 error={status}{(status == 5 ? " — run as administrator" : "")}");
+        }
     }
 
     // ---- iphlpapi.dll P/Invoke ---------------------------------------------------------------------------

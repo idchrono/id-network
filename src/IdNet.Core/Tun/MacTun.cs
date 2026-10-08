@@ -24,7 +24,11 @@ internal static class UtunFraming
     /// <summary>Strip the 4-byte header from a read; <c>Valid</c> is false when fewer than 4 bytes arrived (short/closing).</summary>
     public static (byte[] Packet, bool Valid) Strip(byte[] buf, int n)
     {
-        if (n < HeaderLen) return ([], false);
+        if (n < HeaderLen)
+        {
+            return ([], false);
+        }
+
         var packet = new byte[n - HeaderLen];
         Buffer.BlockCopy(buf, HeaderLen, packet, 0, n - HeaderLen);
         return (packet, true);
@@ -103,7 +107,9 @@ public sealed class MacTun : ITun
     public MacTun()
     {
         if (!OperatingSystem.IsMacOS())
+        {
             throw new Exception("utun is macOS-only (is this running on Darwin?)");
+        }
 
         // 1. open the utun control socket — AF_SYSTEM is 32 on all macOS; the 14 probe is a fallback
         //    for a hypothetical future renumbering (14 = AF_LAT today, and fails with EAFNOSUPPORT).
@@ -113,7 +119,10 @@ public sealed class MacTun : ITun
             fd = DarwinSys.socket(candidate, SOCK_DGRAM, SYSPROTO_CONTROL);
             if (fd >= 0) { af = candidate; break; }
         }
-        if (fd < 0) throw new Exception($"cannot create utun control socket (errno={Errno()}; tried AF_SYSTEM {AF_SYSTEM_CURRENT} and {AF_SYSTEM_LEGACY})");
+        if (fd < 0)
+        {
+            throw new Exception($"cannot create utun control socket (errno={Errno()}; tried AF_SYSTEM {AF_SYSTEM_CURRENT} and {AF_SYSTEM_LEGACY})");
+        }
 
         try
         {
@@ -124,10 +133,17 @@ public sealed class MacTun : ITun
             try
             {
                 var nameBytes = System.Text.Encoding.ASCII.GetBytes(UtunControlName);
-                if (nameBytes.Length >= CtlNameMax) throw new Exception("utun control name is longer than MAX_KCTL_NAME");
+                if (nameBytes.Length >= CtlNameMax)
+                {
+                    throw new Exception("utun control name is longer than MAX_KCTL_NAME");
+                }
+
                 Marshal.Copy(nameBytes, 0, info + 4, nameBytes.Length);
                 if (DarwinSys.ioctl(fd, CTLIOCGINFO, info) < 0)
+                {
                     throw new Exception($"CTLIOCGINFO on the utun control failed (errno={Errno()}; need root, or not on macOS)");
+                }
+
                 ctlId = Marshal.ReadInt32(info); // little-endian on x86_64 and arm64
             }
             finally { Marshal.FreeHGlobal(info); }
@@ -144,7 +160,9 @@ public sealed class MacTun : ITun
             try
             {
                 if (DarwinSys.connect(fd, saHandle.AddrOfPinnedObject(), (nuint)SockaddrCtlLen) < 0)
+                {
                     throw new Exception($"connect() to the utun control failed (errno={Errno()}; need root to create a utun)");
+                }
             }
             finally { saHandle.Free(); }
 
@@ -166,7 +184,10 @@ public sealed class MacTun : ITun
         {
             Marshal.WriteInt32(len, 64);
             if (DarwinSys.getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, buf, len) < 0)
+            {
                 throw new Exception($"cannot read the utun interface name (errno={Errno()}; getsockopt UTUN_OPT_IFNAME failed)");
+            }
+
             return Marshal.PtrToStringAnsi(buf) ?? "";
         }
         finally { Marshal.FreeHGlobal(buf); Marshal.FreeHGlobal(len); }
@@ -189,7 +210,11 @@ public sealed class MacTun : ITun
                 long n = DarwinSys.read(_fd, ptr, (nuint)buf.Length);
                 if (n < 0)
                 {
-                    if (ct.IsCancellationRequested || Volatile.Read(ref _fd) < 0) break; // device closed -> exit
+                    if (ct.IsCancellationRequested || Volatile.Read(ref _fd) < 0)
+                    {
+                        break; // device closed -> exit
+                    }
+
                     Thread.Sleep(1); // EINTR / transient — keep going until the fd is closed
                     continue;
                 }
@@ -210,9 +235,15 @@ public sealed class MacTun : ITun
         {
             lock (_writeLock)
             {
-                if (Volatile.Read(ref _fd) < 0) throw new ObjectDisposedException(nameof(MacTun));
+                if (Volatile.Read(ref _fd) < 0)
+                {
+                    throw new ObjectDisposedException(nameof(MacTun));
+                }
+
                 if (DarwinSys.write(_fd, pinned.AddrOfPinnedObject(), (nuint)framed.Length) != framed.Length)
+                {
                     throw new Exception("utun write failed (device closed or queue full)");
+                }
             }
         }
         finally { pinned.Free(); }
@@ -221,7 +252,10 @@ public sealed class MacTun : ITun
     public void Dispose()
     {
         int fd = Interlocked.Exchange(ref _fd, -1); // closing unblocks the reader's read()
-        if (fd >= 0) DarwinSys.close(fd);
+        if (fd >= 0)
+        {
+            DarwinSys.close(fd);
+        }
     }
 
     /// <summary>The last native error code ("?" when unreadable) — turns "the syscall failed" into WHICH error.</summary>

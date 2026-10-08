@@ -12,7 +12,11 @@ internal static class ServerAddressEndpoint
     {
         app.MapGet("/api/server/address", (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             var a = o.ServerAddress;
             return ApiResults.Ok(ctx, new { host = a?.Current, source = a?.Current is null ? "none" : a.Source });
         });

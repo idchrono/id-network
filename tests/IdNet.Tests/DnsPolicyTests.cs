@@ -115,8 +115,15 @@ public class DnsPolicyTests
         while (true)
         {
             var msg = await ControlFraming.ReadAsync(stream, linked.Token);
-            if (msg is null) throw new InvalidOperationException("control stream closed before a DnsPolicy arrived");
-            if (msg is DnsPolicy dp) return dp;
+            if (msg is null)
+            {
+                throw new InvalidOperationException("control stream closed before a DnsPolicy arrived");
+            }
+
+            if (msg is DnsPolicy dp)
+            {
+                return dp;
+            }
         }
     }
 
@@ -214,13 +221,16 @@ public class DnsPolicyTests
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = fx.Node(tun);
         var seen = new List<DnsEndpoint?>();
-        node.DnsPolicyChanged += ep => { lock (seen) seen.Add(ep); };
+        node.DnsPolicyChanged += ep => { lock (seen) { seen.Add(ep); } };
         await node.StartAsync(cts.Token);
 
         // The registration seeds the policy (null -> endpoint IS a change, so the event fires once).
         await ControlClient.WaitUntilAsync(() => node.Dns == Ep, cts.Token);
         Assert.Equal(Ep, node.Dns);
-        lock (seen) Assert.Equal([Ep], seen);
+        lock (seen)
+        {
+            Assert.Equal([Ep], seen);
+        }
 
         // A runtime push moves the policy; repeating the same value is not a change (no extra event).
         server.SendToNetwork("default", new DnsPolicy { Dns = Ep2 });
@@ -232,6 +242,9 @@ public class DnsPolicyTests
         server.SendToNetwork("default", new DnsPolicy());
         await ControlClient.WaitUntilAsync(() => node.Dns is null, cts.Token);
 
-        lock (seen) Assert.Equal([Ep, Ep2, null], seen);
+        lock (seen)
+        {
+            Assert.Equal([Ep, Ep2, null], seen);
+        }
     }
 }

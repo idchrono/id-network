@@ -37,12 +37,20 @@ public class BackupServiceTests
         var outMap = new Dictionary<string, byte[]>();
         for (int off = 0; off + 512 <= tar.Length;)
         {
-            if (tar[off] == 0) break; // end block
+            if (tar[off] == 0)
+            {
+                break; // end block
+            }
+
             string Field(int o, int n) => Encoding.ASCII.GetString(tar, off + o, n).TrimEnd('\0', ' ');
             var size = Convert.ToInt64(Field(124, 11), 8);
             var name = Field(0, 100);
             var prefix = Field(345, 155);
-            if (prefix.Length > 0) name = prefix + "/" + name;
+            if (prefix.Length > 0)
+            {
+                name = prefix + "/" + name;
+            }
+
             if (tar[off + 156] == (byte)'0' && size > 0)
             {
                 var data = new byte[size];
@@ -235,7 +243,11 @@ public class BackupServiceTests
         var svc = new BackupService(td.Path);
         var run = svc.CreateAsync();
         var deadline = DateTime.UtcNow.AddSeconds(60);
-        while (!svc.Running && DateTime.UtcNow < deadline) await Task.Delay(10);
+        while (!svc.Running && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
         Assert.True(svc.Running, "the run should still be in flight with a 1.5 GB artifact");
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => svc.CreateAsync());
@@ -263,7 +275,11 @@ public class BackupServiceTests
         var delay = async (TimeSpan span, CancellationToken ct) =>
         {
             t = t.Add(span);
-            if (t.Year > 3000) t = new DateTime(3000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            if (t.Year > 3000)
+            {
+                t = new DateTime(3000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            }
+
             await Task.Delay(50, ct).ConfigureAwait(false);
         };
         var svc = new BackupService(td.Path, clock: clock, delay: delay);
@@ -276,7 +292,11 @@ public class BackupServiceTests
         {
             // while disabled: the loop only idles — let it spin (fake time races ahead) and check nothing was made
             var idleDeadline = DateTime.UtcNow.AddSeconds(5);
-            while (DateTime.UtcNow < idleDeadline) await Task.Delay(10);
+            while (DateTime.UtcNow < idleDeadline)
+            {
+                await Task.Delay(10);
+            }
+
             Assert.Empty(svc.List());
 
             var atEnable = t;
@@ -308,7 +328,11 @@ public class BackupServiceTests
         var deadline = DateTime.UtcNow + timeout;
         while (!cond())
         {
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("the scheduler condition was not met in time");
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("the scheduler condition was not met in time");
+            }
+
             await Task.Delay(10);
         }
     }

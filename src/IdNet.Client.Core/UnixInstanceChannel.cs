@@ -34,7 +34,11 @@ public sealed class UnixInstanceChannel : IInstanceChannel
     {
         lock (_gate)
         {
-            if (File.Exists(SocketPath) && LiveInstanceAt(SocketPath)) return;
+            if (File.Exists(SocketPath) && LiveInstanceAt(SocketPath))
+            {
+                return;
+            }
+
             try { Directory.CreateDirectory(Path.GetDirectoryName(SocketPath)!); } catch { /* raced with another start */ }
             try { File.Delete(SocketPath); } catch { /* gone in the meantime */ }
             try
@@ -57,7 +61,11 @@ public sealed class UnixInstanceChannel : IInstanceChannel
     /// hand-off). Throws when no instance is listening.</summary>
     internal static void SendUrl(string socketPath, string url)
     {
-        if (url.Length > InstanceChannels.MaxUrlBytes) throw new ArgumentException($"url is too long to hand off (max {InstanceChannels.MaxUrlBytes} chars)");
+        if (url.Length > InstanceChannels.MaxUrlBytes)
+        {
+            throw new ArgumentException($"url is too long to hand off (max {InstanceChannels.MaxUrlBytes} chars)");
+        }
+
         using var client = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         client.ConnectAsync(new UnixDomainSocketEndPoint(socketPath)).Wait(cts.Token);
@@ -106,9 +114,16 @@ public sealed class UnixInstanceChannel : IInstanceChannel
             {
                 var buf = new byte[InstanceChannels.MaxUrlBytes];
                 var n = await conn.ReceiveAsync(buf, SocketFlags.None);
-                if (n is <= 0 or > InstanceChannels.MaxUrlBytes) return;
+                if (n is <= 0 or > InstanceChannels.MaxUrlBytes)
+                {
+                    return;
+                }
+
                 var url = Encoding.UTF8.GetString(buf, 0, n).Trim('\r', '\n');
-                if (url.Length > 0) UrlReceived?.Invoke(url);
+                if (url.Length > 0)
+                {
+                    UrlReceived?.Invoke(url);
+                }
             }
             catch { /* peer vanished mid-handshake — nothing to do */ }
         }

@@ -16,7 +16,11 @@ public static class AppVersion
         var asm = Assembly.GetEntryAssembly() ?? typeof(AppVersion).Assembly;
         var v = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
         int plus = v.IndexOf('+'); // optional source-revision suffix (disabled in release builds)
-        if (plus >= 0) v = v[..plus];
+        if (plus >= 0)
+        {
+            v = v[..plus];
+        }
+
         return string.IsNullOrWhiteSpace(v) ? "dev" : v.Trim();
     }
 

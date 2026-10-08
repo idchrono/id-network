@@ -109,11 +109,19 @@ public sealed class StatsStore : IDisposable
             Math.Max(1, tick.TotalMilliseconds)));
         Load();
         if (tick > TimeSpan.Zero)
+        {
             _timer = new Timer(_ =>
             {
-                try { Tick(); if (++_ticks % _flushEveryTicks == 0) Flush(); }
+                try
+                {
+                    Tick(); if (++_ticks % _flushEveryTicks == 0)
+                    {
+                        Flush();
+                    }
+                }
                 catch { /* stats must never take the client down with them */ }
             }, null, tick, tick);
+        }
     }
 
     /// <summary>Next to the profile store: <c>stats.json</c> in the client state dir (<see cref="ConfigPaths.Directory"/>;
@@ -123,19 +131,28 @@ public sealed class StatsStore : IDisposable
     /// <summary>The active session's counters — null when idle. Called on the sampler thread.</summary>
     public void SetCounterSource(Func<TrafficStats?> counters)
     {
-        lock (_gate) _counters = counters;
+        lock (_gate)
+        {
+            _counters = counters;
+        }
     }
 
     /// <summary>The live DNS-observation status (plan exit-node-domain-rules) — null when idle. Called on the sampler thread.</summary>
     public void SetDnsSource(Func<Engine.DnsObservationStatus?> dns)
     {
-        lock (_gate) _dns = dns;
+        lock (_gate)
+        {
+            _dns = dns;
+        }
     }
 
     /// <summary>The exit node's mesh-DNS service status (plan gateway-doh-dns) — null unless this session serves it. Called on the sampler thread.</summary>
     public void SetGwDnsSource(Func<Engine.GatewayDnsStatus?> gwDns)
     {
-        lock (_gate) _gwDns = gwDns;
+        lock (_gate)
+        {
+            _gwDns = gwDns;
+        }
     }
 
     // ---- session lifecycle (from the Engine) -------------------------------------------
@@ -203,11 +220,14 @@ public sealed class StatsStore : IDisposable
         lock (_gate)
         {
             for (var i = _drops.Count - 1; i >= 0; i--)
+            {
                 if (_drops[i].DowntimeSec is null)
                 {
                     _drops[i] = _drops[i] with { DowntimeSec = downtimeSec };
                     break;
                 }
+            }
+
             _dirty = true;
         }
         Flush();
@@ -253,7 +273,10 @@ public sealed class StatsStore : IDisposable
                 }
                 _lastSample = cur;
             }
-            else _lastSample = null;
+            else
+            {
+                _lastSample = null;
+            }
 
             var now = _nowMs();
             _lastTx = cur?.TunTxBytes ?? _lastTx;
@@ -262,11 +285,21 @@ public sealed class StatsStore : IDisposable
             _winTx[at] = _lastTx;
             _winRx[at] = _lastRx;
             _winMs[at] = now;
-            if (_winCount < WindowSamples) _winCount++;
-            else _winOldest = (_winOldest + 1) % WindowSamples;
+            if (_winCount < WindowSamples)
+            {
+                _winCount++;
+            }
+            else
+            {
+                _winOldest = (_winOldest + 1) % WindowSamples;
+            }
+
             active = _session is not null;
         }
-        if (active) Updated?.Invoke(Snapshot());
+        if (active)
+        {
+            Updated?.Invoke(Snapshot());
+        }
     }
 
     public StatsSnapshot Snapshot()
@@ -313,19 +346,29 @@ public sealed class StatsStore : IDisposable
     {
         lock (_gate)
         {
-            if (!force && !_dirty) return;
+            if (!force && !_dirty)
+            {
+                return;
+            }
+
             var payload = new StatsFile(FileVersion, CumulativeLocked(), _sessions.ToList(), _drops.ToList());
             _dirty = false;
             var json = JsonSerializer.Serialize(payload, FileJson);
             try
             {
                 var dir = Path.GetDirectoryName(_path);
-                if (dir is not null) Directory.CreateDirectory(dir);
+                if (dir is not null)
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
                 var tmp = _path + ".tmp";
                 File.WriteAllText(tmp, json);
                 File.Move(tmp, _path, overwrite: true); // rename is atomic on POSIX: a reader never sees a partial file
                 if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                {
                     try { File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { /* best effort */ }
+                }
             }
             // Exception, not IOException: .NET 10's UnauthorizedAccessException (e.g. an unwritable stats.json
             // under a foreign-user home) no longer derives from IOException, and any disk problem must not take
@@ -338,7 +381,11 @@ public sealed class StatsStore : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             _disposed = true;
             _timer?.Dispose();
         }
@@ -352,10 +399,17 @@ public sealed class StatsStore : IDisposable
         StatsFile? file = null;
         try
         {
-            if (File.Exists(_path)) file = JsonSerializer.Deserialize<StatsFile>(File.ReadAllText(_path), FileJson);
+            if (File.Exists(_path))
+            {
+                file = JsonSerializer.Deserialize<StatsFile>(File.ReadAllText(_path), FileJson);
+            }
         }
         catch (Exception) { /* corrupt/unreadable -> reseed (the ProfileStore convention) */ }
-        if (file is null || file.Version != FileVersion) return;
+        if (file is null || file.Version != FileVersion)
+        {
+            return;
+        }
+
         var c = file.Cumulative;
         _cumTxBytes = c.TxBytes; _cumRxBytes = c.RxBytes; _cumTxPackets = c.TxPackets; _cumRxPackets = c.RxPackets;
         _cumUdpTxBytes = c.UdpTxBytes; _cumUdpRxBytes = c.UdpRxBytes;
@@ -404,6 +458,9 @@ public sealed class StatsStore : IDisposable
 
     private static void TrimLocked<T>(List<T> list)
     {
-        while (list.Count > MaxListed) list.RemoveAt(0);
+        while (list.Count > MaxListed)
+        {
+            list.RemoveAt(0);
+        }
     }
 }

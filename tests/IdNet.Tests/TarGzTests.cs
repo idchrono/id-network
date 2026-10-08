@@ -20,7 +20,11 @@ public class TarGzTests
         var list = new List<RawEntry>();
         for (int off = 0; off + 512 <= tar.Length; off += 512)
         {
-            if (tar[off] == 0) break; // end block
+            if (tar[off] == 0)
+            {
+                break; // end block
+            }
+
             string Field(int o, int n) => Encoding.ASCII.GetString(tar, off + o, n).TrimEnd('\0', ' ');
             var size = Convert.ToInt64(Field(124, 11), 8);
             var namePart = Field(0, 100);
@@ -38,9 +42,17 @@ public class TarGzTests
     private static long ChecksumOf(byte[] header)
     {
         var h = (byte[])header.Clone();
-        for (int i = 148; i < 156; i++) h[i] = 0x20;
+        for (int i = 148; i < 156; i++)
+        {
+            h[i] = 0x20;
+        }
+
         long sum = 0;
-        foreach (var b in h) sum += b;
+        foreach (var b in h)
+        {
+            sum += b;
+        }
+
         return sum;
     }
 
@@ -69,7 +81,11 @@ public class TarGzTests
     {
         var size = 3 * 512 + 1; // 1537 = 0o27601: a size with more octal digits than the trivial case
         var data = new byte[size];
-        for (int i = 0; i < size; i++) data[i] = (byte)(i % 251);
+        for (int i = 0; i < size; i++)
+        {
+            data[i] = (byte)(i % 251);
+        }
+
         var tar = new MemoryStream();
         TarGz.WriteTar(tar,
         [
@@ -91,7 +107,9 @@ public class TarGzTests
         Assert.Equal(10, Convert.ToInt64(entries[2].SizeField, 8));
         // padding bytes between the data and the next header are zero
         for (int i = 512 + 1537; i < 512 + 2048; i++)
+        {
             Assert.Equal(0, raw[i]);
+        }
     }
 
     [Fact]
@@ -138,7 +156,10 @@ public class TarGzTests
     private static async Task<(string Listing, string ExtractDir)?> ExtractWithSystemTarAsync(byte[] archive, bool gz)
     {
         if (await TarAvailableAsync() is not { } tar)
+        {
             return null;
+        }
+
         var dir = Path.Combine(Path.GetTempPath(), $"idnet-tar-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, gz ? "archive.tar.gz" : "archive.tar");
@@ -156,7 +177,11 @@ public class TarGzTests
         try
         {
             var p = Process.Start(new ProcessStartInfo("tar", "--version") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false });
-            if (p is null) return null;
+            if (p is null)
+            {
+                return null;
+            }
+
             await p.WaitForExitAsync();
             return p.ExitCode == 0 ? "tar" : null;
         }
@@ -178,7 +203,11 @@ public class TarGzTests
     {
         var file1 = Encoding.UTF8.GetBytes("networks here");
         var file2 = new byte[7000]; // crosses several 512 boundaries
-        for (int i = 0; i < file2.Length; i++) file2[i] = (byte)(i * 7 % 256);
+        for (int i = 0; i < file2.Length; i++)
+        {
+            file2[i] = (byte)(i * 7 % 256);
+        }
+
         var gz = new MemoryStream();
         TarGz.WriteGz(gz,
         [
@@ -187,7 +216,10 @@ public class TarGzTests
             TarEntry.File("updates/big.bin", file2, DateTime.UnixEpoch),
         ]);
         if (await ExtractWithSystemTarAsync(gz.ToArray(), gz: true) is not (var listing, var dir))
+        {
             return; // no `tar` binary on this host — the layout is still pinned by the header tests above
+        }
+
         try
         {
             Assert.Contains("networks.json", listing);

@@ -46,15 +46,24 @@ public sealed class PeerAccessPolicy
 
         foreach (var r in rules)
         {
-            if (!string.Equals(r.NodeId, peerNodeIdHex, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.Equals(r.NodeId, peerNodeIdHex, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
 
             int specificity;
             if (r.Ports is null || r.Ports.Count == 0)
+            {
                 specificity = 0; // a wildcard rule applies to every protocol/port
+            }
             else
             {
                 var hit = dstPort is { } p && r.Ports.Any(x => x.Start <= p && p <= x.End);
-                if (!hit) continue; // range rules never apply to portless traffic (ICMP, raw IP) or out-of-range ports
+                if (!hit)
+                {
+                    continue; // range rules never apply to portless traffic (ICMP, raw IP) or out-of-range ports
+                }
+
                 specificity = 1;
             }
 

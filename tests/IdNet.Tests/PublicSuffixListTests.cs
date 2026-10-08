@@ -118,7 +118,11 @@ public class CapturedDomainsProjectionTests
         Assert.Equal("(?:^|\\.)google\\.com$", items[1].GroupSuggestedPattern);
 
         var family = new Regex(items[1].GroupSuggestedPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); // compiled like ExitRoutingPolicy does
-        foreach (var n in new[] { "mail.google.com", "www.google.com", "google.com", "new.cdn.google.com" }) Assert.Matches(family, n); // the whole tree, even names not captured yet
+        foreach (var n in new[] { "mail.google.com", "www.google.com", "google.com", "new.cdn.google.com" })
+        {
+            Assert.Matches(family, n); // the whole tree, even names not captured yet
+        }
+
         Assert.DoesNotMatch(family, "notgoogle.com");
     }
 
@@ -132,6 +136,9 @@ public class CapturedDomainsProjectionTests
         Assert.Equal("google.com", root.GetProperty("domainGroup").GetString());
         Assert.Equal("(?:^|\\.)google\\.com$", root.GetProperty("groupSuggestedPattern").GetString());
         Assert.Equal("(?:^|\\.)mail\\.google\\.com$", root.GetProperty("suggestedPattern").GetString());
-        foreach (var f in new[] { "count", "firstSeenUtc", "lastSeenUtc" }) Assert.True(root.TryGetProperty(f, out _), f);
+        foreach (var f in new[] { "count", "firstSeenUtc", "lastSeenUtc" })
+        {
+            Assert.True(root.TryGetProperty(f, out _), f);
+        }
     }
 }

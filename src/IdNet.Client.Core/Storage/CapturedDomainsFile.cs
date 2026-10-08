@@ -23,12 +23,18 @@ public static class CapturedDomainsFile
         try
         {
             var dir = Path.GetDirectoryName(path);
-            if (dir is not null) Directory.CreateDirectory(dir);
+            if (dir is not null)
+            {
+                Directory.CreateDirectory(dir);
+            }
+
             var tmp = path + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(new FileShape([.. domains], DateTime.UtcNow)));
             File.Move(tmp, path, overwrite: true); // rename is atomic on POSIX — a reader never sees a half-written file
             if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            {
                 try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
+            }
         }
         catch (Exception) { /* disk problem — the in-memory registry is authoritative; the next flush retries */ }
     }
@@ -39,7 +45,11 @@ public static class CapturedDomainsFile
     {
         try
         {
-            if (!File.Exists(path)) return [];
+            if (!File.Exists(path))
+            {
+                return [];
+            }
+
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
             return shape?.Domains is { Count: > 0 } d ? [.. d.Where(x => x is not null)] : [];
         }

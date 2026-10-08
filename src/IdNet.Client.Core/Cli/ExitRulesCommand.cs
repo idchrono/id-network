@@ -15,119 +15,139 @@ internal static class ExitRulesCommand
 
         switch (args[1])
         {
-            case "list": {
-                if (!store.ExitRoutingEnabled) Console.WriteLine("(feature DISABLED — the settings below are kept but not applied; 'exit-rules enable' turns it back on)");
-                Console.WriteLine($"default exit-node: {(store.DefaultExitNodeId is null ? "(auto-pick)" : store.DefaultExitNodeId)}");
-                var rules = store.ExitRules;
-                if (rules.Count == 0) { Console.WriteLine("no rules — all traffic uses the default."); return 0; }
-                CliOutput.PrintTable(new[] { "ID", "PATTERN", "GATEWAY" },
-                    rules.Select(r => new[] { r.Id[..8], r.Pattern, r.Gateway }).ToArray());
-                return 0;
-            }
-
-            case "add": {
-                if (args.Length < 3) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
-                string? pattern = null, beforeId = null;
-                for (var i = 3; i < args.Length; i++)
-                    switch (args[i])
-                    {
-                        case "--pattern" when ++i < args.Length: pattern = args[i]; break;
-                        case "--before" when ++i < args.Length: beforeId = args[i]; break;
-                        default: Console.Error.WriteLine($"error: unknown flag '{args[i]}'"); return 2;
-                    }
-                if (string.IsNullOrWhiteSpace(pattern)) { Console.Error.WriteLine("error: --pattern is required (a regex matched against the destination domain)"); return 2; }
-
-                var err = store.AddExitRule(args[2], pattern, beforeId); // validates + persists; a running instance picks it up automatically ("local" is accepted too — plan local-exit-node)
-                if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
-                Console.WriteLine($"added rule for '{pattern}' → gateway {(args[2] == IdNet.Client.Tunnel.Gateway.Local ? "'local' (this machine's own internet)" : args[2])} — a running instance picks this up without reconnect");
-                return 0;
-            }
-
-            case "remove": {
-                if (args.Length < 3) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
-                var removed = store.RemoveExitRule(args[2]); // by rule id, or every rule with that exact pattern
-                Console.WriteLine(removed ? $"removed rule(s) matching '{args[2]}'" : $"no rule matches '{args[2]}'");
-                return removed ? 0 : 1;
-            }
-
-            case "default": {
-                if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} exit-rules default set <nodeId>|clear"); return 2; }
-                switch (args[2])
+            case "list":
                 {
-                    case "set" when args.Length >= 4: {
-                        var err = store.SetDefaultExitNode(args[3]); // validates non-empty; a running instance picks it up automatically ("local" is accepted too — plan local-exit-node)
-                        if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
-                        Console.WriteLine(args[3] == IdNet.Client.Tunnel.Gateway.Local
-                            ? "default exit-node set to 'local' — unmatched traffic now leaves through this machine's own internet"
-                            : $"default exit-node set to {args[3]} — unmatched traffic now leaves through it");
-                        return 0;
-                    }
-                    case "set":
-                        Console.Error.WriteLine("usage: exit-rules default set <nodeId>");
-                        return 2;
-                    case "clear": {
-                        var err = store.SetDefaultExitNode(null);
-                        if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
-                        Console.WriteLine("default exit-node cleared — unmatched traffic auto-picks as before this feature");
-                        return 0;
-                    }
-                    default:
-                        Console.Error.WriteLine($"usage: {binary} exit-rules default set <nodeId>|clear");
-                        return 2;
-                }
-            }
-
-            case "enable": {
-                store.SetExitRoutingEnabled(true); // a running instance picks this up automatically (hot reload)
-                Console.WriteLine("per-domain exit routing enabled — stored rules/default apply again");
-                return 0;
-            }
-
-            case "disable": {
-                store.SetExitRoutingEnabled(false); // rules/default are KEPT, just ignored until re-enabled
-                Console.WriteLine("per-domain exit routing disabled — stored settings kept but ignored (no rule matching, no DNS observation)");
-                return 0;
-            }
-
-            case "observe": {
-                if (args.Length < 3 || args[2] is not ("on" or "off")) { Console.Error.WriteLine($"usage: {binary} exit-rules observe on|off"); return 2; }
-                var on = args[2] == "on";
-                store.SetObserveDns(on); // a running instance hot-reloads this file within ~150 ms — the DNS plumbing installs/removes without reconnect
-                Console.WriteLine(on
-                    ? $"observe-only capture ON — DNS observation now runs even with zero rules. Every name this machine resolves is recorded (machine-local only: {CapturedDomainsFile.DefaultPath}, 0600; cleared on each connect). Nothing is routed by it until you add rules."
-                    : "observe-only capture off — observation follows rule presence again");
-                return 0;
-            }
-
-            case "add-from-capture": {
-                if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} exit-rules add-from-capture <nodeId> [--all|--domain a,b]"); return 2; }
-                bool all = false; string? domainList = null;
-                for (var i = 3; i < args.Length; i++)
-                    switch (args[i])
+                    if (!store.ExitRoutingEnabled)
                     {
-                        case "--all": all = true; break;
-                        case "--domain" when ++i < args.Length: domainList = args[i]; break;
-                        default: Console.Error.WriteLine($"error: unknown flag '{args[i]}'"); return 2;
+                        Console.WriteLine("(feature DISABLED — the settings below are kept but not applied; 'exit-rules enable' turns it back on)");
                     }
-                if (all == (domainList is not null)) { Console.Error.WriteLine("exactly one of --all or --domain a,b is required"); return 2; }
 
-                var captured = CapturedDomainsFile.Read(CapturedDomainsFile.DefaultPath); // the running instance mirrors its session's registry here
-                if (captured.Count == 0) { Console.Error.WriteLine($"error: no capture list at {CapturedDomainsFile.DefaultPath} — connect with 'exit-rules observe on' and run the app first"); return 1; }
+                    Console.WriteLine($"default exit-node: {(store.DefaultExitNodeId is null ? "(auto-pick)" : store.DefaultExitNodeId)}");
+                    var rules = store.ExitRules;
+                    if (rules.Count == 0) { Console.WriteLine("no rules — all traffic uses the default."); return 0; }
+                    CliOutput.PrintTable(new[] { "ID", "PATTERN", "GATEWAY" },
+                        rules.Select(r => new[] { r.Id[..8], r.Pattern, r.Gateway }).ToArray());
+                    return 0;
+                }
 
-                var wanted = all ? captured.Select(c => c.Domain).ToList()
-                    : domainList!.Split(',').Select(s => s.Trim().TrimEnd('.').ToLowerInvariant()).Where(s => s.Length > 0).Distinct().ToList(); // normalized like every name the client observes
-                var known = new HashSet<string>(captured.Select(c => c.Domain), StringComparer.Ordinal);
-                wanted = wanted.Where(d => { if (known.Contains(d)) return true; Console.Error.WriteLine($"warning: '{d}' is not in the capture list — skipped"); return false; }).ToList();
+            case "add":
+                {
+                    if (args.Length < 3) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
+                    string? pattern = null, beforeId = null;
+                    for (var i = 3; i < args.Length; i++)
+                    {
+                        switch (args[i])
+                        {
+                            case "--pattern" when ++i < args.Length: pattern = args[i]; break;
+                            case "--before" when ++i < args.Length: beforeId = args[i]; break;
+                            default: Console.Error.WriteLine($"error: unknown flag '{args[i]}'"); return 2;
+                        }
+                    }
 
-                // The suggested pattern comes from the ONE shared generator, so UI, file and rules can never disagree.
-                var res = store.AddExitRules(args[2], wanted.Select(DomainRulePatterns.For)); // validates all first, skips already-covered patterns, one persist — idempotent re-runs add nothing
-                if (res.Error is not null) { Console.Error.WriteLine($"error: {res.Error}"); return 1; }
-                var gw = args[2] == Gateway.Local ? "'local' (this machine's own internet)" : args[2];
-                Console.WriteLine(res.Added > 0
-                    ? $"+{res.Added} rule(s) for gateway {gw}{(res.Skipped > 0 ? $", skipped {res.Skipped} already covered" : "")} — a running instance picks this up without reconnect"
-                    : $"nothing to add — all ${res.Skipped} selected domain(s) already have a rule with the same pattern");
-                return 0; // an idempotent no-op re-run is still success: nothing was wrong, there was just nothing new
-            }
+                    if (string.IsNullOrWhiteSpace(pattern)) { Console.Error.WriteLine("error: --pattern is required (a regex matched against the destination domain)"); return 2; }
+
+                    var err = store.AddExitRule(args[2], pattern, beforeId); // validates + persists; a running instance picks it up automatically ("local" is accepted too — plan local-exit-node)
+                    if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
+                    Console.WriteLine($"added rule for '{pattern}' → gateway {(args[2] == IdNet.Client.Tunnel.Gateway.Local ? "'local' (this machine's own internet)" : args[2])} — a running instance picks this up without reconnect");
+                    return 0;
+                }
+
+            case "remove":
+                {
+                    if (args.Length < 3) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
+                    var removed = store.RemoveExitRule(args[2]); // by rule id, or every rule with that exact pattern
+                    Console.WriteLine(removed ? $"removed rule(s) matching '{args[2]}'" : $"no rule matches '{args[2]}'");
+                    return removed ? 0 : 1;
+                }
+
+            case "default":
+                {
+                    if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} exit-rules default set <nodeId>|clear"); return 2; }
+                    switch (args[2])
+                    {
+                        case "set" when args.Length >= 4:
+                            {
+                                var err = store.SetDefaultExitNode(args[3]); // validates non-empty; a running instance picks it up automatically ("local" is accepted too — plan local-exit-node)
+                                if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
+                                Console.WriteLine(args[3] == IdNet.Client.Tunnel.Gateway.Local
+                                    ? "default exit-node set to 'local' — unmatched traffic now leaves through this machine's own internet"
+                                    : $"default exit-node set to {args[3]} — unmatched traffic now leaves through it");
+                                return 0;
+                            }
+                        case "set":
+                            Console.Error.WriteLine("usage: exit-rules default set <nodeId>");
+                            return 2;
+                        case "clear":
+                            {
+                                var err = store.SetDefaultExitNode(null);
+                                if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
+                                Console.WriteLine("default exit-node cleared — unmatched traffic auto-picks as before this feature");
+                                return 0;
+                            }
+                        default:
+                            Console.Error.WriteLine($"usage: {binary} exit-rules default set <nodeId>|clear");
+                            return 2;
+                    }
+                }
+
+            case "enable":
+                {
+                    store.SetExitRoutingEnabled(true); // a running instance picks this up automatically (hot reload)
+                    Console.WriteLine("per-domain exit routing enabled — stored rules/default apply again");
+                    return 0;
+                }
+
+            case "disable":
+                {
+                    store.SetExitRoutingEnabled(false); // rules/default are KEPT, just ignored until re-enabled
+                    Console.WriteLine("per-domain exit routing disabled — stored settings kept but ignored (no rule matching, no DNS observation)");
+                    return 0;
+                }
+
+            case "observe":
+                {
+                    if (args.Length < 3 || args[2] is not ("on" or "off")) { Console.Error.WriteLine($"usage: {binary} exit-rules observe on|off"); return 2; }
+                    var on = args[2] == "on";
+                    store.SetObserveDns(on); // a running instance hot-reloads this file within ~150 ms — the DNS plumbing installs/removes without reconnect
+                    Console.WriteLine(on
+                        ? $"observe-only capture ON — DNS observation now runs even with zero rules. Every name this machine resolves is recorded (machine-local only: {CapturedDomainsFile.DefaultPath}, 0600; cleared on each connect). Nothing is routed by it until you add rules."
+                        : "observe-only capture off — observation follows rule presence again");
+                    return 0;
+                }
+
+            case "add-from-capture":
+                {
+                    if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} exit-rules add-from-capture <nodeId> [--all|--domain a,b]"); return 2; }
+                    bool all = false; string? domainList = null;
+                    for (var i = 3; i < args.Length; i++)
+                    {
+                        switch (args[i])
+                        {
+                            case "--all": all = true; break;
+                            case "--domain" when ++i < args.Length: domainList = args[i]; break;
+                            default: Console.Error.WriteLine($"error: unknown flag '{args[i]}'"); return 2;
+                        }
+                    }
+
+                    if (all == (domainList is not null)) { Console.Error.WriteLine("exactly one of --all or --domain a,b is required"); return 2; }
+
+                    var captured = CapturedDomainsFile.Read(CapturedDomainsFile.DefaultPath); // the running instance mirrors its session's registry here
+                    if (captured.Count == 0) { Console.Error.WriteLine($"error: no capture list at {CapturedDomainsFile.DefaultPath} — connect with 'exit-rules observe on' and run the app first"); return 1; }
+
+                    var wanted = all ? captured.Select(c => c.Domain).ToList()
+                        : domainList!.Split(',').Select(s => s.Trim().TrimEnd('.').ToLowerInvariant()).Where(s => s.Length > 0).Distinct().ToList(); // normalized like every name the client observes
+                    var known = new HashSet<string>(captured.Select(c => c.Domain), StringComparer.Ordinal);
+                    wanted = wanted.Where(d => { if (known.Contains(d)) { return true; } Console.Error.WriteLine($"warning: '{d}' is not in the capture list — skipped"); return false; }).ToList();
+
+                    // The suggested pattern comes from the ONE shared generator, so UI, file and rules can never disagree.
+                    var res = store.AddExitRules(args[2], wanted.Select(DomainRulePatterns.For)); // validates all first, skips already-covered patterns, one persist — idempotent re-runs add nothing
+                    if (res.Error is not null) { Console.Error.WriteLine($"error: {res.Error}"); return 1; }
+                    var gw = args[2] == Gateway.Local ? "'local' (this machine's own internet)" : args[2];
+                    Console.WriteLine(res.Added > 0
+                        ? $"+{res.Added} rule(s) for gateway {gw}{(res.Skipped > 0 ? $", skipped {res.Skipped} already covered" : "")} — a running instance picks this up without reconnect"
+                        : $"nothing to add — all ${res.Skipped} selected domain(s) already have a rule with the same pattern");
+                    return 0; // an idempotent no-op re-run is still success: nothing was wrong, there was just nothing new
+                }
 
             default:
                 Console.Error.WriteLine(Usage.Replace("{binary}", binary));

@@ -114,7 +114,9 @@ public static class ClientHost
 
             var profile = app.ImportConfig(cfg.ToJson());
             if (opts.Stealth)
+            {
                 profile = app.UpsertProfile(profile with { Stealth = true });
+            }
 
             var err = app.RequestConnect(profile);
             if (err is not null)

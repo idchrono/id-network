@@ -50,7 +50,11 @@ public sealed class RoutingSettings : IDisposable
     {
         _path = path ?? DefaultPath;
         var dir = Path.GetDirectoryName(_path);
-        if (dir is not null) try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
+        if (dir is not null)
+        {
+            try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
+        }
+
         (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
@@ -58,7 +62,7 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>The master switch for per-domain exit routing: when off, stored rules/default are KEPT but ignored — no rule
     /// matching and no DNS observation. A missing key (pre-toggle files) reads as on.</summary>
-    public bool ExitRoutingEnabled { get { lock (_gate) return _exitEnabled ?? true; } }
+    public bool ExitRoutingEnabled { get { lock (_gate) { return _exitEnabled ?? true; } } }
 
     /// <summary>Toggles the master switch and re-applies the shared policy in place — off empties it (the pick path falls back
     /// to legacy behavior, the engine tears down DNS observation), on restores whatever is stored. Returns null when persisted.</summary>
@@ -76,7 +80,7 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>The observe-only capture flag (plan exit-node-domain-capture): when on, DNS observation runs even with ZERO
     /// rules — solving the chicken-and-egg where a fresh machine cannot start capturing before it has something to rule.
     /// A missing key (pre-feature files) reads as off: observation follows rule presence exactly as before.</summary>
-    public bool ObserveDns { get { lock (_gate) return _observeDns ?? false; } }
+    public bool ObserveDns { get { lock (_gate) { return _observeDns ?? false; } } }
 
     /// <summary>Sets the observe flag and re-applies the shared policy in place — flipping it alone changes the policy's
     /// fingerprint, so a live session installs/removes its DNS plumbing hot (no reconnect), like any rule edit. Returns null when persisted.</summary>
@@ -95,11 +99,11 @@ public sealed class RoutingSettings : IDisposable
     /// choice for every profile, applied at connect time (no mid-session hot-swap — a live session keeps the mode it
     /// connected with). A never-set key reads as the default (<see cref="ClientDnsModes.Default"/>); an unparseable
     /// hand edit reads as the default too.</summary>
-    public ClientDnsMode DnsMode { get { lock (_gate) return ClientDnsModes.ParseOrDefault(_dnsMode); } }
+    public ClientDnsMode DnsMode { get { lock (_gate) { return ClientDnsModes.ParseOrDefault(_dnsMode); } } }
 
     /// <summary>The DoH provider for the doh modes: a preset name (<see cref="DohProviders.PresetNames"/>) or an http(s)
     /// URL. A never-set key reads as <see cref="DohProviders.DefaultPreset"/>.</summary>
-    public string DohProvider { get { lock (_gate) return _dohProvider ?? DohProviders.DefaultPreset; } }
+    public string DohProvider { get { lock (_gate) { return _dohProvider ?? DohProviders.DefaultPreset; } } }
 
     /// <summary>Merges one DNS-egress write (the web PUT's path): each non-null argument replaces its slot, a null keeps
     /// what is stored; a present-but-blank provider resets to the default preset. BOTH values are validated before
@@ -111,20 +115,37 @@ public sealed class RoutingSettings : IDisposable
         if (dnsMode is not null)
         {
             mode = ClientDnsModes.TryParse(dnsMode);
-            if (mode is null) return $"unknown DNS mode '{dnsMode.Trim()}' — use direct-doh, tunnel-doh or gateway";
+            if (mode is null)
+            {
+                return $"unknown DNS mode '{dnsMode.Trim()}' — use direct-doh, tunnel-doh or gateway";
+            }
         }
         string? provider = null;
         if (dohProvider is not null)
         {
             provider = dohProvider.Trim();
-            if (provider.Length == 0) provider = DohProviders.DefaultPreset; // an explicit blank resets to the default
-            else if (DohProviders.Resolve(provider) is null) return $"unknown DoH provider '{provider}' — use {string.Join(", ", DohProviders.PresetNames)} or an https URL";
+            if (provider.Length == 0)
+            {
+                provider = DohProviders.DefaultPreset; // an explicit blank resets to the default
+            }
+            else if (DohProviders.Resolve(provider) is null)
+            {
+                return $"unknown DoH provider '{provider}' — use {string.Join(", ", DohProviders.PresetNames)} or an https URL";
+            }
         }
 
         lock (_gate)
         {
-            if (mode is not null) _dnsMode = mode.Value.ToWire(); // normalized: a tolerant input (" Tunnel-DOH ") lands canonical
-            if (provider is not null) _dohProvider = provider;
+            if (mode is not null)
+            {
+                _dnsMode = mode.Value.ToWire(); // normalized: a tolerant input (" Tunnel-DOH ") lands canonical
+            }
+
+            if (provider is not null)
+            {
+                _dohProvider = provider;
+            }
+
             PersistLocked();
         }
         return null;
@@ -135,8 +156,14 @@ public sealed class RoutingSettings : IDisposable
     /// plumbing while expressing NO routing opinion at all (plan exit-node-domain-capture). Called with <c>_gate</c> held from every mutation and reload.</summary>
     private void ApplyPolicyLocked()
     {
-        if (_exitEnabled ?? true) Policy.Set(_defaultExitNode, _exitRules.ToList(), _exitRules.Count > 0 || _observeDns == true);
-        else Policy.Set(null, [], false); // disabled: no opinion at all — the pick path AND DNS observation both fall back to legacy behavior
+        if (_exitEnabled ?? true)
+        {
+            Policy.Set(_defaultExitNode, _exitRules.ToList(), _exitRules.Count > 0 || _observeDns == true);
+        }
+        else
+        {
+            Policy.Set(null, [], false); // disabled: no opinion at all — the pick path AND DNS observation both fall back to legacy behavior
+        }
     }
 
     private sealed record FileShape(
@@ -159,12 +186,12 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>The CIDRs that must bypass the tunnel (LAN, printer, NAS…). A missing/corrupt file falls back to
     /// <see cref="DefaultLan"/>; an explicit list — even empty ("route everything through the mesh") — is respected.</summary>
-    public IReadOnlyList<string> LocalSubnets { get { lock (_gate) return _localSubnets; } }
+    public IReadOnlyList<string> LocalSubnets { get { lock (_gate) { return _localSubnets; } } }
 
     /// <summary>The LAN CIDRs this device advertises as reachable THROUGH its exit node (plan exit-node-lan-access): relayed to
     /// peers in the directory at registration so they can route per-subnet here. Sent only while the exit role is active — a saved
     /// list on a non-exit machine never leaves it. Empty = advertise nothing.</summary>
-    public IReadOnlyList<string> AdvertisedSubnets { get { lock (_gate) return _advertisedSubnets; } }
+    public IReadOnlyList<string> AdvertisedSubnets { get { lock (_gate) { return _advertisedSubnets; } } }
 
     /// <summary>Bulk-replaces the advertised LAN list and persists it (the web UI's save path): every entry must be an acceptable
     /// IPv4 CIDR per <see cref="LanCidr"/> — a bad value is rejected with a clear error before anything reaches disk or the directory.
@@ -175,32 +202,51 @@ public sealed class RoutingSettings : IDisposable
         var clean = new List<string>();
         foreach (var raw in (subnets ?? []).Select(s => s.Trim()).Where(s => s.Length > 0))
         {
-            if (!LanCidr.TryParse(raw, out var parsed)) return $"'{raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'";
-            if (LanCidr.ValidatePolicy(parsed) is { } err) return $"'{parsed.Cidr}': {err}";
-            if (!clean.Contains(parsed.Cidr)) clean.Add(parsed.Cidr); // canonical dedupe: host bits are masked off at parse time
+            if (!LanCidr.TryParse(raw, out var parsed))
+            {
+                return $"'{raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'";
+            }
+
+            if (LanCidr.ValidatePolicy(parsed) is { } err)
+            {
+                return $"'{parsed.Cidr}': {err}";
+            }
+
+            if (!clean.Contains(parsed.Cidr))
+            {
+                clean.Add(parsed.Cidr); // canonical dedupe: host bits are masked off at parse time
+            }
         }
 
-        lock (_gate) _advertisedSubnets = clean;
+        lock (_gate)
+        {
+            _advertisedSubnets = clean;
+        }
+
         PersistLocked();
         return null;
     }
 
     /// <summary>The persisted default exit-node (fallback when no rule matches), or null = auto-pick as before this feature.</summary>
-    public string? DefaultExitNodeId { get { lock (_gate) return _defaultExitNode; } }
+    public string? DefaultExitNodeId { get { lock (_gate) { return _defaultExitNode; } } }
 
     /// <summary>The per-domain rules in file order — first matching rule wins. A copy, safe to iterate off this object.</summary>
-    public IReadOnlyList<ExitNodeRule> ExitRules { get { lock (_gate) return _exitRules.ToList(); } }
+    public IReadOnlyList<ExitNodeRule> ExitRules { get { lock (_gate) { return _exitRules.ToList(); } } }
 
     /// <summary>The named rule groups in file order (plan exit-node-rule-groups): each owns ONE gateway for all its member
     /// rules. A copy, safe to iterate off this object.</summary>
-    public IReadOnlyList<ExitNodeGroup> ExitGroups { get { lock (_gate) return _exitGroups.ToList(); } }
+    public IReadOnlyList<ExitNodeGroup> ExitGroups { get { lock (_gate) { return _exitGroups.ToList(); } } }
 
     /// <summary>Replaces the whole list and persists it. Entries are trimmed, empties dropped (a bad CIDR is kept —
     /// the kernel rejects it per-entry at connect time with a logged warning, same as before this setting moved).</summary>
     public void SetLocalSubnets(IEnumerable<string>? subnets)
     {
         var clean = new List<string>((subnets ?? []).Select(s => s.Trim()).Where(s => s.Length > 0));
-        lock (_gate) _localSubnets = clean;
+        lock (_gate)
+        {
+            _localSubnets = clean;
+        }
+
         PersistLocked();
     }
 
@@ -228,7 +274,10 @@ public sealed class RoutingSettings : IDisposable
 
             // The stored default (when kept) is already clean — validate the raw incoming value only when it replaces.
             var err = setDefault ? Validate(defaultGateway, ruleList, groupList) : Validate(null, ruleList, groupList);
-            if (err is not null) return err;
+            if (err is not null)
+            {
+                return err;
+            }
 
             _defaultExitNode = def;
             _exitRules = ruleList;
@@ -244,13 +293,20 @@ public sealed class RoutingSettings : IDisposable
     public string? AddExitRule(string gateway, string pattern, string? beforeId = null)
     {
         var err = Validate(null, [new ExitNodeRule("", pattern, gateway)]); // the id is minted below — validate shape only
-        if (err is not null) return err;
+        if (err is not null)
+        {
+            return err;
+        }
 
         lock (_gate)
         {
             var rule = new ExitNodeRule(Guid.NewGuid().ToString("N"), pattern.Trim(), gateway.Trim());
             var at = string.IsNullOrWhiteSpace(beforeId) ? _exitRules.Count : _exitRules.FindIndex(r => r.Id == beforeId);
-            if (at < 0) return $"no such rule id '{beforeId}'";
+            if (at < 0)
+            {
+                return $"no such rule id '{beforeId}'";
+            }
+
             _exitRules.Insert(at, rule);
             PersistLocked();
             ApplyPolicyLocked(); // stored even while disabled — the master switch decides whether it applies
@@ -268,17 +324,27 @@ public sealed class RoutingSettings : IDisposable
     public AddExitRulesResult AddExitRules(string gateway, IEnumerable<string> patterns)
     {
         var clean = (patterns ?? []).Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
-        if (clean.Count == 0) return new("no domains to add — the capture list is empty", 0, 0);
+        if (clean.Count == 0)
+        {
+            return new("no domains to add — the capture list is empty", 0, 0);
+        }
 
         var err = Validate(null, clean.Select(p => new ExitNodeRule("", p, gateway)).ToList()); // ids are minted below — validate shape only
-        if (err is not null) return new(err, 0, 0);
+        if (err is not null)
+        {
+            return new(err, 0, 0);
+        }
 
         lock (_gate)
         {
             var added = 0;
             foreach (var pattern in clean.Distinct())
             {
-                if (_exitRules.Any(r => r.Pattern == pattern)) continue; // already covered — an identical re-run adds nothing
+                if (_exitRules.Any(r => r.Pattern == pattern))
+                {
+                    continue; // already covered — an identical re-run adds nothing
+                }
+
                 _exitRules.Add(new ExitNodeRule(Guid.NewGuid().ToString("N"), pattern, gateway.Trim()));
                 added++;
             }
@@ -291,16 +357,24 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>Removes a rule by its id — or every rule with that exact pattern (the CLI form). True when anything was removed.</summary>
     public bool RemoveExitRule(string idOrPattern)
     {
-        if (string.IsNullOrWhiteSpace(idOrPattern)) return false;
+        if (string.IsNullOrWhiteSpace(idOrPattern))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             var key = idOrPattern.Trim();
             var before = _exitRules.Count;
-                _exitRules.RemoveAll(r => r.Id == key || r.Pattern == key);
-                if (_exitRules.Count == before) return false;
-                PersistLocked();
-                ApplyPolicyLocked();
-                return true;
+            _exitRules.RemoveAll(r => r.Id == key || r.Pattern == key);
+            if (_exitRules.Count == before)
+            {
+                return false;
+            }
+
+            PersistLocked();
+            ApplyPolicyLocked();
+            return true;
         }
     }
 
@@ -308,7 +382,10 @@ public sealed class RoutingSettings : IDisposable
     public string? SetDefaultExitNode(string? nodeIdHex)
     {
         var err = Validate(nodeIdHex, []);
-        if (err is not null) return err;
+        if (err is not null)
+        {
+            return err;
+        }
 
         lock (_gate)
         {
@@ -337,7 +414,11 @@ public sealed class RoutingSettings : IDisposable
         lock (_gate)
         {
             var fresh = TryLoadAll(_path);
-            if (fresh is null) return; // corrupt/partial — keep what we have
+            if (fresh is null)
+            {
+                return; // corrupt/partial — keep what we have
+            }
+
             _localSubnets = fresh.Value.Subnets;
             _advertisedSubnets = fresh.Value.Advertised; // a hand edit / CLI write that drops the key clears it — same last-good-state rule as subnets themselves
             _exitEnabled = fresh.Value.Enabled;
@@ -356,7 +437,11 @@ public sealed class RoutingSettings : IDisposable
     /// mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never reaches connect.</summary>
     private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups)? TryLoadAll(string path)
     {
-        if (!File.Exists(path)) return ([DefaultLan], [], null, null, null, null, null, [], []);
+        if (!File.Exists(path))
+        {
+            return ([DefaultLan], [], null, null, null, null, null, [], []);
+        }
+
         try
         {
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
@@ -387,7 +472,7 @@ public sealed class RoutingSettings : IDisposable
     {
         var existing = TryLoadAll(path); // null when corrupt: nothing worth preserving over what we are told to write
         WriteFile(path, new FileShape(localSubnets,
-            existing?.Advertised is { Count: > 0 } a ? [..a] : null, // an empty list serializes as NO key (WhenWritingNull takes an actual null) — pre-feature files keep their exact old shape
+            existing?.Advertised is { Count: > 0 } a ? [.. a] : null, // an empty list serializes as NO key (WhenWritingNull takes an actual null) — pre-feature files keep their exact old shape
             existing?.Enabled, existing?.Observe,
             dnsMode ?? existing?.Dns, dohProvider ?? existing?.Provider, // an explicit seed wins; otherwise the stored choice survives
             BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : [])));
@@ -399,8 +484,12 @@ public sealed class RoutingSettings : IDisposable
         try
         {
             var dir = Path.GetDirectoryName(_path);
-            if (dir is not null) Directory.CreateDirectory(dir);
-            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.._advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, BuildBlock(_defaultExitNode, _exitGroups, _exitRules)));
+            if (dir is not null)
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, BuildBlock(_defaultExitNode, _exitGroups, _exitRules)));
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }
@@ -417,7 +506,9 @@ public sealed class RoutingSettings : IDisposable
         File.WriteAllText(tmp, JsonSerializer.Serialize(shape));
         File.Move(tmp, path, overwrite: true);
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        {
             try { System.IO.File.SetUnixFileMode(path, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite); } catch { /* best effort */ }
+        }
     }
 
     /// <summary>Save-time validation: patterns must be non-empty, within the length cap and compilable; gateways must
@@ -428,31 +519,66 @@ public sealed class RoutingSettings : IDisposable
     /// the CLI paths validate shape only.</summary>
     internal static string? Validate(string? defaultGateway, IReadOnlyList<ExitNodeRule> rules, IReadOnlyList<ExitNodeGroup>? groups = null)
     {
-        if (defaultGateway is not null && CleanId(defaultGateway) is null) return "the default exit-node must be a non-empty node id";
+        if (defaultGateway is not null && CleanId(defaultGateway) is null)
+        {
+            return "the default exit-node must be a non-empty node id";
+        }
 
         var groupNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (groups is not null)
+        {
             for (var i = 0; i < groups.Count; i++)
             {
                 var g = groups[i];
                 var name = (g?.Name ?? "").Trim();
-                if (name.Length == 0) return $"group #{i + 1}: the name must not be empty";
-                if (name.Length > MaxGroupNameLength) return $"group #{i + 1}: the name is longer than {MaxGroupNameLength} characters";
-                if (!groupNames.Add(name)) return $"'{name}' is already used as a group name — names must be unique";
-                if ((g?.Gateway ?? "").Trim().Length == 0) return $"group '{name}': the gateway must be a non-empty node id";
+                if (name.Length == 0)
+                {
+                    return $"group #{i + 1}: the name must not be empty";
+                }
+
+                if (name.Length > MaxGroupNameLength)
+                {
+                    return $"group #{i + 1}: the name is longer than {MaxGroupNameLength} characters";
+                }
+
+                if (!groupNames.Add(name))
+                {
+                    return $"'{name}' is already used as a group name — names must be unique";
+                }
+
+                if ((g?.Gateway ?? "").Trim().Length == 0)
+                {
+                    return $"group '{name}': the gateway must be a non-empty node id";
+                }
             }
+        }
 
         for (var i = 0; i < rules.Count; i++)
         {
             var r = rules[i];
             var pattern = r?.Pattern.Trim() ?? "";
-            if (pattern.Length == 0) return $"rule #{i + 1}: the pattern must not be empty";
-            if (pattern.Length > MaxPatternLength) return $"rule #{i + 1}: the pattern is longer than {MaxPatternLength} characters";
+            if (pattern.Length == 0)
+            {
+                return $"rule #{i + 1}: the pattern must not be empty";
+            }
+
+            if (pattern.Length > MaxPatternLength)
+            {
+                return $"rule #{i + 1}: the pattern is longer than {MaxPatternLength} characters";
+            }
+
             try { new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
             catch (ArgumentException ex) { return $"rule #{i + 1}: bad regex '{pattern}': {ex.Message}"; }
-            if ((r?.Gateway.Trim() ?? "").Length == 0) return $"rule #{i + 1}: the gateway must be a non-empty node id";
+            if ((r?.Gateway.Trim() ?? "").Length == 0)
+            {
+                return $"rule #{i + 1}: the gateway must be a non-empty node id";
+            }
+
             var group = (r?.Group ?? "").Trim(); // membership is optional; when present it must name an existing group (case-insensitive)
-            if (!string.IsNullOrEmpty(group) && groups is not null && !groupNames.Contains(group)) return $"rule #{i + 1}: unknown group '{group}'";
+            if (!string.IsNullOrEmpty(group) && groups is not null && !groupNames.Contains(group))
+            {
+                return $"rule #{i + 1}: unknown group '{group}'";
+            }
         }
         return null;
     }
@@ -463,7 +589,11 @@ public sealed class RoutingSettings : IDisposable
     private void StartWatcher()
     {
         var dir = Path.GetDirectoryName(_path);
-        if (dir is null || !Directory.Exists(dir)) return; // nothing to watch yet — saves create it, and a later reload picks up external edits anyway
+        if (dir is null || !Directory.Exists(dir))
+        {
+            return; // nothing to watch yet — saves create it, and a later reload picks up external edits anyway
+        }
+
         try
         {
             _watcher = new FileSystemWatcher(dir, Path.GetFileName(_path))
@@ -497,31 +627,49 @@ public sealed class RoutingSettings : IDisposable
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(profilesPath));
-            if (!doc.RootElement.TryGetProperty("Profiles", out var profiles) || profiles.ValueKind != JsonValueKind.Array) return;
+            if (!doc.RootElement.TryGetProperty("Profiles", out var profiles) || profiles.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+
             string? activeId = null;
-            if (doc.RootElement.TryGetProperty("Active", out var act) && act.ValueKind == JsonValueKind.String) activeId = act.GetString();
+            if (doc.RootElement.TryGetProperty("Active", out var act) && act.ValueKind == JsonValueKind.String)
+            {
+                activeId = act.GetString();
+            }
 
             // An explicit array — even empty ("no bypass") — is migrated; a missing key contributes nothing.
             var seen = new List<string>();
             var sawKey = false;
             foreach (var p in profiles.EnumerateArray())
+            {
                 if (p.TryGetProperty("LocalSubnets", out var subs) && subs.ValueKind == JsonValueKind.Array)
                 {
                     sawKey = true;
                     foreach (var s in subs.EnumerateArray())
+                    {
                         if (s.ValueKind == JsonValueKind.String)
                         {
                             var v = s.GetString()?.Trim();
-                            if (!string.IsNullOrEmpty(v) && !seen.Contains(v)) seen.Add(v);
+                            if (!string.IsNullOrEmpty(v) && !seen.Contains(v))
+                            {
+                                seen.Add(v);
+                            }
                         }
+                    }
                 }
+            }
 
             // The DNS choice: the active profile wins; else the first profile carrying either key. Values are normalized
             // like a load does — an unparseable mode or unresolvable provider migrates as "not set" (= the defaults).
             var pick = (JsonElement?)null;
             foreach (var p in profiles.EnumerateArray())
             {
-                if (!p.TryGetProperty("DnsMode", out _) && !p.TryGetProperty("DohProvider", out _)) continue;
+                if (!p.TryGetProperty("DnsMode", out _) && !p.TryGetProperty("DohProvider", out _))
+                {
+                    continue;
+                }
+
                 var id = p.TryGetProperty("Id", out var pid) && pid.ValueKind == JsonValueKind.String ? pid.GetString() : null;
                 if (activeId is not null && id == activeId) { pick = p; break; }
                 pick ??= p;
@@ -530,7 +678,10 @@ public sealed class RoutingSettings : IDisposable
             if (pick is { } prof)
             {
                 if (prof.TryGetProperty("DnsMode", out var dm) && dm.ValueKind == JsonValueKind.String)
+                {
                     dnsMode = ClientDnsModes.TryParse(dm.GetString())?.ToWire();
+                }
+
                 if (prof.TryGetProperty("DohProvider", out var dp) && dp.ValueKind == JsonValueKind.String)
                 {
                     var v = (dp.GetString() ?? "").Trim();
@@ -542,16 +693,31 @@ public sealed class RoutingSettings : IDisposable
             {
                 // No key anywhere -> nothing to migrate. A key present but all-empty is still migrated (the user cleared it).
                 if (sawKey || seen.Count > 0 || dnsMode is not null || dohProvider is not null)
+                {
                     Save(target, [.. seen], dnsMode, dohProvider);
+                }
+
                 return;
             }
 
             // An existing routing file: its subnets and any configured DNS choice stay exactly as they are — only a
             // file WITHOUT the DNS keys gains the migrated choice (read-modify-write through the typed shape).
-            if (dnsMode is null && dohProvider is null) return;
+            if (dnsMode is null && dohProvider is null)
+            {
+                return;
+            }
+
             var existing = TryLoadAll(target);
-            if (existing is null) return; // corrupt — leave it alone
-            if (existing.Value.Dns is not null || existing.Value.Provider is not null) return; // already configured here — never overwrite
+            if (existing is null)
+            {
+                return; // corrupt — leave it alone
+            }
+
+            if (existing.Value.Dns is not null || existing.Value.Provider is not null)
+            {
+                return; // already configured here — never overwrite
+            }
+
             WriteFile(target, new FileShape(existing.Value.Subnets,
                 existing.Value.Advertised.Count > 0 ? [.. existing.Value.Advertised] : null,
                 existing.Value.Enabled, existing.Value.Observe,

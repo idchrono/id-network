@@ -26,29 +26,51 @@ internal static class ProfilesEndpoints
         // unknown target is a 400.
         app.MapPost("/api/selection", async (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             var body = await ctx.Request.ReadFromJsonAsync<SelectionBody>(ApiResults.Json);
             var err = o.App.SetSelection(body?.ProfileId);
-            if (err is null) return ApiResults.Ok(ctx, new { ok = true });
+            if (err is null)
+            {
+                return ApiResults.Ok(ctx, new { ok = true });
+            }
+
             return ApiResults.Err(ctx, err, StatusCodes.Status400BadRequest);
         });
 
         app.MapPost("/api/profiles", async (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             var b = await ctx.Request.ReadFromJsonAsync<ProfileBody>(ApiResults.Json);
             if (b is null || string.IsNullOrWhiteSpace(b.Name) || string.IsNullOrWhiteSpace(b.Host))
+            {
                 return ApiResults.Err(ctx, "'name' and 'host' are required", StatusCodes.Status400BadRequest);
+            }
+
             try { return ApiResults.Ok(ctx, new { profile = o.App.UpsertProfile(FromBody(null, b!)) }, StatusCodes.Status201Created); }
             catch (Exception e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
         });
 
         app.MapPut("/api/profiles/{id}", async (HttpContext ctx, string id) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             var b = await ctx.Request.ReadFromJsonAsync<ProfileBody>(ApiResults.Json);
             if (b is null || string.IsNullOrWhiteSpace(b.Name) || string.IsNullOrWhiteSpace(b.Host))
+            {
                 return ApiResults.Err(ctx, "'name' and 'host' are required", StatusCodes.Status400BadRequest);
+            }
+
             try
             {
                 // Identity fields (node key / client id / network / device name) are import-only — a hand edit
@@ -60,7 +82,11 @@ internal static class ProfilesEndpoints
 
         app.MapDelete("/api/profiles/{id}", (HttpContext ctx, string id) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             return o.App.DeleteProfile(id) ? Results.NoContent() : ApiResults.Err(ctx, $"unknown profile '{id}'", StatusCodes.Status404NotFound);
         });
 

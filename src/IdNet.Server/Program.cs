@@ -41,7 +41,11 @@ const string Usage = """
 
 // This is the SERVER binary: with no arguments it just serves (service installs may be env-driven instead). The bare flags
 // form below is the normal invocation; "serve" stays as an alias. -h/--help and -v/--version are the other entries.
-if (args.Length == 0) return Serve(args);
+if (args.Length == 0)
+{
+    return Serve(args);
+}
+
 var serveArgs = args[0] == "serve" ? args[1..] : args;
 
 switch (args[0])
@@ -152,7 +156,10 @@ int Serve(string[] a)
         server.Start();
         Console.WriteLine($"idnet-server v{AppVersion.Current} listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
         foreach (var n in networks)
+        {
             Console.WriteLine($"network    : '{n.Id}' — {n.Name}  subnet={n.Subnet}");
+        }
+
         Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json — both are managed in the web ui)");
         // Echo the key actually in use: every "membership MAC mismatch" rejection means client ≠ this value, so printing it
         // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
@@ -174,7 +181,11 @@ int Serve(string[] a)
         // clients.json) — clients are added and revoked ONLY here (plan SPLIT).
         // --web [PORT] wins; else the env var IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787).
         int? webPort = GetPortFlag(a, "--web");
-        if (webPort is null && IsTruthyEnv("IDNET_WEB")) webPort = EnvInt("IDNET_WEB_PORT", 8787);
+        if (webPort is null && IsTruthyEnv("IDNET_WEB"))
+        {
+            webPort = EnvInt("IDNET_WEB_PORT", 8787);
+        }
+
         if (webPort is int wp)
         {
             try
@@ -222,7 +233,11 @@ static string Lbl(MeshPresence p) => Name(p.Name, p.NodeIdHex);
 static byte[]? LoadPsk(string? hexArg, string? fileArg)
 {
     var hex = hexArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_HEX");
-    if (!string.IsNullOrEmpty(hex)) return Convert.FromHexString(hex.Trim());
+    if (!string.IsNullOrEmpty(hex))
+    {
+        return Convert.FromHexString(hex.Trim());
+    }
+
     var path = fileArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_FILE");
     if (path is not null)
     {
@@ -242,7 +257,7 @@ static byte[] MintPrivatePsk()
     return System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
 }
 
-static string? GetVal(string[] a, string flag) { for (int i = 0; i < a.Length - 1; i++) if (a[i] == flag) return a[i + 1]; return null; }
+static string? GetVal(string[] a, string flag) { for (int i = 0; i < a.Length - 1; i++) { if (a[i] == flag) { return a[i + 1]; } } return null; }
 static int GetInt(string[] a, string flag, int def) => int.TryParse(GetVal(a, flag), out var v) ? v : def;
 // Env fallbacks for service installs / manual runs (flags always win over env).
 static int EnvInt(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : def;
@@ -251,9 +266,14 @@ static bool IsTruthyEnv(string name) => Environment.GetEnvironmentVariable(name)
 static int? GetPortFlag(string[] a, string flag, int def = 8787)
 {
     for (int i = 0; i < a.Length; i++)
+    {
         if (a[i] == flag)
+        {
             return i + 1 < a.Length && int.TryParse(a[i + 1], out var p) && p is >= 0 and <= 65535 ? p : def;
+        }
+    }
+
     return null;
 }
-static bool HasFlag(string[] a, string f) { foreach (var x in a) if (x == f) return true; return false; }
+static bool HasFlag(string[] a, string f) { foreach (var x in a) { if (x == f) { return true; } } return false; }
 

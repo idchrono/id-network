@@ -16,8 +16,15 @@ public class ClientConfigTests
     {
         var cfg = new ClientConfig
         {
-            Server = "vps.example", TcpPort = 7443, UdpPort = 7444, PskHex = "00ff10ab", Stealth = true, Name = "home",
-            Network = "default", ClientId = "c-abc123", NodeKeyHex = Key32,
+            Server = "vps.example",
+            TcpPort = 7443,
+            UdpPort = 7444,
+            PskHex = "00ff10ab",
+            Stealth = true,
+            Name = "home",
+            Network = "default",
+            ClientId = "c-abc123",
+            NodeKeyHex = Key32,
         };
         var back = ClientConfig.Parse(cfg.ToJson());
         Assert.Equal("vps.example", back.Server);
@@ -38,8 +45,12 @@ public class ClientConfigTests
         var kp = KeyPair.Generate();
         var cfg = new ClientConfig
         {
-            Server = "vps.example", PskHex = Convert.ToHexString(new byte[] { 1, 2, 3 }).ToLowerInvariant(),
-            Stealth = true, Name = "alice-phone", Network = "work", ClientId = "c-abc123",
+            Server = "vps.example",
+            PskHex = Convert.ToHexString(new byte[] { 1, 2, 3 }).ToLowerInvariant(),
+            Stealth = true,
+            Name = "alice-phone",
+            Network = "work",
+            ClientId = "c-abc123",
             NodeKeyHex = Convert.ToHexString(kp.Private).ToLowerInvariant(),
         };
         var back = ClientConfig.Parse(cfg.ToJson());
@@ -107,7 +118,12 @@ public class ClientConfigTests
 
     private static string JoinCfgJson() => new ClientConfig
     {
-        Server = "203.0.113.7", PskHex = "ab", Name = "phone", Network = "default", ClientId = "c-abc123", NodeKeyHex = Key32,
+        Server = "203.0.113.7",
+        PskHex = "ab",
+        Name = "phone",
+        Network = "default",
+        ClientId = "c-abc123",
+        NodeKeyHex = Key32,
     }.ToJson();
 
     private static int FreePort()
@@ -142,7 +158,11 @@ public class ClientConfigTests
                     try { ctx = await _listener.GetContextAsync(); }
                     catch { break; } // Stop() mid-wait
                     var (status, body) = _handler(ctx.Request.Url!.AbsolutePath);
-                    lock (RequestPaths) RequestPaths.Add(ctx.Request.Url!.AbsolutePath);
+                    lock (RequestPaths)
+                    {
+                        RequestPaths.Add(ctx.Request.Url!.AbsolutePath);
+                    }
+
                     var bytes = Encoding.UTF8.GetBytes(body);
                     ctx.Response.StatusCode = status;
                     await ctx.Response.OutputStream.WriteAsync(bytes);

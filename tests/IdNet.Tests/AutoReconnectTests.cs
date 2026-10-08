@@ -57,6 +57,8 @@ public class AutoReconnectTests
         Assert.Equal(10, MeshNode.MaxReconnectAttempts); // the bounded budget both clients share (plan auto-reconnect)
         var expected = new[] { 1d, 2, 4, 8, 16, 30, 30, 30, 30, 30 };
         for (int attempt = 1; attempt <= MeshNode.MaxReconnectAttempts; attempt++)
+        {
             Assert.Equal(expected[attempt - 1], Math.Round(MeshNode.ReconnectBackoff(attempt).TotalSeconds));
+        }
     }
 }

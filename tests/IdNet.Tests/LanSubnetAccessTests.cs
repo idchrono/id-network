@@ -32,7 +32,11 @@ public class LanSubnetAccessTests
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met in time");
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("condition not met in time");
+            }
+
             await Task.Delay(20);
         }
     }
@@ -42,8 +46,20 @@ public class LanSubnetAccessTests
         private readonly object _gate = new();
         private readonly List<string> _markers = [];
 
-        public void Record(string marker) { lock (_gate) _markers.Add(marker); }
-        public bool Has(string marker) { lock (_gate) return _markers.Contains(marker); }
+        public void Record(string marker)
+        {
+            lock (_gate)
+            {
+                _markers.Add(marker);
+            }
+        }
+        public bool Has(string marker)
+        {
+            lock (_gate)
+            {
+                return _markers.Contains(marker);
+            }
+        }
     }
 
     // ---- LanCidr: the shared parse/policy/match policy -------------------------------------------------------
@@ -87,7 +103,9 @@ public class LanSubnetAccessTests
 
         // ...and every normal private range passes.
         foreach (var ok in new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16" })
+        {
             Assert.True(LanCidr.TryParse(ok, out var p) && LanCidr.ValidatePolicy(p) is null);
+        }
     }
 
     // ---- wire compatibility: the field is optional in both directions ----------------------------------------
@@ -188,12 +206,20 @@ public class LanSubnetAccessTests
 
         obsC.Write(FakeIpv4(IPAddress.Parse("192.168.50.7"), "lan-nas")); // a host inside the declared LAN...
         var deadline = DateTime.UtcNow.AddSeconds(8);
-        while (DateTime.UtcNow < deadline && !col.Has("lan-nas")) await Task.Delay(50);
+        while (DateTime.UtcNow < deadline && !col.Has("lan-nas"))
+        {
+            await Task.Delay(50);
+        }
+
         Assert.True(col.Has("lan-nas")); // ...arrives on the gateway's TUN — it is the only node that can reach it
 
         obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "plain-internet")); // unmapped traffic still follows today's order (the single advertised exit)
         deadline = DateTime.UtcNow.AddSeconds(8);
-        while (DateTime.UtcNow < deadline && !col.Has("plain-internet")) await Task.Delay(50);
+        while (DateTime.UtcNow < deadline && !col.Has("plain-internet"))
+        {
+            await Task.Delay(50);
+        }
+
         Assert.True(col.Has("plain-internet"));
     }
 
@@ -226,7 +252,7 @@ public class LanSubnetAccessTests
         async Task<bool> AwaitMarkerAsync(EgressCollector col, string marker)
         {
             var deadline = DateTime.UtcNow.AddSeconds(8);
-            while (DateTime.UtcNow < deadline) { if (col.Has(marker)) return true; await Task.Delay(50); }
+            while (DateTime.UtcNow < deadline) { if (col.Has(marker)) { return true; } await Task.Delay(50); }
             return false;
         }
 
@@ -274,7 +300,7 @@ public class LanSubnetAccessTests
         async Task<bool> AwaitMarkerAsync(EgressCollector col, string marker)
         {
             var deadline = DateTime.UtcNow.AddSeconds(8);
-            while (DateTime.UtcNow < deadline) { if (col.Has(marker)) return true; await Task.Delay(50); }
+            while (DateTime.UtcNow < deadline) { if (col.Has(marker)) { return true; } await Task.Delay(50); }
             return false;
         }
 

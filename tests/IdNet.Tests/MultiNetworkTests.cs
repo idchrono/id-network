@@ -57,7 +57,7 @@ public class MultiNetworkTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]);
         var refused = new List<RegistrationRefused>();
-        fx.Server.RegistrationRefused += r => { lock (refused) refused.Add(r); };
+        fx.Server.RegistrationRefused += r => { lock (refused) { refused.Add(r); } };
 
         // A known "work" client (the record exists), but a MAC that cannot verify against the work network's PSK:
         var (_, kp) = fx.Mint("work");
@@ -73,8 +73,11 @@ public class MultiNetworkTests
             Assert.Null(reg);
             Assert.NotNull(rej); Assert.Contains("PSK", rej!.Reason);
         }
-        await ControlClient.WaitUntilAsync(() => { lock (refused) return refused.Count > 0; }, cts.Token);
-        lock (refused) Assert.Equal("work", refused[0].NetworkId); // operator sees WHICH network was targeted
+        await ControlClient.WaitUntilAsync(() => { lock (refused) { return refused.Count > 0; } }, cts.Token);
+        lock (refused)
+        {
+            Assert.Equal("work", refused[0].NetworkId); // operator sees WHICH network was targeted
+        }
     }
 
     [Fact]
@@ -170,14 +173,14 @@ public class MultiNetworkTests
         var server = fx.Server;
 
         var events = new List<DeviceEvent>();
-        ((INetworkRegistry)server).PresenceChanged += e => { lock (events) events.Add(e); };
+        ((INetworkRegistry)server).PresenceChanged += e => { lock (events) { events.Add(e); } };
 
         var (conn, reg, rej, kp) = await ControlClient.RegisterAsync(fx, "work", "alice-pc", cts.Token);
         using (conn)
         {
             Assert.NotNull(reg);
             var r = reg!;
-            await ControlClient.WaitUntilAsync(() => { lock (events) return events.Any(e => e.Joined && e.NetworkId == "work" && e.NodeIdHex == Identity.Display(kp.Id)); }, cts.Token);
+            await ControlClient.WaitUntilAsync(() => { lock (events) { return events.Any(e => e.Joined && e.NetworkId == "work" && e.NodeIdHex == Identity.Display(kp.Id)); } }, cts.Token);
 
             // DNS-by-name directory: case-insensitive within the network, NXDOMAIN across networks and when absent.
             Assert.True(server.TryResolve("work", "ALICE-PC", out var ip));

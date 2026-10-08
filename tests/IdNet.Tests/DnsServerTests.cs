@@ -192,8 +192,16 @@ public class DnsServerTests
                 {
                     var recv = await Client.ReceiveAsync();
                     LastSender = recv.RemoteEndPoint; // the forward's source address — what a pf `from not` clause would key on
-                    if (!DnsWire.TryParseQuery(recv.Buffer, out var id, out var name, out var qtype, out _)) continue;
-                    if (qtype != DnsWire.TypeA) continue; // the observer only cares about A answers anyway
+                    if (!DnsWire.TryParseQuery(recv.Buffer, out var id, out var name, out var qtype, out _))
+                    {
+                        continue;
+                    }
+
+                    if (qtype != DnsWire.TypeA)
+                    {
+                        continue; // the observer only cares about A answers anyway
+                    }
+
                     var resp = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 42, _answerFor(name));
                     await Client.SendAsync(resp, resp.Length, recv.RemoteEndPoint);
                 }
@@ -271,7 +279,7 @@ public class DnsServerTests
         Assert.Equal(DnsWire.RcodeNoError, rcode);
         Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(answers).A);
 
-        await ControlClient.WaitUntilAsync(() => { lock (gate) return seen is { Count: > 0 }; }, CancellationToken.None, timeoutMs: 5_000);
+        await ControlClient.WaitUntilAsync(() => { lock (gate) { return seen is { Count: > 0 }; } }, CancellationToken.None, timeoutMs: 5_000);
         var hit = Assert.Single(seen!); // safe to read after the wait settled it — no further appends are in flight for this name
         Assert.Equal("www.example.com", hit.Name); // the question name as asked (the map normalizes it)
         Assert.Equal(new[] { IPAddress.Parse("93.184.216.34") }, hit.Ips);
@@ -281,7 +289,10 @@ public class DnsServerTests
         Query(dns, "alice.work.idnet");
         Query(dns, "ghost.work.idnet");
         await Task.Delay(300); // give a spurious callback time to arrive before we count
-        lock (gate) Assert.Single(seen!);
+        lock (gate)
+        {
+            Assert.Single(seen!);
+        }
 
         var c = dns.Counters;
         Assert.Equal(1, c.Forwarded); // the observation rides on successful forwards only

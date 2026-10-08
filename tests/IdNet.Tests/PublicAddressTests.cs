@@ -108,7 +108,11 @@ public class PublicAddressTests
         var fail = false;
         var fake = new FakeHttp(_ =>
         {
-            if (fail) throw new HttpRequestException("egress dead");
+            if (fail)
+            {
+                throw new HttpRequestException("egress dead");
+            }
+
             return Text(HttpStatusCode.OK, "198.51.100.4");
         });
         var pa = PublicAddress.Create(null, new HttpClient(fake) { Timeout = TimeSpan.FromSeconds(2) });
@@ -143,15 +147,22 @@ public class PublicAddressTests
         var first = new SemaphoreSlim(0);
         var server = new CoordinationServer(networks.Snapshot(), tcpPort: 0, udpPort: 0,
             clientLookup: (_, _) => null,
-            endpointObserved: ep => { lock (seen) seen.Add(ep); first.Release(); });
+            endpointObserved: ep => { lock (seen) { seen.Add(ep); } first.Release(); });
         try
         {
             server.Start();
             using var udp = new UdpClient();
             udp.Send([1, 2, 3, 4, 5], 5, new IPEndPoint(IPAddress.Loopback, server.UdpPort));
             Assert.True(first.Wait(TimeSpan.FromSeconds(5)), "the observed-endpoint hook never fired");
-            lock (seen) Assert.Single(seen);
-            lock (seen) Assert.Equal(IPAddress.Loopback, seen[0].Address);
+            lock (seen)
+            {
+                Assert.Single(seen);
+            }
+
+            lock (seen)
+            {
+                Assert.Equal(IPAddress.Loopback, seen[0].Address);
+            }
         }
         finally { server.DisposeAsync().GetAwaiter().GetResult(); }
     }

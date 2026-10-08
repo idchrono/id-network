@@ -78,7 +78,11 @@ public sealed class DohClient : IDisposable
     internal DohClient(string url, TimeSpan timeout, int retries, bool useSocketMark, Action<string>? diag, HttpMessageHandler? handler,
         Func<Socket, bool>? protectSocket = null, DohRoute route = DohRoute.Direct, IReadOnlyList<IPAddress>? pinnedAddresses = null)
     {
-        if (string.IsNullOrWhiteSpace(url)) throw new ArgumentException("DoH provider url is empty", nameof(url));
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            throw new ArgumentException("DoH provider url is empty", nameof(url));
+        }
+
         _url = url;
         _timeout = timeout;
         _retries = Math.Max(0, retries);
@@ -91,21 +95,27 @@ public sealed class DohClient : IDisposable
         _http = BuildClient(handler);
     }
 
-    public string Url { get { lock (_gate) return _url; } }
-    public DohRoute Route { get { lock (_gate) return _route; } }
+    public string Url { get { lock (_gate) { return _url; } } }
+    public DohRoute Route { get { lock (_gate) { return _route; } } }
 
     /// <summary>The pinned provider addresses new connections use (empty = self-resolving through system DNS).</summary>
-    public IReadOnlyList<IPAddress> PinnedAddresses { get { lock (_gate) return _pinned is { } p ? [.. p] : []; } }
+    public IReadOnlyList<IPAddress> PinnedAddresses { get { lock (_gate) { return _pinned is { } p ? [.. p] : []; } } }
 
     /// <summary>The provider host of <see cref="Url"/> — what a pin is for (and what <see cref="ResolveAddressesAsync"/> re-pins).</summary>
-    public string Host { get { lock (_gate) return HostOf(_url); } }
+    public string Host { get { lock (_gate) { return HostOf(_url); } } }
 
     private static string HostOf(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.IdnHost : "";
 
     /// <summary>The current error-only snapshot (a value copy — safe to hold).</summary>
     public DohStats Stats
     {
-        get { lock (_gate) return new DohStats(_lastErrorAtUtc, _errorCount, _lastErrorMessage); }
+        get
+        {
+            lock (_gate)
+            {
+                return new DohStats(_lastErrorAtUtc, _errorCount, _lastErrorMessage);
+            }
+        }
     }
 
     /// <summary>The SO_MARK per route (Linux policy routing): Direct escapes the full-tunnel catch-all through the
@@ -117,11 +127,23 @@ public sealed class DohClient : IDisposable
     /// new endpoint (the pooled handler is rebuilt so the switch is real, not just a flag).</summary>
     public void UpdateUrl(string url)
     {
-        if (string.IsNullOrWhiteSpace(url)) throw new ArgumentException("DoH provider url is empty", nameof(url));
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            throw new ArgumentException("DoH provider url is empty", nameof(url));
+        }
+
         lock (_gate)
         {
-            if (url == _url) return;
-            if (!string.Equals(HostOf(url), HostOf(_url), StringComparison.OrdinalIgnoreCase)) _pinned = null; // a pin belongs to one host — the caller re-pins for the new one
+            if (url == _url)
+            {
+                return;
+            }
+
+            if (!string.Equals(HostOf(url), HostOf(_url), StringComparison.OrdinalIgnoreCase))
+            {
+                _pinned = null; // a pin belongs to one host — the caller re-pins for the new one
+            }
+
             _url = url;
             SwapHandler();
         }
@@ -132,10 +154,18 @@ public sealed class DohClient : IDisposable
     /// falling back to a system lookup that would loop through the local resolver.</summary>
     public void UpdatePinnedAddresses(IReadOnlyList<IPAddress> addresses)
     {
-        if (addresses is not { Count: > 0 }) return;
+        if (addresses is not { Count: > 0 })
+        {
+            return;
+        }
+
         lock (_gate)
         {
-            if (_pinned is { } cur && cur.Length == addresses.Count && cur.All(addresses.Contains)) return; // same set — keep the warm pool
+            if (_pinned is { } cur && cur.Length == addresses.Count && cur.All(addresses.Contains))
+            {
+                return; // same set — keep the warm pool
+            }
+
             _pinned = [.. addresses];
             SwapHandler();
         }
@@ -146,10 +176,18 @@ public sealed class DohClient : IDisposable
     /// escaping UDP socket. Null when the query failed or carried no A records (the caller keeps its last good pin).</summary>
     public async Task<IReadOnlyList<IPAddress>?> ResolveAddressesAsync(string host, CancellationToken ct)
     {
-        if (IPAddress.TryParse(host, out var literal)) return [literal];
+        if (IPAddress.TryParse(host, out var literal))
+        {
+            return [literal];
+        }
+
         var id = (ushort)Random.Shared.Next(0, ushort.MaxValue + 1);
         var bytes = await ResolveAsync(DnsWire.BuildQuery(id, host, DnsWire.TypeA), ct).ConfigureAwait(false);
-        if (bytes is null || !DnsWire.TryParseResponse(bytes, out _, out var rcode, out _, out var answers) || rcode != DnsWire.RcodeNoError) return null;
+        if (bytes is null || !DnsWire.TryParseResponse(bytes, out _, out var rcode, out _, out var answers) || rcode != DnsWire.RcodeNoError)
+        {
+            return null;
+        }
+
         var ips = answers.Where(a => a.Type == DnsWire.TypeA && a.A is not null).Select(a => a.A!).Distinct().ToList(); // CNAME hops are followed by the provider: the A records arrive in the same answer
         return ips.Count > 0 ? ips : null;
     }
@@ -160,7 +198,11 @@ public sealed class DohClient : IDisposable
     {
         lock (_gate)
         {
-            if (route == _route) return;
+            if (route == _route)
+            {
+                return;
+            }
+
             _route = route;
             SwapHandler();
         }
@@ -180,8 +222,16 @@ public sealed class DohClient : IDisposable
                 catch (OperationCanceledException) { return null; }
             }
             var (ok, bytes, error) = await SendOnceAsync(query, ct).ConfigureAwait(false);
-            if (ok) return bytes;
-            if (error is null) return null; // caller cancelled — not a provider failure
+            if (ok)
+            {
+                return bytes;
+            }
+
+            if (error is null)
+            {
+                return null; // caller cancelled — not a provider failure
+            }
+
             RecordError(error);
         }
         Error?.Invoke(Stats);
@@ -202,10 +252,16 @@ public sealed class DohClient : IDisposable
             req.Content = new ByteArrayContent(query) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(DnsMediaType) } };
             using var resp = await http.SendAsync(req, attempt.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
+            {
                 return (false, null, $"HTTP {(int)resp.StatusCode} from the DoH provider");
+            }
+
             var bytes = await resp.Content.ReadAsByteArrayAsync(attempt.Token).ConfigureAwait(false);
             if (!DnsWire.TryParseResponse(bytes, out _, out _, out _, out _))
+            {
                 return (false, null, "unparseable DNS response from the DoH provider");
+            }
+
             return (true, bytes, null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -239,13 +295,21 @@ public sealed class DohClient : IDisposable
     /// <see cref="SocketMarking"/> provides for the mesh's own sockets).</summary>
     private HttpClient BuildClient(HttpMessageHandler? injected)
     {
-        if (injected is not null) return new HttpClient(injected, disposeHandler: false); // it may be reused across hot-swaps
+        if (injected is not null)
+        {
+            return new HttpClient(injected, disposeHandler: false); // it may be reused across hot-swaps
+        }
+
         var handler = new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             ConnectCallback = (context, ct) => ConnectAsync(context, ct),
         };
-        if (_pinned is not null) handler.UseProxy = false; // a pinned client's whole point is a known path to known addresses — a system proxy would re-resolve the host and pick its own route
+        if (_pinned is not null)
+        {
+            handler.UseProxy = false; // a pinned client's whole point is a known path to known addresses — a system proxy would re-resolve the host and pick its own route
+        }
+
         return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan }; // per-attempt deadlines live in ResolveAsync
     }
 
@@ -259,11 +323,17 @@ public sealed class DohClient : IDisposable
         IPAddress[]? pinned; string pinnedHost;
         lock (_gate) { pinned = _pinned; pinnedHost = HostOf(_url); }
         if (endpoint.AddressFamily != AddressFamily.Unspecified && IPAddress.TryParse(endpoint.Host, out var literal))
+        {
             addresses = [literal]; // an already-resolved endpoint (host is the IP itself)
+        }
         else if (pinned is not null && string.Equals(endpoint.Host, pinnedHost, StringComparison.OrdinalIgnoreCase))
+        {
             addresses = pinned; // recursion guard (plan client-dns-modes): never ask system DNS — it may be redirected at the resolver waiting on us
+        }
         else
+        {
             addresses = await System.Net.Dns.GetHostAddressesAsync(endpoint.Host, ct).ConfigureAwait(false);
+        }
 
         SocketException? lastError = null;
         foreach (var address in addresses)
@@ -272,7 +342,10 @@ public sealed class DohClient : IDisposable
             try
             {
                 if (_useSocketMark)
+                {
                     SocketMarking.TryMark(socket, MarkForRoute(_route), _diag);
+                }
+
                 if (_route == DohRoute.Direct)
                 {
                     // Platform bypass seam (Android VpnService.protect): ONLY the Direct route may escape the

@@ -188,7 +188,9 @@ public class ClientStoreTests
             Assert.DoesNotContain("\"entry\"", raw);
             Assert.DoesNotContain("\"pskHex\"", raw);
             foreach (var field in new[] { "\"clientId\"", "\"name\"", "\"network\"", "\"nodeIdHex\"", "\"pubKeyHex\"", "\"createdAtUtc\"", "\"revoked\"" })
+            {
                 Assert.Contains(field, raw);
+            }
 
             using var doc = System.Text.Json.JsonDocument.Parse(raw);
             var row = doc.RootElement.GetProperty("clients")[0];

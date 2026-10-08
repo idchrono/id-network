@@ -35,7 +35,11 @@ internal static class CliOptions
             switch (args[i])
             {
                 case "--config":
-                    if (++i >= args.Length) return (null, "error: --config needs a FILE argument");
+                    if (++i >= args.Length)
+                    {
+                        return (null, "error: --config needs a FILE argument");
+                    }
+
                     configPath = args[i];
                     break;
                 case "--web":
@@ -46,22 +50,38 @@ internal static class CliOptions
                     }
                     break; // bare --web = default port
                 case "--web-host":
-                    if (++i >= args.Length) return (null, "error: --web-host needs a HOST argument");
+                    if (++i >= args.Length)
+                    {
+                        return (null, "error: --web-host needs a HOST argument");
+                    }
+
                     webHost = args[i];
                     break;
                 case "--web-token":
-                    if (++i >= args.Length) return (null, "error: --web-token needs a TOKEN argument");
+                    if (++i >= args.Length)
+                    {
+                        return (null, "error: --web-token needs a TOKEN argument");
+                    }
+
                     webToken = args[i];
                     break;
                 case "--stealth": stealthFlag = true; break;
                 case "--exit-node": exitNodeFlag = true; break;
                 case "--no-dns": noDnsFlag = true; break; // plan gateway-doh-dns: this machine will not serve mesh DNS as an exit node
                 case "--doh-url":
-                    if (++i >= args.Length) return (null, "error: --doh-url needs a PROVIDER argument");
+                    if (++i >= args.Length)
+                    {
+                        return (null, "error: --doh-url needs a PROVIDER argument");
+                    }
+
                     dohUrl = args[i];
                     break;
                 default:
-                    if (args[i].StartsWith('-')) return (null, $"unknown option: {args[i]}\n{usage}");
+                    if (args[i].StartsWith('-'))
+                    {
+                        return (null, $"unknown option: {args[i]}\n{usage}");
+                    }
+
                     configPath ??= args[i]; // a bare path = the config file
                     break;
             }
@@ -71,7 +91,9 @@ internal static class CliOptions
 
         // Plan gateway-doh-dns: the provider value must resolve to a real endpoint NOW — a typo should fail at start-up, not mid-session.
         if (dohUrl is not null && IdNet.Client.Storage.GatewayDnsSettings.Resolve(dohUrl) is null)
+        {
             return (null, $"error: --doh-url '{dohUrl}' is not a provider preset or an http(s) URL (presets: cloudflare, google, adguard)");
+        }
 
         // ---- deep link (plan join-links): idnet://join?url=<config url> — the URL-scheme handler's payload -----
         // A bare idnet:// argument (what the join page's "Open in idnet app" button fires) carries the config URL as
@@ -79,7 +101,11 @@ internal static class CliOptions
         if (configPath is not null && configPath.StartsWith("idnet://", StringComparison.OrdinalIgnoreCase))
         {
             var deepLinkUrl = DeepLink.ConfigUrl(configPath);
-            if (deepLinkUrl is null) return (null, $"error: cannot parse the deep link '{configPath}' (want idnet://join?url=<config url>)");
+            if (deepLinkUrl is null)
+            {
+                return (null, $"error: cannot parse the deep link '{configPath}' (want idnet://join?url=<config url>)");
+            }
+
             configPath = deepLinkUrl;
         }
 

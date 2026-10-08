@@ -32,14 +32,24 @@ public sealed class CipherState(byte[] key)
 
     public byte[]? Open(ReadOnlySpan<byte> frame)
     {
-        if (frame.Length < 8 + Crypto.TagLen) return null;
+        if (frame.Length < 8 + Crypto.TagLen)
+        {
+            return null;
+        }
+
         var counter = BinaryPrimitives.ReadUInt64BigEndian(frame[..8]);
 
         // Pre-check replay before trusting the AEAD.
-        if (_started && !IsFresh(counter)) return null;
+        if (_started && !IsFresh(counter))
+        {
+            return null;
+        }
 
         var pt = Crypto.Open(_key, counter, frame[..8], frame[8..]);
-        if (pt is null) return null;
+        if (pt is null)
+        {
+            return null;
+        }
 
         MarkAccepted(counter);
         return pt;
@@ -47,9 +57,17 @@ public sealed class CipherState(byte[] key)
 
     private bool IsFresh(ulong c)
     {
-        if (!_started || c > _highest) return true; // new high watermark
+        if (!_started || c > _highest)
+        {
+            return true; // new high watermark
+        }
+
         var diff = _highest - c;                    // 0..: at or below the highest seen
-        if (diff >= WindowBits) return false;       // too old to track -> reject
+        if (diff >= WindowBits)
+        {
+            return false;       // too old to track -> reject
+        }
+
         return (_window & (1UL << (int)diff)) == 0; // not already accepted
     }
 
@@ -69,7 +87,10 @@ public sealed class CipherState(byte[] key)
         else
         {
             var diff = _highest - c;
-            if (diff < WindowBits) _window |= 1UL << (int)diff;
+            if (diff < WindowBits)
+            {
+                _window |= 1UL << (int)diff;
+            }
         }
     }
 

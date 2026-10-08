@@ -23,14 +23,23 @@ public static class SystemNameservers
 
     private static IReadOnlyList<IPEndPoint>? RealCapture()
     {
-        if (OperatingSystem.IsWindows()) return WinDnsOverride.CaptureUpstreams(); // adapter DNS of the default-route-owning interface — read BEFORE any override is installed, so it IS the original list
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return null;
+        if (OperatingSystem.IsWindows())
+        {
+            return WinDnsOverride.CaptureUpstreams(); // adapter DNS of the default-route-owning interface — read BEFORE any override is installed, so it IS the original list
+        }
+
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        {
+            return null;
+        }
 
         try
         {
             var seen = new List<IPEndPoint>();
             foreach (var raw in File.ReadAllLines(ResolvConfPath))
+            {
                 ParseNameserverLine(raw, seen); // Linux: systemd-resolved's stub at 127.0.0.53; macOS: the same file mDNSResponder regenerates — on a stub host it lists exactly that loopback entry (the escapeNonLocal case)
+            }
 
             return seen.Count > 0 ? [.. seen.Distinct()] : null; // the mesh is IPv4-only — an AAAA stub would break the direct-UDP forwarder
         }
@@ -42,8 +51,15 @@ public static class SystemNameservers
     internal static void ParseNameserverLine(string raw, List<IPEndPoint> seen)
     {
         var line = raw.Trim();
-        if (!line.StartsWith("nameserver", StringComparison.OrdinalIgnoreCase)) return; // skip search/domain/options/comments
+        if (!line.StartsWith("nameserver", StringComparison.OrdinalIgnoreCase))
+        {
+            return; // skip search/domain/options/comments
+        }
+
         var host = line["nameserver".Length..].Trim().Split(' ', '\t').FirstOrDefault() ?? "";
-        if (IPAddress.TryParse(host, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork) seen.Add(new IPEndPoint(ip, 53));
+        if (IPAddress.TryParse(host, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            seen.Add(new IPEndPoint(ip, 53));
+        }
     }
 }

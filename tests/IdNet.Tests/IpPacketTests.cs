@@ -122,8 +122,16 @@ public class IpPacketTests
 
         Assert.True(IpV4.RewriteDestination(pkt.AsSpan(), IPAddress.Parse("203.0.113.7")));
         uint sum = 0; // one's-complement over the whole IP header is all ones when valid (same check as Build_Produces_A_Header_Whose_Checksum_Verifies)
-        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
-        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2)
+        {
+            sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        }
+
+        while ((sum >> 16) != 0)
+        {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+
         Assert.Equal(0xFFFF, (ushort)(sum & 0xFFFF));
     }
 
@@ -209,8 +217,16 @@ public class IpPacketTests
 
         // One's-complement sum over the whole IP header (checksum field included) is all ones when valid.
         uint sum = 0;
-        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
-        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2)
+        {
+            sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        }
+
+        while ((sum >> 16) != 0)
+        {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+
         Assert.Equal(0xFFFF, (ushort)(sum & 0xFFFF));
     }
 
@@ -221,8 +237,16 @@ public class IpPacketTests
         pkt[15] ^= 0xFF; // flip the dst address — a receiver's checksum check must now fail
 
         uint sum = 0;
-        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
-        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2)
+        {
+            sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        }
+
+        while ((sum >> 16) != 0)
+        {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+
         Assert.NotEqual(0xFFFF, (ushort)(sum & 0xFFFF));
     }
 

@@ -14,7 +14,10 @@ public static class MacNetConfig
     /// rewritten <c>route(8)</c> no longer resolves interface names as gateways via gethostbyname).</summary>
     public static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16")
     {
-        foreach (var (cmd, args) in ConfigureCommands(iface, ip, subnet)) RunIpc(cmd, args);
+        foreach (var (cmd, args) in ConfigureCommands(iface, ip, subnet))
+        {
+            RunIpc(cmd, args);
+        }
     }
 
     /// <summary>The ordered commands for <see cref="ConfigureInterface"/> (exposed for tests; no execution).</summary>
@@ -40,8 +43,15 @@ public static class MacNetConfig
         var gw = ResolveGateway(serverIp);
         // Without the physical gateway there is no escape route for idnet's own traffic — installing the /1
         // defaults would black-hole the control link within a minute. Refuse; the caller falls back to split mode.
-        if (gw is null) throw new InvalidOperationException($"could not resolve the physical gateway for {serverIp}");
-        foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw, overlayIp, localSubnets)) RunIpc(cmd, args);
+        if (gw is null)
+        {
+            throw new InvalidOperationException($"could not resolve the physical gateway for {serverIp}");
+        }
+
+        foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw, overlayIp, localSubnets))
+        {
+            RunIpc(cmd, args);
+        }
     }
 
     /// <summary>The ordered commands for <see cref="SetupFullTunnel"/> (exposed for tests; no execution).</summary>
@@ -54,13 +64,24 @@ public static class MacNetConfig
             foreach (var cidr in localSubnets)
             {
                 var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
-                if (gw is not null) list.Add(("route", $"add -net {trimmed} {gw}"));
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
+                if (gw is not null)
+                {
+                    list.Add(("route", $"add -net {trimmed} {gw}"));
+                }
             }
         }
         list.Add(("route", $"add -net 0.0.0.0/1 {tunGw}"));
         list.Add(("route", $"add -net 128.0.0.0/1 {tunGw}"));
-        if (gw is not null) list.Add(("route", $"add -host {serverIp} {gw}"));
+        if (gw is not null)
+        {
+            list.Add(("route", $"add -host {serverIp} {gw}"));
+        }
+
         return list;
     }
 
@@ -68,7 +89,10 @@ public static class MacNetConfig
     /// removed too; without it the /1 defaults are flushed (crash recovery — <c>cleanup-routing</c>).</summary>
     public static void TeardownFullTunnel(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
     {
-        foreach (var (cmd, args) in TeardownCommands(serverIp, localSubnets)) RunIpcQuiet(cmd, args);
+        foreach (var (cmd, args) in TeardownCommands(serverIp, localSubnets))
+        {
+            RunIpcQuiet(cmd, args);
+        }
     }
 
     internal static IReadOnlyList<(string Cmd, string Args)> TeardownCommands(IPAddress? serverIp, IReadOnlyList<string>? localSubnets = null)
@@ -79,11 +103,19 @@ public static class MacNetConfig
             foreach (var cidr in localSubnets)
             {
                 var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
                 list.Add(("route", $"delete -net {trimmed}"));
             }
         }
-        if (serverIp is not null) list.Add(("route", $"delete -host {serverIp}"));
+        if (serverIp is not null)
+        {
+            list.Add(("route", $"delete -host {serverIp}"));
+        }
+
         list.Add(("route", "delete -net 0.0.0.0/1"));
         list.Add(("route", "delete -net 128.0.0.0/1"));
         return list;
@@ -104,15 +136,26 @@ public static class MacNetConfig
     public static void InstallGlobalTunnelDefault(IPAddress serverIp, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null)
     {
         var gw = ResolveGateway(serverIp); // MUST precede the /1 install — afterwards `route get` returns the tunnel itself
-        if (gw is null) throw new InvalidOperationException($"could not resolve the physical gateway for {serverIp}");
+        if (gw is null)
+        {
+            throw new InvalidOperationException($"could not resolve the physical gateway for {serverIp}");
+        }
+
         RunIpcQuiet("route", $"delete -host {serverIp}"); // converge over stale state, like SetupFullTunnel's teardown-first
         if (localSubnets is not null)
+        {
             foreach (var cidr in localSubnets)
             {
                 var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
                 RunIpc("route", $"add -net {trimmed} {gw}"); // LAN stays physical — mirrors FullTunnelCommands' order (before the /1s)
             }
+        }
+
         RunIpc("route", $"add -host {serverIp} {gw}");
         RunIpcQuiet("route", "delete -net 0.0.0.0/1");
         RunIpcQuiet("route", "delete -net 128.0.0.0/1");
@@ -124,15 +167,25 @@ public static class MacNetConfig
     public static void RemoveGlobalTunnelDefault(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
     {
         if (localSubnets is not null)
+        {
             foreach (var cidr in localSubnets)
             {
                 var trimmed = cidr.Trim();
-                if (trimmed.Length == 0) continue;
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
                 RunIpcQuiet("route", $"delete -net {trimmed}"); // stale ones are harmless either way — this keeps `route -n get` honest
             }
+        }
+
         RunIpcQuiet("route", "delete -net 0.0.0.0/1");
         RunIpcQuiet("route", "delete -net 128.0.0.0/1");
-        if (serverIp is not null) RunIpcQuiet("route", $"delete -host {serverIp}"); // the escape route goes with its /1s — in local-default mode idnet's own traffic takes the physical default naturally
+        if (serverIp is not null)
+        {
+            RunIpcQuiet("route", $"delete -host {serverIp}"); // the escape route goes with its /1s — in local-default mode idnet's own traffic takes the physical default naturally
+        }
     }
 
     public static void AddDirectRoute(IPAddress ip, IPAddress physicalGw) { RunIpcQuiet("route", $"delete -host {ip}"); RunIpc("route", DirectHostRouteCommand(ip, physicalGw)); } // delete-then-add: idempotent over stale state
@@ -178,7 +231,7 @@ public static class MacNetConfig
     /// crash recovery. Only ever removes the file this client writes.</summary>
     public static void RemoveResolver()
     {
-        try { if (File.Exists(ResolverPath)) File.Delete(ResolverPath); } catch { /* best effort */ }
+        try { if (File.Exists(ResolverPath)) { File.Delete(ResolverPath); } } catch { /* best effort */ }
     }
 
     /// <summary>The gateway that would carry traffic to <paramref name="serverIp"/> on the CURRENT (physical)
@@ -196,7 +249,9 @@ public static class MacNetConfig
                 // route(8) indents its fields ("    gateway: 192.168.x.x") — trim before matching, or this never hits on macOS.
                 var t = line.TrimStart();
                 if (t.StartsWith("gateway:", StringComparison.Ordinal))
+                {
                     return IPAddress.Parse(t["gateway:".Length..].Trim());
+                }
             }
             p.WaitForExit();
             return null;
@@ -228,7 +283,10 @@ public static class MacNetConfig
         {
             // route(8) indents its fields ("    interface: en0") — trim before matching, or this never hits on macOS.
             var t = line.TrimStart();
-            if (t.StartsWith("interface:", StringComparison.Ordinal)) return t["interface:".Length..].Trim();
+            if (t.StartsWith("interface:", StringComparison.Ordinal))
+            {
+                return t["interface:".Length..].Trim();
+            }
         }
         return null;
     }
@@ -237,7 +295,11 @@ public static class MacNetConfig
     /// octet — <c>new IPAddress(uint)</c> reads the uint little-endian, so a uint mask comes out byte-reversed.</summary>
     public static string Netmask(int prefix)
     {
-        if (prefix is < 0 or > 32) prefix = 16;
+        if (prefix is < 0 or > 32)
+        {
+            prefix = 16;
+        }
+
         var octets = new byte[4];
         for (var i = 0; i < 4; i++)
         {
@@ -255,7 +317,10 @@ public static class MacNetConfig
         using var p = Process.Start(psi)!;
         string err = p.StandardError.ReadToEnd();
         p.WaitForExit();
-        if (p.ExitCode != 0) throw new Exception($"`{command} {arguments}` failed: {err.Trim()}");
+        if (p.ExitCode != 0)
+        {
+            throw new Exception($"`{command} {arguments}` failed: {err.Trim()}");
+        }
     }
 
     public static void RunIpcQuiet(string command, string arguments)

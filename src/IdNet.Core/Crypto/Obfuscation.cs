@@ -37,7 +37,10 @@ public sealed class StealthBox : IDisposable
         var ct = new byte[pt.Length];
         var tag = new byte[16];
         var noAd = Array.Empty<byte>();
-        lock (_gate) _cipher.Encrypt(nonce, pt, ct, tag, noAd); // matches Crypto.Seal's overload: (nonce, plaintext, ciphertext, tag, associatedData)
+        lock (_gate)
+        {
+            _cipher.Encrypt(nonce, pt, ct, tag, noAd); // matches Crypto.Seal's overload: (nonce, plaintext, ciphertext, tag, associatedData)
+        }
 
         var box = new byte[NonceLen + ct.Length + 16];
         nonce.CopyTo(box, 0);
@@ -50,15 +53,27 @@ public sealed class StealthBox : IDisposable
     public bool TryOpen(ReadOnlySpan<byte> packet, out byte[] payload)
     {
         payload = [];
-        if (packet.Length < NonceLen + 17) return false; // nonce + at least [padLen][tag]
+        if (packet.Length < NonceLen + 17)
+        {
+            return false; // nonce + at least [padLen][tag]
+        }
+
         try
         {
             int ctLen = packet.Length - NonceLen - 16;
             var pt = new byte[ctLen];
             var noAd = Array.Empty<byte>();
-            lock (_gate) _cipher.Decrypt(packet[..NonceLen].ToArray(), packet.Slice(NonceLen, ctLen).ToArray(), packet[^16..].ToArray(), pt, noAd); // (nonce, ciphertext, tag, plaintext, associatedData) — same as Crypto.Open
+            lock (_gate)
+            {
+                _cipher.Decrypt(packet[..NonceLen].ToArray(), packet.Slice(NonceLen, ctLen).ToArray(), packet[^16..].ToArray(), pt, noAd); // (nonce, ciphertext, tag, plaintext, associatedData) — same as Crypto.Open
+            }
+
             int padLen = pt[0];
-            if (pt.Length < 1 + padLen) return false; // truncated — not our box
+            if (pt.Length < 1 + padLen)
+            {
+                return false; // truncated — not our box
+            }
+
             payload = pt[1..^padLen];
             return true;
         }

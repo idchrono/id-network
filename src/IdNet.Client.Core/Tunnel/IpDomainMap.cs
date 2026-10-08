@@ -76,7 +76,10 @@ public sealed class IpDomainMap : IDisposable
     public void Record(string name, IReadOnlyCollection<IPAddress> ips, int ttlSeconds)
     {
         var domain = (name ?? "").TrimEnd('.').ToLowerInvariant();
-        if (domain.Length == 0 || ips.Count == 0) return;
+        if (domain.Length == 0 || ips.Count == 0)
+        {
+            return;
+        }
 
         lock (_captureGate) // the capture registry: one count per resolver answer, LRU-capped by last-seen
         {
@@ -92,7 +95,10 @@ public sealed class IpDomainMap : IDisposable
         lock (_recentGate) // the observation ring: newest first so the UI shows what just happened
         {
             _recent.Insert(0, new Observation(domain, ips.First().ToString(), DateTime.UtcNow)); // non-empty: guarded above
-            if (_recent.Count > RecentLimit) _recent.RemoveAt(_recent.Count - 1);
+            if (_recent.Count > RecentLimit)
+            {
+                _recent.RemoveAt(_recent.Count - 1);
+            }
         }
 
         var expiry = DateTime.UtcNow.AddSeconds(Math.Clamp(ttlSeconds, _minTtl, _maxTtl)).Ticks;
@@ -110,7 +116,11 @@ public sealed class IpDomainMap : IDisposable
 
     private static void RefreshOrAdd(List<Entry> list, string domain, long expiry)
     {
-        for (var i = 0; i < list.Count; i++) if (list[i].Domain == domain) { list[i] = new Entry(domain, expiry); return; }
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (list[i].Domain == domain) { list[i] = new Entry(domain, expiry); return; }
+        }
+
         list.Add(new Entry(domain, expiry));
     }
 
@@ -118,14 +128,26 @@ public sealed class IpDomainMap : IDisposable
     /// hot path calls this per packet: reads take the per-IP lock and filter by expiry lazily.</summary>
     public IReadOnlyList<string> DomainsFor(IPAddress ip)
     {
-        if (!_map.TryGetValue(ip, out var list)) return [];
+        if (!_map.TryGetValue(ip, out var list))
+        {
+            return [];
+        }
+
         lock (list)
         {
             var now = DateTime.UtcNow.Ticks;
             RemoveExpired(list, now);
-            if (list.Count == 0) return [];
+            if (list.Count == 0)
+            {
+                return [];
+            }
+
             var names = new string[list.Count];
-            for (var i = 0; i < list.Count; i++) names[i] = list[i].Domain;
+            for (var i = 0; i < list.Count; i++)
+            {
+                names[i] = list[i].Domain;
+            }
+
             return names;
         }
     }
@@ -137,11 +159,21 @@ public sealed class IpDomainMap : IDisposable
         var now = DateTime.UtcNow.Ticks;
         var ips = new List<IPAddress>();
         foreach (var kv in _map)
+        {
             lock (kv.Value)
             {
                 RemoveExpired(kv.Value, now); // sweep as we go — a dead IP must not steer routes
-                if (kv.Value.Count > 0) ips.Add(kv.Key); else TryRemoveIfEmpty(kv.Key);
+                if (kv.Value.Count > 0)
+                {
+                    ips.Add(kv.Key);
+                }
+                else
+                {
+                    TryRemoveIfEmpty(kv.Key);
+                }
             }
+        }
+
         return ips;
     }
 
@@ -149,7 +181,13 @@ public sealed class IpDomainMap : IDisposable
     /// proves to a user that their machine's DNS answers are actually being observed while rules are active.</summary>
     public IReadOnlyList<Observation> Recent
     {
-        get { lock (_recentGate) return _recent.ToList(); }
+        get
+        {
+            lock (_recentGate)
+            {
+                return _recent.ToList();
+            }
+        }
     }
 
     /// <summary>Drops the least-recently-seen captured domain (called with <c>_captureGate</c> held while at the cap). True when it removed one.</summary>
@@ -158,26 +196,37 @@ public sealed class IpDomainMap : IDisposable
         string? oldest = null;
         var oldestAt = DateTime.MaxValue;
         foreach (var kv in _captured)
+        {
             if (kv.Value.LastSeenUtc < oldestAt) { oldestAt = kv.Value.LastSeenUtc; oldest = kv.Key; }
+        }
+
         return oldest is not null && _captured.Remove(oldest);
     }
 
     /// <summary>How many unique domains this session has captured so far — the badge count for the UI's capture table.</summary>
-    public int CaptureCount { get { lock (_captureGate) return _captured.Count; } }
+    public int CaptureCount { get { lock (_captureGate) { return _captured.Count; } } }
 
     /// <summary>The full capture registry as an ordered snapshot, most-recently-seen first (plan exit-node-domain-capture):
     /// what the web API and CLI turn into rules. A copy — safe to iterate off this object.</summary>
     public IReadOnlyList<CapturedDomain> CapturedDomains()
     {
         lock (_captureGate)
+        {
             return _captured.Select(kv => new CapturedDomain(kv.Key, kv.Value.Count, kv.Value.FirstSeenUtc, kv.Value.LastSeenUtc))
                 .OrderByDescending(d => d.LastSeenUtc).ThenBy(d => d.Domain)
                 .ToList();
+        }
     }
 
     /// <summary>Empties the capture registry only — a fresh round (a new observing session starts one; the UI/CLI Clear does it
     /// mid-session WITHOUT reconnect). The live IP→domain routing entries keep their TTL behavior untouched.</summary>
-    public void ClearCapture() { lock (_captureGate) _captured.Clear(); }
+    public void ClearCapture()
+    {
+        lock (_captureGate)
+        {
+            _captured.Clear();
+        }
+    }
 
     /// <summary>The number of LIVE (unexpired) name→IP mappings currently steering traffic — 0 means the observation is
     /// either not running or nothing has resolved yet. Counts lazily-expired entries out, like every other read.</summary>
@@ -188,11 +237,14 @@ public sealed class IpDomainMap : IDisposable
             var now = DateTime.UtcNow.Ticks;
             var n = 0;
             foreach (var kv in _map)
+            {
                 lock (kv.Value)
                 {
                     RemoveExpired(kv.Value, now);
                     n += kv.Value.Count;
                 }
+            }
+
             return n;
         }
     }
@@ -204,24 +256,45 @@ public sealed class IpDomainMap : IDisposable
         var now = DateTime.UtcNow.Ticks;
         var removedAny = false;
         foreach (var kv in _map)
+        {
             lock (kv.Value)
+            {
                 if (RemoveExpired(kv.Value, now)) { TryRemoveIfEmpty(kv.Key); removedAny = true; }
-        if (removedAny) Changed?.Invoke();
+            }
+        }
+
+        if (removedAny)
+        {
+            Changed?.Invoke();
+        }
     }
 
     private static bool RemoveExpired(List<Entry> list, long nowTicks)
     {
         var removed = false;
         for (var i = list.Count - 1; i >= 0; i--)
+        {
             if (list[i].ExpiresAtUtcTicks <= nowTicks) { list.RemoveAt(i); removed = true; }
+        }
+
         return removed;
     }
 
     /// <summary>Drops an IP whose list is empty — under its lock, so a concurrent Record cannot lose entries to the removal.</summary>
     private void TryRemoveIfEmpty(IPAddress ip)
     {
-        if (!_map.TryGetValue(ip, out var list)) return;
-        lock (list) if (list.Count == 0) _map.TryRemove(ip, out _);
+        if (!_map.TryGetValue(ip, out var list))
+        {
+            return;
+        }
+
+        lock (list)
+        {
+            if (list.Count == 0)
+            {
+                _map.TryRemove(ip, out _);
+            }
+        }
     }
 
     private List<Entry> GetList(IPAddress ip) => _map.GetOrAdd(ip, _ => new List<Entry>());

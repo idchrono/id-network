@@ -47,7 +47,11 @@ public class StealthInteropTests
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met in time");
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("condition not met in time");
+            }
+
             await Task.Delay(20);
         }
     }
@@ -68,7 +72,10 @@ public class StealthInteropTests
                 var tail = string.Join("\n", diags.ToArray()[^Math.Min(25, diags.Count)..]);
                 throw new TimeoutException($"step '{step}': payload '{expected}' never arrived.\n{tail}");
             }
-            if (pkt.Length >= 20 && Encoding.UTF8.GetString(pkt[20..]) == expected) return;
+            if (pkt.Length >= 20 && Encoding.UTF8.GetString(pkt[20..]) == expected)
+            {
+                return;
+            }
         }
     }
 

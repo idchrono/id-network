@@ -23,7 +23,11 @@ public static class DohProviders
     /// must be an http(s) URL (the DoH client POSTs there). Null when unresolvable.</summary>
     public static string? Resolve(string? urlOrPreset)
     {
-        if (string.IsNullOrWhiteSpace(urlOrPreset)) return null;
+        if (string.IsNullOrWhiteSpace(urlOrPreset))
+        {
+            return null;
+        }
+
         var v = urlOrPreset.Trim();
         switch (v.ToLowerInvariant())
         {
@@ -31,7 +35,11 @@ public static class DohProviders
             case "google": return GoogleUrl;
             case "adguard": return AdGuardUnfilteredUrl;
             default:
-                if (Uri.TryCreate(v, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp)) return v;
+                if (Uri.TryCreate(v, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp))
+                {
+                    return v;
+                }
+
                 return null;
         }
     }

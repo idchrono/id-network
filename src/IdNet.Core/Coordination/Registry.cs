@@ -22,12 +22,19 @@ public sealed record NetworkInfo(string NetworkId, string Name, string Subnet)
     /// rules — enforced here once instead of in every consumer (T1 generates, T6 parses).</summary>
     public static bool IsSafeLabel(string s)
     {
-        if (s is null || s.Length is < 1 or > 32) return false;
+        if (s is null || s.Length is < 1 or > 32)
+        {
+            return false;
+        }
+
         for (int i = 0; i < s.Length; i++)
         {
             char c = s[i];
             bool alnum = c is >= 'a' and <= 'z' or >= '0' and <= '9';
-            if (!alnum && !(c == '-' && i > 0 && i < s.Length - 1)) return false; // hyphen only in the middle
+            if (!alnum && !(c == '-' && i > 0 && i < s.Length - 1))
+            {
+                return false; // hyphen only in the middle
+            }
         }
         return true;
     }
@@ -188,13 +195,28 @@ public sealed class InMemoryNetworkRegistry : INetworkRegistry, IDeviceDirectory
 
     // ---- INetworkRegistry ----------------------------------------------------------------
 
-    public IReadOnlyList<NetworkInfo> GetNetworks() { lock (_gate) return [.. _networks.Values]; }
+    public IReadOnlyList<NetworkInfo> GetNetworks()
+    {
+        lock (_gate)
+        {
+            return [.. _networks.Values];
+        }
+    }
 
-    public NetworkInfo? FindNetwork(string networkId) { lock (_gate) return _networks.TryGetValue(networkId, out var n) ? n : null; }
+    public NetworkInfo? FindNetwork(string networkId)
+    {
+        lock (_gate)
+        {
+            return _networks.TryGetValue(networkId, out var n) ? n : null;
+        }
+    }
 
     public IReadOnlyList<DeviceStatus> GetDevices(string networkId)
     {
-        lock (_gate) return _devices.TryGetValue(networkId, out var list) ? [.. list] : [];
+        lock (_gate)
+        {
+            return _devices.TryGetValue(networkId, out var list) ? [.. list] : [];
+        }
     }
 
     // ---- test/dev mutators -----------------------------------------------------------------
@@ -202,15 +224,29 @@ public sealed class InMemoryNetworkRegistry : INetworkRegistry, IDeviceDirectory
     /// <summary>Register a configured network. Throws on an unsafe id (labels double as DNS labels) or duplicate.</summary>
     public void AddNetwork(NetworkInfo info)
     {
-        if (!NetworkInfo.IsSafeLabel(info.NetworkId)) throw new ArgumentException($"network id '{info.NetworkId}' is not a safe label");
+        if (!NetworkInfo.IsSafeLabel(info.NetworkId))
+        {
+            throw new ArgumentException($"network id '{info.NetworkId}' is not a safe label");
+        }
+
         lock (_gate)
         {
-            if (!_networks.TryAdd(info.NetworkId, info)) throw new ArgumentException($"network '{info.NetworkId}' already exists");
+            if (!_networks.TryAdd(info.NetworkId, info))
+            {
+                throw new ArgumentException($"network '{info.NetworkId}' already exists");
+            }
+
             _devices[info.NetworkId] = [];
         }
     }
 
-    public bool RemoveNetwork(string networkId) { lock (_gate) return _networks.Remove(networkId) && _devices.Remove(networkId); }
+    public bool RemoveNetwork(string networkId)
+    {
+        lock (_gate)
+        {
+            return _networks.Remove(networkId) && _devices.Remove(networkId);
+        }
+    }
 
     /// <summary>Add or refresh a member. Fires Joined=true only on first appearance (mirrors the server's rule:
     /// reconnects are not new joins). Returns true when the device is new.</summary>
@@ -218,11 +254,26 @@ public sealed class InMemoryNetworkRegistry : INetworkRegistry, IDeviceDirectory
     {
         lock (_gate)
         {
-            if (!_devices.TryGetValue(networkId, out var list)) throw new InvalidOperationException($"unknown network '{networkId}'");
+            if (!_devices.TryGetValue(networkId, out var list))
+            {
+                throw new InvalidOperationException($"unknown network '{networkId}'");
+            }
+
             int at = list.FindIndex(d => d.NodeIdHex == device.NodeIdHex);
             bool isNew = at < 0;
-            if (isNew) list.Add(device); else list[at] = device; // refresh in place keeps resolution order stable across updates
-            if (!isNew) return false;
+            if (isNew)
+            {
+                list.Add(device);
+            }
+            else
+            {
+                list[at] = device; // refresh in place keeps resolution order stable across updates
+            }
+
+            if (!isNew)
+            {
+                return false;
+            }
         }
         PresenceChanged?.Invoke(new DeviceEvent(true, networkId, device.NodeIdHex, device.Name, device.OverlayIp)); // outside the lock: handlers may call back into us
         return true;
@@ -235,9 +286,17 @@ public sealed class InMemoryNetworkRegistry : INetworkRegistry, IDeviceDirectory
         DeviceStatus? last = null;
         lock (_gate)
         {
-            if (!_devices.TryGetValue(networkId, out var list)) return false;
+            if (!_devices.TryGetValue(networkId, out var list))
+            {
+                return false;
+            }
+
             int at = list.FindIndex(d => d.NodeIdHex == nodeIdHex);
-            if (at < 0) return false;
+            if (at < 0)
+            {
+                return false;
+            }
+
             last = list[at]; list.RemoveAt(at);
         }
         PresenceChanged?.Invoke(new DeviceEvent(false, networkId, nodeIdHex, last!.Name, last.OverlayIp)); // outside the lock — same re-entrancy rule
@@ -249,12 +308,19 @@ public sealed class InMemoryNetworkRegistry : INetworkRegistry, IDeviceDirectory
     public bool TryResolve(string networkId, string deviceName, out string? overlayIp)
     {
         lock (_gate)
+        {
             if (_devices.TryGetValue(networkId, out var list))
+            {
                 foreach (var d in list)
+                {
                     if (string.Equals(d.Name, deviceName, StringComparison.OrdinalIgnoreCase))
                     {
                         overlayIp = d.OverlayIp; return true; // only registered members resolve: offline == NXDOMAIN by construction
                     }
+                }
+            }
+        }
+
         overlayIp = null; return false;
     }
 }

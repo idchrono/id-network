@@ -74,7 +74,11 @@ public sealed class ExitRoutingPolicy
     public void Set(string? defaultGateway, IEnumerable<ExitNodeRule> rules, bool wantsObservation)
     {
         var next = Compile(defaultGateway, rules, wantsObservation);
-        if (next.Fingerprint == Volatile.Read(ref _snapshot).Fingerprint) return; // unchanged — no swap, no event
+        if (next.Fingerprint == Volatile.Read(ref _snapshot).Fingerprint)
+        {
+            return; // unchanged — no swap, no event
+        }
+
         Volatile.Write(ref _snapshot, next);
         Changed?.Invoke();
     }
@@ -85,12 +89,25 @@ public sealed class ExitRoutingPolicy
     public IReadOnlyList<string> Candidates(IReadOnlyCollection<string>? domains)
     {
         var s = Volatile.Read(ref _snapshot);
-        if (s.Rules.Length == 0 && s.Default is null) return [];
+        if (s.Rules.Length == 0 && s.Default is null)
+        {
+            return [];
+        }
 
         var result = new List<string>(s.Rules.Length + (s.Default is null ? 0 : 1));
         foreach (var r in s.Rules)
-            if (domains is { Count: > 0 } && MatchesAny(r.Pattern, domains)) AddUnique(result, r.Gateway);
-        if (s.Default is not null) AddUnique(result, s.Default);
+        {
+            if (domains is { Count: > 0 } && MatchesAny(r.Pattern, domains))
+            {
+                AddUnique(result, r.Gateway);
+            }
+        }
+
+        if (s.Default is not null)
+        {
+            AddUnique(result, s.Default);
+        }
+
         return result;
     }
 
@@ -100,9 +117,19 @@ public sealed class ExitRoutingPolicy
     public string? FirstRuleMatch(IReadOnlyCollection<string>? domains)
     {
         var s = Volatile.Read(ref _snapshot);
-        if (s.Rules.Length == 0 || domains is not { Count: > 0 }) return null;
+        if (s.Rules.Length == 0 || domains is not { Count: > 0 })
+        {
+            return null;
+        }
+
         foreach (var r in s.Rules)
-            if (MatchesAny(r.Pattern, domains)) return r.Gateway;
+        {
+            if (MatchesAny(r.Pattern, domains))
+            {
+                return r.Gateway;
+            }
+        }
+
         return null;
     }
 
@@ -112,10 +139,20 @@ public sealed class ExitRoutingPolicy
     public IReadOnlyList<string> MatchingRuleGateways(IReadOnlyCollection<string>? domains)
     {
         var s = Volatile.Read(ref _snapshot);
-        if (s.Rules.Length == 0 || domains is not { Count: > 0 }) return [];
+        if (s.Rules.Length == 0 || domains is not { Count: > 0 })
+        {
+            return [];
+        }
+
         var result = new List<string>();
         foreach (var r in s.Rules)
-            if (MatchesAny(r.Pattern, domains)) AddUnique(result, r.Gateway);
+        {
+            if (MatchesAny(r.Pattern, domains))
+            {
+                AddUnique(result, r.Gateway);
+            }
+        }
+
         return result;
     }
 
@@ -124,7 +161,14 @@ public sealed class ExitRoutingPolicy
 
     private static void AddUnique(List<string> list, string gateway)
     {
-        for (var i = 0; i < list.Count; i++) if (list[i] == gateway) return;
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (list[i] == gateway)
+            {
+                return;
+            }
+        }
+
         list.Add(gateway);
     }
 
@@ -134,8 +178,10 @@ public sealed class ExitRoutingPolicy
     {
         var compiled = new List<CompiledRule>();
         foreach (var r in rules)
+        {
             try { compiled.Add(new CompiledRule(new Regex(r.Pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), r.Gateway)); }
             catch (ArgumentException ex) { throw new ArgumentException($"rule '{r.Id}': bad pattern '{r.Pattern}': {ex.Message}", nameof(rules)); }
+        }
 
         // Content identity for the no-op check: observation wish + default + every rule's raw pattern and gateway, in order.
         // Rule ids are deliberately excluded — a re-save that mints fresh ids over identical content is not a change; the

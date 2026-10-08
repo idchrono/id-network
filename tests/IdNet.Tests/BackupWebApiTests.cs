@@ -185,7 +185,11 @@ public class BackupWebApiTests : IAsyncLifetime
         {
             var first = http.SendAsync(Req(HttpMethod.Post, "/api/backups"));
             var deadline = DateTime.UtcNow.AddSeconds(10);
-            while (!gated.Running && DateTime.UtcNow < deadline) await Task.Delay(10);
+            while (!gated.Running && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+
             Assert.True(gated.Running, "the gated run should be in flight");
 
             using var second = await http.SendAsync(Req(HttpMethod.Post, "/api/backups"));
@@ -262,7 +266,11 @@ public class BackupWebApiTests : IAsyncLifetime
         while ((line = await reader.ReadLineAsync()) is not null)
         {
             sb.AppendLine(line);
-            if (line == "event: backup") continue; // its data line is the next one
+            if (line == "event: backup")
+            {
+                continue; // its data line is the next one
+            }
+
             if (line.StartsWith("data: ", StringComparison.Ordinal)) { got = true; break; }
         }
         Assert.True(got, "the stream should have carried a backup event:\n" + sb);

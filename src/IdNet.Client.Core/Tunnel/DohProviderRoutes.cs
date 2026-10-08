@@ -51,7 +51,7 @@ public sealed class DohProviderRoutes : IDisposable
     public bool Owns(IPAddress ip) => _pins.Contains(ip);
 
     /// <summary>What is installed right now (tests, status).</summary>
-    public IReadOnlyList<IPAddress> Applied { get { lock (_gate) return [.. _applied]; } }
+    public IReadOnlyList<IPAddress> Applied { get { lock (_gate) { return [.. _applied]; } } }
 
     /// <summary>Replace the pinned set and remove routes for addresses no longer pinned — but do NOT add the new ones yet:
     /// the caller first lets LocalExitRouter drop any route of its own for the newly excluded IPs, then calls <see cref="Apply"/>.</summary>
@@ -59,7 +59,11 @@ public sealed class DohProviderRoutes : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             _pins = [.. pins];
             foreach (var ip in _applied.Except(Wanted()).ToList()) { Remove(ip); _applied.Remove(ip); }
             SaveState();
@@ -78,12 +82,30 @@ public sealed class DohProviderRoutes : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             var want = Wanted();
             foreach (var ip in _applied.Except(want).ToList()) { Remove(ip); _applied.Remove(ip); }
             foreach (var ip in want.Except(_applied).ToList())
-                try { if (_direct) _platform.AddDirectRoute(ip); else _platform.AddTunnelRoute(ip); _applied.Add(ip); }
+            {
+                try
+                {
+                    if (_direct)
+                    {
+                        _platform.AddDirectRoute(ip);
+                    }
+                    else
+                    {
+                        _platform.AddTunnelRoute(ip);
+                    }
+                    _applied.Add(ip);
+                }
                 catch (Exception e) { _diag($"could not install a {(_direct ? "direct" : "tunnel")} route for the DoH provider {ip}: {e.Message} — retried on the next re-pin or routing-mode change"); }
+            }
+
             SaveState();
         }
     }
@@ -92,7 +114,18 @@ public sealed class DohProviderRoutes : IDisposable
 
     private void Remove(IPAddress ip)
     {
-        try { if (_direct) _platform.RemoveDirectRoute(ip); else _platform.RemoveTunnelRoute(ip); } catch { /* best effort by contract */ }
+        try
+        {
+            if (_direct)
+            {
+                _platform.RemoveDirectRoute(ip);
+            }
+            else
+            {
+                _platform.RemoveTunnelRoute(ip);
+            }
+        }
+        catch { /* best effort by contract */ }
     }
 
     /// <summary>Session end: remove everything installed (best effort) and delete the state file.</summary>
@@ -100,9 +133,17 @@ public sealed class DohProviderRoutes : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             _disposed = true;
-            foreach (var ip in _applied) Remove(ip);
+            foreach (var ip in _applied)
+            {
+                Remove(ip);
+            }
+
             _applied = [];
             _pins = [];
         }
@@ -117,7 +158,11 @@ public sealed class DohProviderRoutes : IDisposable
         {
             if (_applied.Count == 0) { DeleteStateFile(_statePath); return; } // nothing for crash recovery to remove
             var dir = Path.GetDirectoryName(_statePath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
             var ips = _applied.Select(ip => ip.ToString()).ToList();
             var tmp = _statePath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(_direct ? new State(ips, []) : new State([], ips)));
@@ -137,8 +182,21 @@ public sealed class DohProviderRoutes : IDisposable
             {
                 State? loaded;
                 try { loaded = JsonSerializer.Deserialize<State>(File.ReadAllText(path)); } catch { loaded = null; } // corrupt → nothing to clean; deleted below
-                foreach (var s in loaded?.Direct ?? []) if (IPAddress.TryParse(s, out var ip)) try { platform.RemoveDirectRoute(ip); } catch { /* best effort */ }
-                foreach (var s in loaded?.Tunnel ?? []) if (IPAddress.TryParse(s, out var ip)) try { platform.RemoveTunnelRoute(ip); } catch { /* best effort */ }
+                foreach (var s in loaded?.Direct ?? [])
+                {
+                    if (IPAddress.TryParse(s, out var ip))
+                    {
+                        try { platform.RemoveDirectRoute(ip); } catch { /* best effort */ }
+                    }
+                }
+
+                foreach (var s in loaded?.Tunnel ?? [])
+                {
+                    if (IPAddress.TryParse(s, out var ip))
+                    {
+                        try { platform.RemoveTunnelRoute(ip); } catch { /* best effort */ }
+                    }
+                }
             }
         }
         catch { /* crash recovery must never throw */ }
@@ -147,6 +205,6 @@ public sealed class DohProviderRoutes : IDisposable
 
     private static void DeleteStateFile(string path)
     {
-        try { if (File.Exists(path)) File.Delete(path); } catch { /* best effort */ }
+        try { if (File.Exists(path)) { File.Delete(path); } } catch { /* best effort */ }
     }
 }

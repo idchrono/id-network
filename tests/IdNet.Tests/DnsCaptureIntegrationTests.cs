@@ -24,7 +24,11 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met in time");
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("condition not met in time");
+            }
+
             await Task.Delay(20).WaitAsync(ct);
         }
     }
@@ -92,8 +96,20 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() => Log("cleanup-routing");
 
-        private void Log(string what) { lock (_gate) _calls.Add(what); }
-        public int Count(string prefix) { lock (_gate) return _calls.Count(c => c.StartsWith(prefix, StringComparison.Ordinal)); }
+        private void Log(string what)
+        {
+            lock (_gate)
+            {
+                _calls.Add(what);
+            }
+        }
+        public int Count(string prefix)
+        {
+            lock (_gate)
+            {
+                return _calls.Count(c => c.StartsWith(prefix, StringComparison.Ordinal));
+            }
+        }
     }
 
     /// <summary>A scripted upstream resolver: NOERROR/A for every query — the forwarding target our override points at.</summary>
@@ -390,7 +406,10 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
 
         obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped-observe-only"));
         var deadline = DateTime.UtcNow.AddSeconds(8);
-        while (!col1.Has("unmapped-observe-only") && DateTime.UtcNow < deadline) await Task.Delay(50).WaitAsync(cts.Token);
+        while (!col1.Has("unmapped-observe-only") && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50).WaitAsync(cts.Token);
+        }
 
         Assert.True(col1.Has("unmapped-observe-only"), "the default gateway must receive unmapped egress exactly as today"); // the wish changed nothing about selection
         Assert.False(col2.Has("unmapped-observe-only"));                                                            // …and it leaked nowhere else
@@ -409,8 +428,20 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
     {
         private readonly object _gate = new();
         private readonly List<string> _markers = [];
-        public void Record(string marker) { lock (_gate) _markers.Add(marker); }
-        public bool Has(string marker) { lock (_gate) return _markers.Contains(marker); }
+        public void Record(string marker)
+        {
+            lock (_gate)
+            {
+                _markers.Add(marker);
+            }
+        }
+        public bool Has(string marker)
+        {
+            lock (_gate)
+            {
+                return _markers.Contains(marker);
+            }
+        }
     }
 
     public async ValueTask DisposeAsync() => await Task.CompletedTask; // per-test fixtures are disposed inside each test — nothing class-level to release

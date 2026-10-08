@@ -34,8 +34,15 @@ internal static class ControlClient
         var mac = authMac ?? Membership.ComputeMacForNetwork(psk, network ?? NetworkInfo.DefaultNetworkId, nodeIdHex, pubKeyHex).ToHex();
         await ControlFraming.WriteAsync(stream, new Register
         {
-            NodeIdHex = nodeIdHex, PubKeyHex = pubKeyHex, Hostname = hostname, Network = network, AuthMac = mac,
-            ClientVersion = clientVersion, Gateway = gateway, Dns = dns, LanSubnets = lanSubnets,
+            NodeIdHex = nodeIdHex,
+            PubKeyHex = pubKeyHex,
+            Hostname = hostname,
+            Network = network,
+            AuthMac = mac,
+            ClientVersion = clientVersion,
+            Gateway = gateway,
+            Dns = dns,
+            LanSubnets = lanSubnets,
         }, ct);
         var reply = await ControlFraming.ReadAsync(stream, ct);
         return (conn, reply as Registered, reply as RegisterRejected);
@@ -77,7 +84,11 @@ internal static class ControlClient
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline || ct.IsCancellationRequested) throw new TimeoutException("condition not met in time");
+            if (DateTime.UtcNow > deadline || ct.IsCancellationRequested)
+            {
+                throw new TimeoutException("condition not met in time");
+            }
+
             await Task.Delay(20, ct);
         }
     }
@@ -120,7 +131,11 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         Func<string, DnsEndpoint?>? dnsEndpoint = null)
     {
         var networks = new NetworkStore(null, defaultPsk ?? ControlClient.PskDefault);
-        foreach (var n in extraNetworks ?? []) networks.Create(n);
+        foreach (var n in extraNetworks ?? [])
+        {
+            networks.Create(n);
+        }
+
         var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
         return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint);
     }

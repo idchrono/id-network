@@ -27,17 +27,33 @@ public static class LanCidr
     public static bool TryParse(string? cidr, out Parsed parsed)
     {
         parsed = default;
-        if (string.IsNullOrWhiteSpace(cidr)) return false;
+        if (string.IsNullOrWhiteSpace(cidr))
+        {
+            return false;
+        }
 
         var s = cidr.Trim();
         var slash = s.IndexOf('/');
-        if (slash < 0 || slash + 1 >= s.Length) return false; // a bare address is not an unambiguous CIDR here — require the prefix
+        if (slash < 0 || slash + 1 >= s.Length)
+        {
+            return false; // a bare address is not an unambiguous CIDR here — require the prefix
+        }
 
-        if (!int.TryParse(s[(slash + 1)..], out int prefixLen) || prefixLen is < 0 or > 32) return false;
-        if (s[..slash].Contains('/')) return false;            // more than one slash -> garbage
+        if (!int.TryParse(s[(slash + 1)..], out int prefixLen) || prefixLen is < 0 or > 32)
+        {
+            return false;
+        }
+
+        if (s[..slash].Contains('/'))
+        {
+            return false;            // more than one slash -> garbage
+        }
 
         var addr = s[..slash];
-        if (!IPAddress.TryParse(addr, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false;
+        if (!IPAddress.TryParse(addr, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return false;
+        }
 
         // Store the CANONICAL form (host bits masked off): "192.168.50.7/24" and "192.168.50.0/24" are one subnet, so dedupe,
         // display and kernel commands all see a single spelling of it.
@@ -51,8 +67,16 @@ public static class LanCidr
     /// when the CIDR is acceptable.</summary>
     public static string? ValidatePolicy(Parsed p)
     {
-        if (p.PrefixLen < MinPrefix) return $"prefix /{p.PrefixLen} is too broad — advertised subnets must be at least /{MinPrefix}";
-        if (OverlapsOverlay(p.Network, p.PrefixLen)) return "overlaps the mesh overlay space 100.64.0.0/10 — that range carries peer-to-peer traffic and cannot be advertised as a LAN";
+        if (p.PrefixLen < MinPrefix)
+        {
+            return $"prefix /{p.PrefixLen} is too broad — advertised subnets must be at least /{MinPrefix}";
+        }
+
+        if (OverlapsOverlay(p.Network, p.PrefixLen))
+        {
+            return "overlaps the mesh overlay space 100.64.0.0/10 — that range carries peer-to-peer traffic and cannot be advertised as a LAN";
+        }
+
         return null;
     }
 

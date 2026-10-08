@@ -33,7 +33,11 @@ public sealed class DomainCaptureLog : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             try { _pending?.Dispose(); } catch { /* already fired */ }
             _pending = null;
             WriteLocked();
@@ -45,7 +49,11 @@ public sealed class DomainCaptureLog : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             _disposed = true;
             try { _map.Changed -= OnChanged; } catch { /* never subscribed */ }
             try { _pending?.Dispose(); } catch { /* already fired */ }
@@ -57,11 +65,20 @@ public sealed class DomainCaptureLog : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             var sinceLast = DateTime.UtcNow - _lastWriteUtc;
-            if (sinceLast >= MinFlushInterval) WriteLocked();          // far enough from the last write — go now…
+            if (sinceLast >= MinFlushInterval)
+            {
+                WriteLocked();          // far enough from the last write — go now…
+            }
             else if (_pending is null)                                 // …otherwise coalesce into one scheduled write at the 1 s mark
+            {
                 _pending = new Timer(_ => PendingFired(), null, MinFlushInterval - sinceLast, Timeout.InfiniteTimeSpan);
+            }
         }
     }
 
@@ -69,7 +86,11 @@ public sealed class DomainCaptureLog : IDisposable
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             try { _pending?.Dispose(); } catch { /* already fired */ }
             _pending = null;
             WriteLocked(); // changes that arrived while the write was pending ride this snapshot — the next change re-arms on its own schedule

@@ -21,19 +21,38 @@ public static class DnsRedirect
     public static void Install(int localPort, bool escapeNonLocal = false)
     {
         if (!OperatingSystem.IsLinux())
+        {
             throw new PlatformNotSupportedException("system DNS redirection needs Linux (iptables) — run it on a Linux host");
+        }
+
         if (RunQuiet($"-t nat -N {Chain}") != 0) { /* the chain already exists — it is flushed and refilled below */ }
-        foreach (var arguments in InstallCommands(localPort, escapeNonLocal)) RunOrThrow(arguments);
+        foreach (var arguments in InstallCommands(localPort, escapeNonLocal))
+        {
+            RunOrThrow(arguments);
+        }
+
         foreach (var jump in OutputJumps())
-            if (RunQuiet($"-t nat -C OUTPUT {jump}") != 0) RunOrThrow($"-t nat -A OUTPUT {jump}"); // jump once, idempotently
+        {
+            if (RunQuiet($"-t nat -C OUTPUT {jump}") != 0)
+            {
+                RunOrThrow($"-t nat -A OUTPUT {jump}"); // jump once, idempotently
+            }
+        }
     }
 
     /// <summary>Best-effort removal — session teardown and crash recovery (<see cref="NetConfig.CleanupRouting"/>).
     /// Never throws; a missing chain (never installed, or already removed) is the expected case.</summary>
     public static void Remove()
     {
-        if (!OperatingSystem.IsLinux()) return;
-        foreach (var arguments in TeardownCommands()) RunQuiet(arguments);
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        foreach (var arguments in TeardownCommands())
+        {
+            RunQuiet(arguments);
+        }
     }
 
     /// <summary>The ordered iptables argument strings that fill <see cref="Chain"/> (exposed for tests; no execution).
@@ -52,10 +71,13 @@ public static class DnsRedirect
             $"-t nat -A {Chain} -d {ExitNode.OverlaySpace} -j RETURN", // loop avoidance (see class docs)
         };
         if (escapeNonLocal)
+        {
             // The captured upstreams are the OS's own stub resolver (systemd-resolved's 127.0.0.53): that daemon is ALSO a
             // local process sending udp/53 — its queries toward REAL DNS must escape, or they bounce back into this machine's
             // resolver and it can never reach the internet while we observe (a cross-process loop: every forwarded query dies).
             cmds.Add($"-t nat -A {Chain} ! -d 127.0.0.0/8 -j RETURN");
+        }
+
         cmds.Add($"-t nat -A {Chain} -p udp --dport 53 -j REDIRECT --to-ports {localPort}");
         cmds.Add($"-t nat -A {Chain} -p tcp --dport 53 -j REDIRECT --to-ports {localPort}");
         return cmds;
@@ -92,7 +114,10 @@ public static class DnsRedirect
             code = p.ExitCode;
         }
         catch (Exception ex) { throw new Exception($"`iptables {arguments}` failed: {ex.Message}"); } // e.g. iptables not installed
-        if (code != 0) throw new Exception($"`iptables {arguments}` failed: {err.Trim()}");
+        if (code != 0)
+        {
+            throw new Exception($"`iptables {arguments}` failed: {err.Trim()}");
+        }
     }
 
     /// <summary>Best-effort iptables that never throws (teardown / idempotency probes); returns the exit code (-1 when it could not run at all).</summary>

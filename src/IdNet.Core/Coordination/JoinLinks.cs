@@ -33,7 +33,7 @@ public sealed class JoinLinkStore
     }
 
     /// <summary>Number of pending (not yet redeemed/expired) links.</summary>
-    public int Count { get { lock (_gate) return _pending.Count; } }
+    public int Count { get { lock (_gate) { return _pending.Count; } } }
 
     /// <summary>Records a fresh client config as a pending one-time link and returns its token + expiry.
     /// Throws <see cref="InvalidOperationException"/> when the pending cap is reached.</summary>
@@ -44,7 +44,10 @@ public sealed class JoinLinkStore
         {
             SweepLocked(); // an expired-full table must not eat the cap
             if (_pending.Count >= MaxPending)
+            {
                 throw new InvalidOperationException($"too many pending join links ({MaxPending}) — wait for them to expire or be used, or revoke the devices");
+            }
+
             string token;
             do { token = NewToken(); } while (_pending.ContainsKey(token)); // 128-bit space: at most a couple of collisions ever
             _pending[token] = new Pending(cfg, cfg.Network, cfg.ClientId, expiresAtUtc);
@@ -62,7 +65,10 @@ public sealed class JoinLinkStore
         lock (_gate)
         {
             if (string.IsNullOrEmpty(token) || !_pending.TryGetValue(token, out p))
+            {
                 return (null, "unknown join link");
+            }
+
             if (DateTime.UtcNow >= p.ExpiresAtUtc)
             {
                 _pending.Remove(token);
@@ -70,7 +76,11 @@ public sealed class JoinLinkStore
             }
             _pending.Remove(token); // burned: the usable check below decides the outcome
         }
-        if (!clientIsUsable(p.NetworkId, p.ClientId)) return (null, "the device was revoked before its join link was used");
+        if (!clientIsUsable(p.NetworkId, p.ClientId))
+        {
+            return (null, "the device was revoked before its join link was used");
+        }
+
         return (p.Cfg, null);
     }
 
@@ -79,17 +89,28 @@ public sealed class JoinLinkStore
     public bool IsLive(string token)
     {
         lock (_gate)
+        {
             return _pending.TryGetValue(token, out var p) && DateTime.UtcNow < p.ExpiresAtUtc;
+        }
     }
 
     /// <summary>Drops expired entries (frees the keys from RAM). Runs on the 60 s timer and opportunistically
     /// in <see cref="Create"/>/<see cref="Redeem"/> — public so callers (and tests) can force it.</summary>
-    public void Sweep() { lock (_gate) SweepLocked(); }
+    public void Sweep()
+    {
+        lock (_gate)
+        {
+            SweepLocked();
+        }
+    }
 
     private void SweepLocked()
     {
         var now = DateTime.UtcNow;
         var expired = _pending.Where(kvp => now >= kvp.Value.ExpiresAtUtc).Select(kvp => kvp.Key).ToList();
-        foreach (var token in expired) _pending.Remove(token);
+        foreach (var token in expired)
+        {
+            _pending.Remove(token);
+        }
     }
 }

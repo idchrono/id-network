@@ -11,7 +11,8 @@ public class TunSelfTestTests
 {
     private static readonly IPAddress Local = new(new byte[] { 100, 64, 0, 5 });
 
-    [Fact] public void EchoRequest_IsValidIpv4Icmp_WithMagicIdSeq()
+    [Fact]
+    public void EchoRequest_IsValidIpv4Icmp_WithMagicIdSeq()
     {
         var pkt = IcmpProbe.BuildEchoRequest(Local).AsSpan();
         Assert.Equal(IcmpProbe.PacketSize, pkt.Length);
@@ -21,7 +22,8 @@ public class TunSelfTestTests
         Assert.False(IcmpProbe.IsEchoReply(pkt)); // a request is not its own reply
     }
 
-    [Fact] public void KernelReply_IsRecognized_AndOnlyByMagicIdSeq()
+    [Fact]
+    public void KernelReply_IsRecognized_AndOnlyByMagicIdSeq()
     {
         var reply = IcmpProbe.BuildKernelReply(Local).AsSpan();
         Assert.True(IcmpProbe.IsEchoReply(reply));
@@ -33,7 +35,8 @@ public class TunSelfTestTests
         Assert.False(IcmpProbe.IsEchoReply(other.AsSpan()));
     }
 
-    [Fact] public void NonIcmp_AndShort_Packets_AreNotReplies()
+    [Fact]
+    public void NonIcmp_AndShort_Packets_AreNotReplies()
     {
         var udp = UdpOverIpv4.Build(new IPAddress([100, 64, 0, 3]), Local, 53, 53, [1, 2, 3]).AsSpan();
         Assert.False(IcmpProbe.IsEchoReply(udp));
@@ -41,30 +44,34 @@ public class TunSelfTestTests
         Assert.False(IcmpProbe.IsEchoReply(new byte[] { 0x45, 0, 0 })); // too short for both headers
     }
 
-    [Fact] public async Task Probe_Succeeds_WhenReaderIsLive_AndTheReplyNeverLeaksIntoMeshTraffic()
+    [Fact]
+    public async Task Probe_Succeeds_WhenReaderIsLive_AndTheReplyNeverLeaksIntoMeshTraffic()
     {
         var (a, b) = LoopbackTun.CreatePair();
         using var sut = new TunSelfTest(a);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         // the fake local stack on the far end: answers our probe with a kernel-style echo reply; everything else it just sees and drops (like the real stack would route)
-        _ = b.RunAsync((pkt, len, _) => { if (IcmpProbe.IsEchoRequest(pkt.AsSpan(0, len))) b.Write(IcmpProbe.BuildKernelReply(Local)); return ValueTask.CompletedTask; }, cts.Token);
+        _ = b.RunAsync((pkt, len, _) => { if (IcmpProbe.IsEchoRequest(pkt.AsSpan(0, len))) { b.Write(IcmpProbe.BuildKernelReply(Local)); } return ValueTask.CompletedTask; }, cts.Token);
 
         var forwarded = new List<byte[]>(); // what "MeshNode" receives through the decorator — probe traffic must never appear here
-        _ = sut.RunAsync(async (pkt, len, _) => { lock (forwarded) forwarded.Add(pkt.AsSpan(0, len).ToArray()); }, cts.Token);
+        _ = sut.RunAsync(async (pkt, len, _) => { lock (forwarded) { forwarded.Add(pkt.AsSpan(0, len).ToArray()); } }, cts.Token);
 
         Assert.True(await sut.ProbeAsync(Local, TimeSpan.FromSeconds(2), CancellationToken.None));
 
         // a normal packet from the "mesh" still reaches the node unmodified — only probe replies are swallowed
         var udp = UdpOverIpv4.Build(new IPAddress([100, 64, 0, 3]), Local, 53, 53, [9, 8, 7]);
         b.Write(udp);
-        await WaitUntil(() => { lock (forwarded) return forwarded.Count == 1; }, cts.Token);
+        await WaitUntil(() => { lock (forwarded) { return forwarded.Count == 1; } }, cts.Token);
 
         lock (forwarded)
+        {
             Assert.All(forwarded, p => Assert.False(IcmpProbe.IsEchoReply(p.AsSpan()))); // exactly the one UDP packet above — no probe request or reply leaked through
+        }
     }
 
-    [Fact] public async Task Probe_Fails_WhenReaderIsAliveButTheStackNeverAnswers()
+    [Fact]
+    public async Task Probe_Fails_WhenReaderIsAliveButTheStackNeverAnswers()
     {
         // The emulator regression itself: the reader task runs, but nothing ever comes back out of the fd.
         var (a, b) = LoopbackTun.CreatePair();
@@ -76,7 +83,8 @@ public class TunSelfTestTests
         Assert.False(await sut.ProbeAsync(Local, TimeSpan.FromMilliseconds(300), CancellationToken.None));
     }
 
-    [Fact] public async Task Probe_Fails_WhenNothingReadsAtAll()
+    [Fact]
+    public async Task Probe_Fails_WhenNothingReadsAtAll()
     {
         var (a, _) = LoopbackTun.CreatePair();
         using var sut = new TunSelfTest(a); // no reader started on `a` at all — the write goes out, nothing can ever answer
@@ -88,7 +96,11 @@ public class TunSelfTestTests
     {
         while (!cond())
         {
-            if (ct.IsCancellationRequested) throw new TimeoutException("WaitUntil timed out");
+            if (ct.IsCancellationRequested)
+            {
+                throw new TimeoutException("WaitUntil timed out");
+            }
+
             await Task.Delay(10);
         }
     }

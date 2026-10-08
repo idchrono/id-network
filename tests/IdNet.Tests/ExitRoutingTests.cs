@@ -133,7 +133,10 @@ public class ExitRoutingPolicyTests
         observing.Set("gw-default", [], wantsObservation: true);
 
         foreach (var domains in new[] { (IReadOnlyCollection<string>?)null, ["example.ru"], ["a.b.example.ru", "mail.other.net"] })
+        {
             Assert.Equal(plain.Candidates(domains), observing.Candidates(domains)); // unmapped AND mapped names alike — the wish never steers traffic
+        }
+
         Assert.Null(observing.FirstRuleMatch(["example.ru"]));                 // no rule exists, so there is still no per-destination intent
     }
 
@@ -270,7 +273,9 @@ public class IpDomainMapTests
     {
         using var m = new IpDomainMap();
         for (var i = 0; i < IpDomainMap.RecentLimit + 5; i++) // overflow the ring on purpose
+        {
             m.Record($"site{i}.example", [IPAddress.Parse("1.2.3." + (i % 4))], 60);
+        }
 
         var recent = m.Recent;
         Assert.Equal(IpDomainMap.RecentLimit, recent.Count);                    // capped — a display ring, not history
@@ -368,7 +373,11 @@ public class IpDomainMapTests
         Assert.Equal(3, m.CaptureCount);    // bounded — never grows past the cap…
         Assert.Equal(new HashSet<string>(["a.example", "c.example", "d.example"]), domains); // …and 'b' (untouched longest) is what went
 
-        for (var i = 0; i < 50; i++) m.Record($"chatty{i}.example", [One], 60); // a chatty resolver keeps the cap, not the memory
+        for (var i = 0; i < 50; i++)
+        {
+            m.Record($"chatty{i}.example", [One], 60); // a chatty resolver keeps the cap, not the memory
+        }
+
         Assert.Equal(3, m.CaptureCount);
     }
 
@@ -382,15 +391,26 @@ public class IpDomainMapTests
         var hotCount = 0;
         var uniqueNames = new HashSet<string>();
         for (var t = 0; t < threads; t++)
+        {
             for (var i = 0; i < perThread; i++) // a shared hot name + one private per thread: the dedup must hold under contention
             {
-                if (i % 7 == 0) hotCount++; else uniqueNames.Add($"t{t}-{i}.example");
+                if (i % 7 == 0)
+                {
+                    hotCount++;
+                }
+                else
+                {
+                    uniqueNames.Add($"t{t}-{i}.example");
+                }
             }
+        }
 
         Parallel.For(0, threads, t =>
         {
             for (var i = 0; i < perThread; i++)
+            {
                 m.Record(i % 7 == 0 ? "hot.example" : $"t{t}-{i}.example", [One], 60);
+            }
         });
 
         var snap = m.CapturedDomains();

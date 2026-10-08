@@ -24,7 +24,11 @@ public sealed record KeyPair(byte[] Private, byte[] Public)
     public void Save(string path)
     {
         var dir = System.IO.Path.GetDirectoryName(path);
-        if (dir.Length > 0) Directory.CreateDirectory(dir);
+        if (dir.Length > 0)
+        {
+            Directory.CreateDirectory(dir);
+        }
+
         var tmp = path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(new Persisted(Private.ToHex(), Public.ToHex())));
         File.Move(tmp, path, overwrite: true); // atomic on POSIX: a crash mid-write can't leave a torn gateway key

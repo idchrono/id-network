@@ -10,8 +10,16 @@ public static class IpV4
     /// (options follow it), but IHL must still be sane — below 5 is a malformed packet we must not route.</summary>
     public static IPAddress? Destination(ReadOnlySpan<byte> pkt)
     {
-        if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return null; // IPv4 only in this MVP
-        if ((pkt[0] & 0x0F) < 5) return null;                    // IHL below the minimum header size -> garbage, drop
+        if (pkt.Length < 20 || (pkt[0] >> 4) != 4)
+        {
+            return null; // IPv4 only in this MVP
+        }
+
+        if ((pkt[0] & 0x0F) < 5)
+        {
+            return null;                    // IHL below the minimum header size -> garbage, drop
+        }
+
         return new IPAddress(pkt.Slice(16, 4));
     }
 
@@ -19,10 +27,22 @@ public static class IpV4
     /// everything else — ICMP and raw IP carry no ports, so only wildcard-port rules can ever match them.</summary>
     public static int? DstPort(ReadOnlySpan<byte> pkt)
     {
-        if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return null; // IPv4 only, same gate as Destination
+        if (pkt.Length < 20 || (pkt[0] >> 4) != 4)
+        {
+            return null; // IPv4 only, same gate as Destination
+        }
+
         var ihl = ((int)(pkt[0] & 0x0F)) * 4;
-        if (ihl < 20 || pkt.Length < ihl + 4) return null;      // no room for the transport header's port fields
-        if (pkt[9] is not (6 or 17)) return null;              // TCP / UDP only
+        if (ihl < 20 || pkt.Length < ihl + 4)
+        {
+            return null;      // no room for the transport header's port fields
+        }
+
+        if (pkt[9] is not (6 or 17))
+        {
+            return null;              // TCP / UDP only
+        }
+
         return (pkt[ihl + 2] << 8) | pkt[ihl + 3];             // dstPort sits at bytes 2-3 of the transport header
     }
 
@@ -31,11 +51,27 @@ public static class IpV4
     /// header no longer carries the transport ports, so we cannot tell what they carry.</summary>
     public static bool IsUdpDnsQuery(ReadOnlySpan<byte> pkt)
     {
-        if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return false; // IPv4 only, same gate as Destination
+        if (pkt.Length < 20 || (pkt[0] >> 4) != 4)
+        {
+            return false; // IPv4 only, same gate as Destination
+        }
+
         var ihl = ((int)(pkt[0] & 0x0F)) * 4;
-        if (ihl < 20 || pkt.Length < ihl + 4) return false;      // no room for the transport header's port fields
-        if (((pkt[6] & 0x1F) << 8 | pkt[7]) != 0) return false;  // fragment offset non-zero -> ports not present in this fragment
-        if (pkt[9] is not 17) return false;                      // UDP only — TCP/53 steering is out of scope for now
+        if (ihl < 20 || pkt.Length < ihl + 4)
+        {
+            return false;      // no room for the transport header's port fields
+        }
+
+        if (((pkt[6] & 0x1F) << 8 | pkt[7]) != 0)
+        {
+            return false;  // fragment offset non-zero -> ports not present in this fragment
+        }
+
+        if (pkt[9] is not 17)
+        {
+            return false;                      // UDP only — TCP/53 steering is out of scope for now
+        }
+
         return ((pkt[ihl + 2] << 8) | pkt[ihl + 3]) == 53;       // dstPort sits at bytes 2-3 of the transport header
     }
 
@@ -45,17 +81,40 @@ public static class IpV4
     /// IPv4/UDP datagram) and it is left untouched.</summary>
     public static bool RewriteDestination(Span<byte> pkt, IPAddress dst)
     {
-        if (pkt.Length < 20 || (pkt[0] >> 4) != 4) return false; // IPv4 only, same gate as Destination
+        if (pkt.Length < 20 || (pkt[0] >> 4) != 4)
+        {
+            return false; // IPv4 only, same gate as Destination
+        }
+
         var ihl = ((int)(pkt[0] & 0x0F)) * 4;
-        if (ihl < 20 || pkt.Length < ihl + UdpOverIpv4.UdpHeaderLen) return false;
-        if (((pkt[6] & 0x1F) << 8 | pkt[7]) != 0) return false;  // never rewrite a fragment — the result would be unparseable
-        if (dst.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false; // IPv4 only, same gate as Destination
+        if (ihl < 20 || pkt.Length < ihl + UdpOverIpv4.UdpHeaderLen)
+        {
+            return false;
+        }
+
+        if (((pkt[6] & 0x1F) << 8 | pkt[7]) != 0)
+        {
+            return false;  // never rewrite a fragment — the result would be unparseable
+        }
+
+        if (dst.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return false; // IPv4 only, same gate as Destination
+        }
 
         dst.GetAddressBytes().CopyTo(pkt.Slice(16, 4));
         pkt[10] = 0x00; pkt[11] = 0x00;                          // zero the checksum field before summing — nothing else may change
         uint sum = 0;                                            // one's-complement sum over the whole IP header, same as UdpOverIpv4.Build
-        for (int i = 0; i < ihl; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
-        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        for (int i = 0; i < ihl; i += 2)
+        {
+            sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        }
+
+        while ((sum >> 16) != 0)
+        {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+
         var cksum = (ushort)~sum;
         pkt[10] = (byte)(cksum >> 8); pkt[11] = (byte)(cksum & 0xFF);
 
@@ -102,8 +161,16 @@ public static class UdpOverIpv4
 
         // IP header checksum
         uint sum = 0;
-        for (int i = 0; i < IpHeaderLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
-        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        for (int i = 0; i < IpHeaderLen; i += 2)
+        {
+            sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        }
+
+        while ((sum >> 16) != 0)
+        {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+
         var cksum = (ushort)~sum;
         pkt[10] = (byte)(cksum >> 8); pkt[11] = (byte)(cksum & 0xFF);
 
@@ -125,11 +192,26 @@ public static class UdpOverIpv4
     public static bool TryParse(ReadOnlySpan<byte> pkt, out IPAddress srcIp, out int srcPort, out int dstPort, out ReadOnlySpan<byte> udpPayload)
     {
         srcIp = default!; srcPort = 0; dstPort = 0; udpPayload = default;
-        if (pkt.Length < IpHeaderLen + UdpHeaderLen) return false; // no room for both headers
-        if ((pkt[0] >> 4) != 4) return false;                      // IPv4 only, same gate as IpV4.Destination
+        if (pkt.Length < IpHeaderLen + UdpHeaderLen)
+        {
+            return false; // no room for both headers
+        }
+
+        if ((pkt[0] >> 4) != 4)
+        {
+            return false;                      // IPv4 only, same gate as IpV4.Destination
+        }
+
         var ihl = (pkt[0] & 0x0F) * 4;
-        if (ihl < IpHeaderLen || pkt.Length < ihl + UdpHeaderLen) return false;
-        if (pkt[9] != 17) return false;                            // UDP only
+        if (ihl < IpHeaderLen || pkt.Length < ihl + UdpHeaderLen)
+        {
+            return false;
+        }
+
+        if (pkt[9] != 17)
+        {
+            return false;                            // UDP only
+        }
 
         srcIp = new IPAddress(pkt.Slice(12, 4));
         var udpOff = ihl;
@@ -193,8 +275,16 @@ public static class IcmpProbe
         pkt[UdpOverIpv4.IpHeaderLen + 3] = (byte)(cksum & 0xFF);
 
         uint sum = 0; // IP header checksum — same one's-complement sum as UdpOverIpv4.Build
-        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2) sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
-        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        for (int i = 0; i < UdpOverIpv4.IpHeaderLen; i += 2)
+        {
+            sum += (uint)((pkt[i] << 8) | pkt[i + 1]);
+        }
+
+        while ((sum >> 16) != 0)
+        {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+
         var ipCk = (ushort)~sum;
         pkt[10] = (byte)(ipCk >> 8); pkt[11] = (byte)(ipCk & 0xFF);
 
@@ -211,8 +301,16 @@ public static class IcmpProbe
     private static bool TryIcmp(ReadOnlySpan<byte> pkt, out byte icmpType, out int code, out ushort id, out ushort seq)
     {
         icmpType = 0; code = -1; id = seq = 0;
-        if (pkt.Length < PacketSize) return false; // no room for both headers — not a probe of ours either way
-        if ((pkt[0] >> 4) != 4 || pkt[9] != 1) return false; // IPv4/ICMP only, same version gate as the rest of this file
+        if (pkt.Length < PacketSize)
+        {
+            return false; // no room for both headers — not a probe of ours either way
+        }
+
+        if ((pkt[0] >> 4) != 4 || pkt[9] != 1)
+        {
+            return false; // IPv4/ICMP only, same version gate as the rest of this file
+        }
+
         icmpType = pkt[UdpOverIpv4.IpHeaderLen];
         code = pkt[UdpOverIpv4.IpHeaderLen + 1];
         id = (ushort)((pkt[UdpOverIpv4.IpHeaderLen + 4] << 8) | pkt[UdpOverIpv4.IpHeaderLen + 5]);
@@ -223,8 +321,16 @@ public static class IcmpProbe
     private static ushort Checksum(ReadOnlySpan<byte> b)
     {
         uint sum = 0;
-        for (int i = 0; i < b.Length; i += 2) sum += (uint)((b[i] << 8) | b[i + 1]);
-        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        for (int i = 0; i < b.Length; i += 2)
+        {
+            sum += (uint)((b[i] << 8) | b[i + 1]);
+        }
+
+        while ((sum >> 16) != 0)
+        {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+
         return (ushort)~sum;
     }
 

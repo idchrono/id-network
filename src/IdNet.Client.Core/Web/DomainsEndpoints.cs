@@ -14,14 +14,18 @@ internal static class DomainsEndpoints
         // GET /api/domains — the working surface behind "add rules for gateway X". suggestedPattern comes from the ONE shared
         // generator (DomainRulePatterns), so what the UI shows is exactly what lands in routing.json.
         app.MapGet("/api/domains", (HttpContext ctx) => ApiResults.Authorized(ctx, o.Token) ? ApiResults.Ok(ctx, new
-            {
-                domains = Project(o.App.Engine.CapturedDomains),
-            }) : ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
+        {
+            domains = Project(o.App.Engine.CapturedDomains),
+        }) : ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized));
 
         // POST /api/domains/clear — empties the live registry AND its disk mirror without reconnect (a fresh round starts now).
         app.MapPost("/api/domains/clear", (HttpContext ctx) =>
         {
-            if (!ApiResults.Authorized(ctx, o.Token)) return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
             o.App.Engine.ClearCapturedDomains();
             return ApiResults.Ok(ctx, new { ok = true });
         });

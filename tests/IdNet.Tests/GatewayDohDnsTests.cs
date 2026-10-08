@@ -22,7 +22,13 @@ public class GatewayDohProtocolTests : IAsyncDisposable
     {
         var reg = new Register
         {
-            NodeIdHex = "aa", PubKeyHex = "bb", Hostname = "gw", Network = "default", AuthMac = "cc", Gateway = true, Dns = true,
+            NodeIdHex = "aa",
+            PubKeyHex = "bb",
+            Hostname = "gw",
+            Network = "default",
+            AuthMac = "cc",
+            Gateway = true,
+            Dns = true,
         };
         Assert.Contains("\"Dns\":true", System.Text.Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(reg, ControlFraming.Json)));
 
@@ -83,7 +89,7 @@ public class GatewaySteeringTests : IAsyncDisposable
     {
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
         var seen = new List<byte[]>();
-        _ = obsGw.RunAsync((pkt, len, _) => { lock (seen) seen.Add(pkt.AsSpan(0, len).ToArray()); return ValueTask.CompletedTask; }, ct);
+        _ = obsGw.RunAsync((pkt, len, _) => { lock (seen) { seen.Add(pkt.AsSpan(0, len).ToArray()); } return ValueTask.CompletedTask; }, ct);
         var gw = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, ServeDns = serveDns }); // plan gateway-doh-dns capability bit
         await gw.StartAsync(ct);
         return (gw, obsGw, seen);
@@ -111,7 +117,14 @@ public class GatewaySteeringTests : IAsyncDisposable
         byte[]? arrived = null;
         while (arrived is null && DateTime.UtcNow < deadline)
         {
-            lock (seen) if (seen.Count > 0) arrived = seen[0];
+            lock (seen)
+            {
+                if (seen.Count > 0)
+                {
+                    arrived = seen[0];
+                }
+            }
+
             await Task.Delay(50).WaitAsync(cts.Token);
         }
 
@@ -144,7 +157,14 @@ public class GatewaySteeringTests : IAsyncDisposable
         byte[]? arrived = null;
         while (arrived is null && DateTime.UtcNow < deadline)
         {
-            lock (seen) if (seen.Count > 0) arrived = seen[0];
+            lock (seen)
+            {
+                if (seen.Count > 0)
+                {
+                    arrived = seen[0];
+                }
+            }
+
             await Task.Delay(50).WaitAsync(cts.Token);
         }
 
@@ -167,7 +187,11 @@ public class GatewaySteeringTests : IAsyncDisposable
         obsC.Write(DnsQueryPacket(IPAddress.Parse("192.0.2.5"), IPAddress.Parse("8.8.8.8")));
         await Task.Delay(750).WaitAsync(cts.Token); // generous settle window: a steered packet would arrive in milliseconds
 
-        lock (seen) Assert.Empty(seen);                       // nothing reached the gateway…
+        lock (seen)
+        {
+            Assert.Empty(seen);                       // nothing reached the gateway…
+        }
+
         Assert.True(client.GetTrafficStats().DropUnroutable >= 1); // …the query was dropped as unroutable foreign traffic, exactly like today
     }
 
@@ -188,7 +212,14 @@ public class GatewaySteeringTests : IAsyncDisposable
         byte[]? arrived = null;
         while (arrived is null && DateTime.UtcNow < deadline)
         {
-            lock (seen) if (seen.Count > 0) arrived = seen[0];
+            lock (seen)
+            {
+                if (seen.Count > 0)
+                {
+                    arrived = seen[0];
+                }
+            }
+
             await Task.Delay(50).WaitAsync(cts.Token);
         }
 
@@ -213,13 +244,20 @@ public class GatewayDnsComponentTests : IAsyncDisposable
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(ct);
-            lock (Bodies) Bodies.Add(body);
+            lock (Bodies)
+            {
+                Bodies.Add(body);
+            }
+
             if (DnsWire.TryParseQuery(body, out var id, out var name, out var qtype, out _))
+            {
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new ByteArrayContent(DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 45, ProviderAnswer))
-                        { Headers = { ContentType = new MediaTypeHeaderValue("application/dns-message") } },
+                    { Headers = { ContentType = new MediaTypeHeaderValue("application/dns-message") } },
                 };
+            }
+
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
         }
     }
@@ -263,7 +301,9 @@ public class GatewayDnsComponentTests : IAsyncDisposable
         Assert.Equal(ProviderAnswer, Assert.Single(foreignAnswers).A);
 
         lock (handler.Bodies)
+        {
             Assert.Single(handler.Bodies); // exactly ONE provider round-trip — the zone answer never touched it
+        }
     }
 
     [Fact]

@@ -171,16 +171,30 @@ public static class ControlFraming
     public static async Task<ControlMessage?> ReadAsync(Stream s, CancellationToken ct)
     {
         var header = new byte[4];
-        if (!await ReadFull(s, header, 0, 4, ct).ConfigureAwait(false)) return null; // clean EOF
+        if (!await ReadFull(s, header, 0, 4, ct).ConfigureAwait(false))
+        {
+            return null; // clean EOF
+        }
+
         int len = BinaryPrimitives.ReadInt32BigEndian(header);
-        if (len is <= 0 or > 1 << 20) throw new InvalidDataException($"bad control frame length {len}");
+        if (len is <= 0 or > 1 << 20)
+        {
+            throw new InvalidDataException($"bad control frame length {len}");
+        }
 
         var buf = new byte[len];
-        if (!await ReadFull(s, buf, 0, len, ct).ConfigureAwait(false)) return null;
+        if (!await ReadFull(s, buf, 0, len, ct).ConfigureAwait(false))
+        {
+            return null;
+        }
         // Protocol evolution: a newer peer may send a message type this build predates. Unknown discriminators are
         // skipped (ControlUnknown) instead of throwing — an unknown type must not kill the control link, or a
         // mixed-version mesh would loop into reconnects every time the newer side broadcasts something new.
-        if (!TryGetKnownType(buf, out var type)) return new ControlUnknown(type);
+        if (!TryGetKnownType(buf, out var type))
+        {
+            return new ControlUnknown(type);
+        }
+
         return JsonSerializer.Deserialize<ControlMessage>(buf, Json);
     }
 
@@ -211,7 +225,11 @@ public static class ControlFraming
         while (count > 0)
         {
             int n = await s.ReadAsync(dst.AsMemory(off, count), ct).ConfigureAwait(false);
-            if (n == 0) return false; // EOF before a full frame -> peer disconnected mid-message
+            if (n == 0)
+            {
+                return false; // EOF before a full frame -> peer disconnected mid-message
+            }
+
             off += n; count -= n;
         }
         return true;

@@ -38,9 +38,16 @@ public sealed class WinInstanceChannel : IInstanceChannel
     {
         lock (_gate)
         {
-            if (_disposed || _mutex is not null) return; // idempotent
+            if (_disposed || _mutex is not null)
+            {
+                return; // idempotent
+            }
+
             var h = CreateMutexW(IntPtr.Zero, false, PipeName);
-            if (h.IsInvalid) throw new Exception($"cannot create the single-instance mutex '{PipeName}': error={Marshal.GetLastWin32Error()}");
+            if (h.IsInvalid)
+            {
+                throw new Exception($"cannot create the single-instance mutex '{PipeName}': error={Marshal.GetLastWin32Error()}");
+            }
 
             if (Marshal.GetLastWin32Error() == ErrorAlreadyExists) // a live instance holds it — kernel objects die with their owner process, so no stale probe is needed
             {
@@ -59,7 +66,11 @@ public sealed class WinInstanceChannel : IInstanceChannel
     /// <inheritdoc />
     public void SendUrl(string url)
     {
-        if (url.Length > InstanceChannels.MaxUrlBytes) throw new ArgumentException($"url is too long to hand off (max {InstanceChannels.MaxUrlBytes} chars)");
+        if (url.Length > InstanceChannels.MaxUrlBytes)
+        {
+            throw new ArgumentException($"url is too long to hand off (max {InstanceChannels.MaxUrlBytes} chars)");
+        }
+
         try
         {
             // "." resolves the pipe in THIS session's namespace. Connect retries while no server instance exists yet,
@@ -83,12 +94,18 @@ public sealed class WinInstanceChannel : IInstanceChannel
                 await using var pipe = new NamedPipeServerStream(PipeName);
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 if (!ct.IsCancellationRequested)
+                {
                     await HandlePipeAsync(pipe, ct).ConfigureAwait(false); // sequential on purpose — hand-offs are rare and short; a concurrent one simply waits for its turn (its Connect retries meanwhile)
+                }
             }
             catch (OperationCanceledException) { break; } // shutdown
             catch (IOException)
             {
-                if (ct.IsCancellationRequested) break;
+                if (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+
                 await Task.Delay(100, CancellationToken.None).ConfigureAwait(false); // transient pipe failure — back off instead of hot-looping
             }
         }
@@ -100,9 +117,16 @@ public sealed class WinInstanceChannel : IInstanceChannel
         {
             var buf = new byte[InstanceChannels.MaxUrlBytes];
             var n = await pipe.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false);
-            if (n is <= 0 or > InstanceChannels.MaxUrlBytes) return;
+            if (n is <= 0 or > InstanceChannels.MaxUrlBytes)
+            {
+                return;
+            }
+
             var url = Encoding.UTF8.GetString(buf, 0, n).Trim('\r', '\n');
-            if (url.Length > 0) UrlReceived?.Invoke(url);
+            if (url.Length > 0)
+            {
+                UrlReceived?.Invoke(url);
+            }
         }
         catch { /* peer vanished mid-handshake — nothing to do */ }
     }
@@ -112,7 +136,11 @@ public sealed class WinInstanceChannel : IInstanceChannel
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             _disposed = true;
         }
         try { _cts?.Cancel(); } catch { /* shutting down anyway */ }

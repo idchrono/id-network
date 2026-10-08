@@ -67,7 +67,10 @@ public sealed class ClientDnsModesTests
     public void Provider_Table_Is_Shared_With_The_Exit_Role()
     {
         foreach (var name in DohProviders.PresetNames)
+        {
             Assert.Equal(DohProviders.Resolve(name), GatewayDnsSettings.Resolve(name));
+        }
+
         Assert.Equal(DohProviders.DefaultUrl, GatewayDnsSettings.DefaultProvider);
         Assert.Null(DohProviders.Resolve("ftp://nope/"));
     }
@@ -466,7 +469,11 @@ public sealed class ClientDnsModesTests
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met in time");
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("condition not met in time");
+            }
+
             await Task.Delay(20, ct);
         }
     }
@@ -498,7 +505,11 @@ public sealed class ClientDnsModesTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Interlocked.Increment(ref _requests);
-            if (Fail) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            if (Fail)
+            {
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+
             var body = await request.Content!.ReadAsByteArrayAsync(ct);
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Answer(body)) };
         }
@@ -542,18 +553,34 @@ public sealed class ClientDnsModesTests
             while (true)
             {
                 var n = await stream.ReadAsync(tmp);
-                if (n == 0) return;
+                if (n == 0)
+                {
+                    return;
+                }
+
                 buf.AddRange(tmp.AsSpan(0, n).ToArray());
                 if (headerEnd < 0)
                 {
                     var text = Encoding.ASCII.GetString([.. buf]);
                     var idx = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                    if (idx < 0) continue;
+                    if (idx < 0)
+                    {
+                        continue;
+                    }
+
                     headerEnd = idx + 4;
                     foreach (var line in text[..idx].Split("\r\n"))
-                        if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) contentLength = int.Parse(line[15..].Trim());
+                    {
+                        if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            contentLength = int.Parse(line[15..].Trim());
+                        }
+                    }
                 }
-                if (buf.Count >= headerEnd + contentLength) break;
+                if (buf.Count >= headerEnd + contentLength)
+                {
+                    break;
+                }
             }
             Interlocked.Increment(ref _requests);
             var query = buf.Skip(headerEnd).Take(contentLength).ToArray();
@@ -582,21 +609,33 @@ public sealed class ClientDnsModesTests
         public void TeardownFullTunnel(TunnelRouting r) => Log("teardown-full-tunnel");
         public string? ExitNodeUnsupported => "not needed in this test";
         public void SetupExitNodeNat() => throw new NotSupportedException();
-        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) { if (FailRedirect) throw new Exception("scripted redirect failure"); Log($"dns-redirect :{localPort}"); }
+        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) { if (FailRedirect) { throw new Exception("scripted redirect failure"); } Log($"dns-redirect :{localPort}"); }
         public void TeardownDnsRedirect() => Log("teardown-dns-redirect");
         public string? LocalExitUnsupported => null;
         public void SetupLocalExitBase(TunnelRouting r) => Log("setup-local-exit-base");
         public void InstallGlobalTunnelDefault() => Log("install-global");
         public void RemoveGlobalTunnelDefault() => Log("remove-global");
-        public void AddDirectRoute(IPAddress d) { if (FailAdds) throw new Exception("scripted"); Log($"add-direct {d}"); }
-        public void AddTunnelRoute(IPAddress d) { if (FailAdds) throw new Exception("scripted"); Log($"add-tunnel {d}"); }
+        public void AddDirectRoute(IPAddress d) { if (FailAdds) { throw new Exception("scripted"); } Log($"add-direct {d}"); }
+        public void AddTunnelRoute(IPAddress d) { if (FailAdds) { throw new Exception("scripted"); } Log($"add-tunnel {d}"); }
         public void AddTunnelSubnet(string cidr) => Log($"add-subnet {cidr}"); // plan exit-node-lan-access: recorded like the /32s; no advertised routes in this fixture, so it stays quiet
         public void RemoveDirectRoute(IPAddress d) => Log($"remove-direct {d}");
         public void RemoveTunnelRoute(IPAddress d) => Log($"remove-tunnel {d}");
         public void RemoveTunnelSubnet(string cidr) => Log($"remove-subnet {cidr}");
         public void CleanupRouting() => Log("cleanup-routing");
 
-        private void Log(string what) { lock (_gate) _calls.Add(what); }
-        public int Count(string prefix) { lock (_gate) return _calls.Count(c => c.StartsWith(prefix, StringComparison.Ordinal)); }
+        private void Log(string what)
+        {
+            lock (_gate)
+            {
+                _calls.Add(what);
+            }
+        }
+        public int Count(string prefix)
+        {
+            lock (_gate)
+            {
+                return _calls.Count(c => c.StartsWith(prefix, StringComparison.Ordinal));
+            }
+        }
     }
 }

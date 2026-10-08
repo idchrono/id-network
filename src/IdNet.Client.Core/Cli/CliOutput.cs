@@ -8,6 +8,8 @@ internal static class CliOutput
         var widths = headers.Select((h, i) => Math.Max(h.Length, rows.Max(r => r[i].Length))).ToArray();
         Console.WriteLine(string.Join("  ", headers.Select((h, i) => h.PadRight(widths[i]))));
         foreach (var row in rows)
+        {
             Console.WriteLine(string.Join("  ", row.Select((c, i) => c.PadRight(widths[i]))).TrimEnd());
+        }
     }
 }

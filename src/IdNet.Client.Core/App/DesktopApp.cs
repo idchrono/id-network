@@ -127,9 +127,15 @@ public sealed class DesktopApp
             // Plan gateway-doh-dns: the exit node's mesh-DNS service — where it listens and whether its DoH path is healthy.
             gatewayDns = e.GwDnsStatus is { } g ? new
             {
-                endpoint = g.Endpoint, providerUrl = g.ProviderUrl,
-                queries = g.Queries, answeredLocal = g.AnsweredLocal, forwarded = g.Forwarded, failed = g.Failed,
-                dohErrorCount = g.DoH?.ErrorCount ?? 0, dohLastErrorAtUtc = g.DoH?.LastErrorAtUtc, dohLastErrorMessage = g.DoH?.LastErrorMessage,
+                endpoint = g.Endpoint,
+                providerUrl = g.ProviderUrl,
+                queries = g.Queries,
+                answeredLocal = g.AnsweredLocal,
+                forwarded = g.Forwarded,
+                failed = g.Failed,
+                dohErrorCount = g.DoH?.ErrorCount ?? 0,
+                dohLastErrorAtUtc = g.DoH?.LastErrorAtUtc,
+                dohLastErrorMessage = g.DoH?.LastErrorMessage,
             } : null,
         };
     }
@@ -152,11 +158,20 @@ public sealed class DesktopApp
     };
 
     /// <summary>One stored profile by id (null when unknown).</summary>
-    public Profile? FindProfile(string id) { lock (_gate) return _profiles.FirstOrDefault(p => p.Id == id); }
+    public Profile? FindProfile(string id)
+    {
+        lock (_gate)
+        {
+            return _profiles.FirstOrDefault(p => p.Id == id);
+        }
+    }
 
     public object GetProfiles()
     {
-        lock (_gate) return new { profiles = _profiles.ToList(), activeId = _activeId };
+        lock (_gate)
+        {
+            return new { profiles = _profiles.ToList(), activeId = _activeId };
+        }
     }
 
     /// <summary>Persist the UI's selection: which profile to connect with next (null keeps the current one). Returns an error
@@ -168,7 +183,10 @@ public sealed class DesktopApp
             if (profileId is not null && profileId.Length > 0)
             {
                 if (_profiles.All(p => p.Id != profileId))
+                {
                     return $"unknown profile '{profileId}'";
+                }
+
                 _activeId = profileId;
             }
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
@@ -203,7 +221,11 @@ public sealed class DesktopApp
                 _profiles[_profiles.IndexOf(existing)] = p;
                 result = p;
             }
-            if (_activeId is null || !_profiles.Any(x => x.Id == _activeId)) _activeId = result.Id;
+            if (_activeId is null || !_profiles.Any(x => x.Id == _activeId))
+            {
+                _activeId = result.Id;
+            }
+
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
             return result;
         }
@@ -214,13 +236,28 @@ public sealed class DesktopApp
         lock (_gate)
         {
             var i = _profiles.FindIndex(x => x.Id == id);
-            if (i < 0) return false;
+            if (i < 0)
+            {
+                return false;
+            }
+
             if (Engine.State != TunnelState.Idle && _profiles[i].Id == _activeId && Engine.ProfileLabel == _profiles[i].Name)
+            {
                 throw new InvalidOperationException("this profile is in use by the live tunnel — disconnect first");
+            }
+
             var name = _profiles[i].Name;
             _profiles.RemoveAt(i);
-            if (_profiles.Count == 0) _profiles.Add(new Profile());
-            if (_activeId == id) _activeId = _profiles[0].Id;
+            if (_profiles.Count == 0)
+            {
+                _profiles.Add(new Profile());
+            }
+
+            if (_activeId == id)
+            {
+                _activeId = _profiles[0].Id;
+            }
+
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
             AppLog.Add($"profile '{name}' deleted");
             return true;
@@ -245,9 +282,15 @@ public sealed class DesktopApp
                 existing = existing with
                 {
                     Name = ProfileStore.UniqueName(_profiles.Where(x => x.Id != existing.Id), imported.Name),
-                    Host = imported.Host, TcpPort = imported.TcpPort, UdpPort = imported.UdpPort, PskHex = imported.PskHex,
-                    Stealth = imported.Stealth, NodeKeyHex = imported.NodeKeyHex,
-                    ClientId = imported.ClientId, Network = imported.Network, DeviceName = imported.DeviceName,
+                    Host = imported.Host,
+                    TcpPort = imported.TcpPort,
+                    UdpPort = imported.UdpPort,
+                    PskHex = imported.PskHex,
+                    Stealth = imported.Stealth,
+                    NodeKeyHex = imported.NodeKeyHex,
+                    ClientId = imported.ClientId,
+                    Network = imported.Network,
+                    DeviceName = imported.DeviceName,
                 };
                 _profiles[idx] = existing;
                 result = existing;
@@ -281,15 +324,26 @@ public sealed class DesktopApp
     {
         string? target;
         lock (_gate)
+        {
             target = profileId is null || profileId.Length == 0 ? _activeId : profileId;
+        }
+
         if (target is null || target.Length == 0)
+        {
             return "no profile available";
+        }
 
         Profile? p;
         lock (_gate)
+        {
             p = _profiles.FirstOrDefault(x => x.Id == target);
+        }
+
         if (p is null)
+        {
             return $"unknown profile '{target}'";
+        }
+
         return RequestConnect(p);
     }
 
@@ -298,26 +352,37 @@ public sealed class DesktopApp
     public string? RequestConnect(Profile p)
     {
         if (string.IsNullOrWhiteSpace(p.Host))
+        {
             return $"profile '{p.Name}' has no server host — edit it first";
+        }
+
         if (string.IsNullOrWhiteSpace(p.PskHex))
+        {
             return $"profile '{p.Name}': PSK is empty — import a web-UI config or edit the profile";
+        }
+
         byte[] psk;
         try { psk = Convert.FromHexString(p.PskHex.Trim()); }
         catch (FormatException) { return $"profile '{p.Name}': PSK is not valid hex — edit the profile"; }
         if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network))
+        {
             return $"profile '{p.Name}': missing node key or network — import a fresh config from the server's web ui";
+        }
 
         var err = Engine.Connect(new ConnectParams(
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
             Stealth: p.Stealth, ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it)
-            // Plan gateway-doh-dns: the CLI flag ANDs with the machine-local file; both default on.
+                                                                                                                                         // Plan gateway-doh-dns: the CLI flag ANDs with the machine-local file; both default on.
             ServeMeshDns: ServeMeshDns && GatewayDns.Enabled, MeshDohUrl: MeshDohUrl,
             // Plan client-dns-modes: this machine's DNS egress (Routing → DNS) — one choice for every profile; never set → direct DoH.
             DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider));
         if (err is null)
+        {
             PersistSelection(p.Id);
+        }
+
         return err;
     }
 
@@ -326,7 +391,11 @@ public sealed class DesktopApp
     {
         lock (_gate)
         {
-            if (ReferenceEquals(_activeId, targetId)) return;
+            if (ReferenceEquals(_activeId, targetId))
+            {
+                return;
+            }
+
             _activeId = targetId;
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
         }
@@ -339,7 +408,13 @@ public sealed class DesktopApp
             catch (Exception e) { AppLog.Add($"disconnect: {e.Message}"); }
         });
 
-    public string? GetActiveProfileId() { lock (_gate) return _activeId; }
+    public string? GetActiveProfileId()
+    {
+        lock (_gate)
+        {
+            return _activeId;
+        }
+    }
 
     // ---- Per-peer access control (plan mesh-inter-device-access) ---------------------------
 

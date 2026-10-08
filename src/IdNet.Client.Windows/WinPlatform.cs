@@ -50,7 +50,9 @@ public sealed class WinPlatform : IClientPlatform
         // Fail with an actionable message BEFORE the P/Invoke layer does: elevation is a hard requirement for both
         // creating and opening Wintun adapters, and AV/EDR driver-blocks surface as the same access-denied.
         if (!IsElevated())
+        {
             throw new Exception("creating/opening the 'idnet' Wintun adapter needs elevation — run idnet-client-win from an administrator terminal (or install it as a service: scripts/install-service-windows.ps1)");
+        }
 
         var tun = new WinTun(); // reuse-first; creates + installs wintun.sys on first use
         _tun = tun;
@@ -64,7 +66,11 @@ public sealed class WinPlatform : IClientPlatform
     {
         // Without the server address there is no loop-avoidance escape route (no SO_MARK/fwmark on Windows) — refuse
         // rather than install a tunnel that cuts off the server it depends on. The engine then keeps mesh-only.
-        if (r.ServerIp is null) throw new Exception("full tunnel on Windows needs the resolved server IP (for the loop-avoidance escape route)");
+        if (r.ServerIp is null)
+        {
+            throw new Exception("full tunnel on Windows needs the resolved server IP (for the loop-avoidance escape route)");
+        }
+
         _serverIp = r.ServerIp; _localSubnets = r.LocalSubnets;
         WinNetConfig.SetupFullTunnel(RequireLuid(r.Interface), r.ServerIp, r.LocalSubnets); // teardown-first: clears stale state from a crashed run before resolving the egress
 
@@ -107,12 +113,19 @@ public sealed class WinPlatform : IClientPlatform
         // Best-effort capture of the physical egress for LATER direct routes. Pre-/1 here: nothing has split the default
         // yet, so the lookup answers with the real path. A pure-local session never uses it — unlike SetupFullTunnel, whose
         // absence would black-hole the control link, this must not throw (mirrors macOS' lenient base).
-        if (r.ServerIp is { } server) _physEgress = WinNetConfig.GetEgress(server);
+        if (r.ServerIp is { } server)
+        {
+            _physEgress = WinNetConfig.GetEgress(server);
+        }
     }
 
     public void InstallGlobalTunnelDefault()
     {
-        if (_serverIp is null || _tun is null) throw new Exception("installing the global tunnel default needs an active session first (the server IP and adapter are captured at setup)"); // live switch only — see IClientPlatform docs
+        if (_serverIp is null || _tun is null)
+        {
+            throw new Exception("installing the global tunnel default needs an active session first (the server IP and adapter are captured at setup)"); // live switch only — see IClientPlatform docs
+        }
+
         _physEgress = WinNetConfig.InstallGlobalTunnelDefault(_tun.Luid, _serverIp, _localSubnets); // resolves the egress itself BEFORE its own /1 install; LAN bypass routes come with it (see method docs)
     }
 
@@ -120,13 +133,21 @@ public sealed class WinPlatform : IClientPlatform
 
     public void AddDirectRoute(IPAddress ip)
     {
-        if (_physEgress is not { } egress) throw new Exception("a direct route needs an active session first (the physical egress is captured at setup)"); // mirrors macOS' refusal — LocalExitRouter retries on its next change
+        if (_physEgress is not { } egress)
+        {
+            throw new Exception("a direct route needs an active session first (the physical egress is captured at setup)"); // mirrors macOS' refusal — LocalExitRouter retries on its next change
+        }
+
         WinNetConfig.AddHostRoute(egress.IfLuid, ip, egress.NextHop); // /32 beats the /1 halves by prefix length; 0.0.0.0 gateway = directly connected (same as the server escape)
     }
 
     public void AddTunnelRoute(IPAddress ip)
     {
-        if (_tun is null) throw new Exception("a tunnel route needs an active session first (the Wintun adapter LUID comes from the open handle)"); // mirrors macOS' refusal — LocalExitRouter retries on its next change
+        if (_tun is null)
+        {
+            throw new Exception("a tunnel route needs an active session first (the Wintun adapter LUID comes from the open handle)"); // mirrors macOS' refusal — LocalExitRouter retries on its next change
+        }
+
         WinNetConfig.AddHostRoute(_tun.Luid, ip, IPAddress.Any); // no gateway: the driver takes whole packets (same as the /1 halves)
     }
 
@@ -158,7 +179,11 @@ public sealed class WinPlatform : IClientPlatform
         const uint TokenQuery = 0x0008;   // TOKEN_QUERY (winnt.h)
         const int TokenElevationClass = 12; // TokenElevation (winternl.h)
 
-        if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out var token)) return false;
+        if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out var token))
+        {
+            return false;
+        }
+
         try
         {
             var elevation = new TokenElevation();

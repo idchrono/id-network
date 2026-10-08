@@ -60,9 +60,14 @@ public class DesktopWebApiTests : IAsyncLifetime
             Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token) },
         };
         if (body is not null)
+        {
             req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        }
         else if (rawBody is not null)
+        {
             req.Content = new StringContent(rawBody, Encoding.UTF8, "application/json");
+        }
+
         return _http.SendAsync(req);
     }
 
@@ -174,7 +179,11 @@ public class DesktopWebApiTests : IAsyncLifetime
         while (!cts.IsCancellationRequested && text.Contains("event: stats") == false)
         {
             var line = await reader.ReadLineAsync(cts.Token);
-            if (line is null) break;
+            if (line is null)
+            {
+                break;
+            }
+
             text += line + "\n";
         }
         Assert.Contains("event: stats", text);
@@ -224,7 +233,9 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         string id;
         using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
+        {
             id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
+        }
 
         var res = await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id });
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
@@ -240,7 +251,10 @@ public class DesktopWebApiTests : IAsyncLifetime
         var created = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "office", host = "192.0.2.10", pskHex = PskHex });
         string id;
         using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
+        {
             id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
+        }
+
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id })).StatusCode);
 
         var res = await SendAsync(HttpMethod.Post, "/api/selection", new { mode = "full" }); // a legacy field — ignored
@@ -277,16 +291,22 @@ public class DesktopWebApiTests : IAsyncLifetime
         var dup = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "office", host = "192.0.2.11", pskHex = PskHex });
         Assert.Equal(HttpStatusCode.Created, dup.StatusCode);
         using (var doc = JsonDocument.Parse(await dup.Content.ReadAsStringAsync()))
+        {
             Assert.Equal("office-2", doc.RootElement.GetProperty("profile").GetProperty("name").GetString());
+        }
 
         var list = await SendAsync(HttpMethod.Get, "/api/profiles");
         using (var doc = JsonDocument.Parse(await list.Content.ReadAsStringAsync()))
+        {
             Assert.Equal(3, doc.RootElement.GetProperty("profiles").GetArrayLength()); // default + office + office-2
+        }
 
         var updated = await SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "office", host = "192.0.2.99", pskHex = PskHex });
         Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
         using (var doc = JsonDocument.Parse(await updated.Content.ReadAsStringAsync()))
+        {
             Assert.Equal("192.0.2.99", doc.RootElement.GetProperty("profile").GetProperty("host").GetString());
+        }
 
         Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, "/api/profiles/" + id)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Delete, "/api/profiles/" + id)).StatusCode);
@@ -513,13 +533,18 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         // list shows it
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/access-rules")).Content.ReadAsStringAsync()))
+        {
             Assert.Single(doc.RootElement.GetProperty("rules").EnumerateArray().ToList());
+        }
 
         // flip the action in place — 200 with the updated rule; unknown id is a 404
         var flipped = await SendAsync(HttpMethod.Put, $"/api/access-rules/{id}", new { action = "allow" });
         Assert.Equal(HttpStatusCode.OK, flipped.StatusCode);
         using (var doc = JsonDocument.Parse(await flipped.Content.ReadAsStringAsync()))
+        {
             Assert.Equal("allow", doc.RootElement.GetProperty("rule").GetProperty("action").GetString());
+        }
+
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Put, "/api/access-rules/nope", new { action = "block" })).StatusCode);
 
         // delete by rule id — 204 then 404; deleting again by NODE id is also a 404 now
@@ -661,7 +686,9 @@ public class DesktopWebApiTests : IAsyncLifetime
         var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"localSubnets":["10.0.0.0/8"]}""");
         Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
             Assert.Equal("tunnel-doh", doc.RootElement.GetProperty("dnsMode").GetString());
+        }
 
         // …a custom https URL is accepted…
         var custom = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProvider":"https://dns.example/dns-query"}""");
@@ -706,7 +733,11 @@ public class DesktopWebApiTests : IAsyncLifetime
         for (var i = 0; i < 30 && !buffer.Contains("\"idle\""); i++)
         {
             var line = await reader.ReadLineAsync(cts.Token);
-            if (line is null) break;
+            if (line is null)
+            {
+                break;
+            }
+
             buffer += line + "\n";
         }
         Assert.Contains("event: state", buffer);

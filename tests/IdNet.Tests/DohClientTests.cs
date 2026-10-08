@@ -36,11 +36,19 @@ public class DohClientTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            if (_delay > TimeSpan.Zero) await Task.Delay(_delay, ct);
+            if (_delay > TimeSpan.Zero)
+            {
+                await Task.Delay(_delay, ct);
+            }
+
             var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(ct);
             lock (Requests) { Requests.Add(request); Bodies.Add(body); }
             Func<HttpRequestMessage, HttpResponseMessage> next;
-            lock (_script) next = _script.Count > 0 ? _script.Dequeue() : _last;
+            lock (_script)
+            {
+                next = _script.Count > 0 ? _script.Dequeue() : _last;
+            }
+
             return next(request);
         }
 

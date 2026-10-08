@@ -30,7 +30,11 @@ public class MeshStatsTests
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met in time");
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("condition not met in time");
+            }
+
             await Task.Delay(20);
         }
     }
@@ -48,7 +52,7 @@ public class MeshStatsTests
 
         var got = new List<byte[]>();
         var gate = new object();
-        _ = obsB.RunAsync((pkt, len, _) => { lock (gate) got.Add(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+        _ = obsB.RunAsync((pkt, len, _) => { lock (gate) { got.Add(pkt[..len]); } return ValueTask.CompletedTask; }, cts.Token);
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
@@ -58,7 +62,7 @@ public class MeshStatsTests
         obsA.Write(FakeIpv4(b.OverlayIp!, "0123456789"));
         obsA.Write(FakeIpv4(b.OverlayIp!, "01234567890123456789"));
         obsA.Write(FakeIpv4(b.OverlayIp!, "012345678901234567890123456789"));
-        await WaitUntilAsync(() => { lock (gate) return got.Count >= 3; }, 8_000);
+        await WaitUntilAsync(() => { lock (gate) { return got.Count >= 3; } }, 8_000);
 
         var ta = a.GetTrafficStats();
         Assert.Equal(3, ta.TunTxPackets);
@@ -115,7 +119,7 @@ public class MeshStatsTests
 
         var got = new List<string>();
         var gate = new object();
-        _ = obsB.RunAsync((pkt, len, _) => { lock (gate) got.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
+        _ = obsB.RunAsync((pkt, len, _) => { lock (gate) { got.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); } return ValueTask.CompletedTask; }, cts.Token);
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
@@ -123,7 +127,7 @@ public class MeshStatsTests
 
         // One real packet establishes the A->B session; afterwards the link sits idle and only sweeps run.
         obsA.Write(FakeIpv4(b.OverlayIp!, "idle"));
-        await WaitUntilAsync(() => { lock (gate) return got.Count >= 1; }, 8_000);
+        await WaitUntilAsync(() => { lock (gate) { return got.Count >= 1; } }, 8_000);
         await Task.Delay(1_000, cts.Token); // let the sweeps start exchanging probes
 
         // Over the next half second A may only send its own ~5 sweep probes plus an occasional WhoAmI — a probe-echo
@@ -135,7 +139,7 @@ public class MeshStatsTests
 
         // The session must still be live after the probing: a second packet crosses the mesh.
         obsA.Write(FakeIpv4(b.OverlayIp!, "still-alive"));
-        await WaitUntilAsync(() => { lock (gate) return got.Contains("still-alive"); }, 8_000);
+        await WaitUntilAsync(() => { lock (gate) { return got.Contains("still-alive"); } }, 8_000);
     }
 
     [Fact]
@@ -149,15 +153,15 @@ public class MeshStatsTests
         var lost = new List<ControlLinkLost>();
         var restored = new List<ControlLinkRestored>();
         var gate = new object();
-        a.LinkLost += d => { lock (gate) lost.Add(d); };
-        a.LinkRestored += d => { lock (gate) restored.Add(d); };
+        a.LinkLost += d => { lock (gate) { lost.Add(d); } };
+        a.LinkRestored += d => { lock (gate) { restored.Add(d); } };
 
         await a.StartAsync(cts.Token);
         Assert.NotNull(a.OverlayIp); // registered — the link is up
 
         // The server closes our control connection (clean EOF); the supervisor must notice and reconnect.
         Assert.True(fx.Server.EvictMember(NetworkInfo.DefaultNetworkId, a.NodeIdHex));
-        await WaitUntilAsync(() => { lock (gate) return lost.Count >= 1 && restored.Count >= 1; }, 20_000);
+        await WaitUntilAsync(() => { lock (gate) { return lost.Count >= 1 && restored.Count >= 1; } }, 20_000);
 
         lock (gate)
         {

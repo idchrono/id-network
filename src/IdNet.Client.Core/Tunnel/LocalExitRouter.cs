@@ -50,7 +50,10 @@ public sealed class LocalExitRouter : IDisposable
         _diag = diag;
         _statePath = statePath;
         _isLocalMode = initialLocalMode;
-        if (_map is { } m) m.Changed += OnMapChanged; // fires outside the map's locks (see IpDomainMap.Record/Sweep), so re-entering it from Apply() cannot deadlock — and Dispose unsubscribes, so a torn-down session never leaks its handler onto a fresh map
+        if (_map is { } m)
+        {
+            m.Changed += OnMapChanged; // fires outside the map's locks (see IpDomainMap.Record/Sweep), so re-entering it from Apply() cannot deadlock — and Dispose unsubscribes, so a torn-down session never leaks its handler onto a fresh map
+        }
     }
 
     private void OnMapChanged() => Apply();
@@ -61,10 +64,16 @@ public sealed class LocalExitRouter : IDisposable
     public event Action<bool>? ModeChanged; // marshalled through _gate; a no-op diff is cheap (Record fires on every answer even when only an expiry moved)
 
     /// <summary>Whether the session currently runs in local-default mode (everything direct unless carved into the tunnel).</summary>
-    public bool IsLocalDefault { get { lock (_gate) return _isLocalMode; } private set => _isLocalMode = value; }
+    public bool IsLocalDefault { get { lock (_gate) { return _isLocalMode; } } private set => _isLocalMode = value; }
 
     /// <summary>(Re-)compute the desired routing from live policy + observation and apply only the delta. Called on connect, after a preferred-gateway switch, on policy hot-reload, and from the map's Changed event — all marshalled through one lock.</summary>
-    public void Apply() { lock (_gate) ApplyLocked(); }
+    public void Apply()
+    {
+        lock (_gate)
+        {
+            ApplyLocked();
+        }
+    }
 
     private void ApplyLocked()
     {
@@ -80,8 +89,14 @@ public sealed class LocalExitRouter : IDisposable
         {
             try
             {
-                if (wantLocalMode) _platform.RemoveGlobalTunnelDefault(); // TUN → LOCAL: drop the catch-all; into-tunnel routes below take over per destination
-                else _platform.InstallGlobalTunnelDefault();              // LOCAL → TUN: restore it — order vs the sets does not matter, both converge on this same pass
+                if (wantLocalMode)
+                {
+                    _platform.RemoveGlobalTunnelDefault(); // TUN → LOCAL: drop the catch-all; into-tunnel routes below take over per destination
+                }
+                else
+                {
+                    _platform.InstallGlobalTunnelDefault();              // LOCAL → TUN: restore it — order vs the sets does not matter, both converge on this same pass
+                }
             }
             catch (Exception e) { _diag($"could not switch the routing mode: {e.Message}"); return; }
         }
@@ -91,14 +106,33 @@ public sealed class LocalExitRouter : IDisposable
         var wantDirect = new HashSet<IPAddress>();
         var wantTunnel = new HashSet<IPAddress>();
         if (_map is { } map)
+        {
             foreach (var ip in map.LiveIps())
             {
-                if (_excluded?.Invoke(ip) == true) continue; // another owner's route (plan client-dns-modes) — leave it alone
+                if (_excluded?.Invoke(ip) == true)
+                {
+                    continue; // another owner's route (plan client-dns-modes) — leave it alone
+                }
+
                 var firstRule = policy?.FirstRuleMatch(map.DomainsFor(ip)); // file order across all of the IP's live domains — PickExitPeer's precedence
-                if (firstRule is null) continue; // no rule opinion → follows the mode default: tunnel in TUN-mode, direct in LOCAL-mode. Nothing to install either way.
-                if (_isLocalMode) { if (firstRule != Gateway.Local) wantTunnel.Add(ip); }   // LOCAL-default: a real-node rule carves it INTO the mesh; local = already direct
-                else if (firstRule == Gateway.Local) wantDirect.Add(ip);                     // TUN-default: only an explicit local rule carves it OUT
+                if (firstRule is null)
+                {
+                    continue; // no rule opinion → follows the mode default: tunnel in TUN-mode, direct in LOCAL-mode. Nothing to install either way.
+                }
+
+                if (_isLocalMode)
+                {
+                    if (firstRule != Gateway.Local)
+                    {
+                        wantTunnel.Add(ip);
+                    }
+                }   // LOCAL-default: a real-node rule carves it INTO the mesh; local = already direct
+                else if (firstRule == Gateway.Local)
+                {
+                    wantDirect.Add(ip);                     // TUN-default: only an explicit local rule carves it OUT
+                }
             }
+        }
 
         ApplySet(ref _appliedTunnel, wantTunnel, _platform.AddTunnelRoute, _platform.RemoveTunnelRoute, "tunnel");
         ApplySet(ref _appliedDirect, wantDirect, _platform.AddDirectRoute, _platform.RemoveDirectRoute, "direct");
@@ -106,21 +140,37 @@ public sealed class LocalExitRouter : IDisposable
         // Advertised LAN subnets (plan exit-node-lan-access): LOCAL-default only — without the catch-all these rules are what puts that traffic in the mesh; TUN-default wants none. The user's own localSubnets bypass rules sit at a lower priority and still win over them (see plan Risks).
         var wantSubnets = new HashSet<string>(StringComparer.Ordinal);
         if (_isLocalMode && _advertisedSubnetsProvider is { } provider)
+        {
             foreach (var cidr in provider())
-                if (!string.IsNullOrWhiteSpace(cidr)) wantSubnets.Add(cidr.Trim());
+            {
+                if (!string.IsNullOrWhiteSpace(cidr))
+                {
+                    wantSubnets.Add(cidr.Trim());
+                }
+            }
+        }
 
         // A platform without CIDR routing refuses by name — once per session, then subnets are skipped entirely so the refusal never floods the log on every map change.
-        if (!_subnetsUnsupported) ApplySet(ref _appliedSubnets, wantSubnets, AddTunnelSubnetOnce, _platform.RemoveTunnelSubnet, "subnet");
+        if (!_subnetsUnsupported)
+        {
+            ApplySet(ref _appliedSubnets, wantSubnets, AddTunnelSubnetOnce, _platform.RemoveTunnelSubnet, "subnet");
+        }
+
         SaveState();
-        if (switched) try { ModeChanged?.Invoke(wantLocalMode); } catch (Exception e) { _diag($"a mode-change listener failed: {e.Message}"); } // after our own sets converged — the listener's routes never race ours
+        if (switched)
+        {
+            try { ModeChanged?.Invoke(wantLocalMode); } catch (Exception e) { _diag($"a mode-change listener failed: {e.Message}"); } // after our own sets converged — the listener's routes never race ours
+        }
     }
 
     private void ApplySet<T>(ref HashSet<T> applied, HashSet<T> wanted, Action<T> add, Action<T> remove, string what) where T : notnull // IPAddress sets and the advertised-CIDR set (plan exit-node-lan-access) share one diff loop
     {
         foreach (var item in applied.Except(wanted).ToList()) { remove(item); applied.Remove(item); } // removes are best-effort by platform contract — drop either way; a stale route dies with cleanup-routing
         foreach (var item in wanted.Except(applied))
+        {
             try { add(item); applied.Add(item); }   // throws on failure → stays out of "applied" and is retried on the next change
             catch (Exception e) { _diag($"could not install a {what} route for {item}: {e.Message}"); }
+        }
     }
 
     /// <summary>Plan exit-node-lan-access: an add that remembers a platform-level refusal. A transient kernel failure rethrows like any other apply error (retried on the next change); a PlatformNotSupportedException is permanent for this session — flagged once, logged once.</summary>
@@ -137,12 +187,28 @@ public sealed class LocalExitRouter : IDisposable
     /// <summary>Session end: remove everything we installed (best effort, never throws), stop listening for map changes and clear the state file. The global rule itself is removed by TeardownFullTunnel.</summary>
     public void Dispose()
     {
-        if (_map is { } m) try { m.Changed -= OnMapChanged; } catch { /* already gone */ } // unsubscribe BEFORE removing routes: a racing Record must not re-apply after teardown owns the session
+        if (_map is { } m)
+        {
+            try { m.Changed -= OnMapChanged; } catch { /* already gone */ } // unsubscribe BEFORE removing routes: a racing Record must not re-apply after teardown owns the session
+        }
+
         lock (_gate)
         {
-            foreach (var ip in _appliedTunnel.ToList()) _platform.RemoveTunnelRoute(ip); // best effort — a failure must not block teardown; cleanup-routing covers the rest
-            foreach (var ip in _appliedDirect.ToList()) _platform.RemoveDirectRoute(ip);
-            foreach (var cidr in _appliedSubnets.ToList()) RemoveQuietly(() => _platform.RemoveTunnelSubnet(cidr)); // plan exit-node-lan-access: same best-effort contract — an unsupported platform's stub is a no-op anyway
+            foreach (var ip in _appliedTunnel.ToList())
+            {
+                _platform.RemoveTunnelRoute(ip); // best effort — a failure must not block teardown; cleanup-routing covers the rest
+            }
+
+            foreach (var ip in _appliedDirect.ToList())
+            {
+                _platform.RemoveDirectRoute(ip);
+            }
+
+            foreach (var cidr in _appliedSubnets.ToList())
+            {
+                RemoveQuietly(() => _platform.RemoveTunnelSubnet(cidr)); // plan exit-node-lan-access: same best-effort contract — an unsupported platform's stub is a no-op anyway
+            }
+
             _appliedTunnel = []; _appliedDirect = []; _appliedSubnets = [];
         }
         DeleteStateFile(_statePath);
@@ -161,11 +227,28 @@ public sealed class LocalExitRouter : IDisposable
                 State? loaded;
                 try { loaded = JsonSerializer.Deserialize<State>(File.ReadAllText(path)); } catch { loaded = null; } // corrupt → treat as "nothing to clean"; the file is deleted below either way
                 if (loaded is not null)
-                    foreach (var s in loaded.Tunnel) RemoveQuietly(() => platform.RemoveTunnelRoute(Parse(s)));
+                {
+                    foreach (var s in loaded.Tunnel)
+                    {
+                        RemoveQuietly(() => platform.RemoveTunnelRoute(Parse(s)));
+                    }
+                }
+
                 if (loaded is not null)
-                    foreach (var s in loaded.Direct) RemoveQuietly(() => platform.RemoveDirectRoute(Parse(s)));
+                {
+                    foreach (var s in loaded.Direct)
+                    {
+                        RemoveQuietly(() => platform.RemoveDirectRoute(Parse(s)));
+                    }
+                }
+
                 if (loaded?.Subnets is { } subnets) // plan exit-node-lan-access: advertised-LAN rules a killed run left behind; pre-feature files have no key → nothing to clean
-                    foreach (var cidr in subnets) RemoveQuietly(() => platform.RemoveTunnelSubnet(cidr));
+                {
+                    foreach (var cidr in subnets)
+                    {
+                        RemoveQuietly(() => platform.RemoveTunnelSubnet(cidr));
+                    }
+                }
             }
         }
         catch { /* crash recovery must never throw — a stale route dies at reboot; a broken cleanup would be worse */ }
@@ -184,7 +267,11 @@ public sealed class LocalExitRouter : IDisposable
         try
         {
             var dir = Path.GetDirectoryName(_statePath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir); // ConfigPaths does not create it on purpose; first write owns it
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir); // ConfigPaths does not create it on purpose; first write owns it
+            }
+
             var tmp = _statePath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(new State(
                 [.. _appliedDirect.Select(ip => ip.ToString())],
@@ -197,6 +284,6 @@ public sealed class LocalExitRouter : IDisposable
 
     private static void DeleteStateFile(string path)
     {
-        try { if (File.Exists(path)) File.Delete(path); } catch { /* best effort */ }
+        try { if (File.Exists(path)) { File.Delete(path); } } catch { /* best effort */ }
     }
 }

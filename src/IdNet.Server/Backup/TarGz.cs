@@ -29,7 +29,11 @@ public static class TarGz
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var e in entries)
         {
-            if (!seen.Add(e.Name)) throw new ArgumentException($"duplicate archive entry '{e.Name}'");
+            if (!seen.Add(e.Name))
+            {
+                throw new ArgumentException($"duplicate archive entry '{e.Name}'");
+            }
+
             WriteHeader(dest, e);
             if (!e.Directory)
             {
@@ -42,7 +46,10 @@ public static class TarGz
                     written += n;
                 }
                 var pad = (512 - (data.Length % 512)) % 512; // pad to the 512 boundary; 0 for aligned sizes
-                if (pad > 0) dest.Write(Zeros, 0, pad);
+                if (pad > 0)
+                {
+                    dest.Write(Zeros, 0, pad);
+                }
             }
         }
         dest.Write(Zeros, 0, 512); // end of archive: two all-zero blocks
@@ -69,9 +76,16 @@ public static class TarGz
             tar.Write(buf, 0, n);
             written += n;
         }
-        if (written != size) throw new IOException($"file '{name}' shrank or grew mid-backup (want {size}, got {written})");
+        if (written != size)
+        {
+            throw new IOException($"file '{name}' shrank or grew mid-backup (want {size}, got {written})");
+        }
+
         var pad = (512 - (int)(size % 512)) % 512;
-        if (pad > 0) tar.Write(Zeros, 0, pad);
+        if (pad > 0)
+        {
+            tar.Write(Zeros, 0, pad);
+        }
     }
 
     /// <summary>Decompresses a gzip stream fully into memory (tests).</summary>
@@ -100,9 +114,17 @@ public static class TarGz
         Encoding.ASCII.GetBytes("ustar\0", 0, 6).CopyTo(h, 257);       // magic
         h[263] = (byte)'0'; h[264] = (byte)'0';                        // version "00"
         Put(h, 345, 155, prefix);                                      // ustar prefix (long names)
-        for (int i = 148; i < 156; i++) h[i] = 0x20; // the chksum covers every other byte (field as spaces)
+        for (int i = 148; i < 156; i++)
+        {
+            h[i] = 0x20; // the chksum covers every other byte (field as spaces)
+        }
+
         long sum = 0;
-        for (int i = 0; i < 512; i++) sum += h[i];
+        for (int i = 0; i < 512; i++)
+        {
+            sum += h[i];
+        }
+
         PutOctal(h, 148, 6, sum, [0x00, 0x20]);
         dest.Write(h, 0, 512);
     }
@@ -110,20 +132,35 @@ public static class TarGz
     /// <summary>Splits a name &gt; 100 chars into (name ≤ 100, prefix ≤ 155) at a '/' boundary, per ustar.</summary>
     internal static (string Name, string Prefix) SplitName(string name)
     {
-        if (name.Length <= 100) return (name, "");
+        if (name.Length <= 100)
+        {
+            return (name, "");
+        }
+
         for (int i = name.Length - 1; i > 0; i--)
         {
-            if (name[i] != '/') continue;
+            if (name[i] != '/')
+            {
+                continue;
+            }
+
             var namePart = name[(i + 1)..];
             var prefix = name[..i];
-            if (namePart.Length <= 100 && prefix.Length <= 155) return (namePart, prefix);
+            if (namePart.Length <= 100 && prefix.Length <= 155)
+            {
+                return (namePart, prefix);
+            }
         }
         throw new ArgumentException($"archive name '{name}' is too long even split (ustar: prefix ≤ 155, name ≤ 100)");
     }
 
     private static void Put(byte[] h, int offset, int length, string text)
     {
-        if (text.Length > length) throw new ArgumentException($"field overflow at offset {offset} ({length} bytes)");
+        if (text.Length > length)
+        {
+            throw new ArgumentException($"field overflow at offset {offset} ({length} bytes)");
+        }
+
         Encoding.ASCII.GetBytes(text, 0, text.Length).CopyTo(h, offset);
     }
 
@@ -131,11 +168,26 @@ public static class TarGz
     /// (NUL+space for the 8-byte fields, NUL for the 12-byte size/mtime fields).</summary>
     private static void PutOctal(byte[] h, int offset, int digits, long value, byte[] terminators)
     {
-        if (value < 0) throw new ArgumentException("negative value in an octal field");
+        if (value < 0)
+        {
+            throw new ArgumentException("negative value in an octal field");
+        }
+
         var s = Convert.ToString(value, 8);
-        if (s.Length > digits) throw new ArgumentException($"value {value} needs more than {digits} octal digits");
-        if (offset + digits + terminators.Length > 512) throw new ArgumentException($"octal field at {offset} overflows the header");
+        if (s.Length > digits)
+        {
+            throw new ArgumentException($"value {value} needs more than {digits} octal digits");
+        }
+
+        if (offset + digits + terminators.Length > 512)
+        {
+            throw new ArgumentException($"octal field at {offset} overflows the header");
+        }
+
         Encoding.ASCII.GetBytes(s.PadLeft(digits, '0'), 0, digits).CopyTo(h, offset);
-        for (int i = 0; i < terminators.Length; i++) h[offset + digits + i] = terminators[i];
+        for (int i = 0; i < terminators.Length; i++)
+        {
+            h[offset + digits + i] = terminators[i];
+        }
     }
 }

@@ -53,12 +53,28 @@ public static class DnsWire
     public static bool TryParseQuery(ReadOnlySpan<byte> data, out ushort id, out string name, out ushort qtype, out bool recursionDesired)
     {
         id = 0; name = ""; qtype = 0; recursionDesired = false;
-        if (data.Length < HeaderLen + 1 + 2 + 2) return false;
+        if (data.Length < HeaderLen + 1 + 2 + 2)
+        {
+            return false;
+        }
+
         id = ReadU16(data[0..2]);
         recursionDesired = (ReadU16(data[2..4]) & FlagRD) != 0;
-        if (ReadU16(data[4..6]) != 1) return false; // exactly one question
-        if (!TryReadName(data, QuestionOffset, out name, out var afterName)) return false;
-        if (afterName + 4 > data.Length) return false;
+        if (ReadU16(data[4..6]) != 1)
+        {
+            return false; // exactly one question
+        }
+
+        if (!TryReadName(data, QuestionOffset, out name, out var afterName))
+        {
+            return false;
+        }
+
+        if (afterName + 4 > data.Length)
+        {
+            return false;
+        }
+
         qtype = ReadU16(data.Slice(afterName, 2));
         return name.Length > 0;
     }
@@ -69,18 +85,33 @@ public static class DnsWire
         var at = offset;
         for (var i = 0; i < count; i++)
         {
-            if (at >= data.Length) return false;
+            if (at >= data.Length)
+            {
+                return false;
+            }
+
             if ((data[at] & 0xC0) == 0xC0) { at += 2; }
             else
             {
                 while (at < data.Length && data[at] != 0) { at += 1 + data[at]; }
-                if (at >= data.Length) return false;
+                if (at >= data.Length)
+                {
+                    return false;
+                }
+
                 at++; // skip root label
             }
-            if (at + 10 > data.Length) return false;
+            if (at + 10 > data.Length)
+            {
+                return false;
+            }
+
             var rdlen = ReadU16(data.Slice(at + 8, 2));
             at += 10 + rdlen;
-            if (at > data.Length) return false;
+            if (at > data.Length)
+            {
+                return false;
+            }
         }
         return true;
     }
@@ -123,21 +154,41 @@ public static class DnsWire
     public static bool TryParseResponse(ReadOnlySpan<byte> data, out ushort id, out int rcode, out string questionName, out List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> answers)
     {
         id = 0; rcode = -1; questionName = ""; answers = [];
-        if (data.Length < HeaderLen) return false;
+        if (data.Length < HeaderLen)
+        {
+            return false;
+        }
+
         id = ReadU16(data[0..2]);
-        if ((ReadU16(data[2..4]) & FlagQR) == 0) return false;
+        if ((ReadU16(data[2..4]) & FlagQR) == 0)
+        {
+            return false;
+        }
+
         rcode = ReadU16(data[2..4]) & 0x000F;
         var ancount = ReadU16(data[6..8]);
         var arcount = ReadU16(data[10..12]);
-        if (!TryReadName(data, QuestionOffset, out questionName, out var afterName)) return false;
+        if (!TryReadName(data, QuestionOffset, out questionName, out var afterName))
+        {
+            return false;
+        }
+
         var at = afterName + 4; // skip the question's type+class
         for (int i = 0; i < ancount; i++)
         {
-            if (!TryReadName(data, at, out _, out var r)) return false;
+            if (!TryReadName(data, at, out _, out var r))
+            {
+                return false;
+            }
+
             var type = ReadU16(data.Slice(r, 2));
             var ttl = (int)ReadU32(data.Slice(r + 4, 4));
             var rdlen = ReadU16(data.Slice(r + 8, 2));
-            if (r + 10 + rdlen > data.Length) return false;
+            if (r + 10 + rdlen > data.Length)
+            {
+                return false;
+            }
+
             if (type == TypeA && rdlen == 4)
             {
                 var ip = new byte[4];
@@ -147,11 +198,17 @@ public static class DnsWire
             else if (type == TypeCNAME && rdlen > 0)
             {
                 if (TryReadName(data, r + 10, out var cname, out _) && cname.Length > 0)
+                {
                     answers.Add((TypeCNAME, ttl, null, cname));
+                }
             }
             at = r + 10 + rdlen;
         }
-        if (arcount > 0 && !TrySkipAdditionalRecords(data, at, arcount)) return false;
+        if (arcount > 0 && !TrySkipAdditionalRecords(data, at, arcount))
+        {
+            return false;
+        }
+
         return true;
     }
 
@@ -164,7 +221,11 @@ public static class DnsWire
         var total = 1;
         foreach (var l in labels)
         {
-            if (l.Length is 0 or > 63) throw new ArgumentException($"bad DNS label in '{name}'");
+            if (l.Length is 0 or > 63)
+            {
+                throw new ArgumentException($"bad DNS label in '{name}'");
+            }
+
             total += 1 + l.Length;
         }
         var bytes = new byte[total];
@@ -192,29 +253,62 @@ public static class DnsWire
         var hops = 0;
         while (true)
         {
-            if (at >= data.Length) return false;
+            if (at >= data.Length)
+            {
+                return false;
+            }
+
             var len = data[at];
             if (len == 0)
             {
-                if (end < 0) end = at + 1;
+                if (end < 0)
+                {
+                    end = at + 1;
+                }
+
                 break;
             }
             if ((len & 0xC0) == 0xC0)
             {
-                if (end >= 0 || at + 1 >= data.Length) return false; // pointer inside a pointed-to section / truncated
+                if (end >= 0 || at + 1 >= data.Length)
+                {
+                    return false; // pointer inside a pointed-to section / truncated
+                }
+
                 var ptr = ((len & 0x3F) << 8) | data[at + 1];
-                if (ptr >= data.Length) return false;
+                if (ptr >= data.Length)
+                {
+                    return false;
+                }
+
                 end = at + 2;
                 at = ptr;
-                if (++hops > 4) return false;
+                if (++hops > 4)
+                {
+                    return false;
+                }
+
                 continue;
             }
-            if (len > 63 || at + 1 + len > data.Length) return false;
+            if (len > 63 || at + 1 + len > data.Length)
+            {
+                return false;
+            }
+
             for (var i = 0; i < len; i++)
-                if (data[at + 1 + i] > 127) return false; // non-ASCII label — not a plain name we serve
+            {
+                if (data[at + 1 + i] > 127)
+                {
+                    return false; // non-ASCII label — not a plain name we serve
+                }
+            }
+
             sb.Append(sb.Length > 0 ? "." : "").Append(Encoding.ASCII.GetString(data.Slice(at + 1, len)));
             at += 1 + len;
-            if (sb.Length > 255) return false;
+            if (sb.Length > 255)
+            {
+                return false;
+            }
         }
         newOffset = end;
         name = sb.ToString();
@@ -318,7 +412,10 @@ public sealed class DnsServer : IAsyncDisposable
         _doh = doh;
         _onForwardedAnswer = onForwardedAnswer;
         if (forwardMode == ForwardMode.Doh && doh is null)
+        {
             throw new ArgumentNullException(nameof(doh), "ForwardMode.Doh needs a DohClient");
+        }
+
         _forwardTimeout = forwardTimeout ?? TimeSpan.FromSeconds(5);
         _udp = new UdpClient(new IPEndPoint(bind ?? IPAddress.Any, port));
         Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
@@ -336,13 +433,20 @@ public sealed class DnsServer : IAsyncDisposable
         var client = new UdpClient(AddressFamily.InterNetwork);
         client.Client.Bind(new IPEndPoint(_upstreamBind ?? IPAddress.Any, 0));
         if (_socketMark != 0 && OperatingSystem.IsLinux())
+        {
             SocketMarking.TryMark(client.Client, _socketMark, _diag); // escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN)
+        }
+
         return client;
     }
 
     public void Start()
     {
-        if (Interlocked.Exchange(ref _started, 1) == 1) return;
+        if (Interlocked.Exchange(ref _started, 1) == 1)
+        {
+            return;
+        }
+
         _ = Task.Run(() => ReceiveLoopAsync(_cts.Token));
     }
 
@@ -351,15 +455,29 @@ public sealed class DnsServer : IAsyncDisposable
     /// Empty result = nothing usable (the server then falls back to a node-id derived name at registration).</summary>
     public static string NormalizeName(string name)
     {
-        if (string.IsNullOrEmpty(name)) return "";
+        if (string.IsNullOrEmpty(name))
+        {
+            return "";
+        }
+
         var sb = new StringBuilder(name.Length);
         foreach (var c in name.ToLowerInvariant())
         {
-            if ((c is >= 'a' and <= 'z') || (c is >= '0' and <= '9')) sb.Append(c);
-            else if (sb.Length > 0 && sb[^1] != '-') sb.Append('-');
+            if ((c is >= 'a' and <= 'z') || (c is >= '0' and <= '9'))
+            {
+                sb.Append(c);
+            }
+            else if (sb.Length > 0 && sb[^1] != '-')
+            {
+                sb.Append('-');
+            }
         }
         var s = sb.ToString().Trim('-');
-        if (s.Length > 63) s = s[..63].Trim('-');
+        if (s.Length > 63)
+        {
+            s = s[..63].Trim('-');
+        }
+
         return s;
     }
 
@@ -382,7 +500,11 @@ public sealed class DnsServer : IAsyncDisposable
             bool admitted;
             try { admitted = await gate.WaitAsync(0, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; } // shutting down mid-admission — the loop is done anyway
-            if (!admitted) continue; // at the bound: drop rather than queue unboundedly — DNS clients retry
+            if (!admitted)
+            {
+                continue; // at the bound: drop rather than queue unboundedly — DNS clients retry
+            }
+
             _ = Task.Run(async () =>
             {
                 try { await HandleAsync(r).ConfigureAwait(false); }
@@ -419,7 +541,9 @@ public sealed class DnsServer : IAsyncDisposable
                     return;
                 }
                 if (_cts.IsCancellationRequested) // a resolver restart is not an upstream failure — don't poison the counters (or log noise) mid-teardown
+                {
                     reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
+                }
                 else
                 {
                     Interlocked.Increment(ref _failed);
@@ -443,15 +567,25 @@ public sealed class DnsServer : IAsyncDisposable
             var norm = NormalizeName(namePart);
 
             IPAddress? ip = null;
-            if (norm.Length > 0) TryResolveIt(networkId, norm, out ip);
+            if (norm.Length > 0)
+            {
+                TryResolveIt(networkId, norm, out ip);
+            }
 
             Interlocked.Increment(ref _answeredLocal); // a zone answer either way — the operator wants to see the zone is being used
             if (ip is null)
+            {
                 reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNxDomain, rd, 0, null);
+            }
             else if (qtype == DnsWire.TypeA)
+            {
                 reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, TtlSeconds, ip);
+            }
             else
+            {
                 reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 0, null); // AAAA/anything else: NODATA — the overlay is IPv4
+            }
+
             _diag?.Invoke($"dns: {name} -> {(ip is null ? "NXDOMAIN" : ip)}");
         }
 
@@ -464,22 +598,38 @@ public sealed class DnsServer : IAsyncDisposable
     /// Best effort: an observer fault must not break reply delivery.</summary>
     private void NoteForwardedAnswer(string name, byte[] response)
     {
-        if (_onForwardedAnswer is null) return;
+        if (_onForwardedAnswer is null)
+        {
+            return;
+        }
+
         try
         {
-            if (!DnsWire.TryParseResponse(response, out _, out var rcode, out _, out var answers)) return;
-            if (rcode != DnsWire.RcodeNoError) return; // NXDOMAIN/SERVFAIL carry no usable A data
+            if (!DnsWire.TryParseResponse(response, out _, out var rcode, out _, out var answers))
+            {
+                return;
+            }
+
+            if (rcode != DnsWire.RcodeNoError)
+            {
+                return; // NXDOMAIN/SERVFAIL carry no usable A data
+            }
 
             List<IPAddress>? ips = null;
             var ttl = 0;
             foreach (var a in answers)
+            {
                 if (a.Type == DnsWire.TypeA && a.A is { } ip)
                 {
                     (ips ??= []).Add(ip);
                     ttl = Math.Max(ttl, a.Ttl); // the mapping lives as long as its longest-lived answer
                 }
+            }
 
-            if (ips is not null) _onForwardedAnswer(name, [.. ips], ttl);
+            if (ips is not null)
+            {
+                _onForwardedAnswer(name, [.. ips], ttl);
+            }
         }
         catch { /* observer fault — reply delivery goes on */ }
     }
@@ -502,14 +652,20 @@ public sealed class DnsServer : IAsyncDisposable
             try
             {
                 var viaDoh = await _doh.ResolveAsync(query, CancellationToken.None).ConfigureAwait(false);
-                if (viaDoh is not null) return viaDoh;
+                if (viaDoh is not null)
+                {
+                    return viaDoh;
+                }
             }
             catch (Exception ex) { _diag?.Invoke($"dns: DoH forward failed: {ex.Message}"); }
             // No plain upstreams (GatewayDns, a client's doh modes — plan client-dns-modes): SERVFAIL, never a plaintext leak.
             _diag?.Invoke(_upstreams.Count > 0 ? "dns: DoH failed — falling back to direct UDP" : "dns: DoH failed — no plain upstreams configured, answering SERVFAIL");
         }
 
-        if (_upstreams.Count == 0) return null;
+        if (_upstreams.Count == 0)
+        {
+            return null;
+        }
 
         const int maxRetries = 2;
         using var timeout = new CancellationTokenSource(_forwardTimeout);
@@ -533,7 +689,10 @@ public sealed class DnsServer : IAsyncDisposable
                     {
                         var buf = receiveTask.Result.Buffer;
                         if (DnsWire.TryParseResponse(buf, out _, out var rcode, out _, out _) && rcode == DnsWire.RcodeServFail && attempt < maxRetries)
+                        {
                             continue;
+                        }
+
                         return buf;
                     }
                 }

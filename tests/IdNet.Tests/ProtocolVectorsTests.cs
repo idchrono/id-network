@@ -32,8 +32,15 @@ public class ProtocolVectorsTests
     [Fact]
     public void Wire_Envelope_And_Endpoint_Encoding()
     {
-        var src = new byte[16]; for (int i = 0; i < 16; i++) src[i] = (byte)(0xA0 + i);
-        var dst = new byte[16]; for (int i = 0; i < 16; i++) dst[i] = (byte)i;
+        var src = new byte[16]; for (int i = 0; i < 16; i++)
+        {
+            src[i] = (byte)(0xA0 + i);
+        }
+
+        var dst = new byte[16]; for (int i = 0; i < 16; i++)
+        {
+            dst[i] = (byte)i;
+        }
 
         Assert.Equal("49444e3106a0a1a2a3a4a5a6a7a8a9aaabacadaeaf000102030405060708090a0b0c0d0e0f",
             Convert.ToHexString(Wire.Encode(UdpType.WhoAmI, src, dst, Array.Empty<byte>())).ToLowerInvariant());
@@ -48,8 +55,15 @@ public class ProtocolVectorsTests
     [Fact]
     public void Noise_Transcript_Hash()
     {
-        var eA = new byte[32]; for (int i = 0; i < 32; i++) eA[i] = (byte)i;
-        var eB = new byte[32]; for (int i = 0; i < 32; i++) eB[i] = (byte)(i + 1);
+        var eA = new byte[32]; for (int i = 0; i < 32; i++)
+        {
+            eA[i] = (byte)i;
+        }
+
+        var eB = new byte[32]; for (int i = 0; i < 32; i++)
+        {
+            eB[i] = (byte)(i + 1);
+        }
 
         Assert.Equal("8389838c8fd0e79c8b98e84a1a5967e873885c4c18b58b29aa9a121d28e9a93c",
             Convert.ToHexString(Handshake.Transcript(eA, eB, Crypto.PublicKeyFromPrivate(PrivA))).ToLowerInvariant());
@@ -68,7 +82,10 @@ public class ProtocolVectorsTests
     {
         ControlMessage reg = new Register
         {
-            NodeIdHex = "2397429a87d7d9ba0bbcf46f399ec017", PubKeyHex = PubAHex, Hostname = "phone", Gateway = true,
+            NodeIdHex = "2397429a87d7d9ba0bbcf46f399ec017",
+            PubKeyHex = PubAHex,
+            Hostname = "phone",
+            Gateway = true,
             Network = "default",
             AuthMac = "3eb36f2d3874ad5691ef8a313a8fc44f0ec5767f7016f41ea22d0b7f10cd3f0d",
         };

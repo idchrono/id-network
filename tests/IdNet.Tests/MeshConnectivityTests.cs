@@ -24,7 +24,11 @@ public class MeshConnectivityTests
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
         {
-            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met in time");
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("condition not met in time");
+            }
+
             await Task.Delay(20);
         }
     }
@@ -107,9 +111,9 @@ public class MeshConnectivityTests
         await b.StartAsync(cts.Token);
         await c.StartAsync(cts.Token);
 
-        await WaitUntilAsync(() => 
-            a.GetPeers().Count >= 2 && 
-            b.GetPeers().Count >= 2 && 
+        await WaitUntilAsync(() =>
+            a.GetPeers().Count >= 2 &&
+            b.GetPeers().Count >= 2 &&
             c.GetPeers().Count >= 2, 15_000);
 
         await Task.Delay(500, cts.Token);
@@ -243,7 +247,10 @@ public class MeshConnectivityTests
         var (tunB, obsB) = LoopbackTun.CreatePair();
 
         await using var a = fx.Node(tunA, with: o => o with { FullTunnel = true });
-        if (a.DirectSendsBypassTunnel) return; // host exempted the socket (Linux + CAP_NET_ADMIN): relay fallback not in effect here
+        if (a.DirectSendsBypassTunnel)
+        {
+            return; // host exempted the socket (Linux + CAP_NET_ADMIN): relay fallback not in effect here
+        }
 
         Assert.False(a.DirectSendsBypassTunnel);
 

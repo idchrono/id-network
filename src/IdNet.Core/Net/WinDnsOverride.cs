@@ -44,7 +44,11 @@ public static class WinDnsOverride
     {
         try
         {
-            if (!File.Exists(path)) return null;
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
             var s = JsonSerializer.Deserialize<State>(File.ReadAllText(path));
             // A zeroed interface index is not a real adapter — treat the record as unusable rather than restore into "interface 0".
             return s is { InterfaceIndex: > 0 } ? s : null;
@@ -65,16 +69,28 @@ public static class WinDnsOverride
     /// DHCP-assigned list we cannot read without WMI) — the session then runs zone-only, exactly as before this feature.</summary>
     public static IReadOnlyList<IPEndPoint>? CaptureUpstreams()
     {
-        if (!OperatingSystem.IsWindows()) return null; // defensive: SystemNameservers gates on OS already
+        if (!OperatingSystem.IsWindows())
+        {
+            return null; // defensive: SystemNameservers gates on OS already
+        }
+
         try
         {
             var egress = WinNetConfig.DefaultRouteEgress();
-            if (egress is not { } route) return null;
+            if (egress is not { } route)
+            {
+                return null;
+            }
 
             var seen = new List<IPEndPoint>();
             foreach (var s in ReadDnsServers(route.InterfaceIndex)?.Distinct() ?? []) // dedupe like the resolv.conf path: a doubled entry would double every forward
+            {
                 if (IPAddress.TryParse(s, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                {
                     seen.Add(new IPEndPoint(ip, 53)); // adapter DNS is always port 53 — there is no other option on this platform
+                }
+            }
+
             return seen.Count > 0 ? [.. seen] : null; // the mesh is IPv4-only — an AAAA entry would break the direct-UDP forwarder
         }
         catch { return null; } // best effort: zone-only rather than a failed session start (adapter gone mid-session, registry unreadable…)
@@ -89,7 +105,10 @@ public static class WinDnsOverride
         foreach (var guid in baseKey.GetSubKeyNames()) // each adapter is a GUID-named subkey carrying an InterfaceIdx DWORD — the ifindex→GUID mapping netsh itself relies on
         {
             using var key = baseKey.OpenSubKey(guid);
-            if (key?.GetValue("InterfaceIdx") is not uint idx || idx != interfaceIndex) continue;
+            if (key?.GetValue("InterfaceIdx") is not uint idx || idx != interfaceIndex)
+            {
+                continue;
+            }
 
             // DHCP-assigned DNS leaves no NameServer value at all — that absence IS the "previous state" we must restore to.
             return key.GetValue("NameServer") as string[] is { Length: > 0 } list ? [.. list] : null;
@@ -103,9 +122,15 @@ public static class WinDnsOverride
     /// logs and continues without observation, exactly like its Linux/macOS twins.</summary>
     public static void Install(int localPort, string statePath)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("system DNS redirection on Windows needs the IP Helper API — run it on a Windows host");
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("system DNS redirection on Windows needs the IP Helper API — run it on a Windows host");
+        }
         // Adapter DNS entries carry no port field: apps always ask <server>:53. Anything else means the resolver is not where this override points.
-        if (localPort != OverridePort) throw new Exception($"the Windows adapter-DNS override can only target loopback port {OverridePort} — an interface's DNS server list has no per-server port, so apps always ask <server>:53; got {localPort}");
+        if (localPort != OverridePort)
+        {
+            throw new Exception($"the Windows adapter-DNS override can only target loopback port {OverridePort} — an interface's DNS server list has no per-server port, so apps always ask <server>:53; got {localPort}");
+        }
 
         var egress = WinNetConfig.DefaultRouteEgress() ?? throw new InvalidOperationException("no default route found on this host (offline?) — nothing to redirect system DNS through");
 
@@ -113,13 +138,17 @@ public static class WinDnsOverride
         // start fresh below — otherwise its override would point at our dead port until reboot.
         var state = LoadState(statePath);
         if (state is not null && state.InterfaceIndex != egress.InterfaceIndex)
+        {
             SetDnsServersQuietly(state.InterfaceIndex, state.PreviousServers ?? []);
+        }
 
         // Trust a previous run's snapshot over the live value: after a crash (+ reboot) with our override still in place,
         // re-snapshotting would record OUR marker as "the original list" and restore could never get back out.
         IReadOnlyList<string>? previous;
         if (state is not null && state.InterfaceIndex == egress.InterfaceIndex)
+        {
             previous = state.PreviousServers; // same adapter we overrode before — its record IS the original list
+        }
         else
         {
             var current = ReadDnsServers(egress.InterfaceIndex);
@@ -134,11 +163,18 @@ public static class WinDnsOverride
     /// a missing/corrupt file means nothing was installed.</summary>
     public static void Remove(string statePath)
     {
-        if (!OperatingSystem.IsWindows()) return; // best-effort by contract: teardown runs on every platform's code path shape, only Windows ever installs here
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // best-effort by contract: teardown runs on every platform's code path shape, only Windows ever installs here
+        }
+
         try
         {
             var state = LoadState(statePath);
-            if (state is null) return;
+            if (state is null)
+            {
+                return;
+            }
 
             // Empty list when the snapshot had no static servers — hands DNS back to DHCP-assigned instead of leaving a stale static entry.
             SetDnsServersQuietly(state.InterfaceIndex, state.PreviousServers ?? []);
@@ -152,7 +188,11 @@ public static class WinDnsOverride
         try
         {
             var dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir); // ConfigPaths does not create it on purpose; first write owns it
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir); // ConfigPaths does not create it on purpose; first write owns it
+            }
+
             var tmp = path + ".tmp";
             File.WriteAllText(tmp, SerializeState(s));
             File.Move(tmp, path, overwrite: true); // atomic on POSIX and Windows alike — a crash never leaves a half-written file
@@ -162,7 +202,7 @@ public static class WinDnsOverride
 
     private static void DeleteStateFile(string path)
     {
-        try { if (File.Exists(path)) File.Delete(path); } catch { /* best effort */ }
+        try { if (File.Exists(path)) { File.Delete(path); } } catch { /* best effort */ }
     }
 
     // ---- the actual write: iphlpapi SetCurrentAddressEntries ------------------------------------------
@@ -197,7 +237,10 @@ public static class WinDnsOverride
                 var at = ptr + i * EntrySize;
                 Marshal.WriteInt32(at, i + 1 < servers.Count ? EntrySize : 0); // Next: relative offset to the following entry
                 WriteAsciiField(at + 4, servers[i]);                            // IpAddress.Address — "255.255.255.255" (15 chars) fits MaxIpAddressString(16) exactly
-                for (var j = 20; j < EntrySize; j++) Marshal.WriteByte(at + j, 0); // Mask + Context: AllocHGlobal does NOT zero-fill — hand the OS deterministic zeros, not stale heap bytes
+                for (var j = 20; j < EntrySize; j++)
+                {
+                    Marshal.WriteByte(at + j, 0); // Mask + Context: AllocHGlobal does NOT zero-fill — hand the OS deterministic zeros, not stale heap bytes
+                }
             }
         }
         catch { Marshal.FreeHGlobal(ptr); throw; }
@@ -211,13 +254,19 @@ public static class WinDnsOverride
     {
         var bytes = System.Text.Encoding.ASCII.GetBytes(value.Length > 15 ? value[..15] : value); // never overflow the fixed field; a longer "address" is not an address
         Marshal.Copy(bytes, 0, at, bytes.Length);
-        for (var i = bytes.Length; i < 16; i++) Marshal.WriteByte(at + i, 0); // AllocHGlobal does NOT zero-fill — NUL-pad the rest explicitly or a stale byte extends the string
+        for (var i = bytes.Length; i < 16; i++)
+        {
+            Marshal.WriteByte(at + i, 0); // AllocHGlobal does NOT zero-fill — NUL-pad the rest explicitly or a stale byte extends the string
+        }
     }
 
     /// <summary>NETIO_STATUS success is ERROR_SUCCESS(0); anything else IS the Win32 error code (same convention as WinNetConfig).</summary>
     private static void Check(uint status, string what)
     {
-        if (status != 0) throw new Exception($"{what} failed: Win32 error={status}{(status == 5 ? " — run as administrator" : "")}");
+        if (status != 0)
+        {
+            throw new Exception($"{what} failed: Win32 error={status}{(status == 5 ? " — run as administrator" : "")}");
+        }
     }
 
     [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint SetCurrentAddressEntries(uint dwIndex, IntPtr pAddrStringList);

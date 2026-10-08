@@ -62,17 +62,30 @@ public sealed class ControlCryptoStream : Stream
         while (_pos >= _pending.Length)
         {
             var header = new byte[4];
-            if (!await ReadFull(header, 4, ct).ConfigureAwait(false)) return 0; // clean EOF
+            if (!await ReadFull(header, 4, ct).ConfigureAwait(false))
+            {
+                return 0; // clean EOF
+            }
+
             int len = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header);
-            if (len is <= 0 or > 1 << 20) throw new InvalidDataException($"bad control frame length {len}");
+            if (len is <= 0 or > 1 << 20)
+            {
+                throw new InvalidDataException($"bad control frame length {len}");
+            }
 
             var body = new byte[len];
-            if (!await ReadFull(body, len, ct).ConfigureAwait(false)) return 0;
+            if (!await ReadFull(body, len, ct).ConfigureAwait(false))
+            {
+                return 0;
+            }
 
             // Plain mode: ControlFraming's own [len][json] was split by the transport — re-emit it whole.
             // Stealth mode: we sealed a WHOLE plain frame per write, so the opened payload is already [len][json]; emit verbatim.
             var (payload, preframed) = ResolveFrame(body); // decrypt+unpad depending on mode (sniffed once)
-            if (preframed) _pending = payload;
+            if (preframed)
+            {
+                _pending = payload;
+            }
             else { _pending = new byte[4 + payload.Length]; System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(_pending, payload.Length); payload.CopyTo(_pending.AsSpan(4)); }
             _pos = 0;
         }
@@ -108,20 +121,28 @@ public sealed class ControlCryptoStream : Stream
             }
         }
 
-        if (_plainMode || _rx is null) return (body, false);
+        if (_plainMode || _rx is null)
+        {
+            return (body, false);
+        }
+
         if (!_rx.TryOpen(body, out var payload)) { _diag?.Invoke($"control: stealth frame FAILED authentication ({body.Length} B) — wrong PSK or tampering"); throw new InvalidDataException("stealth control frame failed authentication"); } // tampered or mode mismatch mid-stream
         return (payload, true); // sealed a whole framed write — already [len][json]
     }
 
 
-    private void LogMode(string what) { if (_modeLogged || _diag is null) return; _modeLogged = true; _diag($"control: sniffed {what}"); }
+    private void LogMode(string what) { if (_modeLogged || _diag is null) { return; } _modeLogged = true; _diag($"control: sniffed {what}"); }
 
     private async Task<bool> ReadFull(byte[] dst, int count, CancellationToken ct)
     {
         for (int off = 0; off < count;)
         {
             int n = await _inner.ReadAsync(dst.AsMemory(off, count - off), ct).ConfigureAwait(false);
-            if (n == 0) return false; // EOF before a full frame -> peer disconnected mid-message
+            if (n == 0)
+            {
+                return false; // EOF before a full frame -> peer disconnected mid-message
+            }
+
             off += n;
         }
         return true;

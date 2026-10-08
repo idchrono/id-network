@@ -122,10 +122,16 @@ public class DesktopProfileTests
         var app = new DesktopApp(TempPath(), accessRulesPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
         var json = JsonSerializer.Serialize(new
         {
-            server = "192.0.2.50", tcpPort = 7443, udpPort = 7443,
-            pskHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(), stealth = true,
-            name = "office-pc", dns = new[] { "9.9.9.9" }, network = "work",
-            clientId = "c-1", nodeKeyHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
+            server = "192.0.2.50",
+            tcpPort = 7443,
+            udpPort = 7443,
+            pskHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
+            stealth = true,
+            name = "office-pc",
+            dns = new[] { "9.9.9.9" },
+            network = "work",
+            clientId = "c-1",
+            nodeKeyHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
         });
         var p = app.ImportConfig(json);
         Assert.Equal("office-pc", p.Name);

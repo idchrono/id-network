@@ -16,13 +16,13 @@ namespace IdNet.Client.Mac;
 ///   <c>0.0.0.0/1 + 128.0.0.0/1</c> split (all of IPv4 without touching the real default route) plus a host
 ///   route for the server out the physical gateway, which is Darwin's answer to the Linux fwmark escape — hence
 ///   the server and overlay addresses this platform insists on.</item>
-  /// <item>Exit node — a marker block in /etc/pf.conf (<see cref="PfNat"/>): NATs the overlay space out the WAN interface and passes its flows, plus ip forwarding on. The pf twin of Linux' iptables MASQUERADE; needs root (the client already is).</item>
+/// <item>Exit node — a marker block in /etc/pf.conf (<see cref="PfNat"/>): NATs the overlay space out the WAN interface and passes its flows, plus ip forwarding on. The pf twin of Linux' iptables MASQUERADE; needs root (the client already is).</item>
 /// <item>DNS redirection (per-domain exit routing) — a marker block in /etc/pf.conf (<see cref="PfDnsRedirect"/>): one rdr rule
 ///   capturing apps' loopback-bound DNS, excluded by the resolver's dedicated forward source since Darwin has no SO_MARK. Stub-resolver
 ///   hosts only; needs root (the client already is).</item>
 /// </list>
- /// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
- /// LaunchDaemon.</summary>
+/// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
+/// LaunchDaemon.</summary>
 public sealed class MacPlatform : IClientPlatform
 {
     // Per-destination local-exit routing (plan local-exit-node): the session context live mode switches need, captured while it is still resolvable.
@@ -45,11 +45,23 @@ public sealed class MacPlatform : IClientPlatform
     {
         // Without both addresses the /1 defaults would swallow idnet's own control/data traffic (no fwmark to
         // exempt it) — refuse rather than install a tunnel that cuts off the server it depends on.
-        if (r.ServerIp is null) throw new Exception("full tunnel on macOS needs the resolved server IP (for the loop-avoidance escape route)");
-        if (r.OverlayIp is null) throw new Exception("full tunnel on macOS needs the overlay IP (macOS 26 route(8) no longer accepts interface names as gateways)");
+        if (r.ServerIp is null)
+        {
+            throw new Exception("full tunnel on macOS needs the resolved server IP (for the loop-avoidance escape route)");
+        }
+
+        if (r.OverlayIp is null)
+        {
+            throw new Exception("full tunnel on macOS needs the overlay IP (macOS 26 route(8) no longer accepts interface names as gateways)");
+        }
+
         _serverIp = r.ServerIp; _overlayIp = r.OverlayIp; _localSubnets = r.LocalSubnets;
         _physicalGw = MacNetConfig.ResolveGateway(r.ServerIp); // captured for per-destination direct routes — BEFORE the /1s exist (SetupFullTunnel re-resolves internally afterwards, which is still pre-/1 thanks to its teardown-first)
-        if (_physicalGw is null) throw new Exception($"could not resolve the physical gateway for {r.ServerIp}"); // fail early with a clear message; SetupFullTunnel would refuse anyway
+        if (_physicalGw is null)
+        {
+            throw new Exception($"could not resolve the physical gateway for {r.ServerIp}"); // fail early with a clear message; SetupFullTunnel would refuse anyway
+        }
+
         MacNetConfig.SetupFullTunnel(r.Interface, r.ServerIp, r.OverlayIp, r.LocalSubnets);
     }
 
@@ -74,12 +86,19 @@ public sealed class MacPlatform : IClientPlatform
     {
         _serverIp = r.ServerIp; _overlayIp = r.OverlayIp; _localSubnets = r.LocalSubnets;
         // Best-effort capture of the physical gateway for a LATER live switch to full tunnel (direct routes need it). Pure-local operation never uses it, so — unlike SetupFullTunnel, whose absence would black-hole the control link — this must not throw.
-        if (r.ServerIp is { } server) _physicalGw = MacNetConfig.ResolveGateway(server); // still pre-/1 here: nothing has split the default yet
+        if (r.ServerIp is { } server)
+        {
+            _physicalGw = MacNetConfig.ResolveGateway(server); // still pre-/1 here: nothing has split the default yet
+        }
     }
 
     public void InstallGlobalTunnelDefault()
     {
-        if (_serverIp is null || _overlayIp is null) throw new Exception("installing the global tunnel default needs an active session first (the server and overlay IPs are captured at setup)"); // live switch only — see IClientPlatform docs
+        if (_serverIp is null || _overlayIp is null)
+        {
+            throw new Exception("installing the global tunnel default needs an active session first (the server and overlay IPs are captured at setup)"); // live switch only — see IClientPlatform docs
+        }
+
         MacNetConfig.InstallGlobalTunnelDefault(_serverIp, _overlayIp, _localSubnets); // resolves the physical gateway itself — BEFORE its own /1 install; LAN bypass routes come with it (see method docs)
     }
 
@@ -87,13 +106,21 @@ public sealed class MacPlatform : IClientPlatform
 
     public void AddDirectRoute(IPAddress ip)
     {
-        if (_physicalGw is null) throw new Exception("a direct route needs an active full-tunnel session first (the physical gateway is captured at setup)");
+        if (_physicalGw is null)
+        {
+            throw new Exception("a direct route needs an active full-tunnel session first (the physical gateway is captured at setup)");
+        }
+
         MacNetConfig.AddDirectRoute(ip, _physicalGw);
     }
 
     public void AddTunnelRoute(IPAddress ip)
     {
-        if (_overlayIp is null) throw new Exception("a tunnel route needs an active local-default session first (the overlay IP is captured at setup)");
+        if (_overlayIp is null)
+        {
+            throw new Exception("a tunnel route needs an active local-default session first (the overlay IP is captured at setup)");
+        }
+
         MacNetConfig.AddTunnelRoute(ip, _overlayIp);
     }
 

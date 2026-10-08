@@ -152,7 +152,10 @@ public class StatsTests : IDisposable
     {
         using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => 0);
         var t = DateTime.UtcNow;
-        for (var i = 0; i < 250; i++) store.RecordLinkLost(t, "no-reply", null, 1, i + 1);
+        for (var i = 0; i < 250; i++)
+        {
+            store.RecordLinkLost(t, "no-reply", null, 1, i + 1);
+        }
 
         var snap = store.Snapshot();
         Assert.Equal(StatsStoreMaxListed, snap.Drops.Count);
@@ -269,7 +272,10 @@ public class StatsTests : IDisposable
         {
             tx = i * 100; now = i * 1000;
             store.Tick();
-            if (i == 10) store.Flush(); // the timer's periodic flush — no session/drop event since BeginSession
+            if (i == 10)
+            {
+                store.Flush(); // the timer's periodic flush — no session/drop event since BeginSession
+            }
         }
 
         var file = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(path));

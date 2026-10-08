@@ -161,7 +161,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// <see cref="DnsPolicyChanged"/> when the value actually changed. Control thread.</summary>
     private void SetDnsPolicy(DnsEndpoint? endpoint)
     {
-        if (Equals(Dns, endpoint)) return; // (re)registrations repeat the policy most of the time — no event for a no-op
+        if (Equals(Dns, endpoint))
+        {
+            return; // (re)registrations repeat the policy most of the time — no event for a no-op
+        }
+
         Dns = endpoint;
         Diag?.Invoke(endpoint is null ? "dns: policy — the server no longer serves DNS for this network" : $"dns: policy — point DNS at {endpoint.Ip}:{endpoint.Port}");
         DnsPolicyChanged?.Invoke(endpoint);
@@ -189,12 +193,23 @@ public sealed class MeshNode : IAsyncDisposable
     {
         var list = new List<(LanCidr.Parsed Cidr, string NodeIdHex)>();
         foreach (var p in _peers.Values)
-            if (!p.IsGateway) continue; // only CURRENTLY advertised gateways can reach a LAN — demoted/left peers fall out here and at pick time alike
+        {
+            if (!p.IsGateway)
+            {
+                continue; // only CURRENTLY advertised gateways can reach a LAN — demoted/left peers fall out here and at pick time alike
+            }
             else
+            {
                 foreach (var cidr in p.LanSubnets)
+                {
                     // Defense in depth: the server already sanitizes, but a hand-crafted frame must not pollute routing.
                     if (LanCidr.TryParse(cidr, out var parsed) && LanCidr.ValidatePolicy(parsed) is null)
+                    {
                         list.Add((parsed, p.NodeIdHex));
+                    }
+                }
+            }
+        }
 
         // Longest prefix first — the pick walks this order and returns the first live hit; exact ties by node id for determinism.
         list.Sort(static (a, b) => a.Cidr.PrefixLen != b.Cidr.PrefixLen ? b.Cidr.PrefixLen.CompareTo(a.Cidr.PrefixLen) : string.CompareOrdinal(a.NodeIdHex, b.NodeIdHex));
@@ -209,8 +224,19 @@ public sealed class MeshNode : IAsyncDisposable
 
     private static bool SameSubnetRoutes(IReadOnlyList<(LanCidr.Parsed Cidr, string NodeIdHex)> a, (LanCidr.Parsed Cidr, string NodeIdHex)[] b)
     {
-        if (a.Count != b.Length) return false;
-        for (var i = 0; i < a.Count; i++) if (a[i] != b[i]) return false; // ValueTuple equality — the CIDR record and node id compare by value
+        if (a.Count != b.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i])
+            {
+                return false; // ValueTuple equality — the CIDR record and node id compare by value
+            }
+        }
+
         return true;
     }
 
@@ -241,7 +267,10 @@ public sealed class MeshNode : IAsyncDisposable
         // A node joins a NAMED network with its web-UI-minted identity; the legacy form (no network, local keypair)
         // is gone, so fail here instead of at the server with an opaque refusal.
         if (string.IsNullOrEmpty(opt.NetworkId))
+        {
             throw new ArgumentException("Options.NetworkId is required: import a per-client config from the server's web ui (legacy default-network joins without a record are no longer supported)");
+        }
+
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
         _dnsServers = opt.DnsServers;
         _serveDns = opt.ServeDns && opt.AdvertiseGateway; // the capability is meaningless without exit service — never advertise it alone
@@ -252,11 +281,18 @@ public sealed class MeshNode : IAsyncDisposable
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
         // Windows reports an ICMP port-unreachable for an earlier send as WSAECONNRESET on the NEXT receive — on a socket
         // that talks to many peers that is noise, not a failure. SIO_UDP_CONNRESET off makes it behave like Linux/macOS.
-        if (OperatingSystem.IsWindows()) _udp.Client.IOControl(unchecked((int)0x9800000C) /* SIO_UDP_CONNRESET */, [0, 0, 0, 0], null);
+        if (OperatingSystem.IsWindows())
+        {
+            _udp.Client.IOControl(unchecked((int)0x9800000C) /* SIO_UDP_CONNRESET */, [0, 0, 0, 0], null);
+        }
+
         var marked = _opt.FullTunnel && OperatingSystem.IsLinux() && TryMark(_udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN)
         var protectedFromTun = _opt.ProtectSocket?.Invoke(_udp.Client) ?? false;           // Android: VpnService.protect keeps our traffic out of the TUN
         _directSendsBypassTunnel = !_opt.FullTunnel || marked || protectedFromTun;
-        if (_opt.FullTunnel && !_directSendsBypassTunnel) Diag?.Invoke("full tunnel without socket exemption (no SO_MARK/protect on this platform): P2P frames relay via the server — direct sends would re-enter our own tunnel");
+        if (_opt.FullTunnel && !_directSendsBypassTunnel)
+        {
+            Diag?.Invoke("full tunnel without socket exemption (no SO_MARK/protect on this platform): P2P frames relay via the server — direct sends would re-enter our own tunnel");
+        }
     }
 
     /// <summary>Per-peer link state: identity, reachable endpoints, and the established session (if any).</summary>
@@ -284,16 +320,31 @@ public sealed class MeshNode : IAsyncDisposable
             lock (this)
             {
                 var current = _endpoints;
-                if (Contains(current, ep)) return;
+                if (Contains(current, ep))
+                {
+                    return;
+                }
+
                 var next = new List<IPEndPoint>(current.Count + 1);
-                foreach (var e in current) next.Add(e);
+                foreach (var e in current)
+                {
+                    next.Add(e);
+                }
+
                 next.Add(ep);
                 _endpoints = next;
             }
         }
         private static bool Contains(IReadOnlyList<IPEndPoint> list, IPEndPoint ep)
         {
-            for (int i = 0; i < list.Count; i++) if (list[i].Equals(ep)) return true;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Equals(ep))
+                {
+                    return true;
+                }
+            }
+
             return false;
         }
 
@@ -362,10 +413,17 @@ public sealed class MeshNode : IAsyncDisposable
     private void ApplyRegistration(Registered reg)
     {
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
-        if (!string.IsNullOrEmpty(reg.Subnet)) OverlaySubnet = reg.Subnet; // a pre-multi-network server build omits it: stay on the default network's /16
+        if (!string.IsNullOrEmpty(reg.Subnet))
+        {
+            OverlaySubnet = reg.Subnet; // a pre-multi-network server build omits it: stay on the default network's /16
+        }
+
         ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
         SetDnsPolicy(reg.Dns); // seed the DNS policy from the registration (a pre-DNS server omits it -> null)
-        foreach (var p in reg.Peers) UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion, p.Dns, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
+        foreach (var p in reg.Peers)
+        {
+            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion, p.Dns, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
+        }
     }
 
     private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null, bool servesDns = false, IReadOnlyList<string>? lanSubnets = null)
@@ -374,8 +432,21 @@ public sealed class MeshNode : IAsyncDisposable
         // A placeholder created by a racing TUN-path lookup (empty pubkey — handshake impossible) must adopt the real
         // static key once known; otherwise that peer could never be handshaked and every packet to it would blackhole.
         if (pub.Length == Crypto.KeyLen && peer.PubKey.Length != Crypto.KeyLen)
-            lock (peer) if (peer.PubKey.Length != Crypto.KeyLen) peer.PubKey = pub;
-        if (!string.IsNullOrEmpty(hostname)) peer.Hostname = hostname; // device name is authoritative once known
+        {
+            lock (peer)
+            {
+                if (peer.PubKey.Length != Crypto.KeyLen)
+                {
+                    peer.PubKey = pub;
+                }
+            }
+        }
+
+        if (!string.IsNullOrEmpty(hostname))
+        {
+            peer.Hostname = hostname; // device name is authoritative once known
+        }
+
         if (gateway)
         {
             var wasGateway = peer.IsGateway;
@@ -390,14 +461,22 @@ public sealed class MeshNode : IAsyncDisposable
             _gateways.TryRemove(nodeIdHex, out _);
         }
         peer.ServesDns = servesDns && gateway; // same authority as IsGateway — and meaningless for non-gateways (old peers omit it -> false)
-        peer.LanSubnets = gateway && lanSubnets is not null ? [..lanSubnets] : []; // plan exit-node-lan-access: same authority as IsGateway — a demoted or old peer advertises nothing from this moment on
-        if (!string.IsNullOrEmpty(clientVersion)) peer.ClientVersion = clientVersion;
+        peer.LanSubnets = gateway && lanSubnets is not null ? [.. lanSubnets] : []; // plan exit-node-lan-access: same authority as IsGateway — a demoted or old peer advertises nothing from this moment on
+        if (!string.IsNullOrEmpty(clientVersion))
+        {
+            peer.ClientVersion = clientVersion;
+        }
+
         if (overlayIpStr is not null && IPAddress.TryParse(overlayIpStr, out var ip))
         {
             peer.OverlayIp = ip;
             _ipToNode[ip] = nodeIdHex;
         }
-        foreach (var e in endpoints) peer.AddEndpoint(ParseEp(e)); // dedup + snapshot swap inside AddEndpoint
+        foreach (var e in endpoints)
+        {
+            peer.AddEndpoint(ParseEp(e)); // dedup + snapshot swap inside AddEndpoint
+        }
+
         RebuildSubnetRoutes(); // the advertisement set may have moved — cheap no-op when nothing changed
     }
 
@@ -417,7 +496,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// both are known or the name normalizes to nothing.</summary>
     private string? DnsNameFor(Peer p)
     {
-        if (string.IsNullOrEmpty(p.Hostname) || _opt.NetworkId is not { Length: > 0 } net) return null;
+        if (string.IsNullOrEmpty(p.Hostname) || _opt.NetworkId is not { Length: > 0 } net)
+        {
+            return null;
+        }
+
         var label = DnsServer.NormalizeName(p.Hostname);
         return label.Length == 0 ? null : $"{label}.{net.ToLowerInvariant()}.idnet";
     }
@@ -432,7 +515,10 @@ public sealed class MeshNode : IAsyncDisposable
         _stats.TunPacketSent(len);
         var span = pkt.AsSpan(0, len);
         var ip = IpV4.Destination(span);
-        if (ip is null) return;
+        if (ip is null)
+        {
+            return;
+        }
 
         // DNS steering (plan gateway-doh-dns): in full-tunnel mode, when the selected exit node serves mesh DNS with DoH
         // egress, rewrite :53 queries to that gateway's overlay IP and send them straight there. Source address/port are
@@ -440,6 +526,7 @@ public sealed class MeshNode : IAsyncDisposable
         // to a known member (dst in the directory) and everything non-UDP/fragmented/non-DNS fall through untouched below,
         // as does every query when the selected node lacks the capability (legacy plaintext path).
         if (_opt.FullTunnel && IpV4.IsUdpDnsQuery(span) && !_ipToNode.ContainsKey(ip))
+        {
             if (PickExitPeer() is { ServesDns: true, OverlayIp: not null } gw && ip != gw.OverlayIp)
             {
                 _stats.DnsSteered();
@@ -447,6 +534,7 @@ public sealed class MeshNode : IAsyncDisposable
                 await SendIpPacketAsync(gw, pkt.AsSpan(0, len).ToArray(), ct).ConfigureAwait(false);
                 return;
             }
+        }
 
         // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode (or for a configured resolver),
         // route it through an exit node — the policy's rule for the destination's domain when one is set.
@@ -454,7 +542,10 @@ public sealed class MeshNode : IAsyncDisposable
         var directPeerHit = false; // addressed to a specific mesh member (vs routed via an exit gateway)
         var isDns = _dnsServers?.Contains(ip) == true;
         if (isDns && _ipToNode.ContainsKey(ip))
+        {
             Diag?.Invoke($"tun: DNS {ip} found in both _ipToNode and _dnsServers — routing via exit peer");
+        }
+
         if (!isDns && _ipToNode.TryGetValue(ip, out var nodeIdHex))
         {
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
@@ -466,7 +557,10 @@ public sealed class MeshNode : IAsyncDisposable
             if (peer is null)
             {
                 if (isDns)
+                {
                     Diag?.Invoke($"tun: drop DNS {ip} — no exit peer available (full-tunnel mode requires a gateway)");
+                }
+
                 if (IpV4.IsOverlaySpace(ip))
                 {
                     _stats.DropNoPeer();
@@ -487,7 +581,11 @@ public sealed class MeshNode : IAsyncDisposable
                 _stats.DropNoPeer();
                 Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)");
             }
-            else _stats.DropUnroutable(); // split mode, foreign destination — not tunneled by design
+            else
+            {
+                _stats.DropUnroutable(); // split mode, foreign destination — not tunneled by design
+            }
+
             return; // 100.64.0.0/16
         }
 
@@ -505,14 +603,22 @@ public sealed class MeshNode : IAsyncDisposable
 
     private void AccountExitTx(Peer peer, int bytes)
     {
-        if (!peer.IsGateway) return;
+        if (!peer.IsGateway)
+        {
+            return;
+        }
+
         var t = _exitTraffic.GetOrAdd(peer.NodeIdHex, _ => new ExitTraffic(0, 0));
         _exitTraffic[peer.NodeIdHex] = t with { TxBytes = t.TxBytes + bytes };
     }
 
     private void AccountExitRx(Peer peer, int bytes)
     {
-        if (!peer.IsGateway) return;
+        if (!peer.IsGateway)
+        {
+            return;
+        }
+
         var t = _exitTraffic.GetOrAdd(peer.NodeIdHex, _ => new ExitTraffic(0, 0));
         _exitTraffic[peer.NodeIdHex] = t with { RxBytes = t.RxBytes + bytes };
     }
@@ -528,24 +634,56 @@ public sealed class MeshNode : IAsyncDisposable
     {
         // A matched rule beats the selection; its dead (or "local" sentinel) gateway falls through to the next rule, then to the subnet check below.
         if (destinationIp is not null && _opt.RuleGatewaysFor is { } ruleGateways)
+        {
             foreach (var id in ruleGateways(destinationIp))
-                if (TryGetAdvertisedGateway(id, out var r)) return r;
+            {
+                if (TryGetAdvertisedGateway(id, out var r))
+                {
+                    return r;
+                }
+            }
+        }
 
         // An advertised LAN subnet beats the selection (plan exit-node-lan-access): only its advertiser can reach that address. The snapshot is longest-prefix-first — a dead/demoted advertiser falls through to the next match, then to today's order below. Overlay space never matches: no advertisement may claim it (LanCidr policy).
         if (destinationIp is not null && !IpV4.IsOverlaySpace(destinationIp))
+        {
             foreach (var route in _subnetRoutes)
-                if (LanCidr.Contains(route.Cidr, LanCidr.ToUInt32(destinationIp)) && TryGetAdvertisedGateway(route.NodeIdHex, out var s)) return s;
+            {
+                if (LanCidr.Contains(route.Cidr, LanCidr.ToUInt32(destinationIp)) && TryGetAdvertisedGateway(route.NodeIdHex, out var s))
+                {
+                    return s;
+                }
+            }
+        }
 
         var preferred = _preferredGatewayNodeId;
-        if (preferred is not null && TryGetAdvertisedGateway(preferred, out var pref)) return pref;
+        if (preferred is not null && TryGetAdvertisedGateway(preferred, out var pref))
+        {
+            return pref;
+        }
 
         // A dead candidate falls through to the next one — a rule whose gateway left must not blackhole its domains.
         if (_opt.GatewayCandidatesFor is { } candidates)
+        {
             foreach (var id in candidates(destinationIp))
-                if (TryGetAdvertisedGateway(id, out var p)) return p;
+            {
+                if (TryGetAdvertisedGateway(id, out var p))
+                {
+                    return p;
+                }
+            }
+        }
 
-        if (_gatewayNodeId is not null && TryGetAdvertisedGateway(_gatewayNodeId, out var anchor)) return anchor;
-        foreach (var p in _gateways.Values) return p;
+        if (_gatewayNodeId is not null && TryGetAdvertisedGateway(_gatewayNodeId, out var anchor))
+        {
+            return anchor;
+        }
+
+        foreach (var p in _gateways.Values)
+        {
+            return p;
+        }
+
         return null;
     }
 
@@ -578,7 +716,11 @@ public sealed class MeshNode : IAsyncDisposable
         _preferredGatewayNodeId = nodeIdHex;
         Diag?.Invoke(nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: preferred set to {nodeIdHex}");
         FireGatewaySelectionChanged();
-        if (!notifyServer) return; // a client-local sentinel has no server-side meaning — the kernel routing does all the work
+        if (!notifyServer)
+        {
+            return; // a client-local sentinel has no server-side meaning — the kernel routing does all the work
+        }
+
         _ = Task.Run(async () =>
         {
             try { await ControlWriteAsync(new SelectGateway { NodeIdHex = nodeIdHex }, CancellationToken.None).ConfigureAwait(false); }
@@ -626,13 +768,23 @@ public sealed class MeshNode : IAsyncDisposable
 
     private async Task StartHandshakeAsync(Peer peer, CancellationToken ct)
     {
-        if (peer.PubKey.Length != Crypto.KeyLen) return; // identity still unknown to the directory — nothing to authenticate against
+        if (peer.PubKey.Length != Crypto.KeyLen)
+        {
+            return; // identity still unknown to the directory — nothing to authenticate against
+        }
 
         Handshake.PendingInitiator pending; byte[] m1; bool retrying;
         lock (peer)
         {
-            if (peer.SessionReady) return;
-            if (peer.Pending is not null && DateTime.UtcNow - peer.LastHandshakeAttemptUtc < HandshakeRetryAfter) return; // in flight, still fresh
+            if (peer.SessionReady)
+            {
+                return;
+            }
+
+            if (peer.Pending is not null && DateTime.UtcNow - peer.LastHandshakeAttemptUtc < HandshakeRetryAfter)
+            {
+                return; // in flight, still fresh
+            }
 
             // Either no attempt yet or the previous one went unanswered (lost datagram / dead path): replace it and retry.
             (pending, m1) = Handshake.Initiate(_kp.Private, peer.PubKey);
@@ -640,9 +792,17 @@ public sealed class MeshNode : IAsyncDisposable
             peer.Pending = pending;
             peer.LastHandshakeAttemptUtc = DateTime.UtcNow;
         }
-        if (retrying) Diag?.Invoke($"udp: handshake to {peer.NodeIdHex} went unanswered — re-initiating");
+        if (retrying)
+        {
+            Diag?.Invoke($"udp: handshake to {peer.NodeIdHex} went unanswered — re-initiating");
+        }
+
         var eps = peer.Endpoints;
-        if (eps is not null && eps.Count > 0) Diag?.Invoke($"udp: endpoints for {peer.NodeIdHex}: [{string.Join(", ", eps.Select(e => e.ToString()))}] direct={(object?)peer.DirectEp ?? "none"} viaRelayLastRx={peer.LastRxViaRelay}");
+        if (eps is not null && eps.Count > 0)
+        {
+            Diag?.Invoke($"udp: endpoints for {peer.NodeIdHex}: [{string.Join(", ", eps.Select(e => e.ToString()))}] direct={(object?)peer.DirectEp ?? "none"} viaRelayLastRx={peer.LastRxViaRelay}");
+        }
+
         await SendFrameAsync(UdpType.HsInit, peer.NodeIdHex, m1, peer, ct).ConfigureAwait(false);
     }
 
@@ -661,25 +821,43 @@ public sealed class MeshNode : IAsyncDisposable
         // Seal unless the peer has shown it sends plain: unknown peer (first frame) -> seal, that is what a stealth
         // member asked for, and every PSK-holding peer can open it (stealth-off members dual-parse too); once a peer
         // has shown plain, mirror it so its wire stays as the operator configured it.
-        if (_opt.Stealth && (peer?.LastRxSealed ?? true)) datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
+        if (_opt.Stealth && (peer?.LastRxSealed ?? true))
+        {
+            datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
+        }
 
-        if (type == UdpType.Data && peer is not null && body.Length > 0) peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector (keepalive probes excluded — they don't expect a reply)
+        if (type == UdpType.Data && peer is not null && body.Length > 0)
+        {
+            peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector (keepalive probes excluded — they don't expect a reply)
+        }
 
         // _directSendsBypassTunnel: on full-tunnel platforms without socket exemption (macOS), a raw send to an internet
         // endpoint would be routed back into our own utun and re-encapsulated by the active gateway — relay instead.
         if (_directSendsBypassTunnel && !_opt.ForceRelay && peer?.DirectEp is not null)
         {
-            if (type != UdpType.Data) Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: direct to confirmed endpoint {peer.DirectEp}");
+            if (type != UdpType.Data)
+            {
+                Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: direct to confirmed endpoint {peer.DirectEp}");
+            }
+
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
         }
         else if (_directSendsBypassTunnel && !_opt.ForceRelay && peer is not null && !peer.LastRxViaRelay && FirstRoutableEndpoint(peer) is { } ep)
         {
-            if (type != UdpType.Data) Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: direct to candidate endpoint {ep}"); // try first known candidate directly
+            if (type != UdpType.Data)
+            {
+                Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: direct to candidate endpoint {ep}"); // try first known candidate directly
+            }
+
             await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false);
         }
         else
         {
-            if (type != UdpType.Data) Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: relay via server {_opt.ServerUdp}"); // relay through the server
+            if (type != UdpType.Data)
+            {
+                Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: relay via server {_opt.ServerUdp}"); // relay through the server
+            }
+
             await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);
         }
         _stats.UdpFrameSent(datagram.Length); // post-seal length: the bytes that actually went out
@@ -690,8 +868,19 @@ public sealed class MeshNode : IAsyncDisposable
     private static IPEndPoint? FirstRoutableEndpoint(Peer? peer)
     {
         var eps = peer?.Endpoints; // volatile snapshot: safe to walk without locking
-        if (eps is null) return null;
-        for (int i = eps.Count - 1; i >= 0; i--) if (!IPAddress.IsLoopback(eps[i].Address)) return eps[i];
+        if (eps is null)
+        {
+            return null;
+        }
+
+        for (int i = eps.Count - 1; i >= 0; i--)
+        {
+            if (!IPAddress.IsLoopback(eps[i].Address))
+            {
+                return eps[i];
+            }
+        }
+
         return null;
     }
 
@@ -716,7 +905,11 @@ public sealed class MeshNode : IAsyncDisposable
 
             try // a single malformed or foreign packet must never kill the receive loop — log and keep going
             {
-                if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env)) continue; // not our protocol / foreign traffic
+                if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env))
+                {
+                    continue; // not our protocol / foreign traffic
+                }
+
                 _stats.UdpFrameReceived(r.Buffer.Length);
                 // Reply-path hint: remember how this peer reached us (relay vs direct) so our next frame to it follows
                 // the same path until a direct one is confirmed — see SendFrameAsync.
@@ -744,7 +937,11 @@ public sealed class MeshNode : IAsyncDisposable
 
     private async Task OnHandshakeInit(byte[] srcId, byte[] m1, IPEndPoint from, bool sealedRx)
     {
-        if (srcId.AsSpan().SequenceEqual(_kp.Id)) return; // our own id (self-directed entry, relay loop) — never a session with ourselves
+        if (srcId.AsSpan().SequenceEqual(_kp.Id))
+        {
+            return; // our own id (self-directed entry, relay loop) — never a session with ourselves
+        }
+
         var (done, msg2) = Handshake.Respond(m1.ToArray(), _kp.Private); // throws if forged -> ignore silently upstream? guard:
         var peer = GetOrCreatePeer(srcId, done.PeerStaticPub);
 
@@ -753,14 +950,21 @@ public sealed class MeshNode : IAsyncDisposable
             if (peer.Pending is not null)
             {
                 var cmp = _kp.Public.AsSpan().SequenceCompareTo(peer.PubKey.AsSpan());
-                if (cmp > 0) return;
+                if (cmp > 0)
+                {
+                    return;
+                }
+
                 peer.Pending = null;
             }
             peer.Send = new CipherState(done.SendKey!);
             peer.Recv = new CipherState(done.RecvKey!);
             peer.LastEncryptedRxUtc = DateTime.UtcNow; // a fresh handshake is proof of life — restarts the staleness clock
             peer.LastRxSealed = sealedRx; // mirror the initiator's mode in our HsReply (a stealth-off initiator can't open a sealed one)
-            if (!from.Equals(_opt.ServerUdp)) peer.DirectEp = from; // came directly -> that endpoint works
+            if (!from.Equals(_opt.ServerUdp))
+            {
+                peer.DirectEp = from; // came directly -> that endpoint works
+            }
         }
 
         await SendFrameAsync(UdpType.HsReply, Identity.Display(srcId), msg2, peer, CancellationToken.None).ConfigureAwait(false);
@@ -769,7 +973,10 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task OnHandshakeReply(byte[] srcId, byte[] m2)
     {
         var nodeIdHex = Identity.Display(srcId);
-        if (!_peers.TryGetValue(nodeIdHex, out var peer) || peer.Pending is null) return;
+        if (!_peers.TryGetValue(nodeIdHex, out var peer) || peer.Pending is null)
+        {
+            return;
+        }
 
         Handshake done;
         try { done = peer.Pending.Complete(m2); }
@@ -789,10 +996,17 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task OnData(byte[] srcId, byte[] frame, IPEndPoint from)
     {
         var nodeIdHex = Identity.Display(srcId);
-        if (!_peers.TryGetValue(nodeIdHex, out var peer)) return;
+        if (!_peers.TryGetValue(nodeIdHex, out var peer))
+        {
+            return;
+        }
 
         byte[]? ipPacket;
-        lock (peer) ipPacket = peer.Recv?.Open(frame); // null on auth failure / replay -> drop
+        lock (peer)
+        {
+            ipPacket = peer.Recv?.Open(frame); // null on auth failure / replay -> drop
+        }
+
         if (ipPacket is null)
         {
             _stats.RxAuthFailed();
@@ -801,7 +1015,13 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         peer.LastEncryptedRxUtc = DateTime.UtcNow; // the frame authenticated: this peer's session keys are live
-        if (!from.Equals(_opt.ServerUdp)) { var wasRelayOnly = peer.DirectEp is null; peer.DirectEp ??= from; if (wasRelayOnly) Diag?.Invoke($"udp: direct path to {nodeIdHex} via {from} (hole punched — no more relay)"); }
+        if (!from.Equals(_opt.ServerUdp))
+        {
+            var wasRelayOnly = peer.DirectEp is null; peer.DirectEp ??= from; if (wasRelayOnly)
+            {
+                Diag?.Invoke($"udp: direct path to {nodeIdHex} via {from} (hole punched — no more relay)");
+            }
+        }
 
         if (ipPacket.Length == 0)
         {
@@ -830,7 +1050,10 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task OnPing(byte[] srcId, IPEndPoint from)
     {
         var nodeIdHex = Identity.Display(srcId);
-        if (!_peers.TryGetValue(nodeIdHex, out var peer)) return; // not in our directory -> drop (no reflection for non-members)
+        if (!_peers.TryGetValue(nodeIdHex, out var peer))
+        {
+            return; // not in our directory -> drop (no reflection for non-members)
+        }
 
         await SendFrameAsync(UdpType.Pong, nodeIdHex, [], peer, CancellationToken.None).ConfigureAwait(false);
     }
@@ -839,8 +1062,15 @@ public sealed class MeshNode : IAsyncDisposable
     /// it says nothing about session keys (plaintext), so it deliberately does NOT touch the staleness clock.</summary>
     private void OnPong(byte[] srcId, IPEndPoint from)
     {
-        if (!_peers.TryGetValue(Identity.Display(srcId), out var peer)) return;
-        if (!from.Equals(_opt.ServerUdp)) peer.DirectEp ??= from; // direct Pong -> hole punched / path confirmed
+        if (!_peers.TryGetValue(Identity.Display(srcId), out var peer))
+        {
+            return;
+        }
+
+        if (!from.Equals(_opt.ServerUdp))
+        {
+            peer.DirectEp ??= from; // direct Pong -> hole punched / path confirmed
+        }
     }
 
     /// <summary>Periodic data-plane sweep: tear down sessions that stopped answering with authenticated frames (the peer
@@ -865,7 +1095,10 @@ public sealed class MeshNode : IAsyncDisposable
                     continue; // let the directory repopulate endpoints before probing
                 }
 
-                if (!peer.SessionReady && peer.PubKey.Length != Crypto.KeyLen) continue; // placeholder without an identity: nothing we can do yet
+                if (!peer.SessionReady && peer.PubKey.Length != Crypto.KeyLen)
+                {
+                    continue; // placeholder without an identity: nothing we can do yet
+                }
 
                 try
                 {
@@ -887,7 +1120,10 @@ public sealed class MeshNode : IAsyncDisposable
                 }
                 catch (Exception e) when (e is not OperationCanceledException) { /* transient socket error; next sweep retries */ }
 
-                if (ct.IsCancellationRequested) return;
+                if (ct.IsCancellationRequested)
+                {
+                    return;
+                }
             }
         }
     }
@@ -897,7 +1133,18 @@ public sealed class MeshNode : IAsyncDisposable
         while (true)
         {
             byte[]? pkt = null;
-            lock (peer.OutQueue) if (peer.OutQueue.Count > 0 && peer.SessionReady) pkt = peer.OutQueue.Dequeue(); else break;
+            lock (peer.OutQueue)
+            {
+                if (peer.OutQueue.Count > 0 && peer.SessionReady)
+                {
+                    pkt = peer.OutQueue.Dequeue();
+                }
+                else
+                {
+                    break;
+                }
+            }
+
             var frame = peer.Send!.Seal(pkt!);
             await SendFrameAsync(UdpType.Data, peer.NodeIdHex, frame, peer, CancellationToken.None).ConfigureAwait(false);
         }
@@ -908,11 +1155,20 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Plan exit-node-lan-access: what this node advertises in Register — the configured LAN CIDRs sanitized to their canonical form and policy-checked (<see cref="LanCidr"/>), sent ONLY while the exit role is active. Null when there is nothing to advertise (non-exit nodes never do, even with a saved list).</summary>
     private List<string>? OwnLanSubnetsForRegistration()
     {
-        if (!_opt.AdvertiseGateway || _opt.LanSubnets is not { Count: > 0 } list) return null;
+        if (!_opt.AdvertiseGateway || _opt.LanSubnets is not { Count: > 0 } list)
+        {
+            return null;
+        }
+
         var clean = new List<string>(list.Count);
         foreach (var raw in list.Select(s => s.Trim()).Where(s => s.Length > 0))
+        {
             if (LanCidr.TryParse(raw, out var parsed) && LanCidr.ValidatePolicy(parsed) is null && !clean.Contains(parsed.Cidr))
+            {
                 clean.Add(parsed.Cidr); // canonical: host bits masked off — "192.168.50.7/24" and ".0/24" are one subnet
+            }
+        }
+
         return clean.Count > 0 ? clean : null;
     }
 
@@ -923,7 +1179,11 @@ public sealed class MeshNode : IAsyncDisposable
         var sw = System.Diagnostics.Stopwatch.StartNew(); // one clock for the whole dial+register so failures show where time went
         Diag?.Invoke($"tcp: dialing {_opt.ServerControlTcp}…");
         var control = new TcpClient(AddressFamily.InterNetwork); // create the socket up front so we can mark it before connect
-        if (_opt.FullTunnel && OperatingSystem.IsLinux()) TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
+        if (_opt.FullTunnel && OperatingSystem.IsLinux())
+        {
+            TryMark(control.Client); // route our own control traffic out the real gateway, not into the TUN
+        }
+
         _opt.ProtectSocket?.Invoke(control.Client);            // Android: protect BEFORE connecting — a connected socket already inside the tunnel can't be moved out
         await control.ConnectAsync(_opt.ServerControlTcp, ct).ConfigureAwait(false);
         Diag?.Invoke($"tcp: connected to {_opt.ServerControlTcp} in {sw.ElapsedMilliseconds} ms");
@@ -1015,12 +1275,24 @@ public sealed class MeshNode : IAsyncDisposable
                             case PeerJoined j:
                                 bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
                                 UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion, j.Peer.Dns, j.Peer.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
-                                if (isNew) PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
-                                if (j.Peer.Gateway) FireGatewaySelectionChanged();
+                                if (isNew)
+                                {
+                                    PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
+                                }
+
+                                if (j.Peer.Gateway)
+                                {
+                                    FireGatewaySelectionChanged();
+                                }
+
                                 break;
 
                             case PeerLeft left when _peers.TryRemove(left.NodeIdHex, out var gone):
-                                if (gone.OverlayIp is not null) _ipToNode.TryRemove(gone.OverlayIp, out _);
+                                if (gone.OverlayIp is not null)
+                                {
+                                    _ipToNode.TryRemove(gone.OverlayIp, out _);
+                                }
+
                                 _gateways.TryRemove(left.NodeIdHex, out _);
                                 RebuildSubnetRoutes(); // its advertised subnets leave the pick set — LOCAL-default rules for them go away on this same change (plan exit-node-lan-access)
                                 if (_gatewayNodeId == left.NodeIdHex)
@@ -1034,7 +1306,11 @@ public sealed class MeshNode : IAsyncDisposable
                                     Diag?.Invoke($"gateway: preferred exit-node {left.NodeIdHex} left — preference cleared");
                                 }
                                 PeerPresenceChanged?.Invoke(new MeshPresence(left.NodeIdHex, gone.Hostname ?? "", gone.OverlayIp?.ToString(), false));
-                                if (gone.IsGateway) FireGatewaySelectionChanged();
+                                if (gone.IsGateway)
+                                {
+                                    FireGatewaySelectionChanged();
+                                }
+
                                 break;
 
                             case DnsPolicy dp:
@@ -1046,7 +1322,11 @@ public sealed class MeshNode : IAsyncDisposable
                                 break;
 
                             case PunchHint h when _peers.TryGetValue(h.FromNodeIdHex, out var peer):
-                                foreach (var e in h.Endpoints) peer.AddEndpoint(ParseEp(e));
+                                foreach (var e in h.Endpoints)
+                                {
+                                    peer.AddEndpoint(ParseEp(e));
+                                }
+
                                 await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
                                 break;
 
@@ -1059,7 +1339,10 @@ public sealed class MeshNode : IAsyncDisposable
                     pendingRead = StartPendingRead(liveStream, ct); // next frame only after consuming this one
                 }
 
-                if (ct.IsCancellationRequested) return;
+                if (ct.IsCancellationRequested)
+                {
+                    return;
+                }
             }
 
             try { await Task.Delay(backoff, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
@@ -1092,12 +1375,19 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task WhoAmILoopAsync(CancellationToken ct)
     {
         var probe = Wire.Encode(UdpType.WhoAmI, _kp.Id, Array.Empty<byte>(), ReadOnlySpan<byte>.Empty);
-        if (_opt.Stealth) probe = _udpBox.Seal(probe, 32);
+        if (_opt.Stealth)
+        {
+            probe = _udpBox.Seal(probe, 32);
+        }
+
         for (var tick = 0; !ct.IsCancellationRequested; tick++)
         {
             try { await _udp.SendAsync(probe, _opt.ServerUdp, ct).ConfigureAwait(false); } catch { /* transient */ }
             if (_opt.Diag is not null && tick % 6 == 5) // ~every minute: a heartbeat of the data plane so "connected but silent" is visible in logs
+            {
                 Diag?.Invoke($"stats: udp tx={_stats.UdpFramesSent} rx={_stats.UdpFramesReceived}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}");
+            }
+
             try { await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
         }
     }
@@ -1108,7 +1398,11 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task ControlWriteAsync(ControlMessage msg, CancellationToken ct)
     {
         var stream = _controlStream;
-        if (stream is null) throw new InvalidOperationException("no control channel");
+        if (stream is null)
+        {
+            throw new InvalidOperationException("no control channel");
+        }
+
         await _sendGate.WaitAsync(ct).ConfigureAwait(false);
         try { await ControlFraming.WriteAsync(stream, msg, ct).ConfigureAwait(false); }
         finally { _sendGate.Release(); }

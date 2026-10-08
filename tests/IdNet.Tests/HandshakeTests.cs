@@ -98,7 +98,10 @@ public class HandshakeTests
 
         var txOld = new CipherState(key);
         var rxOld = new CipherState(key);
-        for (int i = 0; i < 100; i++) Assert.NotNull(rxOld.Open(txOld.Seal(new byte[] { (byte)i }))); // advance the window far ahead
+        for (int i = 0; i < 100; i++)
+        {
+            Assert.NotNull(rxOld.Open(txOld.Seal(new byte[] { (byte)i }))); // advance the window far ahead
+        }
 
         var txNew = new CipherState(key); // "peer restarted": counters begin again at 0
         Assert.Null(rxOld.Open(txNew.Seal("post-restart"u8))); // silently dropped by the old receiver...

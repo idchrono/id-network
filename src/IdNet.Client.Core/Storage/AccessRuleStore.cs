@@ -28,24 +28,35 @@ public sealed class AccessRuleStore : IDisposable
     {
         _path = path ?? DefaultPath;
         var dir = Path.GetDirectoryName(_path);
-        if (dir is not null) try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
+        if (dir is not null)
+        {
+            try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
+        }
+
         _rules = LoadFile() ?? []; // a corrupt file on first start reseeds empty rather than crashing the client
         Policy = new PeerAccessPolicy(_rules.ToList());
         StartWatcher();
     }
 
     /// <summary>The current rules (a copy — safe to iterate off this object).</summary>
-    public IReadOnlyList<PeerAccessRule> Rules { get { lock (_gate) return _rules.ToList(); } }
+    public IReadOnlyList<PeerAccessRule> Rules { get { lock (_gate) { return _rules.ToList(); } } }
 
     /// <summary>Adds a rule. Returns the stored rule, or null when an identical one already exists.</summary>
     public PeerAccessRule? Add(string nodeId, PeerAccessAction action, List<PortRange>? ports = null)
     {
-        if (string.IsNullOrWhiteSpace(nodeId)) throw new ArgumentException("node id is required");
+        if (string.IsNullOrWhiteSpace(nodeId))
+        {
+            throw new ArgumentException("node id is required");
+        }
+
         lock (_gate)
         {
             var rule = new PeerAccessRule(Guid.NewGuid().ToString("N"), nodeId.Trim(), action, NormalizePorts(ports));
             if (_rules.Any(r => r.NodeId.Equals(rule.NodeId, StringComparison.OrdinalIgnoreCase) && r.Action == rule.Action && SamePorts(r.Ports, rule.Ports)))
+            {
                 return null; // duplicate — the caller reports it as a no-op error
+            }
+
             _rules.Add(rule);
             PersistLocked();
             Policy.SetRules(_rules.ToList()); // swap BEFORE returning: a packet racing this call already sees the new list
@@ -60,7 +71,11 @@ public sealed class AccessRuleStore : IDisposable
         lock (_gate)
         {
             var i = _rules.FindIndex(r => r.Id == id);
-            if (i < 0) return null;
+            if (i < 0)
+            {
+                return null;
+            }
+
             var updated = _rules[i] with { Action = action };
             // A flip can collide with an existing rule of the other action for the same node+ports — drop that one so
             // "block everything, then allow port 22" never leaves a stale wildcard block behind.
@@ -75,13 +90,21 @@ public sealed class AccessRuleStore : IDisposable
     /// <summary>Removes one rule by its id — or EVERY rule for that node when given a node id (the CLI form). True when anything was removed.</summary>
     public bool Remove(string idOrNodeId)
     {
-        if (string.IsNullOrWhiteSpace(idOrNodeId)) return false;
+        if (string.IsNullOrWhiteSpace(idOrNodeId))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             var key = idOrNodeId.Trim();
             var before = _rules.Count;
             _rules.RemoveAll(r => r.Id == key || r.NodeId.Equals(key, StringComparison.OrdinalIgnoreCase));
-            if (_rules.Count == before) return false;
+            if (_rules.Count == before)
+            {
+                return false;
+            }
+
             PersistLocked();
             Policy.SetRules(_rules.ToList());
             return true;
@@ -106,7 +129,11 @@ public sealed class AccessRuleStore : IDisposable
         lock (_gate)
         {
             var fresh = LoadFile();
-            if (fresh is null) return;
+            if (fresh is null)
+            {
+                return;
+            }
+
             _rules = fresh;
             Policy.SetRules(_rules.ToList());
         }
@@ -117,7 +144,11 @@ public sealed class AccessRuleStore : IDisposable
     {
         try
         {
-            if (!File.Exists(_path)) return [];
+            if (!File.Exists(_path))
+            {
+                return [];
+            }
+
             return JsonSerializer.Deserialize<List<PeerAccessRule>>(File.ReadAllText(_path)) ?? [];
         }
         catch (Exception) { return null; } // corrupt/partial — the caller keeps what it has
@@ -129,12 +160,18 @@ public sealed class AccessRuleStore : IDisposable
         try
         {
             var dir = Path.GetDirectoryName(_path);
-            if (dir is not null) Directory.CreateDirectory(dir);
+            if (dir is not null)
+            {
+                Directory.CreateDirectory(dir);
+            }
+
             var tmp = _path + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(_rules));
             File.Move(tmp, _path, overwrite: true); // rename is atomic on POSIX
             if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            {
                 try { File.SetUnixFileMode(_path, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { /* best effort */ }
+            }
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }
@@ -142,7 +179,11 @@ public sealed class AccessRuleStore : IDisposable
     private void StartWatcher()
     {
         var dir = Path.GetDirectoryName(_path);
-        if (dir is null || !Directory.Exists(dir)) return; // nothing to watch yet — saves create it, and a later reload picks up external edits anyway
+        if (dir is null || !Directory.Exists(dir))
+        {
+            return; // nothing to watch yet — saves create it, and a later reload picks up external edits anyway
+        }
+
         try
         {
             _watcher = new FileSystemWatcher(dir, Path.GetFileName(_path))

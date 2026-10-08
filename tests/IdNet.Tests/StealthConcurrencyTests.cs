@@ -27,7 +27,11 @@ public class StealthConcurrencyTests
             {
                 RandomNumberGenerator.Fill(pt);
                 var sealedBox = box.Seal(pt, 32);
-                if (box.TryOpen(sealedBox, out var back) && back.AsSpan().SequenceEqual(pt)) continue;
+                if (box.TryOpen(sealedBox, out var back) && back.AsSpan().SequenceEqual(pt))
+                {
+                    continue;
+                }
+
                 Interlocked.Increment(ref failures); // wrong payload or tag failure = corrupted cipher state
             }
         });

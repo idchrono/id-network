@@ -94,12 +94,16 @@ public sealed class WinTun : ITun
     public WinTun(string name = "idnet", string tunnelType = "IdNet Mesh")
     {
         if (!OperatingSystem.IsWindows())
+        {
             throw new Exception("Wintun adapters are Windows-only (is this running on Windows?)");
+        }
 
         // Fail fast with an actionable message instead of a DllNotFoundException from deep in the P/Invoke layer:
         // wintun.dll must sit next to the executable (scripts/build.ps1 fetches it; manual install = drop the file there).
         if (!NativeLibrary.TryLoad("wintun.dll", out _))
+        {
             throw new Exception("wintun.dll not found — put it next to idnet-client-win.exe (scripts/build.ps1 downloads it, or take wintun-<arch>.dll from a Wintun 0.14.x release)");
+        }
 
         // Reuse-first: WintunOpenAdapter leaves the adapter in place when closed; a created one is removed by close.
         var adapter = WintunSys.WintunOpenAdapter(name);
@@ -107,18 +111,26 @@ public sealed class WinTun : ITun
         {
             int err = Marshal.GetLastWin32Error();
             if (err != ErrorNotFound && err != ErrorFileNotFound && err != ErrorAccessDenied)
+            {
                 throw new TunException(err, $"cannot open the '{name}' Wintun adapter: {Describe(err)}");
+            }
             // Not there yet (or not elevated enough to even enumerate it): create. This installs wintun.sys from the
             // DLL's resources on first use — a one-time device-install prompt may appear; admin is required.
             adapter = WintunSys.WintunCreateAdapter(name, tunnelType, IntPtr.Zero); // RequestedGUID NULL -> system picks (fresh NLA entry per create)
         }
         if (adapter == IntPtr.Zero)
+        {
             throw new TunException(Marshal.GetLastWin32Error(), $"cannot open/create the '{name}' Wintun adapter: {Describe(Marshal.GetLastWin32Error())}");
+        }
 
         try
         {
             var session = WintunSys.WintunStartSession(adapter, RingCapacity);
-            if (session == IntPtr.Zero) throw new TunException(Marshal.GetLastWin32Error(), "WintunStartSession failed: the ring could not be started");
+            if (session == IntPtr.Zero)
+            {
+                throw new TunException(Marshal.GetLastWin32Error(), "WintunStartSession failed: the ring could not be started");
+            }
+
             _readWait = WintunSys.WintunGetReadWaitEvent(session); // session-owned event — do NOT CloseHandle it
 
             var luid = default(NetLuid);
@@ -163,7 +175,11 @@ public sealed class WinTun : ITun
                         continue;
                     case ErrorHandleEof: goto done; // adapter terminating -> exit cleanly
                     default:
-                        if (ct.IsCancellationRequested || Volatile.Read(ref _live) == 0) goto done;
+                        if (ct.IsCancellationRequested || Volatile.Read(ref _live) == 0)
+                        {
+                            goto done;
+                        }
+
                         throw new TunException(err, $"WintunReceivePacket failed ({(err == ErrorInvalidData ? "corrupt ring state" : "unexpected error")})"); // the engine's pump watcher logs + reconnects on an uncaught exit
                 }
             }
@@ -174,23 +190,35 @@ public sealed class WinTun : ITun
             try { onPacket(copy, (int)size, ct).AsTask().GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { break; }
         }
-    done: ;
+    done:;
     }
 
     public void Write(ReadOnlySpan<byte> ipPacket)
     {
-        if (ipPacket.Length > 0xFFFF) throw new ArgumentException($"packet is too large for the Wintun ring ({ipPacket.Length} bytes)", nameof(ipPacket));
+        if (ipPacket.Length > 0xFFFF)
+        {
+            throw new ArgumentException($"packet is too large for the Wintun ring ({ipPacket.Length} bytes)", nameof(ipPacket));
+        }
+
         var arr = ipPacket.ToArray(); // P/Invoke needs a managed array here
         lock (_writeLock)
         {
-            if (Volatile.Read(ref _live) == 0) throw new ObjectDisposedException(nameof(WinTun));
+            if (Volatile.Read(ref _live) == 0)
+            {
+                throw new ObjectDisposedException(nameof(WinTun));
+            }
+
             IntPtr ptr = WintunSys.WintunAllocateSendPacket(_session, (uint)arr.Length);
             if (ptr == IntPtr.Zero)
             {
                 int err = Marshal.GetLastWin32Error();
                 // Ring full: drop the packet rather than block — wireguard-go does exactly this on its data plane; mesh
                 // keepalives/retransmits recover from individual losses. Anything else is a real failure.
-                if (err != 111 /* ERROR_BUFFER_OVERFLOW */) throw new TunException(err, "wintun send failed");
+                if (err != 111 /* ERROR_BUFFER_OVERFLOW */)
+                {
+                    throw new TunException(err, "wintun send failed");
+                }
+
                 return;
             }
             Marshal.Copy(arr, 0, ptr, arr.Length); // fill the reserved slot in place — no second copy on the driver side
@@ -200,13 +228,24 @@ public sealed class WinTun : ITun
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _live, 0) == 0) return; // idempotent
+        if (Interlocked.Exchange(ref _live, 0) == 0)
+        {
+            return; // idempotent
+        }
+
         try { SetEvent(_readWait); } catch { /* best effort */ } // unblock the reader's WaitForSingleObject immediately (wireguard-go does this too)
 
         IntPtr session = Interlocked.Exchange(ref _session, IntPtr.Zero);
-        if (session != IntPtr.Zero) WintunSys.WintunEndSession(session);
+        if (session != IntPtr.Zero)
+        {
+            WintunSys.WintunEndSession(session);
+        }
+
         IntPtr adapter = Interlocked.Exchange(ref _adapter, IntPtr.Zero);
-        if (adapter != IntPtr.Zero) WintunSys.WintunCloseAdapter(adapter); // removes the adapter only when WE created it; an opened one stays for reuse
+        if (adapter != IntPtr.Zero)
+        {
+            WintunSys.WintunCloseAdapter(adapter); // removes the adapter only when WE created it; an opened one stays for reuse
+        }
     }
 
     [DllImport("kernel32.dll")] private static extern bool SetEvent(IntPtr handle);

@@ -47,7 +47,11 @@ public static class PfDnsRedirect
             if (!inBlock && line.TrimStart().StartsWith(MarkerBegin, StringComparison.Ordinal)) { inBlock = true; continue; }
             if (inBlock)
             {
-                if (line.TrimStart().StartsWith(MarkerEnd, StringComparison.Ordinal)) inBlock = false;
+                if (line.TrimStart().StartsWith(MarkerEnd, StringComparison.Ordinal))
+                {
+                    inBlock = false;
+                }
+
                 continue; // drop the whole block incl. markers — re-install converges on one fresh copy
             }
             kept.Add(line);
@@ -60,7 +64,11 @@ public static class PfDnsRedirect
     internal static string BuildFileContent(string existing, int localPort)
     {
         var pristine = StripBlock(existing);
-        if (pristine.Length > 0 && !pristine.EndsWith('\n')) pristine += "\n";
+        if (pristine.Length > 0 && !pristine.EndsWith('\n'))
+        {
+            pristine += "\n";
+        }
+
         return pristine + Block(localPort);
     }
 
@@ -70,7 +78,9 @@ public static class PfDnsRedirect
     internal static void Validate(int localPort, bool escapeNonLocal)
     {
         if (!escapeNonLocal)
+        {
             throw new Exception("macOS system-DNS observation needs the host's stub resolver as upstream (127/8 in /etc/resolv.conf): without SO_MARK there is no way to tell this client's own forwards from apps' direct queries, so a non-stub macOS host would loop — per-domain exit routing observes nothing there");
+        }
     }
 
     /// <summary>Install the redirection (macOS, needs root). Throws with the failing command's stderr or message — the caller logs
@@ -78,7 +88,10 @@ public static class PfDnsRedirect
     public static void Install(int localPort, bool escapeNonLocal = false)
     {
         if (!OperatingSystem.IsMacOS())
+        {
             throw new PlatformNotSupportedException("system DNS redirection on macOS needs pf — run it on a Mac");
+        }
+
         Validate(localPort, escapeNonLocal);
 
         var existing = File.Exists(PfConfPath) ? File.ReadAllText(PfConfPath) : "";
@@ -92,7 +105,11 @@ public static class PfDnsRedirect
     /// passes all traffic, so there is nothing to roll back (and deleting a file we may not have created would be worse).</summary>
     public static void Remove()
     {
-        if (!OperatingSystem.IsMacOS()) return;
+        if (!OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
         try
         {
             var existing = File.Exists(PfConfPath) ? File.ReadAllText(PfConfPath) : "";
@@ -117,7 +134,10 @@ public static class PfDnsRedirect
             using var p = Process.Start(psi)!;
             var state = p.StandardOutput.ReadToEnd().Trim();
             p.WaitForExit();
-            if (state != "1") MacNetConfig.RunIpc("pfctl", "-E"); // off → on; already-on is a no-op above
+            if (state != "1")
+            {
+                MacNetConfig.RunIpc("pfctl", "-E"); // off → on; already-on is a no-op above
+            }
         }
         catch (Exception ex) { throw new Exception($"could not enable pf: {ex.Message}"); }
     }
