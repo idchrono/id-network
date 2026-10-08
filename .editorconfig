@@ -1,0 +1,12 @@
+root = true
+
+[*]
+indent_style = space
+
+[*.cs]
+indent_size = 4
+# Single-line if/else/for/while bodies must use braces (IDE0011 "Add braces").
+dotnet_diagnostic.IDE0011.severity = error
+
+[*.js]
+indent_size = 2

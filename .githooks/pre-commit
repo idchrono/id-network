@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Pre-commit hook: enforce code style per .editorconfig via `dotnet format`.
+# Enable once per checkout:  git config core.hooksPath .githooks
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+
+staged="$(git diff --cached --name-only --diff-filter=ACM)"
+if [ -z "$staged" ]; then
+    exit 0
+fi
+
+# Skip the (slow) formatter for commits that don't touch code or build files.
+if ! printf '%s\n' "$staged" | grep -qE '\.(cs|js)$|\.(csproj|slnx)$|^\.editorconfig$'; then
+    echo "pre-commit: no .cs/.js/build files staged — skipping dotnet format."
+    exit 0
+fi
+
+cd "$root"
+echo "pre-commit: running 'dotnet format IdNet.slnx whitespace style'..."
+if ! { dotnet format IdNet.slnx whitespace && dotnet format IdNet.slnx style; }; then
+    echo "" >&2
+    echo "ERROR: dotnet format failed — see output above. Fix the reported errors and commit again." >&2
+    exit 1
+fi
+
+# Re-stage only files that were already staged (never pull in unrelated work).
+readded=0
+while IFS= read -r f; do
+    if [ -n "$f" ] && git diff --name-only -- "$f" | grep -q .; then
+        git add -- "$f"
+        readded=$((readded + 1))
+    fi
+done <<< "$staged"
+
+extra="$(git diff --name-only)"
+if [ -n "$extra" ]; then
+    echo "pre-commit: dotnet format also fixed file(s) not staged for this commit (left unstaged):"
+    printf '%s\n' "$extra" | sed 's/^/  /'
+fi
+
+echo "pre-commit: done ($readded reformatted file(s) re-staged)."

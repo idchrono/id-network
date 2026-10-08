@@ -43,6 +43,10 @@ This project is indexed by GitNexus as **id-network** (3083 symbols, 8864 relati
 
 <!-- gitnexus:end -->
 
+# Code style
+
+Style is defined in `.editorconfig`: spaces only (no tabs), 4-space indent for C#, braces required on single-line `if`/`while`/`for` bodies (`IDE0011 = error`). The pre-commit hook at `.githooks/pre-commit` runs `dotnet format IdNet.slnx whitespace style` and re-stages fixed files; enable it per clone with `git config core.hooksPath .githooks`.
+
 # Project knowledge base
 
 All project documentation lives in **`knowledge-base/`** (one file per concept, grouped by purpose into `core/`, `server/`, `clients/`, `features/<feature>/`, `guides/`; `README.md`, `index.md` and `log.md` at the root). It is the only knowledge directory — never create `knowledge/`, `docs/` or any parallel tree, and don't invent new top-level groups without updating the skill. Update it via the `knowledge-base` skill (`.agents/skills/knowledge-base/SKILL.md`); plans that reference docs point at `knowledge-base/<group>/<concept>.md`.
