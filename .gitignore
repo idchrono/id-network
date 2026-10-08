@@ -13,3 +13,6 @@ src/IdNet.Client.Windows/wintun.dll
 
 # server data dir (clients.json, networks.json — per-device keys + PSKs)
 data/
+
+# client web UI sources build into Web/static/index.html (committed); only the node_modules are local
+src/IdNet.Client.Core/Web/ui/node_modules/

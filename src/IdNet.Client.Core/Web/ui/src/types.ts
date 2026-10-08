@@ -1,0 +1,172 @@
+// Wire shapes of the local REST/SSE surface (/api/*) as consumed by this UI. Ported 1:1 from what app.js read;
+// the server (C# anonymous objects) is the source of truth and none of these fields may be renamed here without a reason.
+
+export type PageName = "connection" | "routing" | "firewall" | "statistics" | "logs";
+
+export interface Profile {
+  id: string;
+  name: string;
+  host: string;
+  tcpPort: number;
+  udpPort: number;
+  pskHex?: string | null; // present on imported profiles (device key + PSK from the server's join flow)
+  nodeKeyHex?: string | null;
+  network?: string | null;
+}
+
+export interface ProfileListResponse {
+  profiles: Profile[];
+  activeId?: string | null; // the selection persisted by POST /api/selection (survives a reopened window)
+}
+
+export interface PeerInfo {
+  nodeId: string;
+  name?: string | null;
+  overlayIp?: string | null;
+  dnsName?: string | null;
+  lanSubnets?: string[] | null; // advertised LANs of an exit node (plan exit-node-lan-access)
+  online?: boolean;
+  lastSeenUtc?: string | null;
+  gateway?: boolean; // this peer runs as an exit node
+  version?: string | null;
+}
+
+export interface GatewayInfo {
+  nodeId: string;
+  name?: string | null;
+  overlayIp?: string | null;
+}
+
+export interface PlatformInfo {
+  name?: string | null;
+  localExit?: boolean; // plan local-exit-node: can this OS do per-destination routing to "this device"
+  localExitReason?: string | null;
+}
+
+// The /api/state frame (also the SSE "state"/"presence" payload shape).
+export interface StateFrame {
+  state: "idle" | "connecting" | "connected";
+  status?: string | null;
+  peers?: PeerInfo[] | null;
+  appVersion?: string | null;
+  serverVersion?: string | null;
+  exitNode?: boolean; // this device currently runs as an exit node (advertised-LANs card shows only then)
+  platform?: PlatformInfo | null;
+  gateways?: GatewayInfo[] | null;
+  activeGateway?: string | null; // the Connection page's pick, incl. the "local" sentinel
+  overlayIp?: string | null;
+  subnet?: string | null;
+}
+
+export interface DropEntry {
+  atUtc: string;
+  reason: string;
+  detail?: string | null;
+  linkUptimeSec?: number | null;
+  downtimeSec?: number | null; // still down when the frame was built
+  reconnectAttempt?: number | null;
+}
+
+export interface DnsRecent {
+  domain: string;
+  firstIp: string;
+  atUtc: string;
+}
+
+// The DNS-observation block of a stats frame (plan exit-node-domain-rules / client-dns-modes).
+export interface DnsObsFrame {
+  mode?: "doh" | "forwarding" | string | null; // doh = the DoH resolver IS the observation path; forwarding = pre-move plumbing
+  port?: number | null;
+  redirectInstalled?: boolean;
+  forwardedQueries?: number | null;
+  failedForwards?: number | null;
+  mappedNames?: number | null;
+  capturedDomainCount?: number | null; // badge without a list fetch (plan exit-node-domain-capture)
+  upstreams?: string[] | null;
+  recent?: DnsRecent[] | null;
+  dnsMode?: "direct-doh" | "tunnel-doh" | "gateway" | string | null; // the session's EFFECTIVE mode (a degraded one says gateway)
+  dohProvider?: string | null;
+  dohPinned?: string[] | null;
+  doH?: { errorCount?: number | null; lastErrorMessage?: string | null; lastErrorAtUtc?: string | null } | null;
+}
+
+export interface StatsSession {
+  uptimeSec: number;
+  rxBytes: number;
+  txBytes: number;
+  rxPackets: number;
+  txPackets: number;
+  udpRxBytes?: number | null; // wire overhead (shown in the cumulative line)
+  udpTxBytes?: number | null;
+}
+
+export interface StatsFrame {
+  rxBps?: number | null;
+  txBps?: number | null;
+  session?: StatsSession | null;
+  cumulative?: {
+    rxBytes?: number | null;
+    txBytes?: number | null;
+    rxPackets?: number | null;
+    txPackets?: number | null;
+    sessions?: number | null;
+    controlDrops?: number | null;
+    drops?: Record<string, number> | null; // noPeer / noExit / unroutable / queueOverflow / rxAuthFailed / staleSessions / accessBlocked
+  } | null;
+  drops?: DropEntry[] | null;
+  dns?: DnsObsFrame | null;
+}
+
+// Live session's capture registry (plan exit-node-domain-capture), newest first.
+export interface CapturedDomain {
+  domain: string;
+  count: number;
+  firstSeenUtc: string;
+  lastSeenUtc: string;
+  suggestedPattern: string; // narrow rule for just this name + its subdomains
+  domainGroup: string; // registrable-domain family key (Public Suffix List, server-computed)
+  groupSuggestedPattern: string; // ONE parent-domain rule covering the whole family
+}
+
+export interface PortRange {
+  start: number;
+  end: number;
+}
+
+export interface AccessRule {
+  id: string;
+  nodeId: string;
+  action: "allow" | "block";
+  ports?: PortRange[] | null; // empty/absent = all ports (wildcard)
+}
+
+// Working-set rows of the exit-rules editor. Nothing is persisted until save — new rows carry id "" and get their ids minted server-side.
+export interface ExitRule {
+  id: string;
+  pattern: string;
+  gateway: string; // node id hex, or the "local" sentinel (plan local-exit-node)
+  group?: string | null; // group NAME ref (matched case-insensitively by the store); canonical layout = each group's block then ungrouped last
+}
+
+// A named rule group: one label + ONE gateway for a set of patterns (plan exit-node-rule-groups). uid is client-side only.
+export interface ExitGroup {
+  uid: string;
+  name: string;
+  gateway: string;
+}
+
+// GET /api/routing (routing.json, machine-wide). Missing keys read as their documented defaults — exactly the
+// `data.x || …` / `!== false` / `=== true` chain of app.js's refreshRoutingSettings (pre-feature files).
+export interface RoutingResponse {
+  localSubnets?: string[] | null;
+  advertisedSubnets?: string[] | null; // plan exit-node-lan-access; [] on pre-feature files
+  exitRulesEnabled?: boolean | null; // missing key (old file) reads as on
+  observeDns?: boolean | null; // missing key (pre-feature file) reads as off
+  dnsMode?: string | null; // missing key (pre-move file) reads as "direct-doh"
+  dohProvider?: string | null;
+  exitNodes?: {
+    default?: string | null;
+    groups?: { name: string; gateway: string }[] | null; // [] on pre-groups files
+    rules?: ExitRule[] | null;
+  } | null;
+}
