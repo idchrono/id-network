@@ -33,6 +33,7 @@ const pages = {
   connection: $("#page-connection"),
   routing: $("#page-routing"),
   firewall: $("#page-firewall"),
+  statistics: $("#page-statistics"),
   logs: $("#page-logs"),
 };
 function showPage(name) {
@@ -968,7 +969,7 @@ if (saveLocalSubnetsBtn) saveLocalSubnetsBtn.onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
-// ---- routing: DNS (plan client-dns-modes) ------------------------------------------------------
+// ---- connection page: DNS card (plan client-dns-modes; still stored via /api/routing) ----------
 const dnsModeEl = $("#dns-mode");
 if (dnsModeEl) dnsModeEl.onchange = () => $("#dns-provider-box").classList.toggle("hidden", dnsModeEl.value === "gateway");
 const dnsPresetEl = $("#dns-provider");
