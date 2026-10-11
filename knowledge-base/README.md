@@ -26,15 +26,16 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
 src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + DNS (Linux, loopback-only web)
   Program.cs  Backup/BackupService.cs TarGz.cs  Net/PublicAddress.cs
-  Web/           WebServer.cs *Endpoints.cs EmbeddedUi.cs ApiResults.cs static/
+  Web/           WebServer.cs *Endpoints.cs Downloads.cs DownloadsManifest.cs DownloadsCatalog.cs EmbeddedUi.cs ApiResults.cs static/
 src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs
   App/           DesktopApp.cs ClientHost.cs        # orchestrator + binary host (one-shot commands, service mode, web UI)
   Cli/           CliOptions.cs CliOutput.cs PeersCommand.cs AccessRulesCommand.cs ExitRulesCommand.cs
   Platform/      IClientPlatform.cs                 # the OS seam: TUN, routing, system DNS, exit-node role
-  Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs RoutingSettings.cs GatewayDnsSettings.cs CapturedDomainsFile.cs
+  Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs RoutingSettings.cs GatewayDnsSettings.cs CapturedDomainsFile.cs UpdateSettings.cs
   Tunnel/        Engine.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
                  LocalExitRouter.cs GatewayDns.cs SystemNameservers.cs PublicSuffixList.cs public_suffix_list.dat
+  Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine + verified download, atomic replace/restart helpers (plan client-auto-update)
   Web/           ClientWebServer.cs *Endpoints.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (React sources → scripts/ui-build.sh)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, /etc/resolver, pf

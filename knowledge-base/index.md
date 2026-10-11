@@ -43,6 +43,11 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [Windows adapter-DNS override](features/system-dns/win-dns-override.md) — Default-route adapter's DNS list pointed at this host via one iphlpapi call; exact snapshot/restore + state-file crash recovery, no kernel mode
 * [Client DNS egress modes](features/system-dns/client-dns-modes.md) — Machine-wide direct-doh (default) / tunnel-doh / gateway choice (Connection page's DNS card, stored in routing.json): DoH resolver without plaintext fallback, provider pinned at connect (recursion guard), provider host/into-tunnel routes, degrade-to-gateway
 
+## Feature: client updates (`features/client-updates/`)
+
+* [Public downloads endpoint (server artifact hosting)](features/client-updates/downloads-endpoint.md) — the server's one public HTTP surface: static-only /downloads app on its own port (default 8789), manifest + versioned artifacts, deploy-time publishing with last-3 retention and rollback
+* [Client self-update & auto update](features/client-updates/client-self-update.md) — check → download → verify against the authenticated announcement hash → atomic replace per platform → restart; manual Update button vs opt-in autoUpdate (default off), one-shot reconnect flag, Android APK prompt flow
+
 ## Guides — deployment & usage (`guides/`)
 
 * [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH), client join, verification, revocation, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)
