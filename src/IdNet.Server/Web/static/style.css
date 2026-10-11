@@ -100,6 +100,7 @@ tr.revoked td.name { text-decoration: line-through; }
 #clients-empty { font-size: 13px; padding: 18px; text-align: center; }
 
 .badge.gw { color: var(--accent); border-color: var(--accent-dim); margin-left: 8px; }
+.badge.latest { color: var(--accent); border-color: var(--accent-dim); margin-left: 6px; }
 
 /* ---- toasts ---- */
 #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }

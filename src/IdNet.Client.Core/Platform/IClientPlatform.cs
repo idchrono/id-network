@@ -90,6 +90,11 @@ public interface IClientPlatform
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: remove whatever routing/DNS state a killed
     /// process may have left behind (incl. per-destination local-exit routes).</summary>
     void CleanupRouting();
+
+    // ---- self-update: install a verified artifact over this process's own executable (plan client-auto-update) ---
+
+    /// <summary>The install + restart half of a self-update (plan client-auto-update): replace this process's own executable with the hash-verified artifact at <paramref name="stagedFile"/> and bring the new version back up. Linux/macOS write `<exe>.new` next to the install path, chmod it 0755 and rename over the original — atomic on one filesystem, so a crash never leaves a half-written binary; Windows renames the running exe aside to `<exe>.old` (deleted at the next start) and copies under the original name. The restart goes through the service manager when this machine runs as one — systemd `restart <basename>.service`, launchd `kickstart -k system/network.idnet.mac`, or a stop/start of the <c>idnet-client-win</c> service — otherwise the new binary is re-exec'd/relaunched with exactly the args that started this process. Returns null once installed and the restart triggered (the old instance exits itself, so nothing must follow a successful call); non-null = human-readable actionable error when the install path cannot be written by this user (names what's missing + points at the server's public /downloads page) — surfaced verbatim by the web layer.</summary>
+    Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct);
 }
 
 /// <summary>The platform used when a <see cref="DesktopApp"/> is built without one — tests and any host that only
@@ -122,4 +127,5 @@ public sealed class NoClientPlatform : IClientPlatform
     public void RemoveTunnelRoute(IPAddress destination) { }
     public void RemoveTunnelSubnet(string cidr) { }
     public void CleanupRouting() { }
+    public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException(Reason); // refuses by name like its other kernel-touching members — a host without a platform cannot replace itself
 }

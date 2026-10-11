@@ -622,6 +622,7 @@ public sealed class ClientDnsModesTests
         public void RemoveTunnelRoute(IPAddress d) => Log($"remove-tunnel {d}");
         public void RemoveTunnelSubnet(string cidr) => Log($"remove-subnet {cidr}");
         public void CleanupRouting() => Log("cleanup-routing");
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) { Log("install-self-update"); return Task.FromResult<string?>(null); } // plan client-auto-update: present for the interface — this test never installs anything
 
         private void Log(string what)
         {

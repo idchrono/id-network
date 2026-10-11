@@ -32,6 +32,13 @@ RESTORE_FILE=""
 UNIT="idnet-server"                 # the binary and the legacy container deploy share this unit name
 DATA_DIR="/var/lib/idnet"           # same for both — that is what makes the in-place migration lossless
 WEB_PORT=8787                       # installer default (web UI on by default, loopback-only)
+DL_PORT=""                          # client downloads endpoint port; empty = 8789 (default-on). Forwarded to the installer as --dl PORT.
+DL_DIR="/var/lib/idnet-downloads"   # target-side dir holding published client artifacts + manifest.json (--dl-dir DIR); outside $DATA_DIR so backups stay small
+CLIENTS=true                        # build+publish desktop client artifacts with every deploy (opt out: --no-clients)
+CLIENT_RIDS="${CLIENT_RIDS:-linux-x64 linux-arm64 osx-arm64 win-x64}"   # env override: narrow the staged RID set on a constrained host (missing runtime packs / no network); android rides on the x64 pass when its toolchain is present
+PUBLISH_CLIENTS_DIR=""              # local-only maintenance mode: publish the staged release into this LOCAL dir instead of over ssh (CI / offline verification; no server sync)
+VERSION=""                          # one shared release stamp for all staged artifacts (set below when clients are involved)
+STAGE=""                            # staging dir for one release: $REPO_ROOT/artifacts/release-$VERSION
 DRY_RUN=false
 REMOVE=false
 PURGE_DATA=false
@@ -57,9 +64,20 @@ Options:
                     generated on the target and printed to the journal once). Sent over ssh stdin —
                     never in argv, process lists or logs.
   --remote-dir DIR  remote staging dir for the binary/installer (default /opt/idnet)
+  --dl [PORT]       client downloads endpoint on the target (default: on, port 8789); forwarded to the
+                    installer as --dl PORT. The unit gets IDNET_DL=1 + IDNET_DL_PORT/IDNET_DL_DIR.
+  --dl-dir DIR      target-side downloads dir for published client artifacts + manifest.json
+                    (default /var/lib/idnet-downloads; outside the data dir so backups stay small)
+  --no-clients      skip building and uploading desktop client artifacts (+ manifest.json): server binary
+                    only, as before. The last published versions on the target keep being served.
+  --publish-clients DIR   local-only maintenance mode: stage all desktop clients under ONE release stamp
+                    and publish them to this LOCAL downloads dir (artifacts + merged root manifest.json + prune
+                    to the newest 3) — no ssh, no server sync. For CI / offline verification; needs no target.
+                    Client publishing needs 'jq' locally (manifest merge). Env CLIENT_RIDS="linux-x64 ..." narrows
+                    the staged RID set on a host that cannot build them all (default: linux-x64 linux-arm64 osx-arm64 win-x64).
   --port N          SSH port (default: from ssh config)
   --ssh-opt OPT     extra ssh option, repeatable (e.g. -i ~/.ssh/vps_key)
-  --firewall        also open the TCP/UDP ports on the target (ufw or firewalld, if present)
+  --firewall        also open the TCP/UDP ports + the client downloads port on the target (ufw or firewalld, if present)
   --restore FILE    upload a web-UI backup archive over ssh stdin and restore it in place: stop the unit,
                     safety-copy /var/lib/idnet to /var/lib/idnet.pre-restore-<stamp>, extract, start.
                     The server must already be deployed on the target.
@@ -84,6 +102,10 @@ while [[ $# -gt 0 ]]; do
     --psk-file)   PSK_FILE="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     --remote-dir) REMOTE_DIR="$2"; shift 2 ;;
+    --dl)         if [[ "${2:-}" =~ ^[0-9]+$ ]]; then DL_PORT="$2"; shift 2; else shift; fi ;;
+    --dl-dir)     DL_DIR="$2"; shift 2 ;;
+    --no-clients) CLIENTS=false; shift ;;
+    --publish-clients) PUBLISH_CLIENTS_DIR="$2"; shift 2 ;;
     --port)       SSH_PORT="$2"; shift 2 ;;
     --ssh-opt)    SSH_OPTS+=("$2"); shift 2 ;;
     --firewall)   FIREWALL=true; shift ;;
@@ -97,10 +119,19 @@ while [[ $# -gt 0 ]]; do
        TARGET="$1"; shift ;;
   esac
 done
-[[ -n "$TARGET" ]] || { usage; exit 2; }
+[[ -n "$TARGET" || -n "$PUBLISH_CLIENTS_DIR" ]] || { usage; exit 2; }   # --publish-clients is local-only: no target needed
+if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then
+  $REMOVE && { echo "error: --publish-clients combines with neither --remove nor --restore." >&2; exit 2; }
+  [[ -z "$RESTORE_FILE" ]] || { echo "error: --publish-clients combines with neither --remove nor --restore." >&2; exit 2; }
+fi
 if [[ -n "$RESTORE_FILE" ]]; then
   $REMOVE && { echo "error: --restore combines with neither --remove." >&2; exit 2; }
   [[ -s "$RESTORE_FILE" ]] || { echo "error: --restore '$RESTORE_FILE' is missing or empty." >&2; exit 2; }
+fi
+DL_PORT="${DL_PORT:-8789}"          # the downloads endpoint defaults ON (installer-side default too)
+if $CLIENTS || [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then
+  VERSION="${BUILD_VERSION:-$(date +%Y.%m.%d.%H%M%S)}"   # ONE stamp for every staged artifact of this release; BUILD_VERSION pins it
+  STAGE="$REPO_ROOT/artifacts/release-$VERSION"
 fi
 
 # ---- ssh plumbing -------------------------------------------------------------------
@@ -221,6 +252,155 @@ upload_psk() { # fills PSK_ARGS for the installer call when a target-side PSK fi
   PSK_ARGS=(--psk-file "$REMOTE_PSK")
 }
 
+# ---- client artifacts (plan client-auto-update) ---------------------------------------
+# One release stamp -> one staging dir -> <dl-dir>/<stamp>/ on the target + a root manifest.json that
+# matches DownloadsManifest.cs ({latest, versions[{version, artifacts[{platform,file,sha256,size}]}]},
+# camelCase). The last 3 version dirs are kept for rollback; pruning sorts by stamp name (chronological)
+# and never touches the just-uploaded one. --publish-clients DIR runs all of this against a LOCAL dir —
+# no ssh target needed (CI / offline verification).
+
+ARTIFACT_NAMES=(idnet-client-linux-x64 idnet-client-linux-arm64 idnet-client-mac idnet-client-win.exe idnet-android.apk)   # staged file names; the APK is optional (toolchain)
+
+platform_of() { case "$1" in
+  idnet-client-linux-x64) echo linux-x64 ;;
+  idnet-client-linux-arm64) echo linux-arm64 ;;
+  idnet-client-mac)       echo osx-arm64 ;;
+  idnet-client-win.exe)   echo win-x64 ;;
+  idnet-android.apk)      echo android ;;
+esac; }
+
+sha256_of() { # lowercase hex sha256 (GNU coreutils, BSD/macOS fallback)
+  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+prune_sh() { # body run via `bash -s -- <dl-dir> <keep-version>`: drop version dirs beyond the 3 newest by name, never $keep
+  cat <<'PRUNE'
+dl="$1"; keep="$2"
+cd "$dl" 2>/dev/null || exit 0
+ls -1d */ 2>/dev/null | sed 's|/$||' | sort -r | tail -n +4 | while IFS= read -r d; do
+  [ "$d" = "$keep" ] && continue
+  rm -rf -- "$d" && echo "pruned $dl/$d"
+done
+PRUNE
+}
+
+write_manifest() { # root manifest.json for the staged release in $STAGE (shape of DownloadsManifest.cs)
+  local name plat sha size arts=()
+  for name in "${ARTIFACT_NAMES[@]}"; do
+    [[ -f "$STAGE/$name" ]] || continue
+    plat="$(platform_of "$name")"
+    sha="$(sha256_of "$STAGE/$name")"
+    size="$(wc -c <"$STAGE/$name" | tr -d '[:space:]')"
+    arts+=("{\"platform\":\"$plat\",\"file\":\"$name\",\"sha256\":\"$sha\",\"size\":$size}")
+  done
+  local IFS=,
+  printf '{"latest":"%s","versions":[{"version":"%s","artifacts":[%s]}]}\n' "$VERSION" "$VERSION" "${arts[*]}" > "$STAGE/manifest.json"
+}
+
+stage_clients() { # build every desktop artifact with ONE stamp into $STAGE (idempotent for a pinned BUILD_VERSION)
+  if $DRY_RUN; then echo "-- staging client artifacts for v$VERSION into $STAGE/ via scripts/build.sh per RID [CLIENT_RIDS='$CLIENT_RIDS'] (skipped in dry run)"; return 0; fi
+  command -v jq >/dev/null || { echo "error: 'jq' is required to merge the downloads manifest — install it or pass --no-clients." >&2; exit 1; }
+  local token rid
+  for token in $CLIENT_RIDS; do case "$token" in linux-x64|linux-arm64|osx-arm64|win-x64) ;; *) echo "error: CLIENT_RIDS contains unknown RID '$token' (valid: linux-x64 linux-arm64 osx-arm64 win-x64)." >&2; exit 2 ;; esac; done
+  [[ -f "$STAGE/.stamped" && "$(cat "$STAGE/.stamped")" == "$CLIENT_RIDS" ]] \
+    && { echo "-- reusing staged release $STAGE (v$VERSION, CLIENT_RIDS='$CLIENT_RIDS' — delete the dir to rebuild)"; return 0; }
+
+  want() { [[ " $CLIENT_RIDS " == *" $1 "* ]]; }   # membership test for the RID set being staged this run
+  echo "== staging client artifacts for release v$VERSION (rids: $CLIENT_RIDS) =="
+  local scratch="$REPO_ROOT/artifacts/.stage-scratch" name n=0
+  rm -rf "$scratch"; mkdir -p "$STAGE"
+
+  # TWO build.sh invocations share the one stamp (plan Approach): pass A builds the linux-x64 pair and — mac/win being plain cross-compiles — also the macOS + Windows clients (+ Android APK when its toolchain is present); pass B adds the linux-arm64 pair.
+  # build.sh always emits idnet-server too; it rides in staging as release evidence (deploy() syncs its own target-arch server separately). A failed pass aborts: a partial release must never ship silently — narrow deliberately via CLIENT_RIDS instead.
+  local xflags=(); want osx-arm64 || xflags+=(--no-macos); want win-x64 || xflags+=(--no-windows)
+  if want linux-x64 || want osx-arm64 || want win-x64; then
+    echo "-- build pass A: linux-x64 pair + macOS/Windows cross (stamp v$VERSION)"
+    "$REPO_ROOT/scripts/build.sh" -r linux-x64 "${xflags[@]}" --version "$VERSION" --out "$scratch/a" \
+      || { rm -rf "$scratch"; echo "error: staging build pass A failed — narrow with CLIENT_RIDS or pass --no-clients to deploy without client artifacts." >&2; exit 1; }
+    want linux-x64 && cp "$scratch/a/idnet-client-linux" "$STAGE/idnet-client-linux-x64"
+    [[ -f "$scratch/a/idnet-server" ]] && cp "$scratch/a/idnet-server" "$STAGE/" || true
+    if want osx-arm64; then [[ -f "$scratch/a/idnet-client-mac" ]] || { echo "error: build pass A produced no idnet-client-mac." >&2; exit 1; }; cp "$scratch/a/idnet-client-mac" "$STAGE/"; fi
+    if want win-x64;   then [[ -f "$scratch/a/idnet-client-win.exe" ]] || { echo "error: build pass A produced no idnet-client-win.exe." >&2; exit 1; }; cp "$scratch/a/idnet-client-win.exe" "$STAGE/"; fi
+    [[ -f "$scratch/a/idnet-android.apk" ]] && cp "$scratch/a/idnet-android.apk" "$STAGE/" || true   # android rides on pass A's toolchain auto-detect (not a CLIENT_RIDS token)
+  fi
+  if want linux-arm64; then
+    echo "-- build pass B: linux-arm64 pair (stamp v$VERSION)"
+    "$REPO_ROOT/scripts/build.sh" -r linux-arm64 --no-macos --no-windows --no-android --version "$VERSION" --out "$scratch/b" \
+      || { rm -rf "$scratch"; echo "error: staging build pass B failed — narrow with CLIENT_RIDS or pass --no-clients to deploy without client artifacts." >&2; exit 1; }
+    cp "$scratch/b/idnet-client-linux" "$STAGE/idnet-client-linux-arm64"
+    [[ ! -f "$STAGE/idnet-server" && -f "$scratch/b/idnet-server" ]] && cp "$scratch/b/idnet-server" "$STAGE/" || true
+  fi
+
+  for name in "${ARTIFACT_NAMES[@]}"; do [[ -f "$STAGE/$name" ]] && n=$((n+1)); done
+  [[ $n -gt 0 ]] || { rm -rf "$scratch"; echo "error: CLIENT_RIDS='$CLIENT_RIDS' staged zero artifacts — nothing to publish." >&2; exit 1; }
+
+  rm -rf "$scratch"
+  write_manifest
+  printf '%s' "$CLIENT_RIDS" > "$STAGE/.stamped"   # reuse marker carries the RID set so a narrowed re-run never silently reuses a wider (or vice versa) staging dir
+}
+
+ensure_dl_dir() { # the downloads dir must be writable by the ssh user (the installer also creates it, owned by the service user)
+  if $DRY_RUN; then echo "+ (remote) ensure dir $DL_DIR is user-writable"; return 0; fi
+  local parent; parent="$(dirname "$DL_DIR")"
+  if ! rsh "test -d '$DL_DIR'"; then
+    if rsh "test -w '$parent'"; then
+      rsh "mkdir -p '$DL_DIR'"
+    else
+      rsh "$SUDO mkdir -p '$DL_DIR' && $SUDO chown '$REMOTE_USER' '$DL_DIR'"
+    fi
+  elif ! rsh "test -w '$DL_DIR'"; then
+    rsh "$SUDO chown '$REMOTE_USER' '$DL_DIR'"
+  fi
+}
+
+publish_clients() { # upload the staged release into <dl-dir>/<version>/, prune to the newest 3, then write a MERGED root manifest.json (this release + retained older versions)
+  local dest="$DL_DIR/$VERSION" name files=() shown=""
+  for name in "${ARTIFACT_NAMES[@]}"; do [[ -f "$STAGE/$name" ]] && files+=("$STAGE/$name"); done
+  if $DRY_RUN; then
+    echo "-- publishing client artifacts v$VERSION to ${PUBLISH_CLIENTS_DIR:-$TARGET:$dest}/ (dry run)"
+    for name in "${ARTIFACT_NAMES[@]}"; do shown+=" $name($(platform_of "$name"))"; done
+    [[ -z "$PUBLISH_CLIENTS_DIR" ]] && echo "+ (remote) ensure dir $DL_DIR is user-writable"
+    echo "+ rsync -az$shown -> ${PUBLISH_CLIENTS_DIR:-$TARGET:$dest}/   (staged files present in $STAGE)"
+    if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then echo "+ (local) prune $PUBLISH_CLIENTS_DIR to the newest 3 version dirs by name (never v$VERSION)"
+    else echo "+ ssh $TARGET 'bash -s -- $DL_DIR $VERSION' <<prune   # keep the newest 3 version dirs, never v$VERSION"; fi
+    echo "+ merge manifest.json -> ${PUBLISH_CLIENTS_DIR:-$TARGET:$DL_DIR/manifest.json}   {latest: v$VERSION + entries of retained older versions; sha256 per artifact}"
+    return 0
+  fi
+  if [[ ${#files[@]} -eq 0 ]]; then echo "note: no client artifacts staged — nothing to publish."; return 0; fi
+  echo "-- publishing client artifacts v$VERSION (${#files[@]} files) -> ${PUBLISH_CLIENTS_DIR:-$TARGET:$dest/}"
+
+  local old_json='{"versions":[]}' retained='' merged tmp
+  if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then
+    mkdir -p "$PUBLISH_CLIENTS_DIR/$VERSION"
+    rsync -az "${files[@]}" "$PUBLISH_CLIENTS_DIR/$VERSION/"
+    echo "-- pruning old releases in $PUBLISH_CLIENTS_DIR (keep the newest 3, never v$VERSION)"
+    bash -s -- "$PUBLISH_CLIENTS_DIR" "$VERSION" <<<"$(prune_sh)"
+    [[ -f "$PUBLISH_CLIENTS_DIR/manifest.json" ]] && old_json="$(cat "$PUBLISH_CLIENTS_DIR/manifest.json")"
+    retained="$(cd "$PUBLISH_CLIENTS_DIR" && ls -1d */ 2>/dev/null | sed 's|/$||')"
+  else
+    ensure_dl_dir
+    rsync -az -e "$RSYNC_SSH" "${files[@]}" "$TARGET:$dest/"
+    echo "-- pruning old releases on $TARGET:$DL_DIR (keep the newest 3, never v$VERSION)"
+    rsh "bash -s -- '$DL_DIR' '$VERSION'" <<<"$(prune_sh)"
+    old_json="$(rsh "cat '$DL_DIR/manifest.json' 2>/dev/null || true")"
+    retained="$(rsh "cd '$DL_DIR' && ls -1d */ 2>/dev/null | sed 's|/\$||'")"
+  fi
+
+  # The root manifest is the truth of what is published (the server catalog only serves listed versions): this release's entry PLUS entries for older releases whose dirs survived pruning — rollback stays announced and served. A corrupt/absent old doc degrades to just the new one; retained names come from the post-prune dir listing, so pruned versions drop out automatically.
+  printf '%s' "$old_json" | jq -e '.versions | type == "array"' >/dev/null 2>&1 || { echo "-- note: existing manifest.json unreadable/corrupt — replacing it with this release only"; old_json='{"versions":[]}'; }
+  merged="$(jq -n --arg latest "$VERSION" \
+      --slurpfile new "$STAGE/manifest.json" \
+      --slurpfile old <(printf '%s\n' "$old_json") \
+      --argjson retained "$(if [[ -n "$retained" ]]; then printf '%s\n' $retained | jq -Rn '[inputs]'; else echo '[]'; fi)" \
+      '{latest: $latest, versions: ((($new[0].versions // [])[0:1]) + ([ ($old[0].versions // [])[] | select(.version != $latest and (.version as $v | $retained | index($v))) ])) | sort_by(.version) | reverse}')" \
+    || { echo "error: manifest merge failed (jq)" >&2; exit 1; }
+  tmp="$STAGE/manifest.merged.json"; printf '%s\n' "$merged" > "$tmp"
+
+  if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then cp "$tmp" "$PUBLISH_CLIENTS_DIR/manifest.json"
+  else rsync -az -e "$RSYNC_SSH" "$tmp" "$TARGET:$DL_DIR/manifest.json"; fi
+}
+
 # ---- deploy --------------------------------------------------------------------------
 deploy() {
   local rid="" local_arch=""
@@ -255,10 +435,16 @@ deploy() {
     rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service-linux.sh" "$TARGET:$REMOTE_DIR/"
   fi
 
+  # Client artifacts (default-on, opt out --no-clients): one shared stamp staged locally, uploaded to
+  # <dl-dir>/<version>/ with a root manifest.json; remote versions pruned beyond the newest 3.
+  if $CLIENTS; then stage_clients; publish_clients; fi
+
   upload_psk
 
   local remote_cmd=(bash "$REMOTE_DIR/install-service-linux.sh" server --bin "$REMOTE_DIR/idnet-server" \
                     --tcp "$TCP_PORT" --udp "$UDP_PORT")
+  # Downloads endpoint: always forwarded (default-on); the unit gets IDNET_DL=1 + port + dir.
+  remote_cmd+=(--dl "$DL_PORT" --dl-dir "$DL_DIR")
   [[ ${#PSK_ARGS[@]} -gt 0 ]] && remote_cmd+=("${PSK_ARGS[@]}")
   # The --web-token value is injected on the target from stdin (the remote shell reads it into $t),
   # so the code itself never appears in any argv, process list or log.
@@ -287,9 +473,9 @@ wait_healthy() {
 
 open_firewall() {
   echo "-- opening firewall ports on the target"
-  rsh "sh -c 'if command -v ufw >/dev/null 2>&1; then $SUDO ufw allow ${TCP_PORT}/tcp && $SUDO ufw allow ${UDP_PORT}/udp; \
-elif command -v firewall-cmd >/dev/null 2>&1; then $SUDO firewall-cmd --permanent --add-port=${TCP_PORT}/tcp --add-port=${UDP_PORT}/udp && $SUDO firewall-cmd --reload; \
-else echo \"note: neither ufw nor firewalld on the target — open ${TCP_PORT}/tcp+udp manually.\" >&2; fi'"
+  rsh "sh -c 'if command -v ufw >/dev/null 2>&1; then $SUDO ufw allow ${TCP_PORT}/tcp && $SUDO ufw allow ${UDP_PORT}/udp && $SUDO ufw allow ${DL_PORT}/tcp; \
+elif command -v firewall-cmd >/dev/null 2>&1; then $SUDO firewall-cmd --permanent --add-port=${TCP_PORT}/tcp --add-port=${UDP_PORT}/udp --add-port=${DL_PORT}/tcp && $SUDO firewall-cmd --reload; \
+else echo \"note: neither ufw nor firewalld on the target — open ${TCP_PORT}/tcp+udp and ${DL_PORT}/tcp manually.\" >&2; fi'"
 }
 
 # ---- restore ---------------------------------------------------------------------------
@@ -349,6 +535,13 @@ remove_remote() {
 }
 
 # ---- main ----------------------------------------------------------------------------
+if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then   # local-only client publishing: no ssh, no server sync (CI / offline verification)
+  stage_clients
+  publish_clients
+  echo "published release v$VERSION to $PUBLISH_CLIENTS_DIR (manifest.json + newest-3 versions)."
+  exit 0
+fi
+
 if $REMOVE; then
   probe_target
   remove_remote
@@ -385,6 +578,7 @@ cat <<EOF
   clients: add them in the web UI on the target's loopback — tunnel in with
             ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   ($ADMIN_NOTE)
   ports  : open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)') — and in your CLOUD provider's firewall too; the web UI is loopback-only, never opened.
+$(if $CLIENTS; then echo "  clients: published v${VERSION} to ${DL_DIR}/${VERSION}/ on the target — served over http://<target>:${DL_PORT}/downloads (open ${DL_PORT}/tcp publicly for self-updates$([[ "$FIREWALL" == true ]] && echo ', done via --firewall'); last 3 versions kept for rollback)."; else echo "  clients: artifact publishing skipped (--no-clients) — the server serves whatever is already in $DL_DIR."; fi)
 EOF
 if [[ ${#PSK_ARGS[@]} -gt 0 ]]; then
   echo "  PSK    : installed at $REMOTE_PSK on the target (the default network's PSK)."

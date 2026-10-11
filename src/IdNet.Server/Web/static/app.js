@@ -557,6 +557,79 @@ async function openBackups() {
   modal(backupsCard);
 }
 
+// ---- downloads (server-global; plan client-auto-update) ------------------------------------
+// Read-only view of the published-artifact catalog: versions newest-first with per-artifact
+// platform/file/sha-256/size and a latest marker. Publishing happens by deploy-server.sh (artifacts +
+// manifest.json), not from this ui — there is deliberately no upload/delete surface here, so when the
+// endpoint is off or empty the card shows where artifacts live and how to enable it (--dl / IDNET_DL=1).
+
+$("#downloads").onclick = () => openDownloads();
+
+async function openDownloads() {
+  let data;
+  try { data = await api("/api/downloads"); }
+  catch (e) { toast(e.message, true); return; }
+
+  const close = el("button", "ghost", "close");
+  close.onclick = closeModal;
+
+  if (!data.enabled || !data.versions.length) {
+    // off or nothing published: the explanatory state — where artifacts live and how to turn it on / publish them
+    const card = el("div", "card");
+    card.append(
+      el("h2", null, "downloads"),
+      data.enabled
+        ? p(`The download endpoint is on but ${data.dir} has no published versions yet — run a release: deploy-server.sh uploads the artifacts and writes manifest.json.`)
+        : p(`The download endpoint is off — clients cannot fetch artifacts from this server. Start it with --dl [PORT] (default 8789), or set IDNET_DL=1 (+ IDNET_DL_PORT, IDNET_DL_DIR) in the service unit; artifacts live in ${data.dir} and are published by deploy-server.sh.`),
+      el("div", "btns", close),
+    );
+    modal(card);
+    return;
+  }
+
+  const headTr = document.createElement("tr");
+  headTr.append(el("th", null, "version"), el("th", null, "platform"), el("th", null, "file"), el("th", null, "size"), el("th", null, "sha-256"));
+  const table = el("table");
+  table.append(el("thead", null, headTr));
+  const tb = el("tbody");
+  for (const v of data.versions) {
+    for (let i = 0; i < v.artifacts.length; i++) {
+      const a = v.artifacts[i];
+      const tr = document.createElement("tr");
+      if (i === 0) {
+        // one version cell spanning the release's artifacts, with the latest marker when it is the offered release
+        const vt = el("td", "mono dim", v.version);
+        vt.rowSpan = String(v.artifacts.length);
+        if (v.latest) vt.append(el("span", "badge latest", "latest"));
+        tr.append(vt);
+      }
+      // clients verify downloads against this hash — it rides the authenticated control channel, not just this page
+      const shaCell = el("td");
+      const copySha = el("button", "ghost", "copy");
+      copySha.title = "copy the full sha-256";
+      copySha.onclick = () => navigator.clipboard.writeText(a.sha256).then(() => toast("sha-256 copied"));
+      shaCell.append(el("span", "mono dim", a.sha256.slice(0, 16) + "…"), " ", copySha);
+      tr.append(
+        el("td", null, a.platform),
+        el("td", "mono dim", a.file),
+        el("td", "dim", formatBytes(a.size)),
+        shaCell,
+      );
+      tb.append(tr);
+    }
+  }
+  table.append(tb);
+
+  const card = el("div", "card");
+  card.append(
+    el("h2", null, "downloads"),
+    p(`Published client artifacts from ${data.dir} — newest first. Publishing happens by deploy-server.sh; there is no upload or delete here.`),
+    table,
+    el("div", "btns", close),
+  );
+  modal(card);
+}
+
 // ---- init ------------------------------------------------------------------------------
 
 if (state.token) showApp();

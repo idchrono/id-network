@@ -25,6 +25,9 @@ public sealed class MainActivity : Activity
 
     private Button _toggleBtn = null!, _settingsBtn = null!;
     private TextView _summary = null!, _status = null!;
+    private LinearLayout _updateRow = null!;
+    private TextView _updateText = null!;
+    private Button _installBtn = null!;
     private CheckBox _fullTunnelCb = null!;
     private TextView _appsLabel = null!;
     private List<string> _selectedApps = [];
@@ -97,7 +100,20 @@ public sealed class MainActivity : Activity
         var verLine = new TextView(this) { TextSize = 12f }; verLine.Text = $"idnet v{AppVersion.Current}";
         form.AddView(verLine, Lp(LinearLayout.LayoutParams.MatchParent));
 
+        // Persistent update prompt (plan client-auto-update task 13): shown while an offer stands — re-offered on every resume until the user installs or dismisses this version.
+        _updateRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        _updateText = new TextView(this) { TextSize = 13f, Gravity = Android.Views.GravityFlags.CenterVertical };
+        _updateRow.AddView(_updateText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WrapContent, 1f));
+        _installBtn = new Button(this) { Text = "Install" }; _installBtn.Click += (_, _) => UpdateAction();
+        _updateRow.AddView(_installBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WrapContent, LinearLayout.LayoutParams.WrapContent));
+        var dismissBtn = new Button(this) { Text = "Dismiss" }; dismissBtn.Click += (_, _) => UpdateFlow.Dismiss(); // quiet for THIS version only — a newer offer prompts again
+        _updateRow.AddView(dismissBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WrapContent, LinearLayout.LayoutParams.WrapContent));
+        var upLp = Lp(LinearLayout.LayoutParams.MatchParent); upLp.TopMargin = 8;
+        form.AddView(_updateRow, upLp);
+        _updateRow.Visibility = ViewStates.Gone;
+
         IdNetVpnService.StateChanged += OnTunnelState;
+        UpdateFlow.Changed += OnUpdateFlow; // offer/download/error transitions arrive from the control + download threads (named handler: unsubscribes symmetrically in OnDestroy)
         AppLog.Add("app opened");
 
         if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && (int)CheckSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
@@ -113,13 +129,17 @@ public sealed class MainActivity : Activity
         _selectedApps = [.. settings.AllowedApps];
         UpdateAppsLabel();
         UpdateUi();
+        UpdateFlow.EnsureDownloading(); // resume is the retry hook for a failed pre-download (no-op unless an undismissed offer stands with nothing staged)
     }
 
     protected override void OnDestroy()
     {
         IdNetVpnService.StateChanged -= OnTunnelState;
+        UpdateFlow.Changed -= OnUpdateFlow;
         base.OnDestroy();
     }
+
+    private void OnUpdateFlow() => RunOnUiThread(RenderUpdate); // offer/download/error transitions arrive from the control + download threads
 
     private void ReloadItems()
     {
@@ -219,6 +239,58 @@ public sealed class MainActivity : Activity
         else
         {
             _gatewayRow.Visibility = ViewStates.Gone;
+        }
+
+        RenderUpdate();
+    }
+
+    // ---- update prompt (plan client-auto-update task 13) ----------------------------------------------------
+
+    private void RenderUpdate()
+    {
+        var s = UpdateFlow.Current();
+        if (s.Offer is null || s.Dismissed)
+        {
+            _updateRow.Visibility = ViewStates.Gone; // no offer, or this exact version was dismissed — quiet until it changes
+            return;
+        }
+
+        _updateRow.Visibility = ViewStates.Visible;
+        if (s.Error is not null)
+        {
+            _updateText.Text = $"update v{s.Offer.Version} failed — {s.Error}"; // visible error, e.g. sha256 mismatch — the button becomes the retry
+            _installBtn.Text = "Retry";
+        }
+        else if (s.StagedApkPath is not null)
+        {
+            _updateText.Text = $"update available: v{s.Offer.Version} — ready to install"; // hash-verified APK staged in app files dir
+            _installBtn.Text = "Install";
+        }
+        else if (s.Downloading)
+        {
+            _updateText.Text = $"downloading update v{s.Offer.Version}…"; // pre-download while connected ("auto" on Android — the install dialog itself is never auto-confirmed)
+            _installBtn.Text = "Wait";
+        }
+        else
+        {
+            _updateText.Text = $"update available: v{s.Offer.Version}";
+            _installBtn.Text = "Download"; // offer without a staged artifact yet (e.g. the pre-download failed earlier and was retried away) — fetch now
+        }
+    }
+
+    private void UpdateAction()
+    {
+        var s = UpdateFlow.Current();
+        if (s.StagedApkPath is not null)
+        {
+            var intent = UpdateFlow.BuildInstallIntent(); // content:// URI + grant-read; the SYSTEM dialog asks for confirmation — no silent install exists here
+            if (intent is null) { Fail("no verified update to install — retry"); return; }
+            StartActivity(intent);
+            AppLog.Add($"update: v{s.Offer?.Version} installer launched from main screen");
+        }
+        else
+        {
+            UpdateFlow.EnsureDownloading(); // Retry / Download label → kick the pipeline (guarded no-op if one is already running)
         }
     }
 

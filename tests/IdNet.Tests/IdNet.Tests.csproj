@@ -32,4 +32,9 @@
     <ProjectReference Include="..\..\src\IdNet.Client.Windows\IdNet.Client.Windows.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- ApkUpdateFlowTests exercises the Android update flow's PURE half (plan client-auto-update task 13): the Droid app itself is net10.0-android and cannot be referenced from here, so its deliberately Android-free logic file is linked directly — one source of truth compiled for both targets. -->
+    <Compile Include="..\..\src\IdNet.Client.Droid\ApkUpdate.cs" Link="Droid\ApkUpdate.cs" />
+  </ItemGroup>
+
 </Project>

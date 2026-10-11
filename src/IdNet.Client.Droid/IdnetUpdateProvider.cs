@@ -13,8 +13,9 @@ namespace IdNet.Client.Droid;
 [ContentProvider([IdnetUpdateProvider.Authority], Exported = false, GrantUriPermissions = true)]
 public sealed class IdnetUpdateProvider : ContentProvider
 {
-    public const string Authority = "network.idnet.app.updates";
-    public const string ApkMimeType = "application/vnd.android.package-archive";
+    // Both constants bind to the pure spec in ApkUpdate (host-tested) — authority and MIME can never drift from what the install intent declares.
+    public const string Authority = ApkUpdate.ProviderAuthority;
+    public const string ApkMimeType = ApkUpdate.ApkMimeType;
 
     /// <summary>Absolute path of the single file this provider serves (the downloaded APK). Set by the VPN
     /// service right before the install intent goes out; the system instantiates the provider lazily in our own

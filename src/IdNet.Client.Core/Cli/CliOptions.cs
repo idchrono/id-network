@@ -7,7 +7,11 @@ namespace IdNet.Client.Cli;
 /// (<c>cleanup-routing</c>, <c>peers</c>, <c>access-rules</c>, help/version).</summary>
 public sealed record StartOptions(
     string? ConfigPath, int WebPort, bool WebOff, string WebHost, string? WebToken,
-    bool Stealth, bool ExitNode, bool NoDns = false, string? DohUrl = null); // plan gateway-doh-dns: exit-node mesh-DNS overrides (file defaults otherwise)
+    bool Stealth, bool ExitNode, bool NoDns = false, string? DohUrl = null,
+    // Plan client-auto-update: the EFFECTIVE autoUpdate precedence is explicit --auto-update flag > env IDNET_AUTO_UPDATE
+    // (both resolved here) > persisted ~/.config/idnet/update-settings.json — this slot carries only the first two;
+    // null means neither was set and the file decides.
+    bool? AutoUpdate = null);
 
 /// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
 /// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
@@ -29,6 +33,7 @@ internal static class CliOptions
         var exitNodeFlag = false;
         var noDnsFlag = false; // plan gateway-doh-dns: opt out of serving mesh DNS in the exit role (on by default)
         string? dohUrl = null;  // plan gateway-doh-dns: DoH provider preset name or https URL for the exit node's foreign-name egress
+        bool? autoUpdateFlag = null; // plan client-auto-update: explicit --auto-update on|off — wins over IDNET_AUTO_UPDATE, which wins over update-settings.json
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -76,6 +81,19 @@ internal static class CliOptions
 
                     dohUrl = args[i];
                     break;
+                case "--auto-update": // plan client-auto-update: service installs opt in at deploy time; precedence flag > env IDNET_AUTO_UPDATE > update-settings.json (documented on StartOptions.AutoUpdate)
+                    if (++i >= args.Length)
+                    {
+                        return (null, "error: --auto-update needs 'on' or 'off'");
+                    }
+
+                    autoUpdateFlag = ParseBoolFlag(args[i]);
+                    if (autoUpdateFlag is null)
+                    {
+                        return (null, $"error: --auto-update '{args[i]}' is not 'on' or 'off'");
+                    }
+
+                    break;
                 default:
                     if (args[i].StartsWith('-'))
                     {
@@ -109,8 +127,21 @@ internal static class CliOptions
             configPath = deepLinkUrl;
         }
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, stealthFlag, exitNodeFlag, noDnsFlag, dohUrl), null);
+        // Plan client-auto-update precedence: explicit flag > env IDNET_AUTO_UPDATE (an unrecognized value reads as unset,
+        // like the exit-node env) > persisted file — null here means "the file decides" (DesktopApp.IsAutoUpdateEnabled).
+        var autoUpdate = autoUpdateFlag ?? ParseBoolFlag(Environment.GetEnvironmentVariable("IDNET_AUTO_UPDATE"));
+
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, stealthFlag, exitNodeFlag, noDnsFlag, dohUrl, autoUpdate), null);
     }
+
+    /// <summary>Tri-state boolean flag value shared by the --auto-update argument and the IDNET_AUTO_UPDATE env var:
+    /// on/1/true vs off/0/false (case-insensitive); null when unset or unrecognized.</summary>
+    internal static bool? ParseBoolFlag(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
+    {
+        "on" or "1" or "true" => true,
+        "off" or "0" or "false" => false,
+        _ => null,
+    };
 
     /// <summary>True when the value is an http(s) URL — a one-time join link to fetch, not a config file path.</summary>
     public static bool IsConfigUrl(string s) =>

@@ -121,6 +121,9 @@ internal sealed class MeshServerFixture : IAsyncDisposable
     /// control-mode sniff decision) — null in most tests.</param>
     /// <param name="dnsEndpoint">(plan server-controlled-dns) The served DNS endpoint per network, stamped into
     /// <see cref="Registered.Dns"/> at registration — null in tests that don't exercise DNS delivery.</param>
+    /// <param name="updateAnnouncement">(plan client-auto-update) Resolves the published-artifact announcement stamped
+    /// into <see cref="Registered.Update"/> at each registration (the same provider Program.cs builds from the downloads
+    /// catalog + public address). null = no announcements, as in every pre-feature test.</param>
     public static MeshServerFixture Create(
         byte[]? defaultPsk = null,
         string[]? extraNetworks = null,
@@ -128,7 +131,8 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         int tcpPort = 0,
         int udpPort = 0,
         Action<string>? serverDiag = null,
-        Func<string, DnsEndpoint?>? dnsEndpoint = null)
+        Func<string, DnsEndpoint?>? dnsEndpoint = null,
+        Func<UpdateAnnouncement?>? updateAnnouncement = null)
     {
         var networks = new NetworkStore(null, defaultPsk ?? ControlClient.PskDefault);
         foreach (var n in extraNetworks ?? [])
@@ -137,7 +141,7 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         }
 
         var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
-        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint);
+        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint, updateAnnouncement);
     }
 
     /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
@@ -146,15 +150,17 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         NetworkStore networks, ClientStore clients,
         int tcpPort = 0, int udpPort = 0, TimeSpan? presenceTimeout = null,
         Action<string>? serverDiag = null,
-        Func<string, DnsEndpoint?>? dnsEndpoint = null)
-        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint);
+        Func<string, DnsEndpoint?>? dnsEndpoint = null,
+        Func<UpdateAnnouncement?>? updateAnnouncement = null)
+        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint, updateAnnouncement);
 
     private static MeshServerFixture Build(
         NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout,
         Action<string>? serverDiag = null,
-        Func<string, DnsEndpoint?>? dnsEndpoint = null)
+        Func<string, DnsEndpoint?>? dnsEndpoint = null,
+        Func<UpdateAnnouncement?>? updateAnnouncement = null)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps, presenceTimeout: presenceTimeout, diag: serverDiag, dnsEndpoint: dnsEndpoint);
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps, presenceTimeout: presenceTimeout, diag: serverDiag, dnsEndpoint: dnsEndpoint, updateAnnouncement: updateAnnouncement);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NetworkId, e.NodeIdHex); // production wiring: drop the live session
         return new MeshServerFixture(networks, clients, server);

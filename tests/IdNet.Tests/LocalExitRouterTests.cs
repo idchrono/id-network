@@ -71,6 +71,7 @@ public sealed class LocalExitRouterTests : IDisposable
         public void RemoveTunnelRoute(IPAddress destination) => Log("remove-tunnel", destination);
         public void RemoveTunnelSubnet(string cidr) => Log($"remove-subnet {cidr}");
         public void CleanupRouting() { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) { Log("install-self-update"); return Task.FromResult<string?>(null); } // plan client-auto-update: present for the interface — this test never installs anything
 
         public int Count(string prefix) => Calls.Count(c => c.StartsWith(prefix, StringComparison.Ordinal));
     }

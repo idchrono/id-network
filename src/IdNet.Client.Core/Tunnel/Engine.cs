@@ -57,6 +57,7 @@ public sealed class Engine
         public DnsEndpoint? DnsEp; // the policy endpoint the resolver is currently configured for (hot-swap marker)
         public Action<DnsEndpoint?>? DnsPolicyHandler; // the exact DnsPolicyChanged delegate — unsubscribed on teardown
         public Action? SubnetRoutesHandler; // plan exit-node-lan-access: the exact AdvertisedSubnetRoutesChanged delegate — unsubscribed on teardown
+        public Action<UpdateAnnouncement?>? UpdateHandler; // plan client-auto-update: the exact UpdateChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
@@ -132,6 +133,10 @@ public sealed class Engine
     public event Action<ControlLinkLost>? LinkLost;
 
     public event Action<ControlLinkRestored>? LinkRestored;
+
+    /// <summary>The live session's client-artifact announcement (plan client-auto-update), forwarded from
+    /// <see cref="MeshNode.UpdateChanged"/>: null when idle or the server publishes no artifacts. Subscribers must marshal.</summary>
+    public event Action<UpdateAnnouncement?>? UpdateChanged;
 
     /// <summary>The active session's live traffic/loss counters (null when idle) — the stats sampler's tick source.</summary>
     public TrafficStats? Traffic
@@ -239,6 +244,8 @@ public sealed class Engine
     public IPAddress? OverlayIp => _session?.Node.OverlayIp;
     public string Subnet => _session?.Node.OverlaySubnet ?? "100.64.0.0/16";
     public string? ServerVersion => _session?.Node.ServerVersion;
+    /// <summary>The live session's client-artifact announcement (plan client-auto-update): null when idle or the server publishes none.</summary>
+    public UpdateAnnouncement? Update => _session?.Node.Update;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
 
     /// <summary>The local DNS resolver's loopback port (plan server-controlled-dns): the platform redirection points
@@ -533,11 +540,13 @@ public sealed class Engine
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
             Action<DnsEndpoint?> dnsPolicyHandler = ep => OnDnsPolicyChanged(node, ep);
             Action subnetRoutesHandler = () => OnAdvertisedSubnetsChanged(node); // plan exit-node-lan-access: the directory's advertised LANs moved — re-apply local-exit rules off the control thread
+            Action<UpdateAnnouncement?> updateHandler = a => ForwardUpdateAnnouncement(node, a); // plan client-auto-update: registration seed of the artifact announcement (null when the server publishes none)
             node.PeerPresenceChanged += ForwardPresence;
             node.LinkLost += ForwardLinkLost;
             node.LinkRestored += ForwardLinkRestored;
             node.DnsPolicyChanged += dnsPolicyHandler; // runtime DNS policy (registration seed + DnsPolicy frames)
             node.AdvertisedSubnetRoutesChanged += subnetRoutesHandler;
+            node.UpdateChanged += updateHandler;
 
             Session? session = null;
             lock (_gate)
@@ -549,10 +558,11 @@ public sealed class Engine
                     node.LinkRestored -= ForwardLinkRestored;
                     node.DnsPolicyChanged -= dnsPolicyHandler;
                     node.AdvertisedSubnetRoutesChanged -= subnetRoutesHandler;
+                    node.UpdateChanged -= updateHandler; // plan client-auto-update: same exact-delegate rule as the DNS policy handler
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler, SubnetRoutesHandler = subnetRoutesHandler, Domains = domains, Capture = captureLog, GwDnsEnabled = serveMeshDns, DnsMode = dnsMode, DohUrl = dohUrl, DohPins = dohPins };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler, SubnetRoutesHandler = subnetRoutesHandler, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, GwDnsEnabled = serveMeshDns, DnsMode = dnsMode, DohUrl = dohUrl, DohPins = dohPins };
                     _session = session;
                 }
             }
@@ -696,6 +706,24 @@ public sealed class Engine
         }
 
         _ = Task.Run(() => { try { le.Apply(); FireStateChanged(); /* plan local-exit-node: LAN destinations may now follow a different gateway — push a fresh frame once applied */ } catch (Exception e) { AppLog.Add($"local-exit: could not re-apply after an advertised-subnet change: {e.Message} — the next observation retry will pick it up"); } });
+    }
+
+    /// <summary>The registration's artifact announcement changed on this node (plan client-auto-update): forward it to the host app. No-op when the node no longer owns a session.</summary>
+    private void ForwardUpdateAnnouncement(MeshNode node, UpdateAnnouncement? announcement)
+    {
+        Session? s;
+        lock (_gate)
+        {
+            s = _session;
+        }
+
+        if (s is null || !ReferenceEquals(s.Node, node))
+        {
+            return; // the node no longer owns a session — same guard as the DNS policy handler
+        }
+
+        AppLog.Add(announcement is null ? "update: the server publishes no client artifacts" : $"update announcement from the server: v{announcement.Version} ({announcement.Artifacts.Count} artifact(s))");
+        UpdateChanged?.Invoke(announcement);
     }
 
     /// <summary>(Re)builds the session's local DNS resolver and its system-DNS redirection — desired state, not steps. The
@@ -1421,6 +1449,11 @@ public sealed class Engine
                 if (s.SubnetRoutesHandler is { } sh)
                 {
                     s.Node.AdvertisedSubnetRoutesChanged -= sh; // plan exit-node-lan-access: same exact-delegate rule as the DNS policy handler
+                }
+
+                if (s.UpdateHandler is { } uh)
+                {
+                    s.Node.UpdateChanged -= uh; // plan client-auto-update: same exact-delegate rule as the DNS policy handler
                 }
             }
             catch { /* never subscribed */ }

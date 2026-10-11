@@ -26,6 +26,11 @@ WEB_PORT=""                          # web UI port; empty = enabled on the role 
 WEB_HOST=""                          # web UI bind address (default 127.0.0.1; honored by server + desktop roles)
 WEB_TOKEN=""                         # admin/UI code; empty = generated + printed to the journal on start
 
+# Server downloads-endpoint options (client-artifact hosting, plan client-auto-update). Client roles ignore them.
+DL_PORT=""                           # /downloads port; empty = default 8789 (server role)
+DL_DIR="/var/lib/idnet-downloads"    # dir holding published client artifacts + manifest.json — OUTSIDE $DATA_DIR so backups stay small
+DL_EXPLICIT=false                    # --dl/--dl-dir were passed (client roles: noted as ignored)
+
 # Desktop options
 CLIENT_CONFIG=""                     # web-UI-generated client config (carries the device key + network PSK)
 EXIT_NODE=false                      # desktop role: run this device as the advertised internet exit gateway for the mesh
@@ -51,6 +56,10 @@ Options (all roles):
 Server options:
   --tcp PORT        control TCP port (default 7443)
   --udp PORT        data UDP port (default 7443)
+  --dl [PORT]       client-artifact downloads endpoint (/downloads; default on, port 8789). Server role
+                    only — other roles print a note and ignore it. The unit gets IDNET_DL=1 + the port.
+  --dl-dir DIR      dir holding published client artifacts + manifest.json (default /var/lib/idnet-downloads);
+                    created here and owned by the service account. Server role only, like --dl.
   --psk-file PATH   the default network's PSK file (optional — a fresh server without one mints a
                     private PSK and persists it in networks.json; an existing server keeps the PSK
                     already in its networks.json; generated at PATH if the file is absent)
@@ -99,6 +108,8 @@ while [[ $# -gt 0 ]]; do
     --web)        if [[ "${2:-}" == off ]]; then WEB_PORT=off; shift 2; elif [[ "${2:-}" =~ ^[0-9]+$ ]]; then WEB_PORT="$2"; shift 2; else shift; fi ;;
     --web-host)   WEB_HOST="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
+    --dl)         DL_EXPLICIT=true; if [[ "${2:-}" =~ ^[0-9]+$ ]]; then DL_PORT="$2"; shift 2; else shift; fi ;;
+    --dl-dir)     DL_EXPLICIT=true; DL_DIR="$2"; shift 2 ;;
     --config)     CLIENT_CONFIG="$2"; shift 2 ;;
     --exit-node)   if [[ "$ROLE" == server ]]; then echo "--exit-node no longer applies to the 'server' role — internet exit is a client duty (run idnet-client-linux with it)" >&2; usage; exit 2; fi; EXIT_NODE=true; shift ;;
     -h|--help)    usage; exit 0 ;;
@@ -111,6 +122,10 @@ case "$ROLE" in
   server)  UNIT="${UNIT:-idnet-server}";  RUN_AS="${RUN_AS:-idnet}"; BIN_NAME=idnet-server ;;
   desktop) UNIT="${UNIT:-idnet-client-linux}"; RUN_AS="${RUN_AS:-root}";  BIN_NAME=idnet-client-linux ;;
 esac
+# Downloads endpoint is a server-role feature: default the port, and ignore --dl/--dl-dir cleanly elsewhere.
+if [[ "$ROLE" == server ]]; then DL_PORT="${DL_PORT:-8789}"; else
+  $DL_EXPLICIT && echo "note: --dl/--dl-dir apply to the 'server' role only — ignored for '$ROLE'." >&2 || true
+fi
 INSTALLED_BIN="$PREFIX/$BIN_NAME"
 UNIT_PATH="/etc/systemd/system/${UNIT}.service"
 # The desktop client always creates TUN devices — make sure the kernel module loads at boot.
@@ -236,6 +251,15 @@ if [[ "$ROLE" == server ]]; then
   run mkdir -p "$DATA_DIR"
 fi
 
+# Downloads dir for published client artifacts (+ root manifest.json), owned by the service account —
+# deploy-server.sh rsyncs version dirs into it; the /downloads endpoint serves them read-only.
+DL_ENV=""
+if [[ "$ROLE" == server ]]; then
+  run mkdir -p "$DL_DIR"
+  run chown "$RUN_AS":"$(id -gn "$RUN_AS" 2>/dev/null || echo nobody)" "$DL_DIR"
+  DL_ENV=$'Environment=IDNET_DL=1\nEnvironment=IDNET_DL_PORT='"${DL_PORT}"$'\nEnvironment=IDNET_DL_DIR='"${DL_DIR}"
+fi
+
 # Exit gateway duty: persist IP forwarding so it survives reboot even before the service starts.
 if $EXIT_NODE; then
   echo "-- enabling IPv4 forwarding for exit-gateway duty (/etc/sysctl.d/90-idnet.conf)"
@@ -299,6 +323,7 @@ ProtectHome=true
 # The server handles Ctrl+C (SIGINT); ask systemd to send SIGINT so shutdown is graceful.
 KillSignal=SIGINT
 TimeoutStopSec=10
+${DL_ENV}
 
 [Install]
 WantedBy=multi-user.target

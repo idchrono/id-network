@@ -53,6 +53,7 @@ public sealed class ClientWebServer : IAsyncDisposable
         ImportEndpoints.Map(_app, o);
         StatsLogEndpoints.Map(_app, o);
         PeersEndpoints.Map(_app, o);
+        UpdatesEndpoints.Map(_app, o); // client self-update (plan client-auto-update): state mirror + manual apply pipeline
         EventsEndpoint.Map(_app, o);
 
         // ---- Static UI (embedded; the catch-all loses to the more specific /api routes) ----

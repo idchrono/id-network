@@ -1,5 +1,6 @@
 using IdNet.Client.App;
 using IdNet.Client.Mac;
+using IdNet.Client.Updates;
 
 // idnet-client-mac — the idnet mesh client for macOS (the idnet-client-linux / IdNet.Client.Droid analogue): profiles, one-time
 // join-link/config import, connect/disconnect and a local web UI (same pattern as the server's admin UI). The TUN
@@ -45,6 +46,8 @@ const string Usage = """
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
        --web-token TOKEN  UI token (default: generated and printed on start)
        --stealth          with --config: force anti-DPI obfuscation on
+      --auto-update ON|OFF  unattended self-updates: apply newer announced versions without asking (default OFF).
+                         Overrides ~/.config/idnet/update-settings.json; env IDNET_AUTO_UPDATE sits between them.
       -v, --version      print the version and exit
       -h, --help         show this help
 
@@ -53,5 +56,7 @@ const string Usage = """
     Needs root (creates a utun, edits routes, writes /etc/resolver): run with sudo, or install it as a launchd
     LaunchDaemon (scripts/install-service-macos.sh).
     """;
+
+SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail
 
 return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-mac", Usage, new MacPlatform()));

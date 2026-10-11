@@ -89,6 +89,10 @@ public static class ClientHost
         app.ServeMeshDns = !opts.NoDns;
         app.MeshDohUrl = opts.DohUrl;
 
+        // Plan client-auto-update: the CLI/env autoUpdate override (CliOptions already resolved flag > env IDNET_AUTO_UPDATE);
+        // null here means neither was set and ~/.config/idnet/update-settings.json decides.
+        app.AutoUpdateOverride = opts.AutoUpdate;
+
         // The running instance's side of a deep link: fetch + import only (no auto-connect), and the AppLog line is
         // visible live in the web ui's log tail over SSE.
         instance.UrlReceived += url => _ = Task.Run(async () =>
@@ -124,6 +128,23 @@ public static class ClientHost
                 // Stay up: the web UI can fix the profile (bad PSK/host) and retry without restarting the service.
                 AppLog.Add($"initial connect failed: {err} (staying up — fix it in the web ui)");
                 Console.Error.WriteLine($"initial connect failed: {err} (staying up — fix it in the web ui)");
+            }
+        }
+
+        // ---- one-shot auto-reconnect after an update-triggered exit (plan client-auto-update task 12) -------------
+        // The flag was persisted right before that restart (DesktopApp.ApplyStagedUpdateAsync). Consuming it HERE, once, is the whole
+        // contract: interactive mode connects with the previously active profile exactly one time — a second start finds no flag and
+        // stays idle. Service installs reconnect for free via their unit (--config connect + Restart=always), so they only clear it.
+        if (app.UpdateSettings.ConsumeAutoConnectOnce())
+        {
+            if (opts.ConfigPath is not null)
+            {
+                AppLog.Add("update-restart: one-shot auto-connect flag cleared — service mode connects via --config on its own");
+            }
+            else
+            {
+                var err = app.RequestConnect(); // the active profile persisted at connect time IS the previously active one (task 12)
+                AppLog.Add(err is null ? "update-restart: auto-connecting with the previously active profile" : $"update-restart: auto-connect failed: {err} (staying up — fix it in the web ui)");
             }
         }
 

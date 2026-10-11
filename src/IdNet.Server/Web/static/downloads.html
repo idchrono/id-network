@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>idnet — downloads</title>
+<style>
+  :root { --bg:#101418; --panel:#171d24; --line:#2a3542; --text:#d7e0e9; --dim:#7d8b99; --accent:#4cc38a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .dim { color:var(--dim); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:12px 18px; border-bottom:1px solid var(--line); background:var(--panel); }
+  h1 { font-size:17px; margin:0; font-weight:600; }
+  main { max-width:940px; margin:0 auto; padding:18px; display:flex; flex-direction:column; gap:18px; }
+  .ver h2 { font-size:15px; margin:0 0 8px; }
+  table { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  th, td { text-align:left; padding:8px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
+  tr:last-child td { border-bottom:none; }
+  th { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); font-weight:500; background:#1d252e; white-space:nowrap; }
+  a { color:var(--accent); text-decoration:none; word-break:break-all; }
+  a:hover { text-decoration:underline; }
+  .num, .sha { font-family:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace; font-size:12.5px; white-space:nowrap; }
+  .sha { max-width:360px; word-break:break-all; color:var(--dim); }
+  .badge { display:inline-block; margin-left:8px; padding:0 6px; border-radius:4px; background:#2c5c46; font-size:11px; vertical-align:middle; }
+  .empty, footer { color:var(--dim); text-align:center; padding:18px; max-width:940px; margin:0 auto; font-size:13px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>idnet <span class="dim">downloads</span></h1>
+  <a href="/downloads/manifest.json" class="mono dim">manifest.json</a>
+</header>
+
+<main>{{VERSIONS}}</main>
+
+<footer>verify downloads against the sha256 from your server's update announcement (or manifest.json) — integrity comes from the authenticated control channel, not this endpoint.</footer>
+
+</body>
+</html>

@@ -1,5 +1,6 @@
 using IdNet.Client.App;
 using IdNet.Client.Linux;
+using IdNet.Client.Updates;
 
 // idnet-client-linux — the idnet mesh client for Linux desktops (the IdNet.Client.Droid analogue): profiles, one-time config
 // import, connect/disconnect and a local web UI (same pattern as the server's admin UI).
@@ -52,10 +53,14 @@ const string Usage = """
                            legacy plaintext :53 egress through its NAT (default: ON, provider in ~/.config/idnet/dns.json)
         --doh-url PROVIDER  with --exit-node: the DoH provider foreign names are forwarded to — a preset
                            (cloudflare | google | adguard) or an https URL; overrides dns.json. Default: cloudflare.
+      --auto-update ON|OFF  unattended self-updates: apply newer announced versions without asking (default OFF).
+                           Overrides ~/.config/idnet/update-settings.json; env IDNET_AUTO_UPDATE sits between them.
          -v, --version      print the version and exit
        -h, --help         show this help
 
     Needs root or CAP_NET_ADMIN (TUN + routing): run with sudo, or `setcap cap_net_admin+ep` the binary.
     """;
+
+SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail
 
 return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-linux", Usage, new LinuxPlatform()) { });

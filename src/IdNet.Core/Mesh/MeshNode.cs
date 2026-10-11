@@ -171,6 +171,36 @@ public sealed class MeshNode : IAsyncDisposable
         DnsPolicyChanged?.Invoke(endpoint);
     }
 
+    /// <summary>The client-artifact announcement published by the coordination server (plan client-auto-update): seeded from
+    /// <c>Registered.Update</c> at every (re)registration. Null = the server publishes no artifacts (downloads disabled or none
+    /// uploaded — old servers omit the field). Read any time; the host app feeds it to its update service.</summary>
+    public UpdateAnnouncement? Update { get; private set; }
+
+    /// <summary>Raised from the control thread when the announcement changes (a new version published, or downloads switched off).
+    /// Fires only on an actual value change — a (re)registration repeating the same announcement is silent. Subscribers must marshal.</summary>
+    public event Action<UpdateAnnouncement?>? UpdateChanged;
+
+    /// <summary>Applies the registration's update announcement: stores it and fires <see cref="UpdateChanged"/> when the value actually changed. Control thread.</summary>
+    private void SetUpdate(UpdateAnnouncement? announcement)
+    {
+        if (SameAnnouncement(Update, announcement))
+        {
+            return; // (re)registrations repeat the announcement most of the time — no event for a no-op
+        }
+
+        Update = announcement;
+        Diag?.Invoke(announcement is null ? "update: the server publishes no client artifacts" : $"update: the server offers v{announcement.Version}");
+        UpdateChanged?.Invoke(announcement);
+    }
+
+    /// <summary>Content equality for announcements. The record's synthesized Equals would NOT do — its Artifacts property is a Dictionary, which compares by reference, and every (re)registration deserializes fresh instances; without this check the "changed" event would fire on every reconnect.</summary>
+    private static bool SameAnnouncement(UpdateAnnouncement? a, UpdateAnnouncement? b) =>
+        ReferenceEquals(a, b) || (a is not null && b is not null
+            && a.Version == b.Version
+            && a.BaseUrl == b.BaseUrl
+            && a.Artifacts.Count == b.Artifacts.Count
+            && b.Artifacts.All(kv => a.Artifacts.TryGetValue(kv.Key, out var v) && v == kv.Value));
+
     private readonly ConcurrentDictionary<string, Peer> _peers = new();          // nodeIdHex -> peer
     private readonly ConcurrentDictionary<IPAddress, string> _ipToNode = new();  // overlay IP -> nodeIdHex
     private volatile string? _gatewayNodeId;   // first advertised exit node (legacy default-route anchor)
@@ -420,6 +450,7 @@ public sealed class MeshNode : IAsyncDisposable
 
         ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
         SetDnsPolicy(reg.Dns); // seed the DNS policy from the registration (a pre-DNS server omits it -> null)
+        SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (an old / downloads-off server omits it -> null)
         foreach (var p in reg.Peers)
         {
             UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion, p.Dns, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs

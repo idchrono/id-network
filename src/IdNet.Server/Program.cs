@@ -18,22 +18,29 @@ const string Usage = """
       idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
                     [--data DIR] [--networks PATH] [--verbose] [--public-ip IP]
                     [--web [PORT]] [--web-token TOKEN]
+                    [--dl [PORT]] [--dl-dir DIR]
 
       --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
                                 (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
         --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
        --networks PATH        networks.json at an explicit path (default <data>/networks.json)
-       --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 only — it never binds a public
-                                or mesh interface, so admin access from outside goes through ssh -L. The admin code is
-                                printed on startup (or set via --web-token / env IDNET_WEB_TOKEN). Clients are added/revoked here.
+        --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 only — it never binds a public
+                                 or mesh interface, so admin access from outside goes through ssh -L. The admin code is
+                                 printed on startup (or set via --web-token / env IDNET_WEB_TOKEN). Clients are added/revoked here.
+         --dl [PORT]           public download endpoint for client artifacts (plan auto-update; default port 8789) — the server's ONE
+                               public HTTP surface: a separate app bound to all interfaces serving ONLY /downloads/* (browsable index,
+                               manifest.json, versioned files), so no admin route can leak onto it. Artifacts are public by design —
+                               integrity comes from the hashes on the authenticated control channel, not TLS. Off unless --dl or IDNET_DL=1.
+        --dl-dir DIR           downloads directory holding <version>/<artifact> + root manifest.json (env IDNET_DL_DIR). Default is the
+                               sibling of the data dir named idnet-downloads — artifacts stay OUTSIDE <data>, which backups tar whole.
         --public-ip IP         pin the server's WAN address for new client configs + join links (env
                                IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
                                regardless, but a pin always wins — the escape hatch for VPN / CGNAT / multiple egress.
         --verbose              per-connection + UDP counter diagnostics ([diag] lines)
 
-       Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
-       (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
-        IDNET_WEB_TOKEN, IDNET_PUBLIC_IP, IDNET_VERBOSE (0/1).
+        Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
+        (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
+         IDNET_WEB_TOKEN, IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_VERBOSE (0/1).
 
          Internet exit is a CLIENT role: run `idnet-client-linux --exit-node` on any host to advertise it as the mesh's
        gateway — the server itself never joins the mesh.
@@ -58,6 +65,8 @@ switch (args[0])
     case "--data":
     case "--networks":
     case "--web":
+    case "--dl":
+    case "--dl-dir":
     case "--public-ip":
     case "--verbose": return Serve(serveArgs);
     case "-h":
@@ -118,6 +127,7 @@ int Serve(string[] a)
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
     IdNet.Server.Web.WebServer? web = null;
+    IdNet.Server.Web.DownloadsServer? downloads = null; // the public /downloads endpoint (plan client-auto-update) — only when enabled
 
     var verbose = HasFlag(args, "--verbose") || IsTruthyEnv("IDNET_VERBOSE"); // per-connection + UDP counter diagnostics for debugging reachability/NAT issues
     // The server's own WAN address (plan auto-server-address): pin (--public-ip / IDNET_PUBLIC_IP) > http echo >
@@ -128,6 +138,45 @@ int Serve(string[] a)
     catch (ArgumentException ex) { Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; }
     publicAddress.Changed += () => Console.WriteLine($"[net] server ip: {publicAddress.Current} (source: {publicAddress.Source}) — stamped into new client configs and join links");
     publicAddress.StartRefreshLoop(cts.Token);
+
+    // Public download endpoint resolution (plan client-auto-update) — resolved BEFORE the server below because the
+    // registration announcement needs it too. --dl [PORT] / IDNET_DL=1 (+IDNET_DL_PORT), dir via --dl-dir / IDNET_DL_DIR;
+    // disabled by default for manual runs, installer-managed units set IDNET_DL=1. Artifacts live OUTSIDE <data> (backups
+    // tar the whole data dir).
+    int? dlPort = GetPortFlag(a, "--dl", 8789);
+    if (dlPort is null && IsTruthyEnv("IDNET_DL"))
+    {
+        dlPort = EnvInt("IDNET_DL_PORT", 8789);
+    }
+
+    // The dir + catalog are resolved ONCE here and shared by the public endpoint, the admin card AND the registration
+    // announcement, so they can never disagree about enabled/dir/versions. Load never throws (missing/corrupt → empty).
+    // Only loaded when enabled — a disabled server has no published view to show; its card says "off" with this dir as
+    // where artifacts would live.
+    var dlDir = GetVal(a, "--dl-dir") ?? Environment.GetEnvironmentVariable("IDNET_DL_DIR")
+        ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataDir))!, "idnet-downloads"); // sibling of the data dir — never inside it (backups tar <data>)
+    IdNet.Server.Web.DownloadsCatalog? dlCatalog = null;
+    if (dlPort is int)
+    {
+        dlCatalog = IdNet.Server.Web.DownloadsCatalog.Load(dlDir);
+    }
+
+    // Update announcements over the authenticated control channel (plan client-auto-update): stamped into every
+    // Registered reply so clients can self-update — only when downloads are enabled AND artifacts are published. The
+    // provider is evaluated per registration, not once at startup: a public address detected later starts being announced
+    // without a restart; until then the field is omitted rather than emit an unresolvable URL (clients stay up-to-date).
+    Func<UpdateAnnouncement?>? updateAnnouncement = null;
+    if (dlPort is { } dlP && !dlCatalog!.IsEmpty)
+    {
+        var latest = dlCatalog.Latest!; // Load guarantees Latest whenever the catalog has versions
+        updateAnnouncement = () => publicAddress.Current is not { } addr ? null : new UpdateAnnouncement
+        {
+            Version = latest.Version,
+            BaseUrl = $"http://{addr}:{dlP}/downloads/",
+            Artifacts = latest.Artifacts.ToDictionary(x => x.Platform, x => x.Sha256),
+        };
+    }
+
     // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
     // pubkey matches, MAC verifies against the network PSK. Stealth is per-network (the shared PSK), so no per-client
     // boxes to maintain. Revoking one evicts its live session (R7); the next (re)register is refused as revoked.
@@ -136,7 +185,8 @@ int Serve(string[] a)
         clientLookup: clients.FindByNodeId,
         persistAssignedIp: clients.SetAssignedIp,
         assignedIps: clients.GetAssignedIps,
-        endpointObserved: publicAddress.Observe);
+        endpointObserved: publicAddress.Observe,
+        updateAnnouncement: updateAnnouncement);
     bool multiNet = networks.Count > 1;
     server.PresenceChanged += p =>
     {
@@ -175,6 +225,11 @@ int Serve(string[] a)
             ? $"backups  : every {bcfg.IntervalHours} h, keep {bcfg.Keep} → {backups.BackupDirectory}  (a full credential dump — managed in the web ui)"
             : $"backups  : off   (managed in the web ui)");
 
+        // Public download endpoint (plan client-auto-update): the server's ONE public HTTP surface — a separate Kestrel app bound AnyIP
+        // serving ONLY /downloads/* so no admin route can leak onto it. Disabled by default for manual runs; installer-managed units set
+        // IDNET_DL=1 (+ port/dir). Artifacts live OUTSIDE <data> (backups tar the whole data dir — plan client-auto-update). The
+        // --dl/--dl-dir flags and catalog were resolved above with the server wiring, which also builds the announcement provider.
+
         // Web control plane: static UI + REST + SSE over the registry contracts. The bind address is fixed at
         // 127.0.0.1 — it must never bind a public or mesh interface; admin access from outside goes through ssh -L.
         // The server itself is the live INetworkRegistry; the admin side is the data-dir stores (networks.json +
@@ -197,7 +252,8 @@ int Serve(string[] a)
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, Backups: backups));
+                // The download trio rides the ONE resolution done with the server wiring above — a single catalog instance for all three surfaces (endpoint, card, announcements).
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, Downloads: dlCatalog));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
                 Console.WriteLine("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -209,11 +265,41 @@ int Serve(string[] a)
             }
         }
 
+        if (dlPort is int dp) // dir + catalog were resolved above with the server wiring — no second load here
+        {
+            try
+            {
+                downloads = new IdNet.Server.Web.DownloadsServer(new IdNet.Server.Web.DownloadsOptions(dp, dlDir, dlCatalog!));
+                downloads.Start();
+                Console.WriteLine($"downloads : {downloads.BaseUrl}   dir: {Path.GetFullPath(dlDir)}  (public — /downloads only; artifacts are public by design)");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"--dl: cannot start the download endpoint: {ex.Message}");
+                return 1;
+            }
+
+            // What registration replies will announce (plan client-auto-update): one line so an operator sees whether clients get self-updates from this server, or why not.
+            if (updateAnnouncement is null)
+            {
+                Console.WriteLine($"updates    : off   downloads enabled but no artifacts published in {Path.GetFullPath(dlDir)}");
+            }
+            else if (publicAddress.Current is not { } addr0)
+            {
+                Console.WriteLine($"updates    : v{dlCatalog!.Latest!.Version} ready, announced once the server address is detected  (pin with --public-ip to announce immediately)");
+            }
+            else
+            {
+                Console.WriteLine($"updates    : announcing v{dlCatalog.Latest.Version} from http://{addr0}:{dp}/downloads/   stamped into every registration reply");
+            }
+        }
+
         Console.WriteLine("Ctrl+C to stop.");
         try { Task.Delay(Timeout.Infinite, cts.Token).Wait(cts.Token); } catch (Exception e) when (e is AggregateException or OperationCanceledException) { }
     }
     finally
     {
+        downloads?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }

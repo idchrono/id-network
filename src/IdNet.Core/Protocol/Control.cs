@@ -64,6 +64,18 @@ public sealed record Register : ControlMessage
     public required string AuthMac { get; init; }        // HMAC-SHA256(psk, canonical) hex — see Membership
 }
 
+/// <summary>Server -> node (inside Registered): client artifacts published on the server's public download endpoint
+/// (plan client-auto-update). The per-platform SHA-256 map travels over this authenticated channel while the files
+/// themselves are fetched unauthenticated from BaseUrl — a MITM can swap files but cannot forge the hashes, so any
+/// tamper is caught by the client's hash check. All platforms are included (a few hundred bytes) so no Register change
+/// is needed; old clients ignore unknown fields.</summary>
+public sealed record UpdateAnnouncement
+{
+    public required string Version { get; init; }                    // release stamp of the published artifacts (YYYY.MM.DD.HHMMSS, lexicographically sortable)
+    public required string BaseUrl { get; init; }                    // root of the server's public /downloads endpoint (e.g. "http://<ip>:8789/downloads/")
+    public required Dictionary<string, string> Artifacts { get; init; }  // platform ("linux-x64" | "linux-arm64" | "osx-arm64" | "win-x64", android later) -> SHA-256 hex of the artifact file
+}
+
 /// <summary>Server -> node: your assigned overlay IP plus the current peer directory.</summary>
 public sealed record Registered : ControlMessage
 {
@@ -74,6 +86,8 @@ public sealed record Registered : ControlMessage
     public string? Subnet { get; init; }                 // overlay subnet CIDR of the joined network (e.g. "100.65.2.0/24"); old clients ignore it and assume 100.64.0.0/16
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DnsEndpoint? Dns { get; init; }               // the DNS endpoint to use for this network (plan server-controlled-dns); null = the server serves none (no exit node / DNS disabled) — old servers omit the field
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public UpdateAnnouncement? Update { get; init; }     // published client artifacts for self-update (plan client-auto-update): omitted when the server has no published artifacts or downloads are disabled — old clients ignore unknown fields. Integrity: hashes travel over this authenticated channel, files come from the unauthenticated BaseUrl
 }
 
 /// <summary>Server -> node: the DNS endpoint for this network changed at runtime (plan server-controlled-dns) —

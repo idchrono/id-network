@@ -1,0 +1,55 @@
+---
+type: Component
+title: Client self-update & auto update
+description: How desktop + Android clients check for, verify and atomically install new builds — hashes from the authenticated control channel, manual Update button vs opt-in autoUpdate (default off), one-shot reconnect after an update restart.
+tags: [client, updates, security]
+status: stable
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-11T00:00:00Z }
+sources:
+  - id: service
+    resource: src/IdNet.Client.Core/Updates/UpdateService.cs
+    title: State machine + verified download pipeline (desktop)
+  - id: support
+    resource: src/IdNet.Client.Core/Updates/SelfUpdateSupport.cs
+    title: SelfInstall / SelfRestart shared helpers (+ startup leftover cleanup)
+  - id: settings
+    resource: src/IdNet.Client.Core/Storage/UpdateSettings.cs
+    title: update-settings.json — autoUpdate switch + one-shot was-connected marker
+  - id: endpoints
+    resource: src/IdNet.Client.Core/Web/UpdatesEndpoints.cs
+    title: /api/update, /api/update/run, /api/update/settings (client web UI)
+  - id: apk
+    resource: src/IdNet.Client.Droid/ApkUpdate.cs
+    title: Android pure logic — offer selection, hash check, install-intent spec
+---
+
+# Purpose
+
+Let a client replace its own binary with a newer build published on the server ([downloads endpoint](downloads-endpoint.md)) and restart into it. Two paths share one pipeline: a human pressing **Update** in the client web UI, and — only when explicitly opted in — an unattended auto update. Default everywhere is OFF: applying an update replaces this binary and restarts it, so nothing happens without a human or a service deploy deciding otherwise.
+
+# Trust model (why no TLS on downloads)
+
+The **hashes travel ONLY over the authenticated control channel**: `registered.Update` (`{Version, BaseUrl, Artifacts:{platform→sha256}}`, wire names PascalCase as declared — normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)) arrives under PSK/node-key authentication. Files themselves come from the unauthenticated public `/downloads` endpoint over plain HTTP. A MITM can swap files on that endpoint but cannot forge the authenticated answer, so any tamper is caught by the hash check and aborts: **integrity is hash-anchored to the announcement — never read `manifest.json` for verification** (the client doesn't fetch it at all). The server omits the field when downloads are disabled or nothing is published; old peers ignore unknown fields both directions.
+
+# Update flow (desktop)
+
+1. **Check.** Registration delivers the announcement (`MeshNode.UpdateChanged` → `UpdateService.OnAnnouncement`). Strictly-newer stamps only — `AppVersion.Compare` on the `YYYY.MM.DD.HHMMSS` stamp ("dev" and empty sort oldest, so a dev build is always offered updates). The client picks its own RID key from OS+arch (`linux-x64 | linux-arm64 | osx-arm64 | win-x64`; null — e.g. an Intel Mac — silently means up-to-date) and resolves the fixed file name for it (the deploy-layout contract: `idnet-client-linux-x64` / `-linux-arm64` / `idnet-client-mac` / `idnet-client-win.exe`). State is `{ UpToDate | UpdateAvailable(version, sha256, url) | Error(msg) }`; a session end resets it.
+2. **Download + verify.** HTTP GET streamed to a temp file while hashing incrementally; the computed SHA-256 must equal the **announcement's** hash for this RID — mismatch / HTTP error / timeout deletes the temp and surfaces an actionable `Error`, installed binary untouched, offer survives for retry.
+3. **Atomic replace + restart**, per platform (`IClientPlatform.InstallSelfUpdateAsync`; null = ok, non-null = human-readable error surfaced verbatim by the UI):
+   - **Linux / macOS:** write `<path>.new` → chmod 0755 → rename over the original (atomic). Restart: Linux `systemctl restart --no-block <basename>.service` when that unit is active (`systemctl is-active`), else re-exec self with exactly the same args; macOS `launchctl kickstart -k system/network.idnet.mac` when the LaunchDaemon is loaded, else re-exec.
+   - **Windows:** a running image cannot be replaced — rename the exe aside to `<exe>.old`, copy the staged file under the original name (rollback restores `.old` on any failure so the install path is never left empty), then restart the `idnet-client-win` service (`sc stop/start`) or relaunch interactively.
+   - Every entry point runs `SelfInstall.CleanupLeftovers()` at startup, best-effort deleting a `<exe>.new`/`<exe>.old` from a crashed attempt. A non-writable install path (non-root/user installs) gets an actionable error naming the path and pointing at the manual fallback — download by hand from the public `/downloads` page; no setuid helpers exist.
+
+# Manual vs auto
+
+- **Manual:** the Connection page's Updates card polls `GET /api/update` → `{ currentVersion, latestVersion?, state: "up-to-date"|"update-available"|"error", version?, url?, error?, autoUpdate }`; the Update button (enabled only on update-available) POSTs `/api/update/run`, which runs download→verify→install under a one-at-a-time gate — a repeat call while running gets an immediate 409. After a real install the response may never arrive: the process restarts, and the SPA reconnects to the new build.
+- **Auto (opt-in):** `autoUpdate` persisted at `~/.config/idnet/update-settings.json`, shape `{ "autoUpdate": false, "autoConnectOnce": false }` — 0600 + atomic tmp+move like its sibling stores; corrupt/absent file or key reads as OFF. The web toggle (`POST /api/update/settings { "autoUpdate": bool }`) writes **only this file**. For service installs: `--auto-update on|off` and env `IDNET_AUTO_UPDATE`; precedence for the EFFECTIVE value is **CLI flag > env > file**, resolved once at start-up — a deploy-time override visibly outvotes the UI without losing the flip on disk.
+- With auto ON, an arriving announcement offering something newer triggers the pipeline unattended (also when flipping the toggle ON over a live offer); every step logs to AppLog (download start/url, bytes + hash-ok, install target, restart command) and any failure settles in Error state **without touching the tunnel/session or exiting**. Retries come with the next registration/reconnect.
+
+# Reconnecting after an update restart
+
+Service installs reconnect for free (`Restart=always` / Automatic + `--config …`). Interactive mode uses a one-shot was-connected marker: right before every update-triggered install (manual button and auto path share this exit step) `"autoConnectOnce": true` is persisted — *before* the install, since a successful replace kills the process mid-call; if the install errors instead, the marker is discarded again. The next start consumes it atomically (`ConsumeAutoConnectOnce`) → connects once with the previously active profile; a second start sees nothing and stays idle (service mode consumes-and-clears without acting).
+
+# Android
+
+The announcement's `android` key + `idnet-android.apk` drive an install **prompt**, never a silent install: while connected, a fresh undismissed offer is pre-downloaded to the app files dir and verified against the announcement hash; Install builds a PackageInstaller intent (`ACTION_INSTALL_PACKAGE`) on a `content://network.idnet.app.updates/<file>` URI through the surviving `IdnetUpdateProvider` content provider with MIME `application/vnd.android.package-archive` + grant-read-URI-permission — **the user confirms in the system dialog**. "Auto" = pre-download + persistent prompt (re-offered until installed or dismissed; dismissal is per-version and in-memory). The pure decision logic (`ApkUpdate.cs`: offer selection, hash check, intent spec) has no Android types and is source-linked into the host test project — reuse of `IdNet.Client.Core` was rejected because its AspNetCore framework reference is not consumable from a net10.0-android app.

@@ -58,6 +58,17 @@ export interface StateFrame {
   subnet?: string | null;
 }
 
+// GET /api/update — the client self-update state (plan client-auto-update), mirrored from UpdateService.
+export interface UpdateResponse {
+  currentVersion?: string | null; // this build's stamp
+  latestVersion?: string | null; // newest stamp announced by a live session — absent until one arrives
+  state: "up-to-date" | "update-available" | "error";
+  version?: string | null; // the offer for THIS machine (announcement stamp) — survives an Error so retry stays visible
+  url?: string | null; // where POST /api/update/run fetches it from
+  error?: string | null; // actionable message while in Error state
+  autoUpdate: boolean; // effective switch (CLI/env override > update-settings.json); the toggle writes ONLY the file via POST /api/update/settings
+}
+
 export interface DropEntry {
   atUtc: string;
   reason: string;

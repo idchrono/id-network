@@ -1,4 +1,5 @@
 using IdNet.Client.App;
+using IdNet.Client.Updates;
 using IdNet.Client.Windows;
 
 // idnet-client-win — the idnet mesh client for Windows (the idnet-client-linux / idnet-client-mac analogue): profiles,
@@ -44,6 +45,8 @@ const string Usage = """
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
        --web-token TOKEN  UI token (default: generated and printed on start)
        --stealth          with --config: force anti-DPI obfuscation on
+      --auto-update ON|OFF  unattended self-updates: apply newer announced versions without asking (default OFF).
+                         Overrides %LOCALAPPDATA%\idnet\update-settings.json; env IDNET_AUTO_UPDATE sits between them.
       -v, --version      print the version and exit
       -h, --help         show this help
 
@@ -52,5 +55,7 @@ const string Usage = """
     Needs elevation (creates/opens the Wintun adapter, edits routes): run from an administrator terminal, or install
     it as a service (scripts/install-service-windows.ps1). State lives under %LOCALAPPDATA%\idnet\.
     """;
+
+SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail
 
 return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-win", Usage, new WinPlatform()));

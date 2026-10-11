@@ -123,9 +123,11 @@ public sealed class IdNetVpnService : VpnService
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
             _activeNodeRef = _node;
             _node.DnsPolicyChanged += OnDnsPolicyChanged;
+            _node.UpdateChanged += UpdateFlow.OnAnnouncement; // plan client-auto-update task 13: an "android" entry in the registration announcement pre-downloads the APK + arms the install prompt
 
             AppLog.Add("registering with coordination server…");
             await _node.StartAsync(_cts.Token).ConfigureAwait(false);
+            UpdateFlow.OnAnnouncement(_node.Update); // seed from the (re)registration's announcement — idempotent for a repeat, catches the value if it landed before subscription settled
 
             var ip = _node.OverlayIp ?? throw new InvalidOperationException("server did not assign an overlay IP");
             AppLog.Add($"registered — overlay IP {ip}, server v{_node.ServerVersion ?? "?"}; establishing platform tunnel…");
@@ -427,6 +429,7 @@ public sealed class IdNetVpnService : VpnService
             if (node is not null)
             {
                 try { node.DnsPolicyChanged -= OnDnsPolicyChanged; } catch { }
+                try { node.UpdateChanged -= UpdateFlow.OnAnnouncement; } catch { } // the flow itself keeps its offer across sessions (persistent prompt) — only the event source goes away here
                 try { await node.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); }
                 AppLog.Add($"teardown: mesh node closed in {swTd.ElapsedMilliseconds} ms");
             }

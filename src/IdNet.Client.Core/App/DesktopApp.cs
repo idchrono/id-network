@@ -8,6 +8,7 @@ using IdNet.Core.Protocol;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
+using IdNet.Client.Updates;
 
 namespace IdNet.Client.App;
 
@@ -36,11 +37,17 @@ public sealed class DesktopApp
     /// hot-reloaded; the engine shares its policy object so edits apply to the live session without reconnect.</summary>
     public RoutingSettings Routing { get; }
 
+    /// <summary>The client self-update service (plan client-auto-update): fed by the engine's registration announcements, reset when a session ends. The web UI layer reads its state and runs downloads through it.</summary>
+    public UpdateService Updates { get; }
+
+    /// <summary>The persisted auto-update switch (~/.config/idnet/update-settings.json, plan client-auto-update) — written ONLY by the web-UI toggle (POST /api/update/settings); a CLI/env override still wins at runtime so a service install can pin it at deploy time without fighting the UI.</summary>
+    public UpdateSettings UpdateSettings { get; }
+
     /// <param name="platform">The OS layer the tunnel engine drives. Defaults to <see cref="NoClientPlatform"/> —
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
     public DesktopApp(string? profilesPath = null, string? statsPath = null, string? accessRulesPath = null,
-        string? routingPath = null, IClientPlatform? platform = null, string? gatewayDnsPath = null)
+        string? routingPath = null, IClientPlatform? platform = null, string? gatewayDnsPath = null, string? updateSettingsPath = null)
     {
         Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
@@ -65,11 +72,48 @@ public sealed class DesktopApp
         Engine.SessionEnded += e => Stats.EndSession(e.Reason, e.Traffic);
         Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);
         Engine.LinkRestored += d => Stats.RecordLinkRestored(d.At, d.Downtime.TotalSeconds);
+
+        Updates = new UpdateService(); // plan client-auto-update: the authenticated-channel announcement feeds its state machine…
+        Engine.UpdateChanged += a => Updates.OnAnnouncement(a);   // …at every (re)registration of a live session (null when the server publishes no artifacts)…
+        Engine.SessionEnded += e => Updates.Reset();              // …and a disconnect/session end clears any pending offer — nothing stale may survive an idle client
+
+        UpdateSettings = new UpdateSettings(updateSettingsPath);  // plan client-auto-update: persisted autoUpdate switch, default OFF (file absent)
+        Updates.AutoUpdateEnabled = () => IsAutoUpdateEnabled;    // the service's auto-enable decision reads the EFFECTIVE value — CLI/env override > file (task 12 consumes it for the unattended path)
+        Updates.Installer = ApplyStagedUpdateAsync;               // task 12: the unattended pipeline installs through THIS composed step too — one-shot reconnect marker + platform install, identical to the manual button's path
+    }
+
+    /// <summary>The single update-triggered exit path (plan client-auto-update task 12), shared by the web "Update" button and the
+    /// unattended auto-apply: persist the one-shot was-connected marker FIRST (a successful platform install restarts this process —
+    /// possibly mid-call via SIGTERM/re-exec — so there is no safe moment AFTER it to write the file), then hand the verified artifact
+    /// to the platform installer. An actionable error from the installer means NO restart happens, so the marker is discarded again —
+    /// a normal next start must not auto-connect over an update that never applied. Null = installed + restart triggered.</summary>
+    public async Task<string?> ApplyStagedUpdateAsync(string stagedFile)
+    {
+        UpdateSettings.MarkAutoConnectOnce(); // interactive mode consumes it ONCE at the next start (ClientHost); service mode clears it without acting — its unit connects via --config anyway
+        var err = await Engine.Platform.InstallSelfUpdateAsync(stagedFile, CancellationToken.None).ConfigureAwait(false);
+        if (err is not null)
+        {
+            UpdateSettings.ConsumeAutoConnectOnce(); // install failed → this process keeps running and no update-triggered exit follows — the marker must not leak into a normal restart
+        }
+
+        return err;
     }
 
     /// <summary>Run this device as an exit node for the mesh (advertise gateway + enable NAT/forwarding) —
     /// set from the CLI's <c>--exit-node</c> flag; applies to every connection started for its lifetime.</summary>
     public bool ExitNode { get; set; }
+
+    // ---- plan client-auto-update: autoUpdate switch -------------------------------------------------
+
+    /// <summary>The CLI/env override of the auto-update switch (plan client-auto-update): CliOptions resolves explicit
+    /// <c>--auto-update on|off</c> over env <c>IDNET_AUTO_UPDATE</c>; null = neither set, so the persisted file decides.
+    /// Set once at start-up by ClientHost — a service install pins it at deploy time without fighting the web-UI toggle.</summary>
+    public bool? AutoUpdateOverride { get; set; }
+
+    /// <summary>The EFFECTIVE auto-update value (precedence: CLI flag > env > update-settings.json, default OFF): what the
+    /// UpdateService's auto-enable decision and GET /api/update report. The web toggle writes only the file — while an
+    /// override stands it wins, so a card flip cannot outvote a service deploy.</summary>
+    public bool IsAutoUpdateEnabled => AutoUpdateOverride ?? UpdateSettings.AutoUpdate;
 
     // ---- plan gateway-doh-dns: mesh DNS in the exit role -------------------------------------------
 

@@ -1,7 +1,11 @@
+using System.Diagnostics;
 using System.Net;
+using System.Runtime.InteropServices;
 using IdNet.Client.App;
 using IdNet.Client.Platform;
+using IdNet.Client.Updates;
 using IdNet.Client.Tunnel;
+using IdNet.Core;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 
@@ -132,4 +136,95 @@ public sealed class MacPlatform : IClientPlatform
     public void RemoveTunnelSubnet(string cidr) { } // nothing was ever installed on this platform — best-effort by contract
 
     public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); both pf marker blocks a killed run left behind (DNS redirection + exit-node NAT) and per-destination host routes (plan local-exit-node)
+
+    // ---- self-update install + restart (plan client-auto-update) --------------------------------------------------
+
+    /// <summary>The launchd label of this binary's LaunchDaemon — scripts/install-service-macos.sh installs it under exactly this name; kickstart must address the same label or it would restart a ghost.</summary>
+    internal const string LaunchDaemonLabel = "network.idnet.mac";
+
+    /// <summary>The <c>launchctl</c> arguments that kill the running daemon job and start it again from its plist in one step (plan client-auto-update) — so a crashed run converges too. Pure: tests assert the exact command without touching launchd.</summary>
+    internal static string KickstartCommand(string label) => $"kickstart -k system/{label}";
+
+    /// <summary>The restart after an in-place self-update (plan client-auto-update): when this binary's LaunchDaemon is loaded, kickstart it — otherwise re-exec the new binary with exactly the args that started this process. Pure: tests assert both branches without touching launchd.</summary>
+    internal static SelfRestart PlanSelfRestart(string executable, string[] args, bool daemonActive) =>
+        daemonActive ? SelfRestart.Service(executable, LaunchDaemonLabel) : SelfRestart.Reexec(executable, args);
+
+    // Test seams (house style, cf. UpdateService's): production keeps the real executable / probe / runner; tests aim installs at throwaway paths and record restarts so CI never touches a live daemon or replaces a running binary.
+    internal Func<string?>? ExecutablePathProvider { get; set; }   // where this process thinks its own exe is (tests: a temp-dir copy)
+    internal Func<string, bool>? DaemonActiveProbe { get; set; }   // whether the LaunchDaemon for that path is loaded (production: `launchctl print system/<label>`)
+    internal Func<SelfRestart, string?>? RestartRunner { get; set; } // executes the restart plan and returns an optional error (tests record it instead of restarting anything)
+
+    /// <inheritdoc />
+    public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested(); // honored before any destructive step — once the rename has happened there is no half-restart to abort into
+        var target = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
+        if (target is null || !File.Exists(target))
+        {
+            return Task.FromResult<string?>("cannot determine this process's executable path — install the update manually from your idnet server's /downloads page");
+        }
+
+        var replaceError = SelfInstall.ReplaceExecutable(stagedFile, target); // write-new + chmod 0755 + rename-over (atomic) at the install path
+        if (replaceError is not null) { return Task.FromResult<string?>(replaceError); } // a non-root install gets an actionable error, never a crash
+
+        AppLog.Add($"self-update installed at {target}");
+        var plan = PlanSelfRestart(target, SelfInstall.OwnArguments(), (DaemonActiveProbe ?? IsDaemonLoaded)(LaunchDaemonLabel));
+        return Task.FromResult((RestartRunner ?? RunRestartPlan)(plan)); // the old instance exits itself as part of this — nothing must follow a successful call
+    }
+
+    private static bool IsDaemonLoaded(string label) // `launchctl print system/<label>` exits 0 only when launchd manages that daemon (the installer's KeepAlive=true means loaded == running); anything else takes the re-exec branch
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("launchctl", $"print system/{label}") { RedirectStandardError = true, UseShellExecute = false };
+            using var p = Process.Start(psi)!;
+            p.StandardError.ReadToEnd(); // drain so a full buffer can't stall us — the exit code is all we read (the state dump goes to stdout and is ignored)
+            p.WaitForExit();
+            return p.ExitCode == 0;
+        }
+        catch { return false; } // no launchctl at all (not on macOS) → re-exec branch
+    }
+
+    private string? RunRestartPlan(SelfRestart plan) // production path — tests replace RestartRunner so nothing here ever runs in CI
+    {
+        if (!plan.ViaService)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(plan.Executable) { UseShellExecute = false }; // the environment is inherited — the re-exec keeps exactly what started this process
+                foreach (var a in plan.Args) { psi.ArgumentList.Add(a); }
+                using var spawned = Process.Start(psi)!; // not waited on: it must outlive us, and disposing the handle does not terminate the child
+            }
+            catch (Exception ex) { return $"installed, but could not start the new binary ({plan.Executable}): {ex.Message} — start it manually"; }
+
+            RaiseSigterm(); // our own SIGTERM handler does the graceful teardown + exit (ClientHost); the spawned child is a separate process and keeps running
+            AppLog.Add("self-update: re-exec started, shutting down this instance");
+        }
+        else
+        {
+            try { RunTool("launchctl", KickstartCommand(plan.ServiceName!)); } // -k kills our job (SIGTERM → the graceful handler) and starts it again from the plist — which now points at the replaced binary; if we die mid-wait, launchd has already committed to the restart
+            catch (Exception ex) { return $"installed, but could not restart the daemon ({plan.ServiceName}): {ex.Message}"; }
+
+            AppLog.Add($"self-update: restarting via launchctl ({KickstartCommand(plan.ServiceName!)})");
+        }
+
+        return null; // installed + restart triggered — the old instance exits itself as part of this
+    }
+
+    private static void RunTool(string fileName, string arguments) // throws with stderr when it fails (cf. NetConfig.RunIpc — one helper so both fail the same way)
+    {
+        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardError = true, UseShellExecute = false };
+        using var p = Process.Start(psi)!;
+        string err = p.StandardError.ReadToEnd();
+        p.WaitForExit(); // .NET 10: WaitForExit() is void — the exit code comes from ExitCode (cf. NetConfig.RunIpc)
+        if (p.ExitCode != 0)
+        {
+            throw new Exception($"`{fileName} {arguments}` failed: {err.Trim()}");
+        }
+    }
+
+    private const int Sigterm = 15; // SIGTERM (signal.h)
+
+    [DllImport("libc", SetLastError = true)] private static extern int Raise(int signal); // raise(2): the signal reaches our own PosixSignalRegistration handler, which does graceful teardown + exit — a hard exit only when delivery is impossible
+    private static void RaiseSigterm() { if (Raise(Sigterm) != 0) { Environment.Exit(Sigterm); } }
 }

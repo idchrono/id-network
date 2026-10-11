@@ -79,6 +79,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly object _gate = new();
     private Action<DeviceEvent>? _registryPresence; // INetworkRegistry.PresenceChanged subscribers (explicit interface event)
     private readonly Func<string, DnsEndpoint?>? _dnsEndpoint; // (networkId) -> served DNS endpoint or null (plan server-controlled-dns); null = server serves no DNS
+    private readonly Func<UpdateAnnouncement?>? _updateAnnouncement; // published client artifacts for self-update (plan client-auto-update), resolved per registration; null = nothing to announce — Registered.Update is omitted entirely
 
     public int TcpPort { get; private set; }
     public int UdpPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
@@ -163,7 +164,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="dnsEndpoint">(plan server-controlled-dns) Resolves the DNS endpoint served to a registering
     /// network, or null when that network gets none. Stamped into <see cref="Registered.Dns"/> so the client can
     /// point its resolvers at the mesh with no config. null = this server serves no DNS.</param>
-    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, Action<string, string, string>? persistAssignedIp = null, Func<string, IReadOnlyList<(string NodeIdHex, string Ip)>>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<string, DnsEndpoint?>? dnsEndpoint = null)
+    /// <param name="updateAnnouncement">(plan client-auto-update) Resolves the published-artifact announcement stamped
+    /// into every <see cref="Registered.Update"/> reply — version + download BaseUrl + per-platform SHA-256, so clients
+    /// can self-update from this server's public /downloads endpoint. Evaluated at EACH registration (not once at
+    /// startup) and allowed to return null: a host that only learns its public address later starts announcing on the
+    /// next join instead of emitting an unresolvable URL now. null = this server publishes no artifacts — the field is
+    /// omitted and every client behaves exactly as before.</param>
+    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, Action<string, string, string>? persistAssignedIp = null, Func<string, IReadOnlyList<(string NodeIdHex, string Ip)>>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<string, DnsEndpoint?>? dnsEndpoint = null, Func<UpdateAnnouncement?>? updateAnnouncement = null)
     {
         if (networks.Count == 0)
         {
@@ -175,6 +182,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _persistAssignedIp = persistAssignedIp;
         _endpointObserved = endpointObserved;
         _dnsEndpoint = dnsEndpoint;
+        _updateAnnouncement = updateAnnouncement;
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         foreach (var n in networks)
         {
@@ -425,7 +433,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             snapshot = net.Members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList(); // this network's directory only
         }
 
-        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Dns = _dnsEndpoint?.Invoke(net.Id) }, ct).ConfigureAwait(false);
+        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Dns = _dnsEndpoint?.Invoke(net.Id), Update = _updateAnnouncement?.Invoke() }, ct).ConfigureAwait(false);
 
         // Tell everyone else in THIS network about the newcomer.
         Broadcast(net, new PeerJoined { Peer = ToEntry(net.Members[reg.NodeIdHex]) }, except: reg.NodeIdHex);

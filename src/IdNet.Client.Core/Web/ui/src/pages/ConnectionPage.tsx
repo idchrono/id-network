@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import Modal from "../components/Modal";
 import { LocalExitOption } from "../components/GatewayOptions";
 import { useClient } from "../client";
-import type { Profile, StatsFrame } from "../types";
+import type { Profile, StatsFrame, UpdateResponse } from "../types";
 import { LOCAL_EXIT, dnsModeLineView, localExitSupported } from "../utils";
 
 const DNS_PRESETS = ["cloudflare", "google", "adguard"];
@@ -188,6 +188,8 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
 
       <DnsCard />
 
+      <UpdatesCard />
+
       {modal?.kind === "profile" && <ProfileModal existing={modal.profile} onClose={() => setModal(null)} />}
       {modal?.kind === "import" && <ImportModal onClose={() => setModal(null)} />}
     </div>
@@ -272,6 +274,95 @@ function DnsCard() {
         mode it connected with, so reconnect after saving. Not per profile: DNS egress shapes every connection this device
         makes. Direct DoH: lookups are attributed to this machine's IP at the provider; your ISP only sees TLS to it.
         Gateway: the pre-DoH path (needs a Dns-capable exit node).
+      </p>
+    </section>
+  );
+}
+
+// The Connection page's Updates card (plan client-auto-update): mirrors GET /api/update — this build's stamp, the
+// server's latest announced one, and a state line. Update runs POST /api/update/run (download → verify against the
+// authenticated announcement hash → replace + restart) and is enabled only while an offer stands; result/error via toast.
+// The auto-update checkbox persists via POST /api/update/settings — it writes ONLY update-settings.json; a CLI/env
+// override (--auto-update / IDNET_AUTO_UPDATE, service installs) still wins at runtime, so the poll may show a value
+// different from the last flip while one stands (documented precedence: flag > env > file).
+function UpdatesCard() {
+  const { api, toast } = useClient();
+  const [u, setU] = useState<UpdateResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [savingAuto, setSavingAuto] = useState(false);
+
+  useEffect(() => {
+    // the announcement arrives with registration — poll while open (silent like the access-rules poll), plus a refetch after every run
+    let dead = false;
+    const pull = () => api<UpdateResponse>("/api/update").then((d) => !dead && setU(d)).catch(() => {});
+    void pull();
+    const t = setInterval(pull, 10000);
+    return () => {
+      dead = true;
+      clearInterval(t);
+    };
+  }, [api]);
+
+  const setAuto = async (on: boolean) => {
+    setSavingAuto(true);
+    try {
+      await api("/api/update/settings", { method: "POST", body: JSON.stringify({ autoUpdate: on }) }); // persists the file; the poll keeps the displayed value honest vs any CLI/env override
+      void api<UpdateResponse>("/api/update").then(setU).catch(() => {});
+    } catch (e) {
+      toast((e as Error).message, true);
+    } finally {
+      setSavingAuto(false);
+    }
+  };
+
+  const runUpdate = async () => {
+    setBusy(true);
+    toast(`applying update v${u?.version || "?"} — downloading and verifying…`);
+    try {
+      await api("/api/update/run", { method: "POST" }); // on a real install this process restarts; the UI reconnects to the new build
+      toast(`update applied — restarting into v${u?.version || ""}`.trim());
+    } catch (e) {
+      toast((e as Error).message, true); // the server's actionable error verbatim (hash mismatch, unwritable path, …)
+      void api<UpdateResponse>("/api/update").then(setU).catch(() => {}); // show the failed state line right away
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const available = u?.state === "update-available";
+  let stateLine = "";
+  if (u) {
+    stateLine =
+      u.state === "update-available" ? `update available — v${u.version}` : u.state === "error" ? u.error || "the last update run failed" : "up to date";
+  }
+
+  return (
+    <section className="card-block" id="updates-card">
+      <h2>Updates</h2>
+      <div className="net-head">
+        <span className="dim mono">
+          this build v{u?.currentVersion || "?"} · server latest {u?.latestVersion ? "v" + u.latestVersion : "unknown"}
+        </span>
+        <span className="spacer"></span>
+        <button id="run-update" className="primary" disabled={!available || busy} onClick={() => void runUpdate()}>
+          {busy ? "updating…" : "update"}
+        </button>
+      </div>
+      <p id="update-state" className={"mono" + (u?.state === "error" ? "" : " dim")} style={u?.state === "error" ? { color: "var(--warn)" } : undefined}>
+        {stateLine}
+      </p>
+      <label htmlFor="auto-update-toggle">
+        <input
+          id="auto-update-toggle"
+          type="checkbox"
+          checked={!!u?.autoUpdate}
+          disabled={!u || savingAuto}
+          onChange={(e) => void setAuto(e.target.checked)}
+        />{" "}
+        auto-update — apply new versions without asking (off by default; --auto-update / IDNET_AUTO_UPDATE override this file)
+      </label>
+      <p className="dim hint">
+        Updates are announced over the authenticated control channel and downloaded from the server's public /downloads endpoint; every artifact is verified against its announcement SHA-256 before it replaces this binary, then the client restarts itself.
       </p>
     </section>
   );
