@@ -30,6 +30,7 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
    - Order by dependency; record `Depends on` explicitly.
    - Every plan acceptance criterion is covered by at least one task's acceptance criteria; every task criterion is checkable (a command, a test, an observable behaviour, a file state).
    - Tests ship inside the task that changes behaviour, not in a separate trailing task.
+   - Bound what one subagent run must verify: if an acceptance criterion needs long builds (multi-target publishes, full cross-compiles), spell out in the Description/ACs what real coverage suffices (e.g. "two targets for real; document exactly what was skipped") so the agent never hangs waiting on a build it does not need to prove its criteria.
    - If the change alters behaviour documented in `knowledge-base/`, add a final task: "update knowledge-base via the `knowledge-base` skill".
    - Criteria that need a human (manual device checks, production deploys) go in no task — list them as **manual checks** in `PROGRESS.md` and later in the result.
    Write the task files and `PROGRESS.md`, then add one line under the plan's title: `> Implementation in progress — see [progress](<slug>.tasks/PROGRESS.md)`. Show the user the task list with the `PROGRESS.md` path.
@@ -37,13 +38,14 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
 3. **Baseline.** Run the project build and test suite once and record the outcome in `PROGRESS.md` (`Baseline:` line), so pre-existing failures are never blamed on a task.
 
 4. **Execute tasks one at a time**, in order, skipping `blocked` ones. For each task:
-   1. Set its status to `in-progress` in the task file and `PROGRESS.md`.
-    2. Dispatch one subagent (Agent tool, `general-purpose`, foreground) with the **subagent brief** below. Execute strictly one task at a time: never launch more than one subagent in parallel and wait for it to finish before dispatching the next — tasks share one working tree.
-   3. **Verify** the subagent's claim yourself: read its Result section, check `git diff --stat` matches the task's scope, and re-run the verification commands it lists. Each acceptance criterion is either demonstrated or it is not.
+   1. Set its status to `in-progress` in the task file and `PROGRESS.md`, and take a quick tree snapshot (`git status --short`) so you can attribute partial work if this agent dies mid-write.
+   2. Dispatch one subagent (Agent tool, `general-purpose`, foreground) with the **subagent brief** below. Execute strictly one task at a time: never launch more than one subagent in parallel and wait for it to finish before dispatching the next — tasks share one working tree.
+   3. **Verify** the subagent's claim yourself: read its Result section, check `git diff --stat` matches the task's scope, and re-run the verification commands it lists. Each acceptance criterion is either demonstrated or it is not. If the agent died mid-write (Result empty/stale while the tree already carries work — compare against your pre-dispatch snapshot), reconcile from the diff: judge what exists on its merits, then finish/fix the bookkeeping yourself rather than re-running completed work blindly.
    4. All criteria demonstrated → status `done`, tick the box in `PROGRESS.md`. Otherwise go to step 5.
    5. Update `PROGRESS.md`'s `Updated:` timestamp after every status change.
 
 5. **Handle a failed task.** If the cause looks fixable (a missed file, a wrong assumption the subagent spelled out), re-dispatch once with the failure report appended to the brief. If it still fails, or the cause is a real blocker (missing decision, design flaw in the plan, environment the agent can't reach):
+   - **Silent deaths** (empty result and zero/partial work attributable — infra death, not task design) do NOT count as ordinary failures for re-dispatch purposes: they say nothing about the task. After TWO consecutive silent deaths on one task, stop blind re-dispatching it; instead inspect what survived in the tree + checkpoint log and either implement the remainder yourself (the orchestrator-direct exception — keep it small, verifiable, and record "orchestrator-implemented after N agent deaths" in Result) or ask the user which they prefer.
    - Set the status to `failed` and fill the task file's Result with the reason and what was attempted.
    - Mark every task that depends on it `blocked`.
    - Write it into the plan immediately: under `## Implementation Result` (create the section with `Status: in progress` if absent), add `### Failed: <task title>` with the reason, what was attempted, what remains, and the task's description and acceptance criteria — enough for a later run to resume without the task folder.
@@ -69,10 +71,16 @@ Plan (context only — implement nothing beyond your task): <plan path>
 Your task file: <task file path>
 Already done by earlier tasks: <one line per done task, or "nothing">
 
+WORKING-STYLE RULES (violations have killed previous runs of this plan):
+- FIRST ACTION before any implementation: open your task file and replace its Result placeholder with a one-line checkpoint ("IN PROGRESS — about to …"). Append a checkpoint line after every milestone so partial progress survives if this session dies. Replace the log with the final Result when done.
+- Long commands (builds, publishes): run them as ONE blocking call with an explicit generous timeout and read its output. NEVER sleep-poll your own background job (`sleep N; grep …` loops) — that is how a previous agent burned hundreds of turns. If you truly must detach a process, poll it at most 3 times with growing waits, then either finish without it (documenting so) or report FAILED with what remains.
+- Environment probes: test network/toolchain availability ONCE with a short timeout (<10 s). When something an acceptance criterion needs is missing or unreachable, do not retry it in a loop — apply the task's escape clause and document exactly what was skipped and why.
+
+Then implement:
 1. Read AGENTS.md and follow it: GitNexus impact analysis before editing any symbol; warn about HIGH/CRITICAL risk in your report.
 2. Read the plan and your task file. Implement exactly the task's Description, matching the surrounding code's style.
 3. Make every Acceptance Criterion true and demonstrate each one: build, run the relevant tests (add tests where behaviour changes), and run any command a criterion names.
-4. Fill the "## Result" section of YOUR task file only: what changed (files + one line each), the verification commands you ran with their outcome, and any deviation from the description and why. Leave the Status line and every other file under the task folder as they are. Leave the changes uncommitted.
+4. Replace your checkpoint log with the final Result in YOUR task file only: what changed (files + one line each), the verification commands you ran with their outcome, and any deviation from the description and why. Leave the Status line and every other file under the task folder as they are. Leave the changes uncommitted.
 5. Reply with: VERDICT: DONE or VERDICT: FAILED; one line per acceptance criterion (met / not met + evidence); the exact verification commands to re-run; for FAILED, the root cause and what a retry or the user would need.
 ```
 
@@ -95,7 +103,7 @@ What to change and why, with the concrete files/symbols involved and any decisio
 
 ## Result
 
-_Filled by the subagent; failure reason filled by the orchestrator._
+_Filled by the subagent (checkpoint lines while working, final Result at the end); failure reason filled by the orchestrator._
 ```
 
 ## PROGRESS.md template
