@@ -54,6 +54,12 @@ a systemd service via scripts/install-service-linux.sh (no .NET needed on the ta
 A legacy container deploy of the server (idnet-server.service driving docker/podman) is replaced in
 place — state (/var/lib/idnet) and the pinned web token survive.
 
+Artifact reuse: a re-run uploads what was already built instead of rebuilding — the staged client release
+in artifacts/release-<stamp>/ and the idnet-server binary are reused while HEAD matches their recorded
+commit (artifacts/.release-stamp, .idnet-server.built) and the working tree is clean. Commit your changes
+to force a rebuild; uncommitted edits always rebuild (safety). Env: BUILD_VERSION=... pins the release
+stamp explicitly, CLIENT_RIDS="linux-x64 ..." narrows the staged RID set.
+
 Options:
   --tcp PORT        control TCP port (default 7443)
   --udp PORT        data UDP port (default 7443)
@@ -129,8 +135,33 @@ if [[ -n "$RESTORE_FILE" ]]; then
   [[ -s "$RESTORE_FILE" ]] || { echo "error: --restore '$RESTORE_FILE' is missing or empty." >&2; exit 2; }
 fi
 DL_PORT="${DL_PORT:-8789}"          # the downloads endpoint defaults ON (installer-side default too)
+
+# ---- artifact reuse -------------------------------------------------------------------
+# Repeated deploys upload what was already built — a rebuild happens only when the tracked sources changed.
+# HEAD and the stamp of the last staged release are recorded in artifacts/.release-stamp ("rev version"):
+# while HEAD matches that rev AND the working tree is clean, its staging dir (and the server binary) are
+# reused as-is. Uncommitted edits or a missing git repo disable reuse: every such run mints a fresh
+# timestamped stamp and rebuilds — shipping stale binaries from edited-but-uncommitted sources is worse.
+GIT_REV="$(command -v git >/dev/null 2>&1 && git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
+GIT_DIRTY=false
+[[ -n "$GIT_REV" ]] && [[ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null | head -n1)" ]] && GIT_DIRTY=true
+RELEASE_REUSED=false                # set when the stamp below was reused, so stage_clients does not repeat it
+
 if $CLIENTS || [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then
-  VERSION="${BUILD_VERSION:-$(date +%Y.%m.%d.%H%M%S)}"   # ONE stamp for every staged artifact of this release; BUILD_VERSION pins it
+  if [[ -n "${BUILD_VERSION:-}" ]]; then
+    VERSION="$BUILD_VERSION"                                   # an explicit pin wins over reuse
+  elif [[ -z "$GIT_REV" ]] || $GIT_DIRTY; then
+    VERSION="$(date +%Y.%m.%d.%H%M%S)"                         # no trustworthy key: fresh stamp, full rebuild
+  else
+    PREV_REV=""; VERSION=""
+    if [[ -f "$REPO_ROOT/artifacts/.release-stamp" ]]; then read -r PREV_REV VERSION <"$REPO_ROOT/artifacts/.release-stamp" || true; fi
+    if [[ -n "$VERSION" && "$PREV_REV" == "$GIT_REV" \
+          && "$(cat "$REPO_ROOT/artifacts/release-$VERSION/.stamped" 2>/dev/null)" == "$CLIENT_RIDS" ]]; then
+      echo "-- reusing staged client release v$VERSION (git ${GIT_REV:0:7} unchanged — delete artifacts/release-$VERSION to rebuild)"; RELEASE_REUSED=true
+    else
+      VERSION="$(date +%Y.%m.%d.%H%M%S)"                       # new commit or changed RID set → fresh stamp
+    fi
+  fi
   STAGE="$REPO_ROOT/artifacts/release-$VERSION"
 fi
 
@@ -141,6 +172,19 @@ SSH+=("${SSH_OPTS[@]}")
 RSYNC_SSH="ssh"
 [[ -n "$SSH_PORT" ]] && RSYNC_SSH+=" -p ${SSH_PORT}"
 [[ ${#SSH_OPTS[@]} -gt 0 ]] && RSYNC_SSH+=" ${SSH_OPTS[*]}"
+
+# Upload progress for the rsync transfers below: a combined total bar on rsync >= 3.1 (--info=progress2),
+# per-file bars on older versions; silent when stderr is not a terminal (CI logs stay clean).
+ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }   # $1 >= $2 ? dotted versions
+RSYNC_PROGRESS=()
+if [[ -t 2 ]]; then
+  if command -v rsync >/dev/null 2>&1 \
+     && ver_ge "$(rsync --version 2>/dev/null | awk 'NR==1 { print $3 }')" "3.1"; then
+    RSYNC_PROGRESS=(--info=progress2)
+  else
+    RSYNC_PROGRESS=(--progress)
+  fi
+fi
 
 # Run one command on the target. Dry-run: print it, change nothing.
 rsh() { if $DRY_RUN; then echo "+ ssh $TARGET $*"; else "${SSH[@]}" "$TARGET" "$@"; fi; }
@@ -298,13 +342,13 @@ write_manifest() { # root manifest.json for the staged release in $STAGE (shape 
   printf '{"latest":"%s","versions":[{"version":"%s","artifacts":[%s]}]}\n' "$VERSION" "$VERSION" "${arts[*]}" > "$STAGE/manifest.json"
 }
 
-stage_clients() { # build every desktop artifact with ONE stamp into $STAGE (idempotent for a pinned BUILD_VERSION)
+stage_clients() { # build every desktop artifact with ONE stamp into $STAGE (skipped when the release is reused — see "artifact reuse" above)
   if $DRY_RUN; then echo "-- staging client artifacts for v$VERSION into $STAGE/ via scripts/build.sh per RID [CLIENT_RIDS='$CLIENT_RIDS'] (skipped in dry run)"; return 0; fi
   command -v jq >/dev/null || { echo "error: 'jq' is required to merge the downloads manifest — install it or pass --no-clients." >&2; exit 1; }
   local token rid
   for token in $CLIENT_RIDS; do case "$token" in linux-x64|linux-arm64|osx-arm64|win-x64) ;; *) echo "error: CLIENT_RIDS contains unknown RID '$token' (valid: linux-x64 linux-arm64 osx-arm64 win-x64)." >&2; exit 2 ;; esac; done
   [[ -f "$STAGE/.stamped" && "$(cat "$STAGE/.stamped")" == "$CLIENT_RIDS" ]] \
-    && { echo "-- reusing staged release $STAGE (v$VERSION, CLIENT_RIDS='$CLIENT_RIDS' — delete the dir to rebuild)"; return 0; }
+    && { $RELEASE_REUSED || echo "-- reusing staged release $STAGE (v$VERSION, CLIENT_RIDS='$CLIENT_RIDS' — delete the dir to rebuild)"; return 0; }
 
   want() { [[ " $CLIENT_RIDS " == *" $1 "* ]]; }   # membership test for the RID set being staged this run
   echo "== staging client artifacts for release v$VERSION (rids: $CLIENT_RIDS) =="
@@ -338,6 +382,7 @@ stage_clients() { # build every desktop artifact with ONE stamp into $STAGE (ide
   rm -rf "$scratch"
   write_manifest
   printf '%s' "$CLIENT_RIDS" > "$STAGE/.stamped"   # reuse marker carries the RID set so a narrowed re-run never silently reuses a wider (or vice versa) staging dir
+  printf '%s %s\n' "${GIT_REV:-}" "$VERSION" > "$REPO_ROOT/artifacts/.release-stamp"   # remember this release: reused while HEAD stays at $GIT_REV and the tree is clean
 }
 
 ensure_dl_dir() { # the downloads dir must be writable by the ssh user (the installer also creates it, owned by the service user)
@@ -373,14 +418,14 @@ publish_clients() { # upload the staged release into <dl-dir>/<version>/, prune 
   local old_json='{"versions":[]}' retained='' merged tmp
   if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then
     mkdir -p "$PUBLISH_CLIENTS_DIR/$VERSION"
-    rsync -az "${files[@]}" "$PUBLISH_CLIENTS_DIR/$VERSION/"
+    rsync -az "${RSYNC_PROGRESS[@]}" "${files[@]}" "$PUBLISH_CLIENTS_DIR/$VERSION/"
     echo "-- pruning old releases in $PUBLISH_CLIENTS_DIR (keep the newest 3, never v$VERSION)"
     bash -s -- "$PUBLISH_CLIENTS_DIR" "$VERSION" <<<"$(prune_sh)"
     [[ -f "$PUBLISH_CLIENTS_DIR/manifest.json" ]] && old_json="$(cat "$PUBLISH_CLIENTS_DIR/manifest.json")"
     retained="$(cd "$PUBLISH_CLIENTS_DIR" && ls -1d */ 2>/dev/null | sed 's|/$||')"
   else
     ensure_dl_dir
-    rsync -az -e "$RSYNC_SSH" "${files[@]}" "$TARGET:$dest/"
+    rsync -az "${RSYNC_PROGRESS[@]}" -e "$RSYNC_SSH" "${files[@]}" "$TARGET:$dest/"
     echo "-- pruning old releases on $TARGET:$DL_DIR (keep the newest 3, never v$VERSION)"
     rsh "bash -s -- '$DL_DIR' '$VERSION'" <<<"$(prune_sh)"
     old_json="$(rsh "cat '$DL_DIR/manifest.json' 2>/dev/null || true")"
@@ -416,10 +461,22 @@ deploy() {
       *) local_arch="" ;;   # building for a Linux RID from a non-Linux machine is fine
     esac
   fi
-  local bin="$REPO_ROOT/artifacts/idnet-server"
-  if ! $DRY_RUN && [[ ! -f "$bin" || "$local_arch" != "$rid" ]]; then
-    echo "== building idnet for $rid (this machine: ${local_arch:-unknown}) =="
-    "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-android
+  local bin="$REPO_ROOT/artifacts/idnet-server" marker="$REPO_ROOT/artifacts/.idnet-server.built" rev_key="" build=true
+  { [[ -n "$GIT_REV" ]] && ! $GIT_DIRTY; } && rev_key="$GIT_REV"   # reuse key: only a clean HEAD is trustworthy
+
+  if ! $DRY_RUN; then
+    # Reuse the previously built binary when it was produced for this exact target RID from this commit.
+    # Without git / with a dirty tree fall back to the old rule (reuse any same-arch binary, cross-build every run).
+    if [[ -f "$bin" && -n "$rev_key" && "$(cat "$marker" 2>/dev/null)" == "$rid $rev_key" ]]; then
+      echo "-- reusing idnet-server binary for $rid (git ${GIT_REV:0:7} unchanged — delete artifacts/idnet-server to rebuild)"; build=false
+    elif [[ -f "$bin" && -z "$rev_key" && "$local_arch" == "$rid" ]]; then
+      echo "-- reusing same-arch idnet-server binary (no clean git key available to detect source changes)"; build=false
+    fi
+    if $build; then
+      echo "== building idnet for $rid (this machine: ${local_arch:-unknown}) =="
+      "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-android
+      printf '%s %s\n' "$rid" "$rev_key" > "$marker"   # empty rev_key when dirty/no-git → the next clean run rebuilds once and re-keys
+    fi
   fi
   if ! $DRY_RUN; then
     [[ -f "$bin" ]] || { echo "error: no binary at $bin and the build produced none." >&2; exit 1; }
@@ -431,8 +488,8 @@ deploy() {
     echo "+ rsync -az $bin $TARGET:$REMOTE_DIR/idnet-server"
     echo "+ rsync -az $REPO_ROOT/scripts/install-service-linux.sh $TARGET:$REMOTE_DIR/"
   else
-    rsync -az -e "$RSYNC_SSH" "$bin" "$TARGET:$REMOTE_DIR/idnet-server"
-    rsync -az -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service-linux.sh" "$TARGET:$REMOTE_DIR/"
+    rsync -az "${RSYNC_PROGRESS[@]}" -e "$RSYNC_SSH" "$bin" "$TARGET:$REMOTE_DIR/idnet-server"
+    rsync -az "${RSYNC_PROGRESS[@]}" -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service-linux.sh" "$TARGET:$REMOTE_DIR/"
   fi
 
   # Client artifacts (default-on, opt out --no-clients): one shared stamp staged locally, uploaded to
