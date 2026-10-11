@@ -22,6 +22,7 @@ SSH_OPTS=()
 FIREWALL=false
 WEB_PORT=8788
 WEB_TOKEN=""
+AUTO_UPDATE=false
 DRY_RUN=false
 REMOVE=false
 PURGE_DATA=false
@@ -45,8 +46,10 @@ Options:
   --ssh-opt OPT     extra ssh option, repeatable (e.g. -i ~/.ssh/vps_key)
   --firewall        also open the web UI port on the target (ufw or firewalld, if present)
   --web-port PORT   local web UI port for the client (default 8788)
-  --web-token CODE  admin code for the client web UI (default: generated on the target, printed to
-                    the journal once). Sent over ssh stdin — never in argv, process lists or logs.
+  --web-token CODE  admin code for the client web UI (default: generated on the target, printed to the
+                    journal once). Sent over ssh stdin — never in argv, process lists or logs.
+  --auto-update     unattended self-updates on the target: apply newer versions announced by the server
+                    without asking (--auto-update on in the systemd unit; default off)
   -n, --dry-run     print the commands; change nothing
   --remove          uninstall from the target
   --purge-data      with --remove: also delete the client state (/etc/idnet, /var/lib/idnet)
@@ -70,6 +73,7 @@ while [[ $# -gt 0 ]]; do
     --firewall)   FIREWALL=true; shift ;;
     --web-port)   WEB_PORT="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
+    --auto-update) AUTO_UPDATE=true; shift ;;
     -n|--dry-run) DRY_RUN=true; shift ;;
     --remove)     REMOVE=true; shift ;;
     --purge-data) PURGE_DATA=true; shift ;;
@@ -188,6 +192,7 @@ deploy() {
                     --config "$REMOTE_CONFIG" \
                     --exit-node \
                     --web "$WEB_PORT")
+  $AUTO_UPDATE && remote_cmd+=(--auto-update on)
   [[ -n "$WEB_TOKEN" ]] && remote_cmd+=(--web-token '"$t"')
   echo "-- installing systemd unit on the target (role=desktop + exit-node$([[ -n "$WEB_TOKEN" ]] && echo ' + web token'))"
   if $DRY_RUN; then
@@ -241,3 +246,6 @@ cat <<EOF
 EOF
 echo "  config : installed at $REMOTE_CONFIG on the target (exit-node gateway mode)."
 echo "  ports  : open ${WEB_PORT}/tcp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)')."
+if $AUTO_UPDATE; then
+  echo "  updates: unattended self-update ON — newer versions announced by the server download, verify and restart themselves."
+fi

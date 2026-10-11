@@ -34,6 +34,7 @@ DL_EXPLICIT=false                    # --dl/--dl-dir were passed (client roles: 
 # Desktop options
 CLIENT_CONFIG=""                     # web-UI-generated client config (carries the device key + network PSK)
 EXIT_NODE=false                      # desktop role: run this device as the advertised internet exit gateway for the mesh
+AUTO_UPDATE=""                       # 'on'/'off': unattended self-update flag for the client binary; empty = unset (env/file decides)
 
 DRY_RUN=false
 REMOVE=false
@@ -72,6 +73,9 @@ Desktop options:
    --exit-node       run this device as an advertised internet exit gateway for the mesh (enables IP
                      forwarding + MASQUERADE; runs as root). Internet exit is a CLIENT duty — the server
                      itself never joins the mesh.
+   --auto-update ON|OFF  unattended self-updates: apply newer versions announced by the server without
+                     asking (desktop role only — ignored with a note on 'server'). Overrides env
+                     IDNET_AUTO_UPDATE and ~/.config/idnet/update-settings.json for this service.
 
 PSK: 'server' takes no PSK by default — a fresh server mints a private one for the default network
 (persisted in networks.json) and clients join with configs minted in the web UI. Pass --psk-file to
@@ -112,6 +116,8 @@ while [[ $# -gt 0 ]]; do
     --dl-dir)     DL_EXPLICIT=true; DL_DIR="$2"; shift 2 ;;
     --config)     CLIENT_CONFIG="$2"; shift 2 ;;
     --exit-node)   if [[ "$ROLE" == server ]]; then echo "--exit-node no longer applies to the 'server' role — internet exit is a client duty (run idnet-client-linux with it)" >&2; usage; exit 2; fi; EXIT_NODE=true; shift ;;
+    --auto-update) [[ "${2:-}" =~ ^([Oo][Nn]|[Oo][Ff][Ff])$ ]] || { echo "error: --auto-update needs 'on' or 'off'" >&2; usage; exit 2; }
+                   AUTO_UPDATE="${2,,}"; shift 2 ;;
     -h|--help)    usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage; exit 2 ;;
   esac
@@ -125,6 +131,10 @@ esac
 # Downloads endpoint is a server-role feature: default the port, and ignore --dl/--dl-dir cleanly elsewhere.
 if [[ "$ROLE" == server ]]; then DL_PORT="${DL_PORT:-8789}"; else
   $DL_EXPLICIT && echo "note: --dl/--dl-dir apply to the 'server' role only — ignored for '$ROLE'." >&2 || true
+fi
+# Unattended self-update is a client-binary feature: the server has nothing to auto-apply.
+if [[ "$ROLE" == server && -n "$AUTO_UPDATE" ]]; then
+  echo "note: --auto-update applies to the 'desktop' role only — ignored for '$ROLE'." >&2
 fi
 INSTALLED_BIN="$PREFIX/$BIN_NAME"
 UNIT_PATH="/etc/systemd/system/${UNIT}.service"
@@ -295,6 +305,7 @@ DESKTOP_FLAGS=""
 if [[ "$ROLE" == desktop ]]; then
   [[ -n "$CLIENT_CONFIG" ]] && DESKTOP_FLAGS="--config ${CLIENT_CONFIG}"
   $EXIT_NODE && DESKTOP_FLAGS+=" --exit-node"
+  [[ -n "$AUTO_UPDATE" ]] && DESKTOP_FLAGS+=" --auto-update ${AUTO_UPDATE}"
   if [[ "$WEB_PORT" != off ]]; then
     DESKTOP_FLAGS+=" --web${WEB_PORT:+ ${WEB_PORT}}"
     [[ -n "$WEB_HOST" ]] && DESKTOP_FLAGS+=" --web-host ${WEB_HOST}"
