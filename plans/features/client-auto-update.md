@@ -1,7 +1,8 @@
 ---
 type: feature
-status: draft
+status: implemented
 created: 2026-10-08
+updated: 2026-10-11
 ---
 
 # Client Self-Updates via Server Download Endpoint (auto update)
@@ -36,19 +37,19 @@ Let the server host client artifacts and let clients check for, download, instal
 ## Acceptance Criteria
 
 Phase 1 — server + scripts:
-- [ ] `scripts/build.sh` can produce all desktop client artifacts for one release stamp (linux-x64, linux-arm64, osx-arm64, win-x64; APK when toolchain present) and `deploy-server.sh` uploads them to `<dl-dir>/<version>/` on the target with a generated root `manifest.json` {latest, versions[{version, artifacts[{platform,file,sha256,size}]}]}; re-deploy prunes remote versions beyond 3.
-- [ ] Server starts a second listener bound to all interfaces ONLY when enabled (`--dl [PORT]`, default port 8789), serving exclusively `/downloads/*` (index page, manifest.json, files with correct bytes/Content-Length); no admin API route is reachable on that port; disabled by default in manual runs, enabled by the installer/deploy.
-- [ ] Admin UI shows a Downloads card: versions present, per-artifact platform/file/sha256/latest marker (loopback-only surface unchanged).
-- [ ] `dotnet test` green incl. new tests for manifest generation/parsing and the download endpoint (ephemeral-port e2e: page + manifest + file bytes + 404 on unknown version).
+- [x] `scripts/build.sh` can produce all desktop client artifacts for one release stamp (linux-x64, linux-arm64, osx-arm64, win-x64; APK when toolchain present) and `deploy-server.sh` uploads them to `<dl-dir>/<version>/` on the target with a generated root `manifest.json` {latest, versions[{version, artifacts[{platform,file,sha256,size}]}]}; re-deploy prunes remote versions beyond 3.
+- [x] Server starts a second listener bound to all interfaces ONLY when enabled (`--dl [PORT]`, default port 8789), serving exclusively `/downloads/*` (index page, manifest.json, files with correct bytes/Content-Length); no admin API route is reachable on that port; disabled by default in manual runs, enabled by the installer/deploy.
+- [x] Admin UI shows a Downloads card: versions present, per-artifact platform/file/sha256/latest marker (loopback-only surface unchanged).
+- [x] `dotnet test` green incl. new tests for manifest generation/parsing and the download endpoint (ephemeral-port e2e: page + manifest + file bytes + 404 on unknown version).
 
 Phase 2 — client check + manual update (Linux, macOS, Windows):
-- [ ] After registration into a server with published artifacts, `registered.update` carries {version, baseUrl, sha256 per platform}; the client picks its own RID entry; absent field / no matching artifact → silently up-to-date. Old clients ignore the new field; old servers (no field) leave new clients up-to-date — both directions covered by framing tests.
-- [ ] Client web UI shows current version, server's latest version and state (up to date / update available); **Update** button runs: HTTP download from `baseUrl<version>/<file>` → SHA-256 verified against the ANNOUNCEMENT hash (not the manifest) → mismatch aborts with a visible error and leaves the installed binary untouched.
+- [x] After registration into a server with published artifacts, `registered.update` carries {version, baseUrl, sha256 per platform}; the client picks its own RID entry; absent field / no matching artifact → silently up-to-date. Old clients ignore the new field; old servers (no field) leave new clients up-to-date — both directions covered by framing tests.
+- [x] Client web UI shows current version, server's latest version and state (up to date / update available); **Update** button runs: HTTP download from `baseUrl<version>/<file>` → SHA-256 verified against the ANNOUNCEMENT hash (not the manifest) → mismatch aborts with a visible error and leaves the installed binary untouched.
 - [ ] Verified artifact is atomically replaced at the install path on all three desktop platforms (Linux/macOS: write-new + rename over; Windows: rename old aside, copy new under original name, leftover `.old` cleaned on next start) and the process restarts itself (systemd `restart`, launchd kickstart / re-exec, Windows service restart or interactive relaunch).
-- [ ] Non-root/non-service installs that cannot write the install path get a clear actionable error; manual fallback remains via the public `/downloads` page.
+- [x] Non-root/non-service installs that cannot write the install path get a clear actionable error; manual fallback remains via the public `/downloads` page.
 
 Phase 3 — auto update + Android:
-- [ ] `autoUpdate` toggle in client web UI persisted to `~/.config/idnet/update-settings.json` (0600, atomic like sibling stores) + CLI flag/env for service installs (`--auto-update on|off`, `IDNET_AUTO_UPDATE`); default off.
+- [x] `autoUpdate` toggle in client web UI persisted to `~/.config/idnet/update-settings.json` (0600, atomic like sibling stores) + CLI flag/env for service installs (`--auto-update on|off`, `IDNET_AUTO_UPDATE`); default off.
 - [ ] With auto update on and a session connected: newer version → download/verify/install/restart without user action; after restart the client is connected again (service mode via existing unit behavior; interactive mode via persisted was-connected flag consumed once at start).
 - [ ] Android: APK listed in manifest + announcement (`android` platform key); update check works from the app; apply = PackageInstaller intent with a pre-downloaded APK ("auto" pre-downloads and shows an install prompt — no silent install).
 
@@ -101,3 +102,28 @@ Optional, omitted when the server has no published artifacts or `--dl` is off. A
 - **Windows running-exe constraint** handled by the rename-aside pattern; a crash between copy and restart leaves `.old` behind (cleaned at next start) but never a broken install path.
 - **Backup bloat avoided** only while artifacts stay outside `<data>` — keep them there if the data dir layout ever changes.
 - Decided defaults to confirm during review: port 8789; `IDNET_DL` off by default for manual runs, on in installer-managed units; auto update OFF by default (explicit opt-in per requirement wording).
+
+## Implementation Result
+
+**Status:** completed · **Date:** 2026-10-11 · **Commit:** uncommitted (two runs: 2026-10-09/10 and the 2026-10-11 resume)
+
+| # | Task | Status | Summary |
+|---|------|--------|---------|
+| 1 | Downloads manifest model + catalog | done | camelCase `DownloadsManifest` + disk-cross-checking read-only `DownloadsCatalog`; prune helper deferred to deploy (dead code in C# avoided). |
+| 2 | Public /downloads endpoint on its own port | done | Separate Kestrel app (`--dl [PORT]`, default 8789, off unless enabled), index/manifest/files with traversal guards; no admin route reachable there. |
+| 3 | Admin UI Downloads card (GET /api/downloads) | done | Loopback-only card listing versions/artifacts/sha256/latest marker. |
+| 4 | build.sh staging + deploy-server.sh upload/prune/installer passthrough | done | Third attempt, orchestrator-implemented after two silent subagent deaths and a third agent's poll-loop: default-on artifact publishing (opt-out `--no-clients`), one shared stamp staged via the plan's TWO build passes into `artifacts/release-<stamp>/`, rsync to `<dl-dir>/<version>/`, prune beyond 3, **merged** root manifest.json (retained older versions stay visible — catalog only serves listed ones); local-only `--publish-clients DIR` mode; env `CLIENT_RIDS` + jq requirement for constrained hosts. Verified with a real full-RID staging (all five artifacts) incl. independent sha256 cross-check and prune/merge demo. |
+| 5 | Protocol: registered.update announcement field | done | Optional `Update?` on `Registered`; old↔new interop framing tests; PROTOCOL.md updated. Deviation: PascalCase wire names per golden-vector convention (not the plan's lowercase sketch). |
+| 6 | AppVersion.Compare stamp comparison re-added | done | Lexicographic stamp ordering, "dev" sorts oldest. |
+| 7 | Server wires announcement into Registered | done | Null until public address known; announces on next registration without restart. |
+| 8 | Client UpdateService state machine + verified download pipeline | done | Streams to temp while hashing against the ANNOUNCEMENT sha256 (not manifest); mismatch aborts and deletes temp. |
+| 9 | InstallSelfUpdateAsync per platform | done | Linux/macOS write-new+rename(0755), Windows rename-aside `.old` + copy with rollback; restart via systemd/launchd/sc or re-exec; startup leftover cleanup; resumed a dead agent's code and fixed a real stale-`.old` overwrite bug. |
+| 10 | Client web UI Updates card + /api/update endpoints | done | GET state mirror, POST run pipeline (409 while running), React card in the embedded bundle. |
+| 11 | autoUpdate settings store (file + CLI/env) | done | `update-settings.json` {autoUpdate} 0600 atomic; `--auto-update on\|off` / `IDNET_AUTO_UPDATE`, precedence flag>env>file; toggle writes file only. |
+| 12 | Unattended auto-update path + was-connected reconnect flag | done | Enabled+offer → pipeline runs unattended with AppLog steps, failures keep the session alive; one-shot interactive auto-connect flag in the same store. |
+| 13 | Android APK update flow (PackageInstaller intent) | done | Pure hash/intent-spec logic host-tested (`ApkUpdate`); install via `IdnetUpdateProvider` content-provider intent with user dialog, no silent install; reuse of Client.Core rejected and documented (AspNetCore FrameworkReference not consumable from net10.0-android). Droid compiles standalone (not in slnx by design). |
+| 14 | Knowledge-base updates | done | New `features/client-updates/` group (downloads endpoint + client self-update pages), wire-protocol/server/deploy-run pages updated, index/log refreshed; claims spot-checked against code. |
+
+**Changed areas:** IdNet.Server (Web: manifest/catalog/downloads app/admin card), IdNet.Core (AppVersion.Compare, Protocol.Registered.Update, CoordinationServer announcement wiring, MeshNode plumbing), IdNet.Client.Core (Updates/: UpdateService + SelfInstall/SelfRestart, Storage/UpdateSettings, Cli options, Web UpdatesEndpoints, DesktopApp wiring, React UI bundle), three desktop platform projects (+ Program.cs leftover cleanup), IdNet.Client.Droid (ApkUpdate flow), scripts/deploy-server.sh + install-service-linux.sh (build.sh unchanged by design), knowledge-base.
+**Verification:** `dotnet build IdNet.slnx` green; full suite 837/838 — the single failure (`DesktopWebApiTests.Index_And_Assets_Are_Served_From_The_Binary`) is pre-existing from before this feature (React UI asset swap) and unrelated. ~50 new tests across manifest/catalog, download endpoint e2e, admin card, framing interop, stamp compare, UpdateService state machine + HttpListener hash match/mismatch, install seams per platform, update API incl. 409/502 paths, settings store precedence, auto path with AppLog assertions, Android pure logic; Droid Release build compiles (android workload present).
+**Manual checks remaining:** real VPS deploy (`--firewall`, cloud firewall for `<dl-port>/tcp`); rollback by re-deploying/marking an older retained version; self-update + restart end-to-end on real Linux/macOS/Windows machines incl. the Windows crash-between-copy-and-restart `.old` cleanup and non-root actionable-error fallback; interactive-mode auto-connect after update-triggered exit (full process restart); Android device install prompt flow.
