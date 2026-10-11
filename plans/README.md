@@ -28,6 +28,8 @@
 
 | Bug | Description | Blockers |
 |-----|-------------|----------|
+| [Stale endpoint after peer restart deadlocks the handshake](bugs/stale-endpoint-handshake-deadlock.md) | After a member restarts, peers HsInit-loop at its stale NAT port forever: no relay fallback while any candidate exists and no endpoint-refresh propagation outside join snapshots. Fix: dual-copy handshake retries (candidate + relay) after N failures; server broadcasts PunchHint on observed-endpoint change. | None — design settled in plan |
+| [Local mesh resolver answers NXDOMAIN for the node's own name](bugs/resolver-self-name-nxdomain.md) | The client-side `*.idnet` zone is built from the peer list only, so a desktop cannot resolve its own `<name>.<network>.idnet`; fix by consulting an optional self-provider in MeshDeviceDirectory wired at Engine.cs:803. | None — design settled in plan |
 
 ## Archive
 
