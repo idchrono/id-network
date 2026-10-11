@@ -20,7 +20,7 @@
 
 | Task | Description | Blockers |
 |------|-------------|----------|
-| [Client Web UI → React](tasks/client-web-ui-react.md) | Replace the desktop client's embedded vanilla-JS control plane (`Web/static`) with a React + Vite app built into ONE self-contained `index.html` (vite-plugin-singlefile); generated dist committed back to `Web/static`, so zero C#/csproj diff and dotnet builds never need Node. Atomic swap at the end; API contract untouched. | None — stale-dist risk mitigated by documented rebuild + script until CI exists |
+
 
 ## Bugs
 
@@ -60,3 +60,4 @@
 | [Gateway DNS via DoH](archive/features/gateway-doh-dns.md) | feature | 2026-10-06 (0661aab) |
 | [Captured Domains Grouping](archive/features/captured-domains-grouping.md) | feature | 2026-10-06 (d669148; Linux suite verified same day, 680/680) |
 | [Per-Domain Rules Take Precedence Over Gateway Selection](archive/features/rules-override-gateway-pick.md) | feature | 2026-10-07 (8bd0e01, merged via 3e3801f; live A/B/A verified on the production mesh same day) |
+| [Client Web UI → React](archive/tasks/client-web-ui-react.md) | task | 2026-10-08 (f41c5fb sources, 352b099 atomic swap + scripts/ui-build.sh; live-tunnel scenarios deferred to deployment-time verification) |
