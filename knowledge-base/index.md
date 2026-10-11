@@ -45,7 +45,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Feature: client updates (`features/client-updates/`)
 
-* [Public downloads endpoint (server artifact hosting)](features/client-updates/downloads-endpoint.md) — the server's one public HTTP surface: static-only /downloads app on its own port (default 8789), manifest + versioned artifacts, deploy-time publishing with last-3 retention and rollback
+* [Public downloads endpoint (server artifact hosting)](features/client-updates/downloads-endpoint.md) — the server's one public HTTP surface: static-only /downloads app on its own port (default 8789), manifest + versioned artifacts, releases published/rolled back through the admin web UI (the /api/downloads write routes → ReleasePublisher) with hot catalog reload and last-3 retention
 * [Client self-update & auto update](features/client-updates/client-self-update.md) — check → download → verify against the authenticated announcement hash → atomic replace per platform → restart; manual Update button vs opt-in autoUpdate (default off), one-shot reconnect flag, Android APK prompt flow
 
 ## Guides — deployment & usage (`guides/`)

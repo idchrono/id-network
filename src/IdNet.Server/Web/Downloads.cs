@@ -9,8 +9,10 @@ using Microsoft.Extensions.Logging;
 namespace IdNet.Server.Web;
 
 /// <summary>Options for the public download endpoint (plan client-auto-update): a minimal second WebApplication serving ONLY /downloads/*, bound to AnyIP:<port>. It is deliberately separate from <see cref="WebServer"/> — which must never bind a
-/// public or mesh interface — so no admin route can leak onto this port. Port 0 = an ephemeral one (tests). The catalog feeds the index page; the bytes themselves are served straight from disk.</summary>
-public sealed record DownloadsOptions(int Port, string Dir, DownloadsCatalog Catalog);
+/// public or mesh interface — so no admin route can leak onto this port. Port 0 = an ephemeral one (tests). The catalog feeds the index page; the bytes themselves are served straight from disk.
+/// <see cref="State"/> (plan release-upload-web-ui task 03) is the mutable holder shared with the admin card and the announcement — when set, the index renders the <em>current</em> catalog per request, so a publish is public without a
+/// restart; when null, <see cref="Catalog"/> is the fixed view (the pre-holder shape, still used by tests).</summary>
+public sealed record DownloadsOptions(int Port, string Dir, DownloadsCatalog Catalog, DownloadsState? State = null);
 
 /// <summary>The server's ONE public HTTP surface (plan client-auto-update): a browsable index at /downloads/, manifest.json and versioned artifacts under /downloads/{version}/{file}, all served with path-traversal guards. No auth — the
 /// artifacts are public by design; integrity comes from the hashes on the authenticated control channel, not TLS. Nothing else may exist on this app.</summary>
@@ -19,7 +21,7 @@ public sealed class DownloadsServer : IAsyncDisposable
     private readonly WebApplication _app;
 
     private readonly string _dir; // full path of the downloads dir — every served byte must stay inside it
-    private readonly DownloadsCatalog _catalog;
+    private readonly Func<DownloadsCatalog> _currentCatalog; // the per-request read: the holder's Current when wired, the fixed catalog otherwise
     private readonly byte[]? _indexTemplate;
 
     public DownloadsServer(DownloadsOptions o)
@@ -30,7 +32,7 @@ public sealed class DownloadsServer : IAsyncDisposable
         _app = builder.Build();
 
         _dir = Path.GetFullPath(o.Dir);
-        _catalog = o.Catalog;
+        _currentCatalog = o.State is { } st ? () => st.Current : () => o.Catalog;
         var ui = EmbeddedUi.Load(typeof(DownloadsServer).Assembly);
         _indexTemplate = ui.TryGet("downloads.html"); // embedded like the admin UI — the single-binary deploy stays intact
 
@@ -71,15 +73,17 @@ public sealed class DownloadsServer : IAsyncDisposable
 
     private string VersionsHtml()
     {
-        if (_catalog.IsEmpty)
+        var catalog = _currentCatalog(); // per-request read of the CURRENT catalog (plan task 03) — a publish changes this page without a restart
+
+        if (catalog.IsEmpty)
         {
             return "<p class=\"empty\">nothing published yet</p>";
         }
 
         var sb = new StringBuilder();
-        foreach (var v in _catalog.Versions) // newest first — the catalog's contract
+        foreach (var v in catalog.Versions) // newest first — the catalog's contract
         {
-            bool latest = _catalog.Latest is not null && v.Version == _catalog.Latest.Version;
+            bool latest = catalog.Latest is not null && v.Version == catalog.Latest.Version;
             sb.Append("<section class=\"ver\"><h2>").Append(EscapeHtml(v.Version));
             if (latest)
             {

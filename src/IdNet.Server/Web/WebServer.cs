@@ -22,9 +22,16 @@ namespace IdNet.Server.Web;
 /// service (plan container-deploy) — the <c>/api/backups*</c> endpoints manage it and its <c>Completed</c> event
 /// feeds the SSE <c>backup</c> event (null only in tests that don't wire it). The download trio (plan client-auto-update):
 /// <see cref="DownloadsEnabled"/> says whether the public /downloads endpoint is on, <see cref="DownloadsDir"/> where its
-/// artifacts live, and <see cref="Downloads"/> the catalog instance Program.cs loads ONCE — shared with the public
-/// endpoint so this card can never disagree about enabled/dir/versions (all null/false in tests that don't wire it).</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null);
+/// artifacts live, <see cref="Downloads"/> the catalog instance Program.cs loads ONCE — shared with the public
+/// endpoint so this card can never disagree about enabled/dir/versions, and <see cref="DownloadsPublisher"/> the
+/// release-publishing kernel behind the write routes (PUT artifact / POST publish / DELETE version, plan
+/// release-upload-web-ui) — null until Program.cs wires it, which answers those routes 503 (all null/false in tests
+/// that don't wire it). <see cref="DownloadsState"/> (plan release-upload-web-ui task 03) is the mutable catalog
+/// holder the trio shares once hot-reload is wired — when set the GET card reads its <c>Current</c> per request (a
+/// publish appears without a restart) and the SSE stream bridges its <c>Changed</c> to a <c>downloads</c> event;
+/// <see cref="Downloads"/> then only serves as the initial snapshot / pre-holder fallback (all null/false in tests
+/// that don't wire it).</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file

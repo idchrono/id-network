@@ -1,4 +1,6 @@
+using System.Net;
 using System.Security.Cryptography;
+using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
 using IdNet.Core.Protocol;
 using IdNet.Server.Web;
@@ -6,11 +8,15 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Server-side wiring of the self-update announcement (plan client-auto-update task 07): a real CoordinationServer stamps whatever its provider resolves into every Registered reply — version + BaseUrl + per-platform SHA-256 built from a temp downloads dir through DownloadsCatalog exactly as Program.cs does. No provider / empty catalog → the field is omitted on an otherwise successful registration; public address not known yet → omitted until it is (never an unresolvable URL).</summary>
+/// <summary>Server-side wiring of the self-update announcement (plan client-auto-update task 07): a real CoordinationServer stamps whatever its provider resolves into every Registered reply — version + BaseUrl + per-platform SHA-256 built from a temp downloads dir through DownloadsCatalog exactly as Program.cs does. No provider / empty catalog → the field is omitted on an otherwise successful registration; public address not known yet → omitted until it is (never an unresolvable URL).
+/// The task-03 half drives the SAME resolution through the mutable <see cref="DownloadsState"/> holder: publishing (and deleting) through a wired <see cref="ReleasePublisher"/> hot-swaps what the next registration announces — no restart — and the endpoint card, the announcement and the public index built on the one holder always name the same version (plan Risks bullet 1).</summary>
 public class UpdateAnnouncementWiringTests : IAsyncLifetime
 {
-    private const string VOld = "2026.10.07-120000";
-    private const string VNew = "2026.10.08-153000";
+    // Release-stamp shape (plan release-upload-web-ui): the holder tests publish/delete through ReleasePublisher, whose
+    // prune only counts release stamps — the pre-holder fixture tests only care that the stamps sort old → new.
+    private const string VOld = "2026.10.07.120000";
+    private const string VNew = "2026.10.08.153000";
+    private const string VHot = "2026.10.09.090000";
 
     // A fixed fake public IP (TEST-NET-1, RFC 5737 — never routable) + the default dl port: a deterministic BaseUrl without an address detector
     private const string FakePublicIp = "203.0.113.7";
@@ -167,11 +173,12 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
     public async Task Registration_With_An_Empty_Downloads_Catalog_Omits_Update()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        // Downloads enabled but nothing published (no manifest.json): the same Program.cs gate builds no provider at all.
+        // Downloads enabled but nothing published (no manifest.json): the holder-gate of Program.cs builds the provider,
+        // and its per-call emptiness check answers null — the announcement disappears/reappears with the catalog content.
         var emptyDir = Path.Combine(_root, "empty-downloads");
         Assert.True(DownloadsCatalog.Load(emptyDir).IsEmpty);
-        Func<UpdateAnnouncement?>? provider = ProviderFor(DownloadsCatalog.Load(emptyDir), FakePublicIp, DlPort);
-        Assert.Null(provider); // enabled + empty ⇒ no announcements
+        Func<UpdateAnnouncement?> provider = ProviderFor(new DownloadsState(emptyDir), FakePublicIp, DlPort);
+        Assert.Null(provider()); // enabled + empty ⇒ no announcement
 
         await using var fx = MeshServerFixture.Create(updateAnnouncement: provider);
         var (cfg, kp) = fx.Mint();
@@ -181,5 +188,167 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
             Assert.Null(rej);
             Assert.Null(Assert.IsType<Registered>(reg).Update);
         }
+    }
+
+    // ---- mutable holder / hot reload (plan release-upload-web-ui task 03) -----------------------------------
+
+    /// <summary>The production provider shape (Program.cs, task 03): built whenever downloads are enabled and reading the
+    /// holder's CURRENT catalog per call — emptiness and latest re-checked every registration, never closure-frozen.
+    /// (The address gate is the fixed fake IP here; the per-call address discipline is the pre-holder test above.)</summary>
+    private static Func<UpdateAnnouncement?> ProviderFor(DownloadsState state, string publicIp, int dlPort) => () =>
+    {
+        var cat = state.Current;
+        return cat.IsEmpty ? null : new UpdateAnnouncement
+        {
+            Version = cat.Latest!.Version,
+            BaseUrl = $"http://{publicIp}:{dlPort}/downloads/",
+            Artifacts = cat.Latest.Artifacts.ToDictionary(a => a.Platform, a => a.Sha256),
+        };
+    };
+
+    [Fact]
+    public async Task Publishing_Through_The_Holder_Hot_Swaps_The_Announcement_Without_A_Restart()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var state = new DownloadsState(DlDir); // the ONE holder; the fixture manifest already has VOld+VNew
+        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload);
+        int changed = 0;
+        state.Changed += () => Interlocked.Increment(ref changed);
+
+        await using var fx = MeshServerFixture.Create(updateAnnouncement: ProviderFor(state, FakePublicIp, DlPort));
+
+        // Before any publish: the registration announces the fixture's latest (VNew).
+        var update0 = await RegisterAsync(fx, "pre-pc", cts.Token);
+        Assert.Equal(VNew, update0.Version);
+
+        // Publish a fresh release through the kernel — no server restart, no re-resolution anywhere.
+        var hotLinux = new byte[] { 9, 8, 7, 6, 5 };
+        publisher.Stage(VHot, "idnet-client-linux-x64", new MemoryStream(hotLinux));
+        publisher.Publish(VHot);
+        Assert.Equal(1, Volatile.Read(ref changed)); // exactly one Changed per publish
+        Assert.Equal(VHot, state.Current.Latest!.Version); // the SAME holder now has the new version as latest
+
+        var update1 = await RegisterAsync(fx, "post-pc", cts.Token);
+        Assert.Equal(VHot, update1.Version); // hot-swapped: the next registration hears the published version
+        Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", update1.BaseUrl);
+        Assert.Equal(new Dictionary<string, string> { ["linux-x64"] = Sha256(hotLinux) }, update1.Artifacts);
+
+        // Roll it back: the catalog's latest-fallback (newest survivor) is what the announcement now carries.
+        publisher.Delete(VHot);
+        Assert.Equal(2, Volatile.Read(ref changed)); // exactly one Changed per delete too
+        var update2 = await RegisterAsync(fx, "rollback-pc", cts.Token);
+        Assert.Equal(VNew, update2.Version); // the deleted release is gone; VNew re-announces, hashes intact
+        Assert.Equal(Sha256(_linuxX64), update2.Artifacts["linux-x64"]);
+    }
+
+    [Fact]
+    public async Task Endpoint_Announcement_And_Public_Index_Agree_After_Publish_And_After_Delete()
+    {
+        // Plan Risks bullet 1 / AC5 agreement: the admin card, the announcement provider and the public index are built
+        // on the SAME holder once; after a publish and again after a delete-latest all three name the same version.
+        var state = new DownloadsState(DlDir);
+        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload);
+        var announce = ProviderFor(state, FakePublicIp, DlPort);
+
+        var registry = new InMemoryNetworkRegistry();
+        registry.AddNetwork(new NetworkInfo(NetworkInfo.DefaultNetworkId, "Default", "100.64.0.0/16"));
+        var web = new WebServer(new WebOptions(0, "hot-reload-token", registry, new StubAdmin(), new StubClientAdmin(),
+            DownloadsEnabled: true, DownloadsDir: DlDir, Downloads: state.Current, DownloadsPublisher: publisher, DownloadsState: state));
+        web.Start();
+        using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
+        var dl = new DownloadsServer(new DownloadsOptions(0, DlDir, state.Current, State: state));
+        dl.Start();
+        var dlPort = new Uri(dl.BaseUrl).Port; // AnyIP bind — dial it on loopback
+        using var dlHttp = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{dlPort}/"), Timeout = TimeSpan.FromSeconds(5) };
+        try
+        {
+            var hotLinux = new byte[] { 4, 5, 6 };
+            publisher.Stage(VHot, "idnet-client-linux-x64", new MemoryStream(hotLinux));
+            publisher.Publish(VHot);
+
+            var card = await GetVersionsAsync(http, "/api/downloads");
+            Assert.Equal(VHot, card[0].GetProperty("version").GetString()); // endpoint: newest first…
+            Assert.True(card[0].GetProperty("latest").GetBoolean()); // …marked latest
+            Assert.Equal(VHot, announce()!.Version); // announcement: the same version, no restart
+            Assert.Contains(VHot, await IndexAsync(dlHttp)); // public index: also the same (newest-first ⇒ appears first)
+
+            publisher.Delete(VHot);
+
+            card = await GetVersionsAsync(http, "/api/downloads");
+            Assert.Equal(VNew, card[0].GetProperty("version").GetString()); // endpoint: fallback to the newest survivor
+            Assert.True(card[0].GetProperty("latest").GetBoolean());
+            Assert.Equal(VNew, announce()!.Version); // announcement agrees on the fallback
+            var html = await IndexAsync(dlHttp);
+            Assert.DoesNotContain(VHot, html); // the deleted release is nowhere
+            Assert.True(html.IndexOf(VNew) < html.IndexOf(VOld), "public index should list the surviving newest first");
+        }
+        finally
+        {
+            await web.DisposeAsync();
+            await dl.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public void Changed_Fires_Exactly_Once_Per_Successful_Publish_Or_Delete_And_Not_On_Failures()
+    {
+        var state = new DownloadsState(DlDir);
+        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload);
+        int changed = 0;
+        state.Changed += () => Interlocked.Increment(ref changed);
+
+        publisher.Stage(VHot, "idnet-client-linux-x64", new MemoryStream([1]));
+        publisher.Publish(VHot);
+        Assert.Equal(1, changed); // one event per publish
+
+        Assert.Throws<PublishRejectedException>(() => publisher.Publish("2026.10.10.101010")); // nothing staged → rejected
+        Assert.Throws<ReleaseNotFoundException>(() => publisher.Delete("2026.10.11.111111")); // unknown → 404-style
+        Assert.Equal(1, changed); // failed operations reload nothing and fire nothing
+
+        publisher.Delete(VHot);
+        Assert.Equal(2, changed); // one event per delete
+    }
+
+    private async Task<UpdateAnnouncement> RegisterAsync(MeshServerFixture fx, string hostname, CancellationToken ct)
+    {
+        var (cfg, kp) = fx.Mint();
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network, hostname, ct);
+        using (conn)
+        {
+            Assert.Null(rej);
+            return Assert.IsType<UpdateAnnouncement>(Assert.IsType<Registered>(reg).Update);
+        }
+    }
+
+    private static async Task<System.Text.Json.JsonElement[]> GetVersionsAsync(HttpClient http, string path)
+    {
+        using var res = await http.SendAsync(new HttpRequestMessage(HttpMethod.Get, path)
+        {
+            Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "hot-reload-token") },
+        });
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        return System.Text.Json.JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("versions").EnumerateArray().Select(v => v.Clone()).ToArray();
+    }
+
+    private static async Task<string> IndexAsync(HttpClient http)
+    {
+        using var res = await http.GetAsync("/downloads/");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        return await res.Content.ReadAsStringAsync();
+    }
+
+    // Stubs: the agreement test only needs the registry for the WebServer plumbing — no admin surface is ever hit.
+    private sealed class StubAdmin : INetworkAdmin
+    {
+        public NetworkInfo Create(string name) => throw new NotSupportedException();
+        public NetworkInfo Rename(string networkId, string newName) => throw new NotSupportedException();
+        public bool Delete(string networkId) => throw new NotSupportedException();
+    }
+
+    private sealed class StubClientAdmin : IClientAdmin
+    {
+        public ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost) => throw new NotSupportedException();
+        public IReadOnlyList<ClientRecord> GetClients(string networkId) => [];
+        public bool RevokeClient(string networkId, string clientId) => false;
     }
 }

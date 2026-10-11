@@ -118,8 +118,8 @@ public sealed class DownloadsCatalog
         }
     }
 
-    /// <summary>Manifest names are untrusted input — a corrupt or hostile manifest must not be able to point outside the downloads dir. A usable name is one that cannot contain path separators, traversal segments, or other invalid file-name characters.</summary>
-    private static bool IsSafeName(string name) =>
+    /// <summary>Manifest names are untrusted input — a corrupt or hostile manifest must not be able to point outside the downloads dir. A usable name is one that cannot contain path separators, traversal segments, or other invalid file-name characters. Shared with <see cref="ReleasePublisher"/> for its upload whitelist.</summary>
+    public static bool IsSafeName(string name) =>
         !string.IsNullOrEmpty(name) &&
         name != "." &&
         name != ".." &&

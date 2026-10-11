@@ -4,7 +4,7 @@ title: Client self-update & auto update
 description: How desktop + Android clients check for, verify and atomically install new builds — hashes from the authenticated control channel, manual Update button vs opt-in autoUpdate (default off), one-shot reconnect after an update restart.
 tags: [client, updates, security]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-11T00:00:00Z }
+generated: { by: agent/opencode-qwen3.8-flash, at: 2026-10-11T18:00:35Z }
 sources:
   - id: service
     resource: src/IdNet.Client.Core/Updates/UpdateService.cs
@@ -21,6 +21,9 @@ sources:
   - id: apk
     resource: src/IdNet.Client.Droid/ApkUpdate.cs
     title: Android pure logic — offer selection, hash check, install-intent spec
+  - id: announcement
+    resource: src/IdNet.Server/Program.cs
+    title: updateAnnouncement provider — per-registration read of the current DownloadsState catalog
 ---
 
 # Purpose
@@ -29,11 +32,11 @@ Let a client replace its own binary with a newer build published on the server (
 
 # Trust model (why no TLS on downloads)
 
-The **hashes travel ONLY over the authenticated control channel**: `registered.Update` (`{Version, BaseUrl, Artifacts:{platform→sha256}}`, wire names PascalCase as declared — normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)) arrives under PSK/node-key authentication. Files themselves come from the unauthenticated public `/downloads` endpoint over plain HTTP. A MITM can swap files on that endpoint but cannot forge the authenticated answer, so any tamper is caught by the hash check and aborts: **integrity is hash-anchored to the announcement — never read `manifest.json` for verification** (the client doesn't fetch it at all). The server omits the field when downloads are disabled or nothing is published; old peers ignore unknown fields both directions.
+The **hashes travel ONLY over the authenticated control channel**: `registered.Update` (`{Version, BaseUrl, Artifacts:{platform→sha256}}`, wire names PascalCase as declared — normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)) arrives under PSK/node-key authentication. Files themselves come from the unauthenticated public `/downloads` endpoint over plain HTTP. A MITM can swap files on that endpoint but cannot forge the authenticated answer, so any tamper is caught by the hash check and aborts: **integrity is hash-anchored to the announcement — never read `manifest.json` for verification** (the client doesn't fetch it at all). The server omits the field when downloads are disabled, nothing is published, or the public address has not resolved yet; old peers ignore unknown fields both directions. The announcement is computed **per registration from the CURRENT catalog** (the shared `DownloadsState` holder, `src/IdNet.Server/Program.cs`) — so a release published through the admin UI switches what the next registration is offered without a server restart, and deleting the latest release falls back to the next-newest surviving version (the catalog's disk cross-check + newest-stamp fallback, [downloads endpoint](downloads-endpoint.md)).
 
 # Update flow (desktop)
 
-1. **Check.** Registration delivers the announcement (`MeshNode.UpdateChanged` → `UpdateService.OnAnnouncement`). Strictly-newer stamps only — `AppVersion.Compare` on the `YYYY.MM.DD.HHMMSS` stamp ("dev" and empty sort oldest, so a dev build is always offered updates). The client picks its own RID key from OS+arch (`linux-x64 | linux-arm64 | osx-arm64 | win-x64`; null — e.g. an Intel Mac — silently means up-to-date) and resolves the fixed file name for it (the deploy-layout contract: `idnet-client-linux-x64` / `-linux-arm64` / `idnet-client-mac` / `idnet-client-win.exe`). State is `{ UpToDate | UpdateAvailable(version, sha256, url) | Error(msg) }`; a session end resets it.
+1. **Check.** Registration delivers the announcement (`MeshNode.UpdateChanged` → `UpdateService.OnAnnouncement`). Strictly-newer stamps only — `AppVersion.Compare` on the `YYYY.MM.DD.HHMMSS` stamp ("dev" and empty sort oldest, so a dev build is always offered updates). The client picks its own RID key from OS+arch (`linux-x64 | linux-arm64 | osx-arm64 | win-x64`; null — e.g. an Intel Mac — silently means up-to-date) and resolves the fixed file name for it (the publish-layout contract, ported into `ReleasePublisher.ArtifactNames`: `idnet-client-linux-x64` / `-linux-arm64` / `idnet-client-mac` / `idnet-client-win.exe` / `idnet-android.apk`). State is `{ UpToDate | UpdateAvailable(version, sha256, url) | Error(msg) }`; a session end resets it.
 2. **Download + verify.** HTTP GET streamed to a temp file while hashing incrementally; the computed SHA-256 must equal the **announcement's** hash for this RID — mismatch / HTTP error / timeout deletes the temp and surfaces an actionable `Error`, installed binary untouched, offer survives for retry.
 3. **Atomic replace + restart**, per platform (`IClientPlatform.InstallSelfUpdateAsync`; null = ok, non-null = human-readable error surfaced verbatim by the UI):
    - **Linux / macOS:** write `<path>.new` → chmod 0755 → rename over the original (atomic). Restart: Linux `systemctl restart --no-block <basename>.service` when that unit is active (`systemctl is-active`), else re-exec self with exactly the same args; macOS `launchctl kickstart -k system/network.idnet.mac` when the LaunchDaemon is loaded, else re-exec.

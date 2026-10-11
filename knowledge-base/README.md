@@ -26,7 +26,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
 src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + DNS (Linux, loopback-only web)
   Program.cs  Backup/BackupService.cs TarGz.cs  Net/PublicAddress.cs
-  Web/           WebServer.cs *Endpoints.cs Downloads.cs DownloadsManifest.cs DownloadsCatalog.cs EmbeddedUi.cs ApiResults.cs static/
+  Web/           WebServer.cs *Endpoints.cs Downloads.cs DownloadsManifest.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs EmbeddedUi.cs ApiResults.cs static/
 src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs
   App/           DesktopApp.cs ClientHost.cs        # orchestrator + binary host (one-shot commands, service mode, web UI)

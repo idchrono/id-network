@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Public downloads endpoint (server artifact hosting)
-description: The server's one public HTTP surface — a static-only /downloads app on its own port serving client artifacts + manifest.json, published at deploy time with last-3-version retention.
+description: The server's one public HTTP surface — a static-only /downloads app on its own port serving client artifacts + manifest.json; releases are published and rolled back from the loopback admin UI (the /api/downloads write routes over ReleasePublisher) with last-3-version retention.
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-11T00:00:00Z }
+generated: { by: agent/opencode-qwen3.8-flash, at: 2026-10-11T18:00:35Z }
 sources:
   - id: endpoint
     resource: src/IdNet.Server/Web/Downloads.cs
@@ -15,12 +15,24 @@ sources:
   - id: catalog
     resource: src/IdNet.Server/Web/DownloadsCatalog.cs
     title: Catalog — manifest cross-checked against disk
+  - id: state
+    resource: src/IdNet.Server/Web/DownloadsState.cs
+    title: Mutable catalog holder — hot reload after publish/delete
+  - id: publisher
+    resource: src/IdNet.Server/Web/ReleasePublisher.cs
+    title: Publishing kernel — staging, streamed SHA-256, atomic move, manifest merge, prune-to-3, rollback
+  - id: api
+    resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
+    title: Admin read + write routes (PUT artifact, POST publish, DELETE version)
+  - id: ui
+    resource: src/IdNet.Server/Web/static/app.js
+    title: Downloads card — folder pick, per-file PUT progress, publish, delete-version
   - id: program
     resource: src/IdNet.Server/Program.cs
-    title: Flag/env resolution (--dl, --dl-dir), announcement provider wiring
+    title: Flag/env resolution (--dl, --dl-dir), holder + announcement wiring
   - id: deploy
     resource: scripts/deploy-server.sh
-    title: Publish step — staging, sha256sum, upload, prune-to-3, merged manifest
+    title: Legacy rsync publish (--clients, off by default) + --publish-clients local staging
 ---
 
 # Purpose
@@ -39,7 +51,7 @@ It is a **separate Kestrel app** (`DownloadsServer`, `src/IdNet.Server/Web/Downl
 
 # Enabling & configuration
 
-Disabled by default for manual runs (no listener at all unless enabled); installer-managed units set `IDNET_DL=1`. Resolution once per start-up (`src/IdNet.Server/Program.cs`), shared by endpoint + admin card + announcement so they can never disagree:
+Disabled by default for manual runs (no listener at all unless enabled); installer-managed units set `IDNET_DL=1`. Resolution once per start-up (`src/IdNet.Server/Program.cs`), shared by endpoint + admin card + announcement through the ONE mutable holder `DownloadsState` (`src/IdNet.Server/Web/DownloadsState.cs` — its construction is the only `DownloadsCatalog.Load` call site), so they can never disagree; a publish/delete reloads the holder and all three surfaces see the new catalog without a restart:
 
 | Setting | Flag | Env | Default |
 |---|---|---|---|
@@ -52,7 +64,8 @@ The unit installed by `scripts/install-service-linux.sh server` carries `Environ
 
 ```
 <dl-dir>/
-  manifest.json                      # written by deploy, never at runtime
+  manifest.json                      # rewritten atomically by the publisher on publish/delete (temp + File.Move)
+  .staging-<version-stamp>/          # in-flight uploads, invisible to the catalog and the prune
   <version-stamp>/                   # dir name = release stamp YYYY.MM.DD.HHMMSS (lexicographically sortable)
     idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe [idnet-android.apk]
 ```
@@ -60,8 +73,8 @@ The unit installed by `scripts/install-service-linux.sh server` carries `Environ
 File names stay unversioned; the version dir is the only place a version identifier lives. Root `manifest.json` (camelCase, nulls omitted — repo JSON convention):
 
 ```jsonc
-{ "latest": "2026.10.08-153000",
-  "versions": [ { "version": "2026.10.08-153000",
+{ "latest": "2026.10.08.153000",
+  "versions": [ { "version": "2026.10.08.153000",
                   "artifacts": [ { "platform": "linux-x64", "file": "idnet-client-linux-x64",
                                    "sha256": "<hex>", "size": 123 } ] } ] }
 ```
@@ -70,16 +83,20 @@ Platform keys: `linux-x64 | linux-arm64 | osx-arm64 | win-x64 | android`. The sh
 
 **`DownloadsCatalog.Load(dir)`** reads that manifest and cross-checks every listed version dir + artifact file against disk: entries whose dir or files are gone drop out (an entry with zero surviving artifacts disappears entirely), hostile names (separators, `.`/`..`) are skipped before any disk access. Missing/corrupt manifest → empty catalog; the constructor never throws. Latest rule: `manifest.latest` wins when that version survives the cross-check — even over a newer stamp on disk; otherwise fall back to the newest surviving stamp by name.
 
-# Publishing & retention (deploy-time, not runtime)
+# Publishing & retention (through the server API, from the admin UI)
 
-Nothing publishes through the server API — publishing happens at **deploy time** via [`scripts/deploy-server.sh`](../../../scripts/deploy-server.sh), as a default-on step after the server binary sync:
+Releases are published **in-process from the loopback admin UI** (plan release-upload-web-ui): the operator builds locally with `scripts/build.sh` (or `scripts/deploy-server.sh --publish-clients DIR`, which stages + publishes to a LOCAL dir for offline/CI verification), then uploads the staged release folder in the Downloads card. Three Bearer-gated write routes (`src/IdNet.Server/Web/DownloadsEndpoints.cs`) drive one ASP.NET-free kernel (`src/IdNet.Server/Web/ReleasePublisher.cs`, temp-dir testable like the catalog):
 
-- Builds all desktop artifacts under ONE shared stamp (`CLIENT_RIDS` env narrows the RID set on constrained hosts; unknown RIDs rejected) and rsyncs them to `<dl-dir>/<version>/` on the target. Opt out with `--no-clients`.
-- SHA-256 computed locally with `sha256sum`; a **merged** root `manifest.json` is written in staging and uploaded: this release's entry PLUS entries of older releases whose dirs survived pruning — required because only manifest-listed versions are announced, so overwriting would silently drop rollback visibility. A corrupt/absent old manifest degrades to new-entry-only. Merging needs `jq` locally.
-- **Retention:** remote version dirs beyond the **3** newest (sorted by name = chronological) are pruned; never the just-uploaded one.
+1. **Stage** — `PUT /api/downloads/artifact/{version}/{name}` streams one artifact body into `<dl-dir>/.staging-<version>/`, SHA-256 computed chunk-by-chunk on the fly (nothing buffered; the only cap is Kestrel's global 100 MB request-body limit in `WebServer.cs`). `version` must be a release stamp (`YYYY.MM.DD.HHMMSS`) passing the shape regex AND `DownloadsCatalog.IsSafeName`; `name` must be on the artifact whitelist (`idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe | idnet-android.apk`, with the script's `platform_of` mapping ported verbatim) — anything else is rejected with `400` BEFORE any disk touch, so a hostile path never reaches `Path.Combine`.
+2. **Publish** — `POST /api/downloads/publish {version, manifest?}` finalizes a staged release: when `manifest` carries the staged folder's own `manifest.json`, every staged artifact is cross-checked against it (both directions; a mismatch is `400`, staging cleaned); the staging dir then moves atomically into `<dl-dir>/<version>/` (staging lives INSIDE the dl dir, so `Directory.Move` never crosses a filesystem boundary), version dirs are pruned to the newest **3** by ordinal stamp sort (the `prune_sh` port — never the fresh one), and the root `manifest.json` is rewritten 1:1 with the script's old jq merge: `{latest: <published version>, versions: [new entry + retained older entries whose dirs survived]}`, newest-first, written atomically (temp + `File.Move(overwrite)`). Single-flight like `BackupService`: a concurrent second publish → `409`, re-publishing an already-published version → `409`. A failed publish leaves catalog, manifest and `<dl-dir>` byte-identical.
+3. **Rollback** — `DELETE /api/downloads/{version}` drops the version dir and its manifest entry; `latest` is left for the catalog's newest-surviving fallback to re-announce (deleting the latest silently re-offers the next-newest — the UI confirm dialog says so). Unknown version → `404`; removing the ONLY published release → `409`.
 
-**Rollback:** with last-3 retention and the merged manifest, an older release stays listed on the index page and served from its direct URL — rolling back means making that retained dir the offered version again (re-deploy/mark it as `latest` in `manifest.json`; there is no admin write API). Remember clients never downgrade: only a stamp strictly newer than their own triggers an update offer, so already-updated clients ignore older announcements.
+After every successful publish/delete the kernel fires its `onChanged` hook: `DownloadsState.Reload()` swaps the catalog snapshot (public endpoint + card + announcement see it immediately — no restart) and the holder's `Changed` event surfaces on `GET /api/events` as a `downloads` SSE record so an open card refetches (contract: [web-api-contract.md](../../server/web-api-contract.md)). All three write routes answer `503` until a `ReleasePublisher` is wired (the shipped server always wires it when `--dl` is on).
+
+**Legacy path (transition window):** `scripts/deploy-server.sh --clients` still builds + rsyncs + jq-merges the same layout — it is now **off by default** (`--no-clients` is an accepted no-op; a plain `deploy-server.sh vps` deploys the server binary only) and drops in v2. Two writers converge because both merge against disk and the catalog re-checks disk, but the UI is the publishing surface; `--publish-clients DIR` keeps only the build/staging role.
+
+**Rollback & retention:** the newest 3 version dirs survive a publish (name order = chronological; a re-deployed older stamp still survives, exactly like the script), so an older release stays listed on the index page and served from its direct URL — rolling back is the card's **delete** on the bad release (or publishing the older folder again). Remember clients never downgrade: only a stamp strictly newer than their own triggers an update offer, so already-updated clients ignore older announcements.
 
 # Admin view
 
-The loopback admin UI has a read-only **Downloads** card (`GET /api/downloads`, Bearer-gated like every `/api` route): `{ enabled, dir, versions:[{ version, latest, artifacts:[{ platform, file, sha256, size }] }] }`, newest-first; when disabled it shows the resolved dir and how to enable. No upload/delete from v1 — publishing is deploy's job.
+The loopback admin UI has a read/write **Downloads** card. `GET /api/downloads` (Bearer-gated like every `/api` route) answers `{ enabled, dir, versions:[{ version, latest, artifacts:[{ platform, file, sha256, size }] }] }`, newest-first — read from the holder's CURRENT snapshot per request, so a publish appears without a refresh hack on the server side; when the endpoint is off it shows the resolved dir and how to enable it, with no publish surface. When on, the card adds the upload block (`static/app.js`): a `webkitdirectory` folder pick, stamp + whitelist review client-side (strays like `.stamped` or `idnet-server` are silently skipped), per-file `PUT` progress via `XMLHttpRequest.upload.onprogress` (fetch has none), the folder's `manifest.json` text sent along on the `POST publish` for the SERVER-side cross-check (no WebCrypto in the UI), and a per-version **delete** button. The `downloads` SSE event refetches an open card after any publish/delete.

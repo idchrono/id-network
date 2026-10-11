@@ -1,10 +1,10 @@
 ---
 type: Reference
 title: Web management API contract
-description: REST/SSE JSON shapes for the server web UI, client CRUD, join links, backups, and DNS-by-name semantics.
+description: REST/SSE JSON shapes for the server web UI, client CRUD, join links, backups, release downloads, and DNS-by-name semantics.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-09-25T17:14:17Z }
+generated: { by: agent/opencode-qwen3.8-flash, at: 2026-10-11T18:00:35Z }
 ---
 
 # Web management API — contract (T0)
@@ -279,10 +279,74 @@ sent as `?token=…` (the same fallback the SSE stream uses — a plain `<a href
 
 Deletes the manifest entry and the file (exact entry only, no traversal). Unknown → `404`. Response `204` empty.
 
+### Downloads — read the catalog + publish/roll back releases
+
+The published-client-artifact catalog (plan client-auto-update, write surface plan release-upload-web-ui). The
+read route answers from the **CURRENT** catalog snapshot (the shared `DownloadsState` holder), so a publish made
+through the write routes appears here — and on the public `/downloads` endpoint and the registration announcement —
+**without a server restart**. All three write routes answer `503` `"publishing is not wired on this server"` until a
+`ReleasePublisher` is wired (it is whenever `--dl` is on). The public `/downloads` port maps NO write route and stays
+read-only; the admin UI reaching these routes is loopback-bound (`ssh -L 8787:127.0.0.1:8787`).
+
+### GET /api/downloads — catalog read
+
+```json
+{ "enabled": true, "dir": "/var/lib/idnet-downloads",
+  "versions": [ { "version": "2026.10.11.171500", "latest": true,
+    "artifacts": [ { "platform": "linux-x64", "file": "idnet-client-linux-x64", "sha256": "…", "size": 123 } ] } ] }
+```
+
+`enabled`/`dir` mirror the `--dl` / `--dl-dir` resolution; `versions` is newest-first and cross-checked against disk
+(a manifest entry whose dir or files are gone never appears), `latest` marks the offered release. Empty/null-omitted
+fields follow the repo camelCase convention.
+
+### PUT /api/downloads/artifact/{version}/{name} — stage one artifact (write)
+
+Raw request-body stream (NOT JSON — the bytes go straight to `<dl-dir>/.staging-<version>/<name>` with SHA-256
+computed on the fly; the only size cap is Kestrel's global 100 MB request-body limit). `version` must be a release
+stamp (`YYYY.MM.DD.HHMMSS`, passing the shape regex AND `DownloadsCatalog.IsSafeName`); `name` must be one of the
+whitelist `idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe |
+idnet-android.apk`. Anything else is rejected **before** any disk touch. A re-stage of the same `(version, name)`
+replaces the previous body. Success echoes the integrity data the client uses for its own cross-check:
+
+```json
+{ "version": "2026.10.11.171500", "name": "idnet-client-linux-x64", "sha256": "…", "size": 123 }
+```
+
+Bad stamp / name outside the whitelist → `400` (the message names the offending value); the version is already
+published → `409`.
+
+### POST /api/downloads/publish — finalize a staged release (write)
+
+Request `{ "version": "2026.10.11.171500", "manifest": "<optional manifest.json text>" }`. `manifest` is the staged
+folder's OWN `manifest.json`; when present, every staged artifact is cross-checked against it (both directions)
+BEFORE the atomic move; when absent/empty the cross-check is simply skipped. On success the staging dir moves
+atomically into `<dl-dir>/<version>/`, versions prune to the newest 3 (never the fresh one), and the root
+`manifest.json` is rewritten (this release + retained older, `latest` = the published version). The response is the
+published release's artifact table in the same row shape as the GET's `versions[]` entries:
+
+```json
+{ "version": "2026.10.11.171500", "latest": true,
+  "artifacts": [ { "platform": "linux-x64", "file": "idnet-client-linux-x64", "sha256": "…", "size": 123 } ] }
+```
+
+`400` for an invalid JSON body, a missing `"version"`, a bad stamp, nothing staged, or a **cross-check mismatch** (a
+mismatch is `400`, not `422` — the fix is client-side; the message names the offending artifact; on any `400` the
+staging is cleaned so nothing is left on disk); `409` when the version is already published or another publish holds
+the single-flight gate. Every rejection leaves catalog, manifest and `<dl-dir>` byte-identical.
+
+### DELETE /api/downloads/{version} — roll back a release (write)
+
+Drops `<dl-dir>/<version>/` and its manifest entry; `latest` is left untouched so the catalog's newest-surviving
+fallback re-announces the next-newest version to new registrations (the UI confirm dialog names it). Response `204`
+empty. Bad stamp → `400`; version not published → `404`; the delete would remove the ONLY published release → `409`
+(≥1 must survive, or none when the catalog is already empty).
+
 ### GET /api/events — presence stream (SSE)
 
-Bridges `INetworkRegistry.PresenceChanged`, the WAN-address detector's `Changed` (plan auto-server-address) and
-the backup service's `Completed` (plan container-deploy). Three event types, extensible later:
+Bridges `INetworkRegistry.PresenceChanged`, the WAN-address detector's `Changed` (plan auto-server-address), the
+backup service's `Completed` (plan container-deploy) and the catalog holder's `Changed` (plan
+release-upload-web-ui). Four event types, extensible later:
 
 ```
 event: presence
@@ -293,16 +357,23 @@ data: {"host":"203.0.113.7","source":"http"}
 
 event: backup
 data: {"status":"completed","fileName":"idnet-backup-2026.09.23-120000.tar.gz"}
+
+event: downloads
+data: {"versions":2,"latest":"2026.10.11.171500"}
 ```
 
 The `address` event carries the detector's new value (see `GET /api/server/address`) and only fires while the
 detector is wired (the shipped server always is). The `backup` event fires after every run (scheduled or manual)
-with `status` `completed` | `failed` (`fileName` on success) and only fires while the backup service is wired.
+with `status` `completed` | `failed` (`fileName` on success) and only fires while the backup service is wired. The
+`downloads` event fires once per successful publish/delete reload with the new catalog's `versions` count and
+`latest` version (`null` when the catalog is empty), and only fires while the `DownloadsState` holder is wired
+(downloads enabled).
 
 The stream opens with a `: connected` comment line (flushed immediately so clients observe the stream as open before
 the first data), then a `: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle.
 Clients treat events as cache invalidation: on any `presence` event, refetch that network's devices; on a `backup`
-event, refetch `GET /api/backups` (the payload is enough for a toast meanwhile).
+event, refetch `GET /api/backups`; on a `downloads` event, refetch `GET /api/downloads` (the payloads are enough for
+a toast meanwhile).
 
 ## Endpoint → interface map (for track B wiring)
 
@@ -315,7 +386,9 @@ event, refetch `GET /api/backups` (the payload is enough for a toast meanwhile).
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
 | GET/PUT /api/dns | `DnsStore` (dns.json) + `DnsController` (live listener) + `INetworkRegistry` (endpoint = gateway presence); PUT pushes a `DnsPolicy` through the coordination server |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
-| GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` |
+| GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
+| PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} | `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |
+| GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `DownloadsState.Changed` |
 
 ## DNS (track C, T6/T7 — rewritten by plan server-controlled-dns)
 

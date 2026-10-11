@@ -216,6 +216,10 @@ function connectSse() {
     // contract: events are cache invalidation — refetch for truth while the dialog is the open modal
     if (backupsCard && backupsCard.isConnected && !$("#modal").classList.contains("hidden")) openBackups();
   });
+  es.addEventListener("downloads", () => {
+    // publish/delete changed the catalog server-side — refetch for truth while the card is the open modal
+    if (downloadsCard && downloadsCard.isConnected && !$("#modal").classList.contains("hidden")) openDownloads();
+  });
   es.onopen = () => { setConn(true); loadClients(state.netId); };
   es.onerror = () => setConn(false); // EventSource reconnects on its own
 }
@@ -557,11 +561,123 @@ async function openBackups() {
   modal(backupsCard);
 }
 
-// ---- downloads (server-global; plan client-auto-update) ------------------------------------
-// Read-only view of the published-artifact catalog: versions newest-first with per-artifact
-// platform/file/sha-256/size and a latest marker. Publishing happens by deploy-server.sh (artifacts +
-// manifest.json), not from this ui — there is deliberately no upload/delete surface here, so when the
-// endpoint is off or empty the card shows where artifacts live and how to enable it (--dl / IDNET_DL=1).
+// ---- downloads (server-global; plan client-auto-update, write surface per plan release-upload-web-ui) ----
+// The published-artifact catalog — versions newest-first with per-artifact platform/file/sha-256/size and a
+// latest marker — AND the publishing surface: pick a staged release folder, upload its whitelisted artifacts
+// (PUT) and finalize (POST publish, with the folder's own manifest.json for the SERVER-side cross-check);
+// per-version delete rolls a release back. The `downloads` SSE event refetches an open card, so publishing
+// appears without a restart. Only when the endpoint is off the card just explains how to enable it
+// (--dl / IDNET_DL=1).
+
+let downloadsCard = null;
+
+const ARTIFACT_NAMES = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk"]; // keep in lockstep with ReleasePublisher.ArtifactNames — anything else in the picked folder is skipped
+const RELEASE_STAMP = /^\d{4}\.\d{2}\.\d{2}\.\d{6}$/; // date +%Y.%m.%d.%H%M%S — the shape the server's IsReleaseStamp demands
+
+// The staged folder is either <picked>/release-<stamp>/… (a flat staging dir with its artifacts, manifest.json,
+// .stamped) or <picked>/<stamp>/… + <picked>/manifest.json (a publish dir); detect the stamp from the picked
+// folder name or the first subdir. The picked folder itself is segments[0] of every webkitRelativePath.
+function detectReleaseStamp(segments) {
+  const folder = segments[0];
+  if (RELEASE_STAMP.test(folder)) return folder;
+  const flat = /^release-(\d{4}\.\d{2}\.\d{2}\.\d{6})$/.exec(folder);
+  if (flat) return flat[1];
+  if (RELEASE_STAMP.test(segments[1] || "")) return segments[1];
+  return null;
+}
+
+// PUT one raw artifact. XMLHttpRequest is the only browser API with upload.onprogress (fetch has none);
+// the Authorization header is the same Bearer token api() sends (XHR can set it, EventSource could not).
+function putArtifact(version, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/api/downloads/artifact/${encodeURIComponent(version)}/${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader("Authorization", "Bearer " + state.token);
+    xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) onProgress(ev.loaded); };
+    xhr.onerror = () => reject(new Error("upload failed — network"));
+    xhr.onload = () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch { data = null; }
+      if (xhr.status === 401) { showGate("token rejected — enter a valid admin token"); reject(new Error("unauthorized")); return; }
+      if (xhr.status >= 200 && xhr.status < 300) { resolve(data); return; }
+      reject(new Error(data && data.error ? data.error : "HTTP " + xhr.status)); // the server's message names the offending artifact/version
+    };
+    xhr.send(file);
+  });
+}
+
+// The upload block: folder pick → whitelist/stamp review before any request → per-file PUT progress →
+// POST publish (manifest text rides along so the SERVER does the sha256/size cross-check — no WebCrypto
+// here). Controls disable while a run is in flight (the backups "create now" convention); 409/400 answers
+// surface verbatim in the inline error.
+function uploadSection() {
+  const pick = el("input"); pick.type = "file"; pick.setAttribute("webkitdirectory", "");
+  const info = el("div");
+  const progress = el("div");
+  const publish = el("button", "primary", "upload & publish");
+  publish.disabled = true;
+  const err = el("p", "error");
+  let picked = null; // { version, files, manifestText } — set only by a valid pick; cleared by any new pick
+
+  pick.onchange = async () => {
+    picked = null; info.replaceChildren(); progress.replaceChildren(); err.textContent = "";
+    publish.disabled = true;
+    const files = Array.from(pick.files || []);
+    const artifacts = [];
+    let manifestFile = null;
+    let version = null;
+    for (const f of files) {
+      const segments = (f.webkitRelativePath || f.name).split("/");
+      const base = segments[segments.length - 1];
+      if (base === "manifest.json") { if (!manifestFile) manifestFile = f; continue; }
+      if (!ARTIFACT_NAMES.includes(base)) continue; // .stamped, idnet-server, strays: silently skipped
+      artifacts.push(f);
+      if (!version) version = detectReleaseStamp(segments);
+    }
+    if (!artifacts.length) { err.textContent = "no whitelisted client artifacts in that folder — pick the release folder itself"; return; }
+    if (!version) { err.textContent = "no release stamp (YYYY.MM.DD.HHMMSS) in the picked folder or subdir name"; return; }
+    let manifestText = null;
+    if (manifestFile) { try { manifestText = await manifestFile.text(); } catch { manifestText = null; } } // unreadable manifest: skip the cross-check like a missing one
+    picked = { version, files: artifacts, manifestText };
+    publish.disabled = false;
+    info.replaceChildren(
+      p(`release ${version} — ${artifacts.length} artifact(s)${manifestFile ? " + manifest.json (the server will cross-check it)" : ""}:`),
+      ...artifacts.map((f) => el("p", "mono dim", f.name + " · " + formatBytes(f.size))),
+    );
+  };
+
+  publish.onclick = async () => {
+    if (!picked) return;
+    err.textContent = "";
+    const { version, files, manifestText } = picked;
+    publish.disabled = true; pick.disabled = true; // one run in flight; the server single-flights publishes anyway
+    const rows = files.map((f) => { const line = el("p", "mono", f.name + " · 0 / " + formatBytes(f.size)); progress.append(line); return line; });
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        await putArtifact(version, f, (loaded) => { rows[i].textContent = f.name + " · " + formatBytes(loaded) + " / " + formatBytes(f.size); });
+        rows[i].textContent = f.name + " · staged";
+      }
+      const res = await api("/api/downloads/publish", { method: "POST", body: JSON.stringify({ version, manifest: manifestText || undefined }) });
+      toast(`published ${res.version} — ${res.artifacts.length} artifact(s), now latest`);
+    } catch (e) {
+      err.textContent = e.message;
+      publish.disabled = false; pick.disabled = false;
+      return;
+    }
+    openDownloads(); // re-render: the published release appears in the table below, marked latest
+  };
+
+  const wrap = document.createElement("div");
+  wrap.append(
+    p("Publish a staged release folder built locally: a release-<stamp>/ folder holding the artifacts + manifest.json, or a publish dir holding a <stamp>/ subdir + root manifest.json. Only the known client artifact names are uploaded; everything else is skipped."),
+    field("release folder", pick),
+    info,
+    progress,
+    el("div", "btns", publish, err),
+  );
+  return wrap;
+}
 
 $("#downloads").onclick = () => openDownloads();
 
@@ -573,61 +689,79 @@ async function openDownloads() {
   const close = el("button", "ghost", "close");
   close.onclick = closeModal;
 
-  if (!data.enabled || !data.versions.length) {
-    // off or nothing published: the explanatory state — where artifacts live and how to turn it on / publish them
+  if (!data.enabled) {
+    // endpoint off: the explanatory state — where artifacts live and how to turn it on; no publish surface until it is
     const card = el("div", "card");
     card.append(
       el("h2", null, "downloads"),
-      data.enabled
-        ? p(`The download endpoint is on but ${data.dir} has no published versions yet — run a release: deploy-server.sh uploads the artifacts and writes manifest.json.`)
-        : p(`The download endpoint is off — clients cannot fetch artifacts from this server. Start it with --dl [PORT] (default 8789), or set IDNET_DL=1 (+ IDNET_DL_PORT, IDNET_DL_DIR) in the service unit; artifacts live in ${data.dir} and are published by deploy-server.sh.`),
+      p(`The download endpoint is off — clients cannot fetch artifacts from this server. Start it with --dl [PORT] (default 8789), or set IDNET_DL=1 (+ IDNET_DL_PORT, IDNET_DL_DIR) in the service unit; artifacts live in ${data.dir} and are published from this ui once it is on.`),
       el("div", "btns", close),
     );
+    downloadsCard = card;
     modal(card);
     return;
   }
 
-  const headTr = document.createElement("tr");
-  headTr.append(el("th", null, "version"), el("th", null, "platform"), el("th", null, "file"), el("th", null, "size"), el("th", null, "sha-256"));
-  const table = el("table");
-  table.append(el("thead", null, headTr));
-  const tb = el("tbody");
-  for (const v of data.versions) {
-    for (let i = 0; i < v.artifacts.length; i++) {
-      const a = v.artifacts[i];
-      const tr = document.createElement("tr");
-      if (i === 0) {
-        // one version cell spanning the release's artifacts, with the latest marker when it is the offered release
-        const vt = el("td", "mono dim", v.version);
-        vt.rowSpan = String(v.artifacts.length);
-        if (v.latest) vt.append(el("span", "badge latest", "latest"));
-        tr.append(vt);
+  let versions;
+  if (!data.versions.length) {
+    versions = p(`The download endpoint is on but ${data.dir} has no published versions yet — pick a staged release folder below to publish one.`);
+  } else {
+    const headTr = document.createElement("tr");
+    headTr.append(el("th", null, "version"), el("th", null, "platform"), el("th", null, "file"), el("th", null, "size"), el("th", null, "sha-256"));
+    const table = el("table");
+    table.append(el("thead", null, headTr));
+    const tb = el("tbody");
+    for (const v of data.versions) {
+      for (let i = 0; i < v.artifacts.length; i++) {
+        const a = v.artifacts[i];
+        const tr = document.createElement("tr");
+        if (i === 0) {
+          // one version cell spanning the release's artifacts, with the latest marker when it is the offered release
+          const vt = el("td", "mono dim", v.version);
+          vt.rowSpan = String(v.artifacts.length);
+          if (v.latest) vt.append(el("span", "badge latest", "latest"));
+          const del = el("button", "ghost danger", "delete");
+          del.title = "roll this release back — drop its version dir and manifest entry";
+          del.onclick = () => {
+            // plan Risks: deleting the latest re-announces the next-newest version via the catalog fallback — the confirm names it
+            const rollback = v.latest ? " It is the latest: after deletion the next-newest version is silently re-announced to new registrations." : "";
+            if (!confirm(`delete release ${v.version}? its artifacts and manifest entry go away — this cannot be undone.${rollback}`)) return;
+            api(`/api/downloads/${encodeURIComponent(v.version)}`, { method: "DELETE" })
+              .then(() => { toast("deleted " + v.version); openDownloads(); })
+              .catch((e) => toast(e.message, true));
+          };
+          vt.append(" ", del);
+          tr.append(vt);
+        }
+        // clients verify downloads against this hash — it rides the authenticated control channel, not just this page
+        const shaCell = el("td");
+        const copySha = el("button", "ghost", "copy");
+        copySha.title = "copy the full sha-256";
+        copySha.onclick = () => navigator.clipboard.writeText(a.sha256).then(() => toast("sha-256 copied"));
+        shaCell.append(el("span", "mono dim", a.sha256.slice(0, 16) + "…"), " ", copySha);
+        tr.append(
+          el("td", null, a.platform),
+          el("td", "mono dim", a.file),
+          el("td", "dim", formatBytes(a.size)),
+          shaCell,
+        );
+        tb.append(tr);
       }
-      // clients verify downloads against this hash — it rides the authenticated control channel, not just this page
-      const shaCell = el("td");
-      const copySha = el("button", "ghost", "copy");
-      copySha.title = "copy the full sha-256";
-      copySha.onclick = () => navigator.clipboard.writeText(a.sha256).then(() => toast("sha-256 copied"));
-      shaCell.append(el("span", "mono dim", a.sha256.slice(0, 16) + "…"), " ", copySha);
-      tr.append(
-        el("td", null, a.platform),
-        el("td", "mono dim", a.file),
-        el("td", "dim", formatBytes(a.size)),
-        shaCell,
-      );
-      tb.append(tr);
     }
+    table.append(tb);
+    versions = table;
   }
-  table.append(tb);
 
-  const card = el("div", "card");
-  card.append(
+  downloadsCard = el("div", "card");
+  downloadsCard.append(
     el("h2", null, "downloads"),
-    p(`Published client artifacts from ${data.dir} — newest first. Publishing happens by deploy-server.sh; there is no upload or delete here.`),
-    table,
+    p(`Published client artifacts from ${data.dir} — newest first. Releases are published and rolled back right here.`),
+    versions,
+    el("h3", null, "upload release"),
+    uploadSection(),
     el("div", "btns", close),
   );
-  modal(card);
+  modal(downloadsCard);
 }
 
 // ---- init ------------------------------------------------------------------------------

@@ -6,9 +6,9 @@ using Microsoft.AspNetCore.Http;
 
 namespace IdNet.Server.Web;
 
-/// <summary>The /api/events SSE stream: bridges INetworkRegistry.PresenceChanged (plus the server-address and backup
-/// events when those are wired) onto one text/event-stream. The contract pins a 15 s ping so proxies don't drop
-/// idle streams.</summary>
+/// <summary>The /api/events SSE stream: bridges INetworkRegistry.PresenceChanged (plus the server-address, backup and
+/// catalog-holder reload events when those are wired) onto one text/event-stream. The contract pins a 15 s ping so
+/// proxies don't drop idle streams.</summary>
 internal static class EventsEndpoint
 {
     public static void Map(WebApplication app, WebOptions o)
@@ -38,6 +38,14 @@ internal static class EventsEndpoint
                 backups!.Completed += onBackup;
             }
 
+            var dlState = o.DownloadsState; // null in tests / servers without the mutable catalog holder — no downloads events then
+            Action? onDownloads = dlState is null ? null
+                : () => _ = Push(ctx, gate, "downloads", new { versions = dlState.Current.Versions.Count, latest = dlState.Current.Latest?.Version });
+            if (onDownloads is not null)
+            {
+                dlState!.Changed += onDownloads;
+            }
+
             try
             {
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so clients see the stream as open (not after the first 15 s ping)
@@ -60,6 +68,11 @@ internal static class EventsEndpoint
                 if (onBackup is not null)
                 {
                     backups!.Completed -= onBackup;
+                }
+
+                if (onDownloads is not null)
+                {
+                    dlState!.Changed -= onDownloads;
                 }
             }
         });

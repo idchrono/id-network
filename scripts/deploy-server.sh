@@ -34,7 +34,7 @@ DATA_DIR="/var/lib/idnet"           # same for both — that is what makes the i
 WEB_PORT=8787                       # installer default (web UI on by default, loopback-only)
 DL_PORT=""                          # client downloads endpoint port; empty = 8789 (default-on). Forwarded to the installer as --dl PORT.
 DL_DIR="/var/lib/idnet-downloads"   # target-side dir holding published client artifacts + manifest.json (--dl-dir DIR); outside $DATA_DIR so backups stay small
-CLIENTS=true                        # build+publish desktop client artifacts with every deploy (opt out: --no-clients)
+CLIENTS=false                       # server-binary deploy only by default; --clients opts back into building + publishing client artifacts (legacy path, dropping in v2)
 CLIENT_RIDS="${CLIENT_RIDS:-linux-x64 linux-arm64 osx-arm64 win-x64}"   # env override: narrow the staged RID set on a constrained host (missing runtime packs / no network); android rides on the x64 pass when its toolchain is present
 PUBLISH_CLIENTS_DIR=""              # local-only maintenance mode: publish the staged release into this LOCAL dir instead of over ssh (CI / offline verification; no server sync)
 VERSION=""                          # one shared release stamp for all staged artifacts (set below when clients are involved)
@@ -74,8 +74,13 @@ Options:
                     installer as --dl PORT. The unit gets IDNET_DL=1 + IDNET_DL_PORT/IDNET_DL_DIR.
   --dl-dir DIR      target-side downloads dir for published client artifacts + manifest.json
                     (default /var/lib/idnet-downloads; outside the data dir so backups stay small)
-  --no-clients      skip building and uploading desktop client artifacts (+ manifest.json): server binary
-                    only, as before. The last published versions on the target keep being served.
+  --clients         opt into building and uploading desktop client artifacts (+ manifest.json) with the
+                    deploy — the legacy publishing path (rsync), kept during the transition, dropping in v2.
+                    Releases are published through the admin web UI Downloads card instead (upload the
+                    release folder produced by scripts/build.sh or --publish-clients).
+  --no-clients      the default now: server-binary deploy only, no client artifacts built or uploaded.
+                    Accepted as an explicit no-op so existing invocations keep working.
+                    The last published versions on the target keep being served.
   --publish-clients DIR   local-only maintenance mode: stage all desktop clients under ONE release stamp
                     and publish them to this LOCAL downloads dir (artifacts + merged root manifest.json + prune
                     to the newest 3) — no ssh, no server sync. For CI / offline verification; needs no target.
@@ -110,7 +115,8 @@ while [[ $# -gt 0 ]]; do
     --remote-dir) REMOTE_DIR="$2"; shift 2 ;;
     --dl)         if [[ "${2:-}" =~ ^[0-9]+$ ]]; then DL_PORT="$2"; shift 2; else shift; fi ;;
     --dl-dir)     DL_DIR="$2"; shift 2 ;;
-    --no-clients) CLIENTS=false; shift ;;
+    --clients)      CLIENTS=true; shift ;;
+    --no-clients)   CLIENTS=false; shift ;;
     --publish-clients) PUBLISH_CLIENTS_DIR="$2"; shift 2 ;;
     --port)       SSH_PORT="$2"; shift 2 ;;
     --ssh-opt)    SSH_OPTS+=("$2"); shift 2 ;;
@@ -492,7 +498,8 @@ deploy() {
     rsync -az "${RSYNC_PROGRESS[@]}" -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service-linux.sh" "$TARGET:$REMOTE_DIR/"
   fi
 
-  # Client artifacts (default-on, opt out --no-clients): one shared stamp staged locally, uploaded to
+  # Client artifacts (default-off, opt in --clients — legacy publishing path, the web UI is the publish
+  # path now): one shared stamp staged locally, uploaded to
   # <dl-dir>/<version>/ with a root manifest.json; remote versions pruned beyond the newest 3.
   if $CLIENTS; then stage_clients; publish_clients; fi
 
@@ -635,7 +642,7 @@ cat <<EOF
   clients: add them in the web UI on the target's loopback — tunnel in with
             ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   ($ADMIN_NOTE)
   ports  : open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)') — and in your CLOUD provider's firewall too; the web UI is loopback-only, never opened.
-$(if $CLIENTS; then echo "  clients: published v${VERSION} to ${DL_DIR}/${VERSION}/ on the target — served over http://<target>:${DL_PORT}/downloads (open ${DL_PORT}/tcp publicly for self-updates$([[ "$FIREWALL" == true ]] && echo ', done via --firewall'); last 3 versions kept for rollback)."; else echo "  clients: artifact publishing skipped (--no-clients) — the server serves whatever is already in $DL_DIR."; fi)
+$(if $CLIENTS; then echo "  clients: published v${VERSION} to ${DL_DIR}/${VERSION}/ on the target — served over http://<target>:${DL_PORT}/downloads (open ${DL_PORT}/tcp publicly for self-updates$([[ "$FIREWALL" == true ]] && echo ', done via --firewall'); last 3 versions kept for rollback) [legacy publishing path — --clients, dropping in v2]."; else echo "  clients: artifact publishing OFF (the default) — the server serves whatever is already in $DL_DIR; publish client releases via the admin web UI Downloads card (tunnel in above, upload the release folder)."; fi)
 EOF
 if [[ ${#PSK_ARGS[@]} -gt 0 ]]; then
   echo "  PSK    : installed at $REMOTE_PSK on the target (the default network's PSK)."

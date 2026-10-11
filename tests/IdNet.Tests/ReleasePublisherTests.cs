@@ -1,0 +1,604 @@
+using System.Security.Cryptography;
+using IdNet.Server.Web;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>ReleasePublisher (plan release-upload-web-ui, task 01): the publishing kernel ported from deploy-server.sh — staging, streamed SHA-256, atomic move, manifest merge + prune-to-3, rollback delete. Driven against temp dirs, no ASP.NET involved (the DownloadsCatalogTests convention).</summary>
+public class ReleasePublisherTests
+{
+    private static string TempDir() => Path.Combine(Path.GetTempPath(), $"idnet-pub-{Guid.NewGuid():N}");
+
+    /// <summary>The shape date +%Y.%m.%d.%H%M%S emits; n orders the stamps (day and minute both grow with n).</summary>
+    private static string Stamp(int n) => $"2026.10.{08 + n:00}.12{n:00}00";
+
+    private static byte[] Content(int seed, int length)
+    {
+        var data = new byte[length];
+        new Random(seed).NextBytes(data);
+        return data;
+    }
+
+    private static string Sha256Hex(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+    /// <summary>Recursive fingerprint of a dir: every relative path (dirs included, as "path/") mapped to its content hash — enough to assert "byte-identical, and no strays appeared".</summary>
+    private static SortedDictionary<string, string> Snapshot(string dir)
+    {
+        var map = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        if (!Directory.Exists(dir))
+        {
+            return map;
+        }
+
+        foreach (var d in Directory.EnumerateDirectories(dir, "*", SearchOption.AllDirectories))
+        {
+            map[Path.GetRelativePath(dir, d) + "/"] = "";
+        }
+
+        foreach (var f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+        {
+            map[Path.GetRelativePath(dir, f)] = Sha256Hex(File.ReadAllBytes(f));
+        }
+
+        return map;
+    }
+
+    private static string ManifestJson(string version, params (string File, string Sha, long Size)[] artifacts) =>
+        new DownloadsManifest
+        {
+            Latest = version,
+            Versions = [new DownloadVersionEntry { Version = version, Artifacts = artifacts.Select(a => new DownloadArtifact { Platform = ReleasePublisher.PlatformOf(a.File)!, File = a.File, Sha256 = a.Sha, Size = a.Size }).ToList() }],
+        }.ToJson();
+
+    /// <summary>Stage a known body and publish it with a fresh publisher (no reload callback), returning it plus the staged integrity data.</summary>
+    private static (ReleasePublisher Publisher, StagedArtifact Staged) PublishOne(string dir, string version, string name, byte[] body)
+    {
+        var publisher = new ReleasePublisher(dir);
+        var staged = publisher.Stage(version, name, new MemoryStream(body));
+        publisher.Publish(version);
+        return (publisher, staged);
+    }
+
+    // ---- stage / happy publish --------------------------------------------------------------
+
+    [Fact]
+    public void Happy_Publish_Moves_Staged_Bytes_Writes_Manifest_And_The_Catalog_Agrees()
+    {
+        var dir = TempDir();
+        try
+        {
+            var body = Content(1, 4096);
+            var win = Content(2, 1024);
+            var publisher = new ReleasePublisher(dir);
+
+            var staged = publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(body));
+            publisher.Stage(Stamp(1), "idnet-client-win.exe", new MemoryStream(win));
+            var merged = publisher.Publish(Stamp(1));
+
+            Assert.Equal(Sha256Hex(body), staged.Sha256);
+            Assert.Equal(body.LongLength, staged.Size);
+
+            // Bytes landed under <dl-dir>/<version>/<name>, staging is gone (the dir was MOVED).
+            Assert.Equal(body, File.ReadAllBytes(Path.Combine(dir, Stamp(1), "idnet-client-linux-x64")));
+            Assert.Equal(win, File.ReadAllBytes(Path.Combine(dir, Stamp(1), "idnet-client-win.exe")));
+            Assert.False(Directory.Exists(Path.Combine(dir, ".staging-" + Stamp(1))));
+
+            // Manifest shape: latest = the published stamp, artifacts carry the platform_of mapping + the recorded integrity data, in whitelist order.
+            Assert.Equal(Stamp(1), merged.Latest);
+            var entry = Assert.Single(merged.Versions);
+            Assert.Equal(Stamp(1), entry.Version);
+            Assert.Equal(new[] { "idnet-client-linux-x64", "idnet-client-win.exe" }, entry.Artifacts.Select(a => a.File)); // ARTIFACT_NAMES order (linux-x64 before win.exe)
+            Assert.Equal(new[] { "linux-x64", "win-x64" }, entry.Artifacts.Select(a => a.Platform));
+            Assert.Equal(Sha256Hex(body), entry.Artifacts[0].Sha256);
+            Assert.Equal(Sha256Hex(win), entry.Artifacts[1].Sha256);
+
+            // The catalog (manifest cross-checked against disk) agrees, and the wire file on disk parses to the same manifest.
+            var catalog = DownloadsCatalog.Load(dir);
+            Assert.Equal(Stamp(1), catalog.Latest?.Version);
+            Assert.Equal(2, catalog.Versions[0].Artifacts.Count);
+            Assert.Equal(Stamp(1), DownloadsManifest.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json"))).Latest);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Stage_Streams_In_Chunks_Never_Buffering_The_Whole_Artifact()
+    {
+        var dir = TempDir();
+        try
+        {
+            var body = Content(7, 5 * 1024 * 1024); // multi-MB
+            var publisher = new ReleasePublisher(dir);
+
+            var recorded = new ChunkRecordingStream(body);
+            var staged = publisher.Stage(Stamp(1), "idnet-client-linux-x64", recorded);
+
+            // The returned hash matches the disk file's hash AND the hash of the whole payload; the largest buffer the publisher ever asked for proves it copied chunk-by-chunk, no full-buffer ToArray anywhere in the path.
+            var path = Path.Combine(dir, ".staging-" + Stamp(1), "idnet-client-linux-x64");
+            Assert.Equal(Sha256Hex(File.ReadAllBytes(path)), staged.Sha256);
+            Assert.Equal(Sha256Hex(body), staged.Sha256);
+            Assert.Equal(body.LongLength, staged.Size);
+            Assert.InRange(recorded.MaxRequest, 1, 128 * 1024);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Reload_Fires_After_Successful_Publish_Not_After_Stage_Or_Failed_Publish()
+    {
+        var dir = TempDir();
+        try
+        {
+            var reloads = 0;
+            var publisher = new ReleasePublisher(dir, () => reloads++);
+            publisher.Stage(Stamp(1), "idnet-client-mac", new MemoryStream(Content(3, 64)));
+
+            Assert.Equal(0, reloads); // staging alone must not trigger a reload
+            publisher.Publish(Stamp(1));
+            Assert.Equal(1, reloads);
+
+            Assert.Throws<PublishRejectedException>(() => publisher.Publish(Stamp(2))); // nothing staged → no reload
+            Assert.Equal(1, reloads);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // ---- merge + prune (the deploy-server.sh semantics) -------------------------------------
+
+    [Fact]
+    public void Merge_Keeps_Retained_Older_Versions_And_Latest_Is_The_New_Stamp()
+    {
+        var dir = TempDir();
+        try
+        {
+            PublishOne(dir, Stamp(1), "idnet-client-linux-x64", Content(1, 16));
+
+            var publisher = new ReleasePublisher(dir);
+            publisher.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(Content(2, 16)));
+            var merged = publisher.Publish(Stamp(2));
+
+            Assert.Equal(Stamp(2), merged.Latest);
+            Assert.Equal(new[] { Stamp(2), Stamp(1) }, merged.Versions.Select(v => v.Version)); // newest-first by ordinal stamp
+            var catalog = DownloadsCatalog.Load(dir);
+            Assert.Equal(Stamp(2), catalog.Latest?.Version);
+            Assert.Equal(new[] { Stamp(2), Stamp(1) }, catalog.Versions.Select(v => v.Version)); // both survive the disk cross-check
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Prune_Keeps_Exactly_The_Newest_3()
+    {
+        var dir = TempDir();
+        try
+        {
+            for (var n = 1; n <= 4; n++)
+            {
+                PublishOne(dir, Stamp(n), "idnet-client-linux-x64", Content(n, 16));
+            }
+
+            // Four increasing stamps → the oldest is gone from disk and from the merged manifest.
+            Assert.False(Directory.Exists(Path.Combine(dir, Stamp(1))));
+            Assert.Equal(new[] { Stamp(4), Stamp(3), Stamp(2) }, Directory.EnumerateDirectories(dir).Select(d => Path.GetFileName(d)!).OrderByDescending(n => n, StringComparer.Ordinal));
+            var catalog = DownloadsCatalog.Load(dir);
+            Assert.Equal(3, catalog.Versions.Count);
+            Assert.Equal(Stamp(4), catalog.Latest?.Version);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Prune_Never_Touches_The_Fresh_Version_Even_When_It_Sorts_Oldest()
+    {
+        var dir = TempDir();
+        // The ordering trap (prune_sh's `[ "$d" = "$keep" ] && continue`): a re-deployed OLD stamp must survive although it is 4th by name.
+        try
+        {
+            PublishOne(dir, "2026.10.01.120100", "idnet-client-linux-x64", Content(1, 16));
+            PublishOne(dir, "2026.10.02.120200", "idnet-client-linux-x64", Content(2, 16));
+            PublishOne(dir, "2026.10.03.120300", "idnet-client-linux-x64", Content(3, 16));
+
+            var publisher = new ReleasePublisher(dir);
+            publisher.Stage("2025.12.31.235959", "idnet-client-linux-x64", new MemoryStream(Content(4, 16)));
+            var merged = publisher.Publish("2025.12.31.235959");
+
+            // Newest-3 by name would be 03/02/01 — the fresh 2025 stamp is 4th, yet the keep-rule spares it; no other dir is prunable either.
+            Assert.True(Directory.Exists(Path.Combine(dir, "2025.12.31.235959")));
+            Assert.Equal(4, Directory.EnumerateDirectories(dir).Count());
+            Assert.Equal("2025.12.31.235959", merged.Latest); // latest is the marker, even when it is NOT the newest stamp — the catalog honors it (DownloadsCatalog)
+            Assert.Equal(new[] { "2026.10.03.120300", "2026.10.02.120200", "2026.10.01.120100", "2025.12.31.235959" }, merged.Versions.Select(v => v.Version));
+            Assert.Equal("2025.12.31.235959", DownloadsCatalog.Load(dir).Latest?.Version);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Merge_Degrades_To_The_New_Entry_When_The_Old_Manifest_Is_Corrupt()
+    {
+        var dir = TempDir();
+        try
+        {
+            PublishOne(dir, Stamp(1), "idnet-client-linux-x64", Content(1, 16));
+            File.WriteAllText(Path.Combine(dir, "manifest.json"), "{ not json !!"); // the script's "unreadable/corrupt — replacing" path
+
+            var publisher = new ReleasePublisher(dir);
+            publisher.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(Content(2, 16)));
+            var merged = publisher.Publish(Stamp(2));
+
+            // Stamp(1)'s dir survives on disk but its entry was lost with the corrupt manifest — exactly like old_json='{"versions":[]}'.
+            Assert.Equal([Stamp(2)], merged.Versions.Select(v => v.Version));
+            Assert.Equal(Stamp(2), merged.Latest);
+            Assert.Equal("idnet-client-linux-x64", Assert.Single(Assert.Single(merged.Versions).Artifacts).File);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // ---- single-flight + re-publish -----------------------------------------------------------
+
+    [Fact]
+    public void Concurrent_Publish_Second_Call_Fails_With_In_Progress_Error()
+    {
+        var dir = TempDir();
+        try
+        {
+            var publisher = new GatedPublisher(dir);
+            publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(Content(1, 16)));
+
+            Assert.False(publisher.Running);
+            var first = Task.Run(() => publisher.Publish(Stamp(1)));
+            Assert.True(publisher.Entered.Wait(TimeSpan.FromSeconds(10))); // the gate is held inside PublishCore
+            Assert.True(publisher.Running);
+
+            Assert.Throws<PublishInProgressException>(() => publisher.Publish(Stamp(2))); // a second publish cannot pass the gate
+
+            publisher.Release.Set();
+            first.Wait(TimeSpan.FromSeconds(10));
+            Assert.False(publisher.Running); // the slot is released after the run
+            Assert.True(Directory.Exists(Path.Combine(dir, Stamp(1)))); // and the first publish really completed
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Re_Publishing_A_Published_Version_Fails_With_Already_Published_Error()
+    {
+        var dir = TempDir();
+        try
+        {
+            var (publisher, _) = PublishOne(dir, Stamp(1), "idnet-client-linux-x64", Content(1, 16));
+
+            // Even with nothing staged (a successful publish clears the table) the answer is 409-style, not "nothing staged" 400.
+            Assert.Throws<VersionAlreadyPublishedException>(() => publisher.Publish(Stamp(1)));
+            Assert.Throws<VersionAlreadyPublishedException>(() => publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(Content(2, 16))));
+            Assert.Single(Directory.EnumerateDirectories(dir)); // no .staging- dir appeared
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Publish_Without_Anything_Staged_Is_Rejected()
+    {
+        var dir = TempDir();
+        try
+        {
+            var publisher = new ReleasePublisher(dir);
+            Assert.Throws<PublishRejectedException>(() => publisher.Publish(Stamp(1)));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(dir)); // and nothing was written
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // ---- expected-manifest cross-check --------------------------------------------------------
+
+    [Fact]
+    public void Cross_Check_Mismatch_Aborts_Leaving_Disk_And_Manifest_Untouched()
+    {
+        var dir = TempDir();
+        try
+        {
+            PublishOne(dir, Stamp(1), "idnet-client-linux-x64", Content(1, 32)); // an existing release whose manifest must not change
+            var before = Snapshot(dir);
+
+            var reloads = 0;
+            var publisher = new ReleasePublisher(dir, () => reloads++);
+            var body = Content(2, 32);
+            publisher.Stage(Stamp(2), "idnet-client-linux-x64", new MemoryStream(body));
+
+            // The staged folder's own manifest lies about the size — an integrity mismatch all the way down.
+            var expected = ManifestJson(Stamp(2), ("idnet-client-linux-x64", Sha256Hex(body), body.LongLength - 1));
+            Assert.Throws<PublishRejectedException>(() => publisher.Publish(Stamp(2), expected));
+
+            Assert.Equal(before, Snapshot(dir)); // <dl-dir> byte-identical: no <Stamp(2)> dir, manifest unchanged, AND staging cleaned
+            Assert.Equal(0, reloads); // a failed publish never triggers the reload
+            Assert.Throws<PublishRejectedException>(() => publisher.Publish(Stamp(2))); // the abort also dropped the in-memory table ("nothing staged")
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Cross_Check_Missing_Or_Extra_Artifact_Is_A_Mismatch()
+    {
+        var dir = TempDir();
+        try
+        {
+            var body = Content(3, 32);
+            var sha = Sha256Hex(body);
+            var publisher = new ReleasePublisher(dir);
+            void Stage() => publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(body)); // re-stage after each abort — a mismatch cleans the staging
+
+            Stage();
+            // expected lists an artifact that was never staged
+            Assert.Throws<PublishRejectedException>(() => publisher.Publish(Stamp(1), ManifestJson(Stamp(1), ("idnet-client-linux-x64", sha, 32), ("idnet-client-mac", sha, 32))));
+
+            Stage();
+            // staged carries an artifact the expected manifest does not know
+            Assert.Throws<PublishRejectedException>(() => publisher.Publish(Stamp(1), ManifestJson(Stamp(1))));
+
+            Stage();
+            // a manifest whose only entry names a different version
+            Assert.Throws<PublishRejectedException>(() => publisher.Publish(Stamp(1), ManifestJson(Stamp(5), ("idnet-client-linux-x64", sha, 32))));
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(dir)); // nothing published, every abort cleaned its staging
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Cross_Check_Matching_Expected_Manifest_Publishes_The_Android_Apk()
+    {
+        var dir = TempDir();
+        try
+        {
+            var publisher = new ReleasePublisher(dir);
+            var body = Content(4, 48);
+            var staged = publisher.Stage(Stamp(1), "idnet-android.apk", new MemoryStream(body));
+
+            var merged = publisher.Publish(Stamp(1), ManifestJson(Stamp(1), ("idnet-android.apk", staged.Sha256, staged.Size)));
+
+            var artifact = Assert.Single(Assert.Single(merged.Versions).Artifacts);
+            Assert.Equal("android", artifact.Platform); // the APK rides the same shape unconditionally
+            Assert.Equal(Sha256Hex(body), artifact.Sha256);
+            Assert.Equal(body, File.ReadAllBytes(Path.Combine(dir, Stamp(1), "idnet-android.apk")));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Cross_Check_With_Unparseable_Expected_Manifest_Is_Rejected_Before_Anything_Moves()
+    {
+        var dir = TempDir();
+        try
+        {
+            var publisher = new ReleasePublisher(dir);
+            publisher.Stage(Stamp(1), "idnet-client-linux-x64", new MemoryStream(Content(5, 8)));
+            Assert.Throws<PublishRejectedException>(() => publisher.Publish(Stamp(1), "}{"));
+            Assert.False(Directory.Exists(Path.Combine(dir, Stamp(1))));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // ---- validation ---------------------------------------------------------------------------
+
+    [Fact]
+    public void Invalid_Versions_And_Artifact_Names_Are_Rejected_Before_Any_Disk_Touch()
+    {
+        var dir = TempDir();
+        var badVersions = new[] { "", "2026.10.8.120000", "2026.10.08-120000", "20261008.120000", "2026.10.08.12000", "2026.10.08.1200000", "../2026.10.08.120000", "2026.10.08.12a000" };
+        var badNames = new[] { "idnet-server", "../evil", "idnet-client-linux-x64.sh", "sub/dir/idnet-client-mac", "" };
+
+        foreach (var bad in badVersions)
+        {
+            Assert.Throws<PublishRejectedException>(() => new ReleasePublisher(dir).Stage(bad, "idnet-client-linux-x64", new MemoryStream([1])));
+            Assert.Throws<PublishRejectedException>(() => new ReleasePublisher(dir).Publish(bad));
+            Assert.Throws<PublishRejectedException>(() => new ReleasePublisher(dir).Delete(bad));
+        }
+
+        foreach (var bad in badNames)
+        {
+            Assert.Throws<PublishRejectedException>(() => new ReleasePublisher(dir).Stage(Stamp(1), bad, new MemoryStream([1])));
+        }
+
+        // The ctor's CreateDirectory is the only thing that happened: validation ran before ANY artifact- or staging-path write, so the dir is empty.
+        Assert.True(Directory.Exists(dir));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(dir));
+    }
+
+    [Fact]
+    public void Platform_Of_Matches_The_Deploy_Script_Table()
+    {
+        Assert.Equal("linux-x64", ReleasePublisher.PlatformOf("idnet-client-linux-x64"));
+        Assert.Equal("linux-arm64", ReleasePublisher.PlatformOf("idnet-client-linux-arm64"));
+        Assert.Equal("osx-arm64", ReleasePublisher.PlatformOf("idnet-client-mac"));
+        Assert.Equal("win-x64", ReleasePublisher.PlatformOf("idnet-client-win.exe"));
+        Assert.Equal("android", ReleasePublisher.PlatformOf("idnet-android.apk"));
+        Assert.Null(ReleasePublisher.PlatformOf("idnet-client-linux"));
+        Assert.Equal(["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk"], ReleasePublisher.ArtifactNames);
+        Assert.True(ReleasePublisher.IsReleaseStamp("2025.12.31.235959"));
+        Assert.False(ReleasePublisher.IsReleaseStamp("202.12.31.235959"));
+    }
+
+    // ---- delete (rollback) ---------------------------------------------------------------------
+
+    [Fact]
+    public void Delete_Drops_Dir_And_Entry_But_Leaves_Latest_For_The_Catalog_Fallback()
+    {
+        var dir = TempDir();
+        try
+        {
+            PublishOne(dir, Stamp(1), "idnet-client-linux-x64", Content(1, 16));
+            var (publisher, _) = PublishOne(dir, Stamp(2), "idnet-client-linux-x64", Content(2, 16));
+
+            var manifest = publisher.Delete(Stamp(2));
+
+            Assert.False(Directory.Exists(Path.Combine(dir, Stamp(2))));
+            Assert.Equal(Stamp(2), manifest.Latest); // "leave latest as-is" — the deleted marker is exactly what triggers the fallback
+            Assert.Equal([Stamp(1)], manifest.Versions.Select(v => v.Version));
+
+            // The intended rollback story: the catalog re-announces the next version without a restart.
+            Assert.Equal(Stamp(1), DownloadsCatalog.Load(dir).Latest?.Version);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Delete_Refuses_The_Only_Version_And_Rejects_Unknown_Ones()
+    {
+        var dir = TempDir();
+        try
+        {
+            PublishOne(dir, Stamp(1), "idnet-client-linux-x64", Content(1, 16));
+
+            var reloads = 0;
+            var publisher = new ReleasePublisher(dir, () => reloads++);
+            Assert.Throws<LastReleaseDeleteException>(() => publisher.Delete(Stamp(1)));
+            Assert.True(Directory.Exists(Path.Combine(dir, Stamp(1)))); // nothing removed
+
+            Assert.Throws<ReleaseNotFoundException>(() => publisher.Delete(Stamp(5))); // valid stamp, no dir
+
+            Assert.Equal(0, reloads); // both refusals are silent
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Delete_Fires_Reload_Exactly_Once_Per_Success()
+    {
+        var dir = TempDir();
+        try
+        {
+            PublishOne(dir, Stamp(1), "idnet-client-linux-x64", Content(1, 16));
+            PublishOne(dir, Stamp(2), "idnet-client-linux-x64", Content(2, 16));
+
+            var reloads = 0;
+            var publisher = new ReleasePublisher(dir, () => reloads++);
+            publisher.Delete(Stamp(2));
+            Assert.Equal(1, reloads);
+            Assert.Throws<ReleaseNotFoundException>(() => publisher.Delete(Stamp(2))); // already gone
+            Assert.Equal(1, reloads);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void Delete_Leaving_An_Unlisted_Stray_Dir_Yields_An_Empty_Catalog()
+    {
+        var dir = TempDir();
+        try
+        {
+            PublishOne(dir, Stamp(1), "idnet-client-linux-x64", Content(1, 16));
+            var (publisher, _) = PublishOne(dir, Stamp(2), "idnet-client-linux-x64", Content(2, 16));
+
+            // The manifest forgets Stamp(1) (as after a corrupt-manifest rewrite): Stamp(1)'s dir remains as a stray, so deleting the last ENTRY is allowed even though it empties the catalog.
+            var current = DownloadsManifest.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json")));
+            File.WriteAllText(Path.Combine(dir, "manifest.json"), new DownloadsManifest { Latest = current.Latest, Versions = current.Versions.Where(v => v.Version == Stamp(2)).ToList() }.ToJson());
+
+            var manifest = publisher.Delete(Stamp(2));
+            Assert.Empty(manifest.Versions);
+            Assert.True(DownloadsCatalog.Load(dir).IsEmpty); // empty catalog is a supported state
+            Assert.True(Directory.Exists(Path.Combine(dir, Stamp(1)))); // the stray dir itself is untouched — Delete only removes what is named
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // ---- helpers -------------------------------------------------------------------------------
+
+    /// <summary>Publish seam (the BackupService.CreateCoreAsync pattern): holds the single-flight gate on a signal so the concurrent 409 is deterministic.</summary>
+    private sealed class GatedPublisher(string downloadsDir) : ReleasePublisher(downloadsDir)
+    {
+        public ManualResetEventSlim Entered { get; } = new(false);
+        public ManualResetEventSlim Release { get; } = new(false);
+
+        protected override DownloadsManifest PublishCore(string version, string? expectedManifestJson)
+        {
+            Entered.Set();
+            if (!Release.Wait(TimeSpan.FromSeconds(10)))
+            {
+                throw new TimeoutException("test gate never released");
+            }
+
+            return base.PublishCore(version, expectedManifestJson);
+        }
+    }
+
+    /// <summary>Feeds a fixed payload in small pieces and records the LARGEST read buffer the publisher asked for — proof Stage copies chunk-by-chunk instead of buffering the whole artifact.</summary>
+    private sealed class ChunkRecordingStream(byte[] data) : Stream
+    {
+        private int _pos;
+
+        public int MaxRequest { get; private set; }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => data.LongLength;
+        public override long Position { get => _pos; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            MaxRequest = Math.Max(MaxRequest, count);
+            var n = Math.Min(count, Math.Min(4096, data.Length - _pos));
+            Array.Copy(data, _pos, buffer, offset, n);
+            _pos += n;
+            return n;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}

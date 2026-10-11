@@ -150,30 +150,43 @@ int Serve(string[] a)
     }
 
     // The dir + catalog are resolved ONCE here and shared by the public endpoint, the admin card AND the registration
-    // announcement, so they can never disagree about enabled/dir/versions. Load never throws (missing/corrupt → empty).
-    // Only loaded when enabled — a disabled server has no published view to show; its card says "off" with this dir as
-    // where artifacts would live.
+    // announcement, so they can never disagree about enabled/dir/versions. Since plan release-upload-web-ui task 03 the
+    // shared instance is a mutable HOLDER (DownloadsState): the only Load call site is its construction, a publish/
+    // delete reloads it, and all three surfaces read state.Current per request/registration. Load never throws
+    // (missing/corrupt → empty). Only created when enabled — a disabled server has no published view to show; its card
+    // says "off" with this dir as where artifacts would live.
     var dlDir = GetVal(a, "--dl-dir") ?? Environment.GetEnvironmentVariable("IDNET_DL_DIR")
         ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataDir))!, "idnet-downloads"); // sibling of the data dir — never inside it (backups tar <data>)
-    IdNet.Server.Web.DownloadsCatalog? dlCatalog = null;
+    IdNet.Server.Web.DownloadsState? dlState = null;
     if (dlPort is int)
     {
-        dlCatalog = IdNet.Server.Web.DownloadsCatalog.Load(dlDir);
+        dlState = new IdNet.Server.Web.DownloadsState(dlDir);
     }
 
     // Update announcements over the authenticated control channel (plan client-auto-update): stamped into every
-    // Registered reply so clients can self-update — only when downloads are enabled AND artifacts are published. The
+    // Registered reply so clients can self-update — only when downloads are enabled (the holder stands otherwise). The
     // provider is evaluated per registration, not once at startup: a public address detected later starts being announced
     // without a restart; until then the field is omitted rather than emit an unresolvable URL (clients stay up-to-date).
+    // The SAME per-call discipline now covers the catalog itself (task 03): emptiness and latest are read from
+    // state.Current every time, so a publish hot-swaps what the next registration hears and a delete-latest falls
+    // back to what survives (the same rules, no closure over a concrete version anymore).
     Func<UpdateAnnouncement?>? updateAnnouncement = null;
-    if (dlPort is { } dlP && !dlCatalog!.IsEmpty)
+    if (dlPort is { } dlP && dlState is { } st0)
     {
-        var latest = dlCatalog.Latest!; // Load guarantees Latest whenever the catalog has versions
-        updateAnnouncement = () => publicAddress.Current is not { } addr ? null : new UpdateAnnouncement
+        updateAnnouncement = () =>
         {
-            Version = latest.Version,
-            BaseUrl = $"http://{addr}:{dlP}/downloads/",
-            Artifacts = latest.Artifacts.ToDictionary(x => x.Platform, x => x.Sha256),
+            if (publicAddress.Current is not { } addr)
+            {
+                return null;
+            }
+
+            var cat = st0.Current; // the CURRENT snapshot — re-read per registration
+            return cat.IsEmpty ? null : new UpdateAnnouncement
+            {
+                Version = cat.Latest!.Version, // Load guarantees Latest whenever the catalog has versions
+                BaseUrl = $"http://{addr}:{dlP}/downloads/",
+                Artifacts = cat.Latest.Artifacts.ToDictionary(x => x.Platform, x => x.Sha256),
+            };
         };
     }
 
@@ -252,8 +265,13 @@ int Serve(string[] a)
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
-                // The download trio rides the ONE resolution done with the server wiring above — a single catalog instance for all three surfaces (endpoint, card, announcements).
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, Downloads: dlCatalog));
+                // The download trio rides the ONE holder resolved with the server above — a single catalog lineage for
+                // all three surfaces (endpoint, card, announcements). The publisher reloads that holder after every
+                // successful publish/delete (plan release-upload-web-ui task 03), which is what makes an upload hot-swap
+                // the announcement and the public index without a restart. No --dl ⇒ no holder ⇒ no publisher ⇒ the
+                // write routes answer 503 and the card reads its static fallback.
+                var dlPublisher = dlState is { } stp ? new IdNet.Server.Web.ReleasePublisher(dlDir, onChanged: stp.Reload) : null;
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, store, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, Downloads: dlState?.Current, DownloadsPublisher: dlPublisher, DownloadsState: dlState));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
                 Console.WriteLine("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -265,11 +283,11 @@ int Serve(string[] a)
             }
         }
 
-        if (dlPort is int dp) // dir + catalog were resolved above with the server wiring — no second load here
+        if (dlPort is int dp) // dir + holder were resolved above with the server wiring — no second load here
         {
             try
             {
-                downloads = new IdNet.Server.Web.DownloadsServer(new IdNet.Server.Web.DownloadsOptions(dp, dlDir, dlCatalog!));
+                downloads = new IdNet.Server.Web.DownloadsServer(new IdNet.Server.Web.DownloadsOptions(dp, dlDir, dlState!.Current, State: dlState));
                 downloads.Start();
                 Console.WriteLine($"downloads : {downloads.BaseUrl}   dir: {Path.GetFullPath(dlDir)}  (public — /downloads only; artifacts are public by design)");
             }
@@ -279,18 +297,19 @@ int Serve(string[] a)
                 return 1;
             }
 
-            // What registration replies will announce (plan client-auto-update): one line so an operator sees whether clients get self-updates from this server, or why not.
-            if (updateAnnouncement is null)
+            // What registration replies will announce (plan client-auto-update): one line so an operator sees whether clients get self-updates from this server, or why not. Snapshot of the holder's CURRENT at echo time — later publishes change what the next registration hears, not this line.
+            var dlNow = dlState!.Current;
+            if (dlNow.IsEmpty)
             {
-                Console.WriteLine($"updates    : off   downloads enabled but no artifacts published in {Path.GetFullPath(dlDir)}");
+                Console.WriteLine($"updates    : off   downloads enabled but no artifacts published in {Path.GetFullPath(dlDir)} — publishing from the web ui announces the next registration without a restart");
             }
             else if (publicAddress.Current is not { } addr0)
             {
-                Console.WriteLine($"updates    : v{dlCatalog!.Latest!.Version} ready, announced once the server address is detected  (pin with --public-ip to announce immediately)");
+                Console.WriteLine($"updates    : v{dlNow.Latest!.Version} ready, announced once the server address is detected  (pin with --public-ip to announce immediately)");
             }
             else
             {
-                Console.WriteLine($"updates    : announcing v{dlCatalog.Latest.Version} from http://{addr0}:{dp}/downloads/   stamped into every registration reply");
+                Console.WriteLine($"updates    : announcing v{dlNow.Latest!.Version} from http://{addr0}:{dp}/downloads/   stamped into every registration reply");
             }
         }
 

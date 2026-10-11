@@ -216,7 +216,9 @@ public class UpdateServiceTests
                 Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // …with the offer still live: downloading does not consume it
                 Assert.Null(svc.Error);
             }
-            finally { if (staged is not null && File.Exists(staged))
+            finally
+            {
+                if (staged is not null && File.Exists(staged))
                 {
                     File.Delete(staged);
                 }
