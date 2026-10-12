@@ -21,7 +21,7 @@
 
 | Task | Description | Blockers |
 |------|-------------|----------|
-| [Server Web UI → React](tasks/server-web-ui-react.md) | Port the server's embedded web control plane (admin SPA, join page, downloads index) to Vite + React single-file builds committed into `Web/static` (client-migration pattern); C# drops its two template-substitution renderers; vendored qr.js replaced by npm qrcode. | None — open: vite-plugin-singlefile multi-entry inlining check up front; stale-dist guard deferred until CI exists |
+| [Server Web UI → React](tasks/server-web-ui-react.md) | Port the server's embedded web control plane (admin SPA, join page, downloads index) to Vite + React single-file builds committed into `Web/static` (client-migration pattern); C# drops its two template-substitution renderers; vendored qr.js replaced by npm qrcode. | Manual loopback parity + join/downloads browser checks pending (plan AC 4-6); changes uncommitted. Multi-entry caveat resolved (per-page builds). Stale-dist guard still deferred until CI exists |
 
 
 ## Bugs

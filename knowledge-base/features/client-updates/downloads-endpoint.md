@@ -4,7 +4,7 @@ title: Public downloads endpoint (server artifact hosting)
 description: The server's one public HTTP surface — a static-only /downloads app on its own port serving client artifacts + manifest.json; releases are published and rolled back from the loopback admin UI (the /api/downloads write routes over ReleasePublisher) with last-3-version retention.
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/opencode-qwen3.8-flash, at: 2026-10-11T18:00:35Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-12T09:00:00Z }
 sources:
   - id: endpoint
     resource: src/IdNet.Server/Web/Downloads.cs
@@ -24,9 +24,12 @@ sources:
   - id: api
     resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
     title: Admin read + write routes (PUT artifact, POST publish, DELETE version)
-  - id: ui
-    resource: src/IdNet.Server/Web/static/app.js
-    title: Downloads card — folder pick, per-file PUT progress, publish, delete-version
+  - id: ui-card
+    resource: src/IdNet.Server/Web/ui/src/components/DownloadsModal.tsx
+    title: Admin Downloads card (React) — folder pick, per-file PUT progress, publish, delete-version
+  - id: ui-index
+    resource: src/IdNet.Server/Web/ui/src/downloads.tsx
+    title: Public downloads index page (React/Vite single-file build) — fetches manifest.json client-side and renders versions/artifacts/sha256 with the latest badge
   - id: program
     resource: src/IdNet.Server/Program.cs
     title: Flag/env resolution (--dl, --dl-dir), holder + announcement wiring
@@ -43,7 +46,7 @@ It is a **separate Kestrel app** (`DownloadsServer`, `src/IdNet.Server/Web/Downl
 
 | Route | Serves |
 |---|---|
-| `/downloads/` | embedded browsable index page (`Web/static/downloads.html`, `{{VERSIONS}}` substituted at serve time) listing versions/artifacts/sha256 with a "latest" badge — rendered from the catalog |
+| `/downloads/` | embedded browsable index page (`Web/static/downloads.html`, a React/Vite single-file build committed from `ui/`) served verbatim — the shell fetches `/downloads/manifest.json` client-side and renders versions/artifacts/sha256 with a "latest" badge; no serve-time substitution anymore |
 | `/downloads/manifest.json` | bytes of `<dl-dir>/manifest.json` verbatim (404 when absent) |
 | `/downloads/{version}/{file}` | one artifact: streamed straight from disk with exact Content-Length |
 

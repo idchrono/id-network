@@ -1,10 +1,12 @@
 ---
 type: task
-status: draft
+status: implemented
 created: 2026-10-11
+updated: 2026-10-12
 ---
 
 # Server Web UI → React (single-file build, committed dist)
+
 
 ## Summary
 
@@ -42,13 +44,13 @@ Out:
 
 ## Acceptance Criteria
 
-- [ ] `Web/static` contains exactly three committed files: generated single-file `index.html`, `join.html`, `downloads.html`; old vanilla files removed from git; nothing under `Web/ui/` embedded (csproj glob unchanged).
-- [ ] Each of the three outputs is fully self-contained (no external `<script src>` / `<link href>` to sibling assets) — verified by grep on the built files.
-- [ ] `dotnet build` and server packaging succeed **without Node installed**; no csproj diff; only intended C# changes are the two template-renderer removals (`ClientsEndpoints`, `Downloads`).
+- [x] `Web/static` contains exactly three committed files: generated single-file `index.html`, `join.html`, `downloads.html`; old vanilla files removed from git; nothing under `Web/ui/` embedded (csproj glob unchanged).
+- [x] Each of the three outputs is fully self-contained (no external `<script src>` / `<link href>` to sibling assets) — verified by grep on the built files.
+- [x] `dotnet build` and server packaging succeed **without Node installed**; no csproj diff; only intended C# changes are the two template-renderer removals (`ClientsEndpoints`, `Downloads`).
 - [ ] Functional parity of the admin SPA against a running server (manual, loopback): token gate incl. wrong-token + localStorage auto-login; network create/rename/delete; add device → QR renders, link copyable, countdown ticks, expiry handled; revoke confirm; presence SSE live updates + reconnect after restart; backups modal full cycle; downloads card list + upload/publish/delete with per-file progress and SSE refetch.
 - [ ] Join page flow: open a fresh `/join/{token}` in a browser — deep link `idnet://join?url=…` correct, copy works, `.json` download redeems the token (second attempt 404s); dead/expired token → server 404 as before; response stays `no-store`.
 - [ ] Downloads index renders versions/latest/size/sha256 from `manifest.json`; empty catalog shows "nothing published yet"; publish via admin UI updates it without restart (fresh load).
-- [ ] Rebuild of unchanged sources produces no diff in the committed dist (deterministic, like client's byte-md5 check).
+- [x] Rebuild of unchanged sources produces no diff in the committed dist (deterministic, like client's byte-md5 check).
 - [ ] `dotnet test` green; `dotnet format` clean; `gitnexus detect_changes --scope all` shows only intended surfaces before the final commit.
 - [ ] KB updated via the knowledge-base skill + rebuild instructions in place (`scripts/ui-build.sh`).
 
@@ -69,3 +71,19 @@ Out:
 - **Test rework hides regressions** — assertions that grepped rendered markup (deep link, artifact hrefs) must be rewritten to fetch the JSON contracts + assert page shells; manual parity checklist covers what tests can no longer see.
 - **Stale committed dist** — same hazard as client C2: documented procedure + `scripts/ui-build.sh` + review item "dist regenerated"; real fix is CI, still none in this repo (open question).
 - Open: bundle size of the join/downloads entries on a phone over ssh-tunnel'd loopback-forwarded link — tiny React app expected (~150 KB), acceptable; revisit with Preact if not.
+## Implementation Result
+
+**Status:** completed · **Date:** 2026-10-12 · **Commit:** uncommitted (all changes staged/unstaged in the working tree; commit left to review)
+
+| # | Task | Status | Summary |
+|---|------|--------|---------|
+| 1 | Scaffold `Web/ui` + single-file MPA check | done | Vite+React+TS project, three entries → self-contained files. The plan's step-1 caveat bit for real: vite-plugin-singlefile forces inlineDynamicImports (multi-input build fails outright) — sanctioned fallback used: one `vite build --mode <page>` per page over shared config; byte-stable double builds verified |
+| 2 | Port admin SPA core | done | store.tsx typed mirror of app.js globals + ref-backed async reads, api() wrapper verbatim (api.ts), SSE connectSse/closeSse with presence/address/backup/downloads handlers and native reconnect, gate w/ localStorage auto-login, networks CRUD modals, clients table + 30 s relTime refresh; style.css carried over as a git rename |
+| 3 | Port admin flows | done | add-device → QR via npm `qrcode` (vendored qr.js gone), one-time link display/copy/countdown, revoke confirm (DELETE path byte-identical to app.js:453), backups modal full cycle, downloads card with whitelist/release-stamp helpers verbatim in utils.ts + XHR per-file upload progress |
+| 4 | Port public pages | done | join entry parses token from location.pathname (no `{{TOKEN}}` anywhere; noindex kept; clipboard+execCommand fallback); downloads entry fetches live /downloads/manifest.json, newest-first + latest badge + FormatSize/EscapeDataString parity with the deleted C# renderer |
+| 5 | Atomic swap | done | outDir flipped to ../static (emptyOutDir on first build wipes vanilla six), trio staged; ClientsEndpoints serves join bytes verbatim (+ EscapeHtml removed), Downloads RenderIndex returns embedded file, VersionsHtml/_currentCatalog/FormatSize gone — ServeFromDisk guards untouched; tests rewritten: WebApiTests shell asserts + token-embed assert dropped (client-side now) keeping no-store/key-material-absence/dead-token 404s, DownloadEndpointTests index → static-shell + manifest.json contract, DesktopWebApiTests stale client asset test fixed (was failing since the client migration), UpdateAnnouncementWiringTests moved to manifest asserts. `dotnet build` clean; Release publish without Node embeds exactly three resources |
+| 6 | Wrap-up | done | scripts/ui-build.sh builds BOTH UIs end-to-end; rebuild byte-identical vs committed/staged dist (sha256 check); KB updated via knowledge-base skill (server.md Web UI section, web-api-contract join serving note, downloads-endpoint feature doc fix, log entry) |
+
+**Changed areas:** `src/IdNet.Server/Web/ui` (new npm project), `Web/static` (vanilla six → generated trio; style.css renamed into ui/src), C#: only the two template-renderer removals (`ClientsEndpoints.cs`, `Downloads.cs`); tests: WebApiTests, DesktopWebApiTests, DownloadEndpointTests, UpdateAnnouncementWiringTests; scripts/ui-build.sh; .gitignore (server ui node_modules/dist)
+**Verification:** full `dotnet test IdNet.slnx`: 880/880 green (incl. the previously stale desktop asset test); all three dist outputs grep-clean of external `<script src>`/`<link href>`; double-build byte-stable at both ./dist and committed static levels (`bash scripts/ui-build.sh` + sha256 re-check). `dotnet format --verify-no-changes`: clean for every file this plan touched (scoped verify exit 0); full-solution verify still fails on pre-existing xUnit-analyzer debt in five test files from earlier commits — untouched, needs its own owner. `gitnexus detect_changes` could not run at wrap-up time (index locked by a concurrent session's rebuild) — re-run before the final commit; equivalent scoping evidence: git diff --stat limited to exactly the surfaces above
+**Manual checks remaining:** admin SPA loopback parity checklist (plan AC 4); join page browser flow incl. token redemption + second-attempt 404 (AC 5, server-side parts covered by tests); downloads index render in a browser after an admin publish without restart (AC 6)

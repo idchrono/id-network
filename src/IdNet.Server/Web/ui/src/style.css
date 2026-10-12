@@ -142,3 +142,6 @@ canvas.qr {
 @media (max-width: 760px) {
   main { grid-template-columns: 1fr; }
 }
+
+/* the React root wrapper (vanilla index.html had no such element) — keeps .gate height:100% and layout identical */
+#root { display: contents; }

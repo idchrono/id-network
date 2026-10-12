@@ -317,7 +317,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal("no-store", res.Headers.CacheControl?.ToString());
         var html = await res.Content.ReadAsStringAsync();
         Assert.Contains("text/html", res.Content.Headers.ContentType?.ToString());
-        Assert.Contains(token, html); // the token is embedded for the page's own url checks
+        // No server-side token substitution anymore: the generated page reads its own token from location.pathname.
         Assert.Contains("Open in idnet app", html);
         Assert.Contains("idnet://join?url=", html); // the deep link the page builds
         Assert.DoesNotContain("nodeKeyHex", html);
@@ -631,8 +631,10 @@ public class WebApiTests : IAsyncLifetime
         using var res = await SendAsync(HttpMethod.Get, "/");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         var html = await res.Content.ReadAsStringAsync();
-        Assert.Contains("mesh control", html);
-        Assert.Contains("app.js", html);
+        Assert.Contains("text/html", res.Content.Headers.ContentType?.ToString());
+        Assert.Contains("mesh control", html); // masthead/title survives inside the inlined bundle
+        Assert.Contains("<script", html);      // self-contained shell: JS is inline, no sibling assets (task 05 swap)
+        Assert.DoesNotContain("app.js", html); // the vanilla siblings are gone from the served page
     }
 
     /// <summary>Stand-in for the transitional single-network admin: network writes are 501 (the real deployment

@@ -1,0 +1,286 @@
+// app.js downloads dialog (:564-765, server-global; plan client-auto-update + release-upload-web-ui). The store's
+// openDownloads() GETs and mounts this card fresh — vanilla rebuilt the whole DOM node on every refresh (button click,
+// delete/publish follow-up, SSE `downloads` event), so local upload state resets exactly like its replaceChildren did.
+import { useEffect, useRef, useState } from "react";
+import type { DownloadVersion, DownloadsResponse, StagedArtifactResult } from "../types";
+import { ARTIFACT_NAMES, detectReleaseStamp, formatBytes } from "../utils";
+import { useAdmin } from "../store";
+
+// app.js:591-607 putArtifact — PUT one raw artifact. XMLHttpRequest is the only browser API with upload.onprogress
+// (fetch has none); the Authorization header is the same Bearer token api() sends (XHR can set it, EventSource could not).
+function putArtifact(
+    token: string | null, // read at call time like vanilla's state.token (:594)
+    showGate: (message?: string) => void,
+    version: string,
+    file: File,
+    onProgress: (loaded: number) => void,
+): Promise<StagedArtifactResult> {
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", `/api/downloads/artifact/${encodeURIComponent(version)}/${encodeURIComponent(file.name)}`);
+        xhr.setRequestHeader("Authorization", "Bearer " + token); // :594 — vanilla concatenated the token even when null
+        xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable) onProgress(ev.loaded); // :596
+        };
+        xhr.onerror = () => reject(new Error("upload failed — network")); // :597 verbatim message
+        xhr.onload = () => {
+            let data: unknown = null;
+            try {
+                data = JSON.parse(xhr.responseText) as unknown; // :600 vanilla tolerated a non-JSON body → null
+            } catch {
+                data = null;
+            }
+            if (xhr.status === 401) {
+                showGate("token rejected — enter a valid admin token"); // :601 same bounce api() does, then rejects like it
+                reject(new Error("unauthorized"));
+                return;
+            }
+            if (xhr.status >= 200 && xhr.status < 300) {
+                resolve(data as StagedArtifactResult); // :602 — vanilla resolved the parsed body unguarded too
+                return;
+            }
+            reject(new Error((data as { error?: string } | null)?.error || "HTTP " + xhr.status)); // :603 the server's message names the offending artifact/version
+        };
+        xhr.send(file); // raw bytes, no Content-Type — matches vanilla exactly (:605)
+    });
+}
+
+// app.js uploadSection (:613-680): folder pick → whitelist/stamp review before any request → per-file PUT progress →
+// POST publish (manifest text rides along so the SERVER does the sha256/size cross-check — no WebCrypto here). Controls
+// disable while a run is in flight (the backups "create now" convention); 409/400 answers surface verbatim inline.
+function UploadSection() {
+    const { api, toast, showGate, openDownloads, store } = useAdmin();
+    // picked equivalent (:620) — set only by a valid pick; cleared by any new pick. hasManifest keeps the info line's
+    // wording from manifestFile presence (an unreadable one still counts as seen but skips the cross-check like a missing one).
+    const [review, setReview] = useState<{ version: string; files: File[]; manifestText: string | null; hasManifest: boolean } | null>(null);
+    const [errText, setErr] = useState(""); // app.js:619 inline error p
+    const [rows, setRows] = useState<File[] | null>(null); // progress lines (:654) — rendered once a run starts; text mutated per XHR like vanilla
+    const [running, setRunning] = useState(false); // :653 disables pick+publish for one run in flight (the server single-flights publishes anyway)
+
+    const pickRef = useRef<HTMLInputElement>(null);
+    useEffect(() => {
+        // app.js:614 — the directory-pick attribute is non-standard, set it imperatively like vanilla did.
+        pickRef.current?.setAttribute("webkitdirectory", "");
+    }, []);
+
+    const rowRefs = useRef<(HTMLParagraphElement | null)[]>([]); // :658 mutates line.textContent from upload.onprogress directly
+
+    return (
+        <div>
+            {/* app.js:673 explainer, verbatim */}
+            <p>Publish a staged release folder built locally: a release-&lt;stamp&gt;/ folder holding the artifacts + manifest.json, or a publish dir holding a &lt;stamp&gt;/ subdir + root manifest.json. Only the known client artifact names are uploaded; everything else is skipped.</p>
+            <div className="field">
+                <label>release folder</label>
+                {/* app.js:614 — file input with webkitdirectory (set via effect above); disabled only while a run flies (:653) */}
+                <input
+                    ref={pickRef}
+                    type="file" // app.js:614 — directory picker; webkitdirectory set via the effect above, no other attrs (vanilla had none)
+                    disabled={running}
+                    onChange={(e) => {
+                        const pick = e.target;
+                        setReview(null); // :623 — any new pick clears the previous review, progress and error line
+                        setRows(null);
+                        setErr("");
+                        void (async () => {
+                            const files = Array.from(pick.files || []); // :625
+                            const artifacts: File[] = [];
+                            let manifestFile: File | null = null;
+                            let version: string | null = null;
+                            for (const f of files) {
+                                const segments = (f.webkitRelativePath || f.name).split("/"); // :630 — the picked folder is segments[0]
+                                const base = segments[segments.length - 1];
+                                if (base === "manifest.json") {
+                                    if (!manifestFile) manifestFile = f; // :632 first one wins, continue either way
+                                    continue;
+                                }
+                                if (!ARTIFACT_NAMES.includes(base)) continue; // :633 — .stamped, idnet-server, strays: silently skipped
+                                artifacts.push(f);
+                                if (!version) version = detectReleaseStamp(segments); // :635 first artifact's folder decides
+                            }
+                            if (artifacts.length === 0) {
+                                setErr("no whitelisted client artifacts in that folder — pick the release folder itself"); // :637 verbatim
+                                return;
+                            }
+                            if (!version) {
+                                setErr("no release stamp (YYYY.MM.DD.HHMMSS) in the picked folder or subdir name"); // :638 verbatim
+                                return;
+                            }
+                            let manifestText: string | null = null;
+                            if (manifestFile) {
+                                try {
+                                    manifestText = await manifestFile.text(); // :640 unreadable manifest: skip the cross-check like a missing one
+                                } catch {
+                                    manifestText = null;
+                                }
+                            }
+                            setReview({ version, files: artifacts, manifestText, hasManifest: manifestFile !== null }); // :641-642 enables publish
+                        })();
+                    }}
+                />
+            </div>
+            {/* app.js info (:623 cleared per pick; :643-646 review summary once a pick validates) */}
+            {review && (
+                <>
+                    <p>{`release ${review.version} — ${review.files.length} artifact(s)${review.hasManifest ? " + manifest.json (the server will cross-check it)" : ""}:`}</p>
+                    {review.files.map((f, i) => (
+                        // vanilla appended one p.mono.dim per file (:645); keyed by name — the whitelist has no duplicates
+                        <p className="mono dim" key={i}>
+                            {f.name + " · " + formatBytes(f.size)}
+                        </p>
+                    ))}
+                </>
+            )}
+            {/* app.js progress (:623 cleared per pick; :654 one p.mono line per file, textContent mutated by upload.onprogress) */}
+            {rows && (
+                <div>
+                    {rows.map((f, i) => (
+                        // vanilla appended `name · 0 / size` when the run started (:654); refs let onProgress mutate lines like it did
+                        <p className="mono" key={i} ref={(el) => void (rowRefs.current[i] = el)}>
+                            {f.name + " · 0 / " + formatBytes(f.size)}
+                        </p>
+                    ))}
+                </div>
+            )}
+            {/* app.js:677 btns order — publish, err */}
+            <div className="btns">
+                <button
+                    className="primary" // :617-618 disabled until a valid pick; one run in flight (:653)
+                    disabled={review === null || running}
+                    onClick={() => {
+                        if (!review) return; // :649 — vanilla's `if (!picked) return` guard, re-checked at click time
+                        setErr("");
+                        const { version, files, manifestText } = review;
+                        const token = store.token; // read now like vanilla reading state.token inside putArtifact (:594-595)
+                        setRunning(true); // :653 — publish.disabled + pick.disabled for the run's duration (success remounts via openDownloads())
+                        setRows(files.slice()); // :654 render one progress line per file before any request goes out
+                        void (async () => {
+                            try {
+                                for (let i = 0; i < files.length; i++) {
+                                    const f = files[i];
+                                    await putArtifact(token, showGate, version, f, (loaded) => {
+                                        // :658 — direct textContent mutation per progress event, exactly like vanilla's rows[i]
+                                        const line = rowRefs.current[i];
+                                        if (line) line.textContent = f.name + " · " + formatBytes(loaded) + " / " + formatBytes(f.size);
+                                    });
+                                    const doneLine = rowRefs.current[i]; // :659 — same ref pattern for the final "staged" write
+                                    if (doneLine) doneLine.textContent = f.name + " · staged";
+                                }
+                                const res = await api<DownloadVersion>("/api/downloads/publish", { // response is the published release's row (contract: same shape as versions[])
+                                    method: "POST",
+                                    body: JSON.stringify({ version, manifest: manifestText || undefined }), // :661 — empty/absent manifest skips the cross-check server-side
+                                });
+                                toast(`published ${res.version} — ${res.artifacts.length} artifact(s), now latest`); // :662 verbatim shape
+                            } catch (e) {
+                                setErr((e as Error).message); // :663-665 surface 409/400 answers verbatim, re-enable both controls…
+                                setRunning(false);
+                                return; // …and keep the card + progress lines visible like vanilla did (:666)
+                            }
+                            openDownloads(); // :668 — re-render: the published release appears in the table below, marked latest
+                        })();
+                    }}
+                >
+                    upload &amp; publish {/* app.js:617 label */}
+                </button>
+                <p className="error">{errText}</p>
+            </div>
+        </div>
+    );
+}
+
+export default function DownloadsCard({ data }: { data: DownloadsResponse }) {
+    const { api, toast, closeModal, openDownloads } = useAdmin(); // store.openDownloads — the SSE `downloads` event re-runs it while this card is open (:219-222)
+
+    return (
+        <div className="card">
+            {!data.enabled ? (
+                // app.js:692-703 endpoint-off state — where artifacts live and how to turn it on; no publish surface until then
+                <>
+                    <h2>downloads</h2>
+                    <p>{`The download endpoint is off — clients cannot fetch artifacts from this server. Start it with --dl [PORT] (default 8789), or set IDNET_DL=1 (+ IDNET_DL_PORT, IDNET_DL_DIR) in the service unit; artifacts live in ${data.dir} and are published from this ui once it is on.`}</p>
+                    <div className="btns">
+                        <button className="ghost" onClick={closeModal}>
+                            close
+                        </button>
+                    </div>
+                </>
+            ) : (
+                <>
+                    {/* app.js:756-763 enabled card order — h2, intro p, versions, upload section, btns(close) */}
+                    <h2>downloads</h2>
+                    <p>{`Published client artifacts from ${data.dir} — newest first. Releases are published and rolled back right here.`}</p>
+                    {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line, verbatim
+                        <p>{`The download endpoint is on but ${data.dir} has no published versions yet — pick a staged release folder below to publish one.`}</p>
+                    ) : (
+                        <table>
+                            {/* app.js:710 header row */}
+                            <thead>
+                                <tr>
+                                    <th>version</th>
+                                    <th>platform</th>
+                                    <th>file</th>
+                                    <th>size</th>
+                                    <th>sha-256</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {data.versions.map((v) =>
+                                    v.artifacts.map((a, i) => (
+                                        // app.js:714-749 — one row per artifact; the first carries a version cell spanning them all
+                                        <tr key={v.version + "/" + a.file}>
+                                            {i === 0 && (
+                                                /* :720-734 — version cell spans the release's artifacts, latest marker when offered */
+                                                <td className="mono dim" rowSpan={v.artifacts.length}>
+                                                    {v.version}
+                                                    {v.latest ? <span className="badge latest">latest</span> : null}{" "}
+                                                    {/* app.js:723-732 rollback delete; the confirm names the silent re-announce when deleting latest (:726-728) */}
+                                                    <button
+                                                        className="ghost danger"
+                                                        title="roll this release back — drop its version dir and manifest entry" // :724 verbatim
+                                                        onClick={() => {
+                                                            const rollback = v.latest ? " It is the latest: after deletion the next-newest version is silently re-announced to new registrations." : "";
+                                                            if (!confirm(`delete release ${v.version}? its artifacts and manifest entry go away — this cannot be undone.${rollback}`)) return; // native confirm like vanilla's global one (:728)
+                                                            void api(`/api/downloads/${encodeURIComponent(v.version)}`, { method: "DELETE" }).then(
+                                                                () => {
+                                                                    toast("deleted " + v.version); // :730-731 chain verbatim
+                                                                    openDownloads();
+                                                                },
+                                                                (e: Error) => toast(e.message, true),
+                                                            );
+                                                        }}
+                                                    >
+                                                        delete
+                                                    </button>
+                                                </td>
+                                            )}
+                                            <td>{a.platform}</td> {/* app.js:743 */}
+                                            <td className="mono dim">{a.file}</td>
+                                            <td className="dim">{formatBytes(a.size)}</td>
+                                            <td>
+                                                {/* :736-741 — clients verify downloads against this hash; it rides the authenticated control channel, not just this page */}
+                                                <span className="mono dim">{a.sha256.slice(0, 16) + "…"}</span>{" "}
+                                                <button
+                                                    className="ghost" // :738-740 copy button — vanilla's title attr verbatim
+                                                    title="copy the full sha-256"
+                                                    onClick={() => void navigator.clipboard.writeText(a.sha256).then(() => toast("sha-256 copied"))}
+                                                >
+                                                    copy
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    )),
+                                )}
+                            </tbody>
+                        </table>
+                    )}
+                    <h3>upload release</h3> {/* app.js:760 */}
+                    <UploadSection />
+                    <div className="btns">
+                        <button className="ghost" onClick={closeModal}>
+                            close
+                        </button>
+                    </div>
+                </>
+            )}
+        </div>
+    );
+}

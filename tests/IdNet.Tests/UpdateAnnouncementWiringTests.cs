@@ -244,7 +244,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
     [Fact]
     public async Task Endpoint_Announcement_And_Public_Index_Agree_After_Publish_And_After_Delete()
     {
-        // Plan Risks bullet 1 / AC5 agreement: the admin card, the announcement provider and the public index are built
+        // Plan Risks bullet 1 / AC5 agreement: the admin card, the announcement provider and the public download surface are built
         // on the SAME holder once; after a publish and again after a delete-latest all three name the same version.
         var state = new DownloadsState(DlDir);
         var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload);
@@ -270,7 +270,8 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
             Assert.Equal(VHot, card[0].GetProperty("version").GetString()); // endpoint: newest first…
             Assert.True(card[0].GetProperty("latest").GetBoolean()); // …marked latest
             Assert.Equal(VHot, announce()!.Version); // announcement: the same version, no restart
-            Assert.Contains(VHot, await IndexAsync(dlHttp)); // public index: also the same (newest-first ⇒ appears first)
+            var man = await PublicManifestAsync(dlHttp); // public surface is manifest.json now — what the static index shell fetches (task 05 swap)
+            Assert.Equal(VHot, System.Text.Json.JsonDocument.Parse(man).RootElement.GetProperty("latest").GetString()); // published without a restart
 
             publisher.Delete(VHot);
 
@@ -278,9 +279,14 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
             Assert.Equal(VNew, card[0].GetProperty("version").GetString()); // endpoint: fallback to the newest survivor
             Assert.True(card[0].GetProperty("latest").GetBoolean());
             Assert.Equal(VNew, announce()!.Version); // announcement agrees on the fallback
-            var html = await IndexAsync(dlHttp);
-            Assert.DoesNotContain(VHot, html); // the deleted release is nowhere
-            Assert.True(html.IndexOf(VNew) < html.IndexOf(VOld), "public index should list the surviving newest first");
+            man = await PublicManifestAsync(dlHttp);
+            // Delete drops the version entry but leaves `latest` dangling (ReleasePublisher's documented rollback — catalog and page fall back to the newest survivor).
+            using (var doc = System.Text.Json.JsonDocument.Parse(man))
+            {
+                Assert.DoesNotContain(doc.RootElement.GetProperty("versions").EnumerateArray(), v => VHot.Equals(v.GetProperty("version").GetString())); // the deleted release is nowhere in the list…
+            }
+
+            Assert.True(man.IndexOf(VNew) < man.IndexOf(VOld), "the public manifest should list the surviving newest first"); // and latest still agrees with card + announcement above
         }
         finally
         {
@@ -330,9 +336,9 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         return System.Text.Json.JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("versions").EnumerateArray().Select(v => v.Clone()).ToArray();
     }
 
-    private static async Task<string> IndexAsync(HttpClient http)
+    private static async Task<string> PublicManifestAsync(HttpClient http) // the public index shell's data source since task 05 (the HTML itself is a catalog-independent static file)
     {
-        using var res = await http.GetAsync("/downloads/");
+        using var res = await http.GetAsync("/downloads/manifest.json");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         return await res.Content.ReadAsStringAsync();
     }

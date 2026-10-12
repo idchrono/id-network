@@ -4,7 +4,7 @@ title: Web management API contract
 description: REST/SSE JSON shapes for the server web UI, client CRUD, join links, backups, release downloads, and DNS-by-name semantics.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/opencode-qwen3.8-flash, at: 2026-10-11T18:00:35Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-12T09:00:00Z }
 ---
 
 # Web management API — contract (T0)
@@ -142,7 +142,9 @@ event on `GET /api/events`.
 
 ### GET /join/{token} — join page (public)
 
-Serves the embedded `static/join.html` with the token substituted in. **No admin auth, no config content** — the
+Serves the embedded `static/join.html` verbatim — a React/Vite single-file build (sources in `src/IdNet.Server/Web/ui`,
+committed into `Web/static`; C# no longer substitutes templates, the page reads its own token client-side from
+`location.pathname`). **No admin auth, no config content** — the
 page only offers "Open in idnet app" (`idnet://join?url=<origin>/join/<token>/config`, built client-side from
 `location.origin` so reverse-proxied hosts work), "Download config (.json)" (an `<a href="…/config" download>`) and
 "Copy link". `Cache-Control: no-store`. Viewing the page does **not** consume the token. `404` for an unknown token.

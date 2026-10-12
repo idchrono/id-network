@@ -4,12 +4,13 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using IdNet.Server.Web;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The public /downloads endpoint (plan client-auto-update task 02) over real HTTP against a temp downloads dir — the server's ONE public surface on its own port. Pins what may and may not exist there: index page from the catalog, manifest.json bytes straight off disk, artifact bytes + exact Content-Length,
+/// <summary>The public /downloads endpoint (plan client-auto-update task 02) over real HTTP against a temp downloads dir — the server's ONE public surface on its own port. Pins what may and may not exist there: static index shell (catalog-independent since task 05), manifest.json bytes straight off disk, artifact bytes + exact Content-Length,
 /// 404s for unknown versions/files and traversal attempts (nothing outside &lt;dl-dir&gt; is ever served), no admin route leaking onto the port. The disabled-by-default criterion is checked with a real process: a server started without --dl/IDNET_DL opens no listener on the default dl port, an enabled one binds its requested port.</summary>
 public class DownloadEndpointTests : IAsyncLifetime
 {
@@ -92,21 +93,37 @@ public class DownloadEndpointTests : IAsyncLifetime
     // ---- index page ---------------------------------------------------------------------------
 
     [Fact]
-    public async Task Index_Page_Lists_Published_Versions_With_Links_And_Sha256()
+    public async Task Index_Page_Is_A_Static_Shell_The_Catalog_Never_Touches()
     {
         using var res = await _http!.GetAsync("/downloads/");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         Assert.Contains("text/html", res.Content.Headers.ContentType?.ToString());
 
+        // The index is the embedded single-file shell (task 05 swap): identical bytes whatever the catalog holds.
         var html = await res.Content.ReadAsStringAsync();
-        // Both published versions are listed — newest first (the catalog's contract).
-        int iNew = html.IndexOf(VNew), iOld = html.IndexOf(VOld);
-        Assert.True(iNew >= 0 && iOld > iNew, "expected both versions on the page, newest first");
-        // The link a browser/client follows to fetch an artifact.
-        Assert.Contains($"/downloads/{VNew}/idnet-client-linux-x64", html);
-        // And its sha256 (the value clients verify against).
-        Assert.Contains(Convert.ToHexString(SHA256.HashData(_newArtifact)).ToLowerInvariant(), html);
-        Assert.Contains("latest", html); // the manifest's latest marker is surfaced
+        Assert.DoesNotContain(VNew, html);
+        Assert.DoesNotContain(VOld, html);
+
+        var emptyDir = Path.Combine(_root, "empty-dl"); // under _root — DisposeAsync removes it with everything else
+        Directory.CreateDirectory(emptyDir);
+        await using var emptyServer = new DownloadsServer(new DownloadsOptions(0, emptyDir, DownloadsCatalog.Load(emptyDir)));
+        emptyServer.Start();
+        int emptyPort = new Uri(emptyServer.BaseUrl).Port; // AnyIP bind — dial loopback like InitializeAsync does
+        using var emptyHttp = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{emptyPort}/"), Timeout = TimeSpan.FromSeconds(5) };
+        using var emptyRes = await emptyHttp.GetAsync("/downloads/");
+        Assert.Equal(HttpStatusCode.OK, emptyRes.StatusCode);
+        Assert.Contains("text/html", emptyRes.Content.Headers.ContentType?.ToString());
+        Assert.Equal(html, await emptyRes.Content.ReadAsStringAsync()); // same bytes for an empty catalog
+
+        // The versions/latest/sha256 data the old server-rendered page carried now lives on manifest.json (verbatim serving: Manifest_Json_Serves_The_On_Disk_Bytes_Verbatim).
+        using var man = await _http.GetAsync("/downloads/manifest.json");
+        Assert.Equal(HttpStatusCode.OK, man.StatusCode);
+        using var doc = JsonDocument.Parse(await man.Content.ReadAsStringAsync());
+        Assert.Equal(VNew, doc.RootElement.GetProperty("latest").GetString()); // the manifest's latest marker survives
+        var versions = doc.RootElement.GetProperty("versions").EnumerateArray().Select(v => v.GetProperty("version").GetString()).ToArray();
+        Assert.Contains(VOld, versions);
+        Assert.Contains(VNew, versions);
+        Assert.Contains(Convert.ToHexString(SHA256.HashData(_newArtifact)).ToLowerInvariant(), await man.Content.ReadAsStringAsync()); // sha256 clients verify against
     }
 
     // ---- manifest + artifacts -------------------------------------------------------------------

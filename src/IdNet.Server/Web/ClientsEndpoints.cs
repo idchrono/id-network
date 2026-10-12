@@ -89,13 +89,13 @@ internal static class ClientsEndpoints
                 return Results.NotFound();
             }
 
-            if (ui.TryGet("join.html") is not { } template)
+            if (ui.TryGet("join.html") is not { } page)
             {
                 return Results.NotFound();
             }
 
-            var page = System.Text.Encoding.UTF8.GetString(template).Replace("{{TOKEN}}", EscapeHtml(token));
-            return Results.Content(page, "text/html; charset=utf-8");
+            // Verbatim bytes — the generated single-file page reads its own token from location.pathname.
+            return Results.Content(System.Text.Encoding.UTF8.GetString(page), "text/html; charset=utf-8");
         });
 
         app.MapGet("/join/{token}/config", (HttpContext ctx, string token) =>
@@ -115,8 +115,6 @@ internal static class ClientsEndpoints
             ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"idnet-{cfg.Name ?? "device"}.json\"";
             return Results.File(System.Text.Encoding.UTF8.GetBytes(cfg.ToJson()), "application/json");
         });
-
-        static string EscapeHtml(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
 
         // Configured clients merged with live presence (joined by nodeIdHex): the UI's clients table.
         app.MapGet("/api/networks/{id}/clients", (HttpContext ctx, string id) =>

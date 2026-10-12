@@ -713,9 +713,10 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Index_And_Assets_Are_Served_From_The_Binary()
     {
-        Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync("/")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync("style.css")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await _http.GetAsync("app.js")).StatusCode);
+        // Single-file bundle (client React migration): the page inlines its JS — there are no sibling assets to serve.
+        using var res = await _http.GetAsync("/");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Contains("<script", await res.Content.ReadAsStringAsync());
         Assert.Equal(HttpStatusCode.NotFound, (await _http.GetAsync("nope.js")).StatusCode);
     }
 

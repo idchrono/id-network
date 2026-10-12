@@ -9,9 +9,9 @@ using Microsoft.Extensions.Logging;
 namespace IdNet.Server.Web;
 
 /// <summary>Options for the public download endpoint (plan client-auto-update): a minimal second WebApplication serving ONLY /downloads/*, bound to AnyIP:<port>. It is deliberately separate from <see cref="WebServer"/> — which must never bind a
-/// public or mesh interface — so no admin route can leak onto this port. Port 0 = an ephemeral one (tests). The catalog feeds the index page; the bytes themselves are served straight from disk.
-/// <see cref="State"/> (plan release-upload-web-ui task 03) is the mutable holder shared with the admin card and the announcement — when set, the index renders the <em>current</em> catalog per request, so a publish is public without a
-/// restart; when null, <see cref="Catalog"/> is the fixed view (the pre-holder shape, still used by tests).</summary>
+/// public or mesh interface — so no admin route can leak onto this port. Port 0 = an ephemeral one (tests). The index page is a static shell that fetches manifest.json client-side; the bytes themselves are served straight from disk.
+/// <see cref="State"/> (plan release-upload-web-ui task 03) is the mutable holder shared with the admin card and the announcement — when set, a publish is public without a
+/// restart (the page's live manifest fetch sees it); when null, <see cref="Catalog"/> is the fixed view (the pre-holder shape, still used by tests).</summary>
 public sealed record DownloadsOptions(int Port, string Dir, DownloadsCatalog Catalog, DownloadsState? State = null);
 
 /// <summary>The server's ONE public HTTP surface (plan client-auto-update): a browsable index at /downloads/, manifest.json and versioned artifacts under /downloads/{version}/{file}, all served with path-traversal guards. No auth — the
@@ -21,7 +21,6 @@ public sealed class DownloadsServer : IAsyncDisposable
     private readonly WebApplication _app;
 
     private readonly string _dir; // full path of the downloads dir — every served byte must stay inside it
-    private readonly Func<DownloadsCatalog> _currentCatalog; // the per-request read: the holder's Current when wired, the fixed catalog otherwise
     private readonly byte[]? _indexTemplate;
 
     public DownloadsServer(DownloadsOptions o)
@@ -32,7 +31,6 @@ public sealed class DownloadsServer : IAsyncDisposable
         _app = builder.Build();
 
         _dir = Path.GetFullPath(o.Dir);
-        _currentCatalog = o.State is { } st ? () => st.Current : () => o.Catalog;
         var ui = EmbeddedUi.Load(typeof(DownloadsServer).Assembly);
         _indexTemplate = ui.TryGet("downloads.html"); // embedded like the admin UI — the single-binary deploy stays intact
 
@@ -59,7 +57,7 @@ public sealed class DownloadsServer : IAsyncDisposable
         _app.MapGet("/downloads/{version}/{file}", (string version, string file) => ServeFromDisk("application/octet-stream", version, file));
     }
 
-    /// <summary>The browsable index: the embedded template with {{VERSIONS}} substituted from the catalog — versions newest-first, latest marked.</summary>
+    /// <summary>The browsable index: the embedded single-file shell, served verbatim — version data is fetched by the page itself from /downloads/manifest.json.</summary>
     private IResult RenderIndex()
     {
         if (_indexTemplate is null)
@@ -67,44 +65,8 @@ public sealed class DownloadsServer : IAsyncDisposable
             return Results.NotFound(); // cannot happen — downloads.html ships in the binary; symmetry with the join page
         }
 
-        var html = Encoding.UTF8.GetString(_indexTemplate).Replace("{{VERSIONS}}", VersionsHtml());
+        var html = Encoding.UTF8.GetString(_indexTemplate);
         return Results.Content(html, "text/html; charset=utf-8");
-    }
-
-    private string VersionsHtml()
-    {
-        var catalog = _currentCatalog(); // per-request read of the CURRENT catalog (plan task 03) — a publish changes this page without a restart
-
-        if (catalog.IsEmpty)
-        {
-            return "<p class=\"empty\">nothing published yet</p>";
-        }
-
-        var sb = new StringBuilder();
-        foreach (var v in catalog.Versions) // newest first — the catalog's contract
-        {
-            bool latest = catalog.Latest is not null && v.Version == catalog.Latest.Version;
-            sb.Append("<section class=\"ver\"><h2>").Append(EscapeHtml(v.Version));
-            if (latest)
-            {
-                sb.Append(" <span class=\"badge\">latest</span>");
-            }
-
-            sb.Append("</h2><table><tr><th>platform</th><th>file</th><th>size</th><th>sha256</th></tr>");
-            foreach (var a in v.Artifacts)
-            {
-                var href = $"/downloads/{Uri.EscapeDataString(v.Version)}/{Uri.EscapeDataString(a.File)}";
-                sb.Append("<tr><td>").Append(EscapeHtml(a.Platform))
-                  .Append("</td><td class=\"mono\"><a href=\"").Append(href).Append("\">").Append(EscapeHtml(a.File)).Append("</a></td>")
-                  .Append("<td class=\"num\">").Append(FormatSize(a.Size)).Append("</td>")
-                  .Append("<td class=\"sha\" title=\"").Append(EscapeHtml(a.Sha256)).Append("\">").Append(EscapeHtml(a.Sha256))
-                  .Append("</td></tr>");
-            }
-
-            sb.Append("</table></section>");
-        }
-
-        return sb.ToString();
     }
 
     /// <summary>Serves bytes straight from disk (manifest.json + artifacts): every segment is validated and the resolved path re-checked against the downloads dir, so no request can read outside it. A traversal attempt or an unknown version/file → 404, never a 500.</summary>
@@ -152,15 +114,4 @@ public sealed class DownloadsServer : IAsyncDisposable
         s != ".." &&
         s.IndexOf('/') < 0 &&
         s.IndexOf('\\') < 0;
-
-    /// <summary>HTML-escape for the substituted page (same set as ClientsEndpoints' join page).</summary>
-    private static string EscapeHtml(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
-
-    /// <summary>Human-readable size for the index table (display only — manifest.json carries the exact byte count).</summary>
-    private static string FormatSize(long bytes) => bytes switch
-    {
-        >= 1024 * 1024 => $"{bytes / (double)(1024 * 1024):F1} MB",
-        >= 1024 => $"{bytes / 1024.0:F0} KB",
-        _ => $"{bytes} B",
-    };
 }

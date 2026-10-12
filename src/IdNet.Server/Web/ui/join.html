@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>idnet — join a network</title>
+<style>
+  /* Self-contained on purpose: this page is opened on a phone straight from the camera (no admin session,
+     no app assets assumed). Palette matches the admin ui. */
+  :root {
+    --bg: #101418; --panel: #171d24; --panel-2: #1d252e; --line: #2a3542;
+    --text: #d7e0e9; --dim: #7d8b99; --accent: #4cc38a; --accent-dim: #2c5c46;
+    --warn: #e0b34c; --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: var(--bg); color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 24px;
+  }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px; width: 100%; max-width: 440px; }
+  h1 { font-size: 18px; margin: 0 0 2px; }
+  h1 .dim { color: var(--dim); font-weight: 400; }
+  p { margin: 8px 0; font-size: 13.5px; color: var(--dim); }
+  .link {
+    font-family: var(--mono); font-size: 12px; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px;
+    word-break: break-all; user-select: all; margin: 12px 0 0;
+  }
+  .act {
+    display: block; width: 100%; text-align: center; text-decoration: none; cursor: pointer;
+    font: inherit; border-radius: 8px; padding: 12px 14px; margin-top: 10px;
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+  }
+  .act:active { border-color: var(--dim); }
+  .primary { background: var(--accent-dim); border-color: var(--accent-dim); }
+  .primary:active { background: var(--accent); color: #08130d; }
+  .warn { color: var(--warn); }
+</style>
+</head>
+<body>
+<div class="card" id="root"></div>
+<script type="module" src="/src/join.tsx"></script>
+</body>
+</html>

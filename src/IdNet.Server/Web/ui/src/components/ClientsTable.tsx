@@ -1,0 +1,118 @@
+// The clients table — app.js renderClients (:146-189) incl. exit traffic rendering (:134), the empty-state line and
+// the +30 s relative-time refresh (app.js:189). All text goes through React's escaping, like vanilla's textContent.
+import { useEffect, useState } from "react";
+import type { ClientRow, ExitTrafficStats } from "../types";
+import { formatBytes, relTime } from "../utils";
+import { useAdmin } from "../store";
+import ActionCard from "./ActionCard";
+
+export default function ClientsTable() {
+    const { store } = useAdmin();
+    // app.js:189 — re-render every 30 s (only while rows exist) so "last seen" stays honest without refetching.
+    const [, setTick] = useState(0);
+    useEffect(() => {
+        if (!store.clients.length) return;
+        const t = setInterval(() => setTick((n) => n + 1), 30_000);
+        return () => clearInterval(t);
+    }, [store.clients.length]);
+
+    // app.js:150-151 — revoked rows are filtered out of the visible list; the empty hint shows when none remain.
+    const visible = store.clients.filter((c) => !c.revoked);
+
+    return (
+        <>
+            <table id="clients">
+                <thead>
+                    <tr>
+                        <th>name</th>
+                        <th>status</th>
+                        <th>overlay ip</th>
+                        <th>version</th>
+                        <th>last seen</th>
+                        <th>exit traffic</th>
+                        <th>created</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>{visible.map((c) => <ClientRowView key={c.clientId} c={c} />)}</tbody>
+            </table>
+            <p id="clients-empty" className={"dim" + (visible.length > 0 ? " hidden" : "")}>
+                no devices in this network yet — use "+ add device" to generate a config.
+            </p>
+        </>
+    );
+}
+
+function ClientRowView({ c }: { c: ClientRow }) {
+    const { openModal } = useAdmin(); // app.js confirmRevoke(c) — the action card + DELETE it runs (:447-458)
+    return (
+        <tr className={c.revoked ? "revoked" : undefined}>
+            <td className="name">
+                {c.name}
+                {c.online && c.gateway ? (
+                    // app.js:169-172 — the exit-node badge, online gateways only.
+                    <span className="badge gw" title="this device advertises internet exit — it is an exit node for the mesh">
+                        exit
+                    </span>
+                ) : null}
+            </td>
+            <td>
+                {c.revoked ? (
+                    <span className="badge rev">revoked</span>
+                ) : (
+                    <span className={"dot " + (c.online ? "on" : "off")}>{c.online ? "● online" : "○ offline"}</span>
+                )}
+            </td>
+            <td className="mono">{c.overlayIp || "—"}</td>
+            <td className="mono dim">{c.clientVersion || "—"}</td>
+            <td className="dim">{relTime(c.lastSeenUtc)}</td>
+            <ExitTrafficCell c={c} />
+            <td className="dim">{c.createdAtUtc ? new Date(c.createdAtUtc).toLocaleDateString() : "—"}</td>
+            <td className="row-actions">
+                {!c.revoked && (
+                    // app.js:163-165 — the revoke button opens confirmRevoke's action card.
+                    <button
+                        className="ghost danger"
+                        title="revoke this device — its config stops working immediately"
+                        onClick={() => openModal("revoke-client", <RevokeClientCard c={c} />)}
+                    >
+                        revoke
+                    </button>
+                )}
+            </td>
+        </tr>
+    );
+}
+
+// app.js:134-144 renderExitTraffic — "label: ↑tx ↓rx" per exit, joined with "; ", label = the mesh client's name when known.
+function ExitTrafficCell({ c }: { c: ClientRow }) {
+    const { store } = useAdmin();
+    const traffic = c.exitTraffic;
+    if (!traffic || Object.keys(traffic).length === 0) return <td className="dim">—</td>;
+    const parts: string[] = [];
+    for (const [exitId, stats] of Object.entries<ExitTrafficStats>(traffic)) {
+        const shortId = exitId.length > 8 ? exitId.slice(0, 8) : exitId;
+        const exitClient = store.clients.find((x) => x.nodeIdHex === exitId);
+        const label = exitClient ? exitClient.name : shortId;
+        parts.push(`${label}: ↑${formatBytes(stats.txBytes)} ↓${formatBytes(stats.rxBytes)}`);
+    }
+    return <td className="mono dim">{parts.join("; ")}</td>;
+}
+
+// app.js confirmRevoke (:447-458) — the action card whose OK issues DELETE /api/networks/{id}/clients/{clientId};
+// runAction's undefined result closes it, exactly like vanilla (toast + refetch of that network first).
+function RevokeClientCard({ c }: { c: ClientRow }) {
+    const { api, toast, loadClients } = useAdmin();
+    return (
+        <ActionCard
+            title={"revoke " + c.name}
+            onOk={async () => {
+                await api(`/api/networks/${encodeURIComponent(c.networkId)}/clients/${encodeURIComponent(c.clientId)}`, { method: "DELETE" }); // app.js:453 — same request, same path encoding
+                toast("revoke " + c.name); // :454-455 verbatim order (toast before the refetch; both unawaited there, chained here)
+                void loadClients(c.networkId);
+            }}
+        >
+            <p>{`The device '${c.name}' (${c.overlayIp || "offline"}) stops working immediately — its live session is dropped and its key no longer opens new traffic. This cannot be undone (the name frees up for a new device).`}</p>
+        </ActionCard>
+    );
+}
