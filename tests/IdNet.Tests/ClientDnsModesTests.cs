@@ -330,6 +330,36 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
+    public async Task Local_Zone_Answers_Own_Name_From_Live_Session_State() // plan resolver-self-name-nxdomain (AC1/AC3): <own>.<network>.idnet → own overlay IP, verified against the server authority; unknown names still NXDOMAIN
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        const string deviceName = "self-node"; // DNS-safe label: what we register under (RegisteredName) and query for
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile(), out _);
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.Gateway, deviceName)); // default Gateway mode → zone-only resolver on loopback at DnsBindPort
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
+
+            Assert.True(fx.Server.TryResolve(NetworkInfo.DefaultNetworkId, deviceName, out var ownIp), "the registered member must resolve on the server authority");
+            Assert.NotNull(ownIp); // an overlay IP was assigned before Connected — nothing to lie about yet is not in play here
+
+            var port = engine.DnsStatus!.Port;
+            var (rcode, answers) = await QueryAsync(port, $"{deviceName}.{NetworkInfo.DefaultNetworkId}.idnet");
+            Assert.Equal(DnsWire.RcodeNoError, rcode); // AC1: the local resolver answers its OWN name…
+            Assert.Equal(Ip(ownIp!), Assert.Single(answers).A); // …with this node's current overlay IP (the server authority is the oracle)
+
+            var (missRc, _) = await QueryAsync(port, $"no-such-device.{NetworkInfo.DefaultNetworkId}.idnet");
+            Assert.Equal(DnsWire.RcodeNxDomain, missRc); // AC3: unknown device names still NXDOMAIN — self does not fabricate the rest of the zone
+
+            var (foreignRc, _) = await QueryAsync(port, "www.example.com");
+            Assert.Equal(DnsWire.RcodeRefused, foreignRc); // AC3: a zone-only resolver REFUSES non-idnet names, unchanged
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
     public async Task Pre_Resolution_Failure_Degrades_The_Session_To_Gateway()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -447,10 +477,10 @@ public sealed class ClientDnsModesTests
         };
     }
 
-    private static string? Connect(Engine engine, MeshServerFixture fx, ClientDnsMode mode)
+    private static string? Connect(Engine engine, MeshServerFixture fx, ClientDnsMode mode, string? deviceName = null) // plan resolver-self-name-nxdomain: an explicit DeviceName registers under it (RegisteredName), so the test can query its own name deterministically instead of the OS hostname
     {
-        var (cfg, _) = fx.Mint(name: $"dns-{mode}".ToLowerInvariant());
-        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null, false,
+        var (cfg, _) = fx.Mint(name: deviceName ?? $"dns-{mode}".ToLowerInvariant());
+        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, deviceName, false,
             DnsMode: mode, DohProvider: "cloudflare"));
     }
 

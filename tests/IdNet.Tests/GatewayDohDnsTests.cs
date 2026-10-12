@@ -323,6 +323,41 @@ public class GatewayDnsComponentTests : IAsyncDisposable
         Assert.True(gw.Running);
     }
 
+    [Fact]
+    public async Task Answers_Own_Name_From_The_Live_Self_Provider() // plan resolver-self-name-nxdomain: self is ABSENT from the peer list — the live provider answers its own name, tracks a reassignment without any rebuild, and stays silent before registration (AC2/AC3)
+    {
+        var port = TakeFreeUdpPort();
+        IPAddress? ownIp = null; // unregistered at Start — no self answer to lie about yet
+        const string selfName = "gw-self";
+        Func<(string Name, IPAddress? OverlayIp)?> selfProvider = () => ownIp is { } ip ? (name: selfName, ip) : null; // live read of the CURRENT value at query time — a construction-time capture would go stale on reassignment
+        var handler = new ScriptedHandler();
+        var gw = new GatewayDns("https://doh.test/dns-query", () => [new MeshPeer("aa11", "alice", "100.65.1.10")], "work", port, dohFactory: (url, diag) =>
+            new DohClient(url, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag, handler), self: selfProvider); // the peer list deliberately does NOT contain gw-self
+        await using var _gw = gw;
+
+        gw.Start(IPAddress.Loopback);
+        Assert.True(gw.Running);
+
+        var (preRc, _) = await QueryAsync(port, "gw-self.work.idnet");
+        Assert.Equal(DnsWire.RcodeNxDomain, preRc); // AC3: before registration completes there is no self answer…
+
+        ownIp = IPAddress.Parse("100.65.9.20"); // …registration assigns an overlay IP — the SAME listener now answers it (no rebuild)
+        var (rc, answers) = await QueryAsync(port, "gw-self.work.idnet");
+        Assert.Equal(DnsWire.RcodeNoError, rc);
+        Assert.Equal(ownIp, Assert.Single(answers).A);
+
+        ownIp = IPAddress.Parse("100.65.9.21"); // overlay-IP reassignment: the answer tracks it live (AC2) — no stale entry, no rebind
+        var (rc2, answers2) = await QueryAsync(port, "gw-self.work.idnet");
+        Assert.Equal(DnsWire.RcodeNoError, rc2);
+        Assert.Equal(IPAddress.Parse("100.65.9.21"), Assert.Single(answers2).A);
+
+        var (zoneRc, zoneAnswers) = await QueryAsync(port, "alice.work.idnet"); // foreign peer resolution is unchanged — still from the live directory view…
+        Assert.Equal(DnsWire.RcodeNoError, zoneRc);
+        Assert.Equal(IPAddress.Parse("100.65.1.10"), Assert.Single(zoneAnswers).A);
+
+        lock (handler.Bodies) { Assert.Empty(handler.Bodies); } // …and every answer above was local — the provider never saw a *.idnet query
+    }
+
     private static int TakeFreeUdpPort()
     {
         using var probe = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 0));

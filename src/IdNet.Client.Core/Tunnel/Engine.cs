@@ -800,7 +800,8 @@ public sealed class Engine
             if (!resolverMatches)
             {
                 if (s.Dns is { } old) { try { old.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; s.Doh = null; }
-                var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId);
+                // plan resolver-self-name-nxdomain: the zone also answers THIS node's own name (the peer list never contains self) — read LIVE from the session, so an overlay-IP reassignment is reflected without a rebuild and there is no answer to lie about before registration. The lambda captures only s.
+                var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId, () => (name: s.Node.RegisteredName, ip: s.Node.OverlayIp));
                 DnsServer dns;
                 DohClient? doh = null;
                 if (kind == ResolverKind.Doh)
@@ -1053,7 +1054,8 @@ public sealed class Engine
                     {
                         // CLI --doh-url (preset name or URL) overrides the machine-local file; both resolve through one place.
                         var provider = GatewayDnsSettings.Resolve(s.Params.MeshDohUrl) ?? GwConfig.ProviderUrl;
-                        var gw = new GatewayDns(provider, () => s.Node.GetPeers(), s.Params.NetworkId!, m => AppLog.Add(m));
+                        // plan resolver-self-name-nxdomain: same live self-provider as the local resolver above — read from s at query time, never captured values (gw.Start(ip)/rebind already follow IP changes).
+                        var gw = new GatewayDns(provider, () => s.Node.GetPeers(), s.Params.NetworkId!, m => AppLog.Add(m), self: () => (name: s.Node.RegisteredName, ip: s.Node.OverlayIp));
                         gw.Start(ip);
                         s.GwDns = gw;
                         AppLog.Add($"gateway dns ON: serving mesh DNS at {ip}:53 — *.idnet from the directory, foreign names via DoH to {gw.ProviderUrl}");
