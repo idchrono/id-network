@@ -1,7 +1,8 @@
 ---
 type: bug
-status: draft
+status: implemented
 created: 2026-10-12
+updated: 2026-10-12
 ---
 
 # Local mesh resolver answers NXDOMAIN for the node's own name
@@ -23,10 +24,10 @@ Excluded: server-side DNS authority (it already knows all members), Android (no 
 
 ## Acceptance Criteria
 
-- [ ] On a connected desktop, resolving `<own-name>.<network>.idnet` through the local resolver returns this node's current overlay IP.
-- [ ] The answer tracks re-registration: after reconnect with a reassigned overlay IP, the self record reflects the new address (no stale entry).
-- [ ] Before registration completes there is no self answer to lie about — NXDOMAIN/forward as today; foreign peer resolution and all existing zone behavior unchanged.
-- [ ] Unit test in the DnsServer/directory suite covering: hit on own name, miss before overlay IP exists, updated after simulated re-registration.
+- [x] On a connected desktop, resolving `<own-name>.<network>.idnet` through the local resolver returns this node's current overlay IP. (Engine e2e test `ClientDnsModesTests.Local_Zone_Answers_Own_Name_From_Live_Session_State`, oracle = server authority)
+- [x] The answer tracks re-registration: after reconnect with a reassigned overlay IP, the self record reflects the new address (no stale entry). (live provider read at query time; `GatewayDnsComponentTests.Answers_Own_Name_From_The_Live_Self_Provider` demonstrates tracking without rebuild/rebind)
+- [x] Before registration completes there is no self answer to lie about — NXDOMAIN/forward as today; foreign peer resolution and all existing zone behavior unchanged. (NXDOMAIN-before-registration asserted in the gateway component test; unknown-name NXDOMAIN + foreign REFUSED in the e2e; full suite green otherwise)
+- [x] Unit test in the DnsServer/directory suite covering: hit on own name, miss before overlay IP exists, updated after simulated re-registration. (+4 tests in `MeshDeviceDirectoryTests`)
 
 ## Approach
 
@@ -37,4 +38,19 @@ Excluded: server-side DNS authority (it already knows all members), Android (no 
 ## Risks & Open Questions
 
 - If the server applied a collision suffix to this device's label, self-resolution uses the raw normalized label and may differ from what peers see — acceptable (documented), mirrors the existing caveat in `MeshDeviceDirectory`'s doc comment.
-- Decide whether GatewayDns should also answer its own name: harmless and consistent; confirm it doesn't shadow the server authority for any client flow before enabling there too.
+- Decide whether GatewayDns should also answer its own name: **decided — included.** It shares the construction seam (both directories are built in Engine from `s.Node`), and zone queries (`*.idnet`) never reach upstream or server authority — DnsServer answers zone names locally, NXDOMAIN on miss; only non-zone names forward. So answering the gateway's own name cannot shadow any existing client flow; today that one name is just an NXDOMAIN there too (asserted in `GatewayDnsComponentTests`).
+
+## Implementation Result
+
+**Status:** completed · **Date:** 2026-10-12 · **Commit:** uncommitted
+
+| # | Task | Status | Summary |
+|---|------|--------|---------|
+| 1 | Core self answer in MeshDeviceDirectory (+ MeshNode registration name) | done | Optional live `self` provider on `MeshDeviceDirectory` (consulted only after the peer loop misses, same normalization; null-default keeps existing callers byte-identical); new public `MeshNode.RegisteredName` as single source of truth for the Register hostname; +4 unit tests in the directory suite |
+| 2 | Wire the self provider into Engine local resolver + GatewayDns (e2e tests) | done | Live session lambdas at both construction sites (`Engine.cs:803`, `~1057`); optional trailing `self` param on BOTH `GatewayDns` ctors passed through per bind; new Engine e2e test vs server authority + gateway component test incl. live reassignment tracking without rebuild |
+
+**Changed areas:** IdNet.Core — `Dns/MeshDeviceDirectory.cs`, `Mesh/MeshNode.cs`; IdNet.Client.Core — `Tunnel/Engine.cs` (both wiring sites), `Tunnel/GatewayDns.cs` (ctor param + per-bind pass-through); tests — `MeshDeviceDirectoryTests.cs` (+4 unit), `ClientDnsModesTests.cs` (+1 e2e, `Connect` helper gained optional deviceName defaulting to null), `GatewayDohDnsTests.cs` (+1 component).
+
+**Verification:** `dotnet build IdNet.slnx` 0 errors; full suite **879/880 green** — the single failure is pre-existing and unrelated (`DesktopWebApiTests.Index_And_Assets_Are_Served_From_The_Binary`, missing embedded web assets in this env, failing before any change); GitNexus `detect_changes(scope: all)` clean (no partial/truncated): changed symbols confined to these files, affected processes = DNS/session-lifecycle flows only. Pre-edit impact on the touched hub symbols flagged HIGH by interface-dispatch accounting; concrete consumers verified and the changes are additive/null-default.
+
+**Manual checks remaining:** On a real connected desktop, open `http://<own-name>.<network>.idnet:<port>/` in a browser and confirm it resolves to this node's overlay IP (the original ubuntu-dev repro), including after reconnect with an reassigned overlay IP.
