@@ -8,6 +8,17 @@ disable-model-invocation: false
 
 Create or update a structured plan in `plans/`. Before creating anything new, always check for existing plans that overlap.
 
+## Input from find-a-way
+
+When the conversation contains a `find-a-way` exploration, its latest **decision record** plus the discussion behind it is the primary input, and the plan must be **detailed**:
+
+- Take Kind from the record (step 2) and treat its decisions as settled — step 6 asks only about gaps the record leaves.
+- *Approach* describes the chosen option as ordered, concrete steps naming the files, symbols, protocol/config changes and tests from the discussion, plus the before/after diagrams (Mermaid, copied or refined).
+- Fill *Alternatives Considered* with every rejected option and the reason it lost.
+- *Risks & Open Questions* carries the record's open and deferred items.
+
+Done when someone who missed the conversation could implement the plan without re-asking any settled question.
+
 ## Process
 
 1. Classify the intent: **create** (new work) or **update** (modify existing). If the user mentions editing, changing, or updating a specific item, treat as update. Otherwise treat as create.
@@ -59,6 +70,10 @@ What is included and explicitly excluded.
 ## Approach
 
 High-level steps or design decisions. Leave empty if unknown.
+
+## Alternatives Considered
+
+Rejected options and why they lost. `N/A` when no alternatives were weighed.
 
 ## Risks & Open Questions
 
