@@ -1,7 +1,8 @@
 ---
 type: bug
-status: draft
+status: implemented
 created: 2026-10-13
+updated: 2026-10-14
 ---
 
 # DNS codec rejects responses with chained compression pointers (DoH "unparseable" → SERVFAIL)
@@ -55,10 +56,10 @@ Excluded:
 
 ## Acceptance Criteria
 
-- [ ] `TryParseResponse` returns true on captured dns.google responses for `us.i.posthog.com`, `mtalk.google.com`, `clients1.google.com`, with correct A records and questionName extracted.
-- [ ] Multi-pointer chains parse; a pointer cycle (or chain longer than the hop limit) still fails safely — no infinite loop, no exception.
-- [ ] `newOffset` semantics unchanged: points just past the first compression pointer pair of the name-as-written, so subsequent records scan correctly (single-pointer and uncompressed names behave exactly as before).
-- [ ] New unit tests in `tests/IdNet.Tests/DnsServerTests.cs`; full `dotnet test` suite passes.
+- [x] `TryParseResponse` returns true on captured dns.google responses for `us.i.posthog.com`, `mtalk.google.com`, `clients1.google.com`, with correct A records and questionName extracted.
+- [x] Multi-pointer chains parse; a pointer cycle (or chain longer than the hop limit) still fails safely — no infinite loop, no exception.
+- [x] `newOffset` semantics unchanged: points just past the first compression pointer pair of the name-as-written, so subsequent records scan correctly (single-pointer and uncompressed names behave exactly as before).
+- [x] New unit tests in `tests/IdNet.Tests/DnsServerTests.cs`; full `dotnet test` suite passes.
 - [ ] Live check on this machine: after deploying the rebuilt client, `dig @127.0.0.1 -p 15353 us.i.posthog.com A +short` answers with addresses (no SERVFAIL) and the DoH error counter in `/api/state`/status line stops growing.
 
 ## Approach
@@ -101,3 +102,20 @@ Excluded:
 - Hop limit value: 4 kept as-is (chains of depth ≥2 are rare in the wild, cycles terminate there). Revisit only if field data shows deeper chains.
 - Latent NSCOUNT gap in `TryParseResponse` (authority section not skipped explicitly): currently harmless for our NOERROR/NXDOMAIN handling but worth a follow-up bug plan; decide during implementation whether it is trivially adjacent enough to fold in.
 - Fixtures are CDN-dependent snapshots — store hex, never fetch live from tests; re-capture command documented above if Google's output shape changes and new fixtures are wanted.
+
+## Implementation Result
+
+**Status:** completed (live check remains) · **Date:** 2026-10-14 · **Commit:** uncommitted
+
+| # | Task | Status | Summary |
+|---|------|--------|---------|
+| 1 | Allow hop-bounded pointer chains in DnsWire.TryReadName + regression tests | done | Chains accepted, `end` set only on first pointer pair, `MaxPointerHops = 4` guard now reachable; doc comments updated; 7 new `TryParseResponse_*` tests with captured fixtures + synthetic chain/cycle/over-limit cases. |
+
+**Changed areas:** `src/IdNet.Core/Dns/DnsServer.cs` (DnsWire.TryReadName fix, MaxPointerHops constant, class/method summaries); `tests/IdNet.Tests/DnsServerTests.cs` (+7 tests).
+**Verification:** impact pre-edit: HIGH risk / 9 impacted symbols (callers TryParseQuery/TryParseResponse → DohClient + client DNS flows; change behavior-preserving except chains now parse). Targeted run `dotnet test IdNet.slnx --filter "FullyQualifiedName~TryParseResponse"`: 7/7. Full suite: **942/942 passed** (baseline was 935); DnsServerTests re-run ×3 deterministically green; one transient unrelated failure on an intermediate full run, not reproduced in two subsequent clean runs.
+**Manual checks remaining:** deploy & verify live — rebuild linux client, restart `idnet-client-linux.service`, then `dig @127.0.0.1 -p 15353 us.i.posthog.com A +short` answers (no SERVFAIL) and the DoH error counter stops growing while telemetry apps query posthog/mtalk names (~2 min watch of `/api/logs`).
+
+**Deviations & notes:**
+- The plan's embedded `us.i.posthog.com` fixture hex was internally inconsistent (header ANCOUNT=9 but transcription had dropped one A record). Fixed by re-capturing a faithful dns.google snapshot 2026-10-13/14 via the documented command: CNAME + 8 chained-owner A records, self-consistent with its header; tests assert its exact decoded values.
+- `newOffset` is asserted through the public API (`TryParseResponse`) since `TryReadName` is private — record-alignment after every chained owner proves first-pair semantics (synthetic test decodes record 2 only if alignment holds).
+- NSCOUNT/authority gap deliberately untouched (out of scope per plan) — remains a candidate follow-up bug.
