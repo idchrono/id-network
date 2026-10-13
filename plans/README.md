@@ -23,12 +23,12 @@ _None open._
 | Bug | Description | Blockers |
 |-----|-------------|----------|
 | [Windows: per-domain exit rules silently inert (DNS observation dead)](bugs/windows-exit-rules-dns-observation.md) | Windows rules never steer because the IP→domain map is never fed: resolver can't bind :53 (ICS holds it), upstream capture ignores DHCP-assigned DNS, ifindex→registry mapping depends on absent `InterfaceIdx` values, and only one adapter is overridden while dnscache queries all in parallel. Fix: robust adapter mapping, DHCP capture, all-adapter override, loopback-marker bind fallback, inert-state diagnostics. | Implemented 2026-10-13 (uncommitted) — live verification on incident host irbis remains: DHCP capture, multi-adapter override/restore, bind chain + no dnscache loop, marker cleanup, A/B/A egress check |
-| [DNS codec rejects responses with chained compression pointers](bugs/dns-pointer-chain-parse-failure.md) | `DnsWire.TryReadName` refuses any second compression pointer in a name, so legal dns.google answers (posthog/mtalk CNAME chains) fail as "unparseable" → DoH errors + SERVFAIL; fix by allowing hop-bounded pointer chains with real-world fixtures. | Implemented 2026-10-14 (uncommitted) — live verification remains: rebuild+restart idnet-client-linux.service, dig @127.0.0.1 -p 15353 us.i.posthog.com answers, DoH error counter stops growing |
 
 ## Archive
 
 | Item | Kind | Completed |
 |------|------|----------|
+| [DNS codec rejects responses with chained compression pointers](archive/bugs/dns-pointer-chain-parse-failure.md) | bug | 2026-10-14 (38562a3; live client-restart dig check remains as deployment-time verification) |
 | [Stale endpoint after peer restart deadlocks the handshake](archive/bugs/stale-endpoint-handshake-deadlock.md) | bug | 2026-10-13 (c47b411; live incident-pair curl remains as deployment-time verification) |
 | [Server Web UI → React](archive/tasks/server-web-ui-react.md) | task | 2026-10-12 (3512f3d; loopback parity + join/downloads browser checks remain as deployment-time verification) |
 | [Local mesh resolver answers NXDOMAIN for the node's own name](archive/bugs/resolver-self-name-nxdomain.md) | bug | 2026-10-12 (3bbb68b, marked in 787456f; live self-resolution check remains as deployment-time verification) |
