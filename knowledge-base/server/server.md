@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS, and data-dir backups.
 tags: [server, coordination, registry, backups]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-12T09:00:00Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-13T10:30:00Z }
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -149,13 +149,13 @@ switch (env.Type) {
 `RelayTo` looks up `FindByNodeId(dstId)` and `_udp.Send(originalDatagram, target.ObservedUdp)`. If the destination's endpoint isn't known yet, the frame is dropped (it will be re-sent once endpoints propagate). Because relay also reveals the sender's address, `RecordObserved` runs on every relayed frame too.
 
 ### Endpoint propagation
-When a member's observed UDP endpoint becomes newly known or changes, `RecordObserved` **re-broadcasts** its directory entry as `PeerJoined`. That is how peers learn reachable addresses and can switch from relay to direct — no extra message type needed.
+When a member's observed UDP endpoint becomes newly known or changes, `RecordObserved` **re-broadcasts** its directory entry as `PeerJoined`. That is how peers learn reachable addresses and can switch from relay to direct — no extra message type needed. When the endpoint changed from a previously KNOWN one (not a first observation), it additionally fans out exactly ONE `PunchHint{FromNodeIdHex, Endpoints=[observed]}` to same-network members with live control connections — never self-directed; the in-lock "changed" comparison is the dedupe, so steady-state WhoAmI probes stay silent. Clients append the hint's endpoints and opportunistically re-handshake, which un-sticks peers blackholing a stale candidate after a member restarts (plan stale-endpoint-handshake-deadlock).
 
 ### Stealth (per-network)
 With anti-DPI stealth enabled, control TCP and UDP datagrams are sealed (see [PROTOCOL.md](../core/PROTOCOL.md)). The server does not know which key sealed an incoming datagram (a sealed envelope carries no network id), so `TryParseAnyNetwork` tries the plain magic first, then each **network's** `StealthBox` in turn — an AEAD open under the wrong key is cryptographically negligible. There is exactly one box per network (keyed from the shared network PSK), so the cost is O(networks) per datagram. This is why stealth is per-network, not per-client: every client of a network shares its PSK, so a peer can open another peer's sealed datagram.
 
 ## Hole-punch signaling (`OnPunchRequest`)
-A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (carrying the requester's observed endpoints) to the target's control connection, so both sides can attempt simultaneous direct UDP toward each other. This is best-effort signaling only — there is no full ICE/port-prediction state machine yet ([security-and-limitations.md](../core/security-and-limitations.md)).
+A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (carrying the requester's observed endpoints) to the target's control connection, so both sides can attempt simultaneous direct UDP toward each other. This is best-effort signaling only — there is no full ICE/port-prediction state machine yet ([security-and-limitations.md](../core/security-and-limitations.md)). `RecordObserved`'s endpoint-change fan-out (see Endpoint propagation) is a second, automatic producer of the same hint type; no client ever sends `PunchRequest`.
 
 ## Concurrency & robustness notes
 - Registry mutations take `_gate`; broadcasts (`SafeSendAsync`) swallow per-peer send failures (a vanished peer is cleaned up by its own read loop).
