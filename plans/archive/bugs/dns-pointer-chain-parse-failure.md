@@ -1,11 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-13
 updated: 2026-10-14
 ---
 
 # DNS codec rejects responses with chained compression pointers (DoH "unparseable" → SERVFAIL)
+
+## Status: Completed (2026-10-14 — 38562a3)
 
 ## Summary
 
