@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-08
 updated: 2026-10-11
 ---
 
 # Client Self-Updates via Server Download Endpoint (auto update)
+
+## Status: Completed (2026-10-11 — cc26ad3)
 
 ## Summary
 
@@ -105,7 +107,7 @@ Optional, omitted when the server has no published artifacts or `--dl` is off. A
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-11 · **Commit:** uncommitted (two runs: 2026-10-09/10 and the 2026-10-11 resume)
+**Status:** completed · **Date:** 2026-10-11 · **Commit:** `cc26ad3` (+ docs `4047331`; two runs: 2026-10-09/10 and the 2026-10-11 resume)
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|

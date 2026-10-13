@@ -1,11 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-12
 updated: 2026-10-13
 ---
 
 # Stale endpoint after peer restart deadlocks the handshake (no relay fallback, no refresh)
+
+## Status: Completed (2026-10-13 — c47b411)
 
 ## Summary
 

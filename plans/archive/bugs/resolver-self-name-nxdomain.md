@@ -1,11 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-12
 updated: 2026-10-12
 ---
 
 # Local mesh resolver answers NXDOMAIN for the node's own name
+
+## Status: Completed (2026-10-12 — 3bbb68b (marked in 787456f))
 
 ## Summary
 
@@ -42,7 +44,7 @@ Excluded: server-side DNS authority (it already knows all members), Android (no 
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-12 · **Commit:** uncommitted
+**Status:** completed · **Date:** 2026-10-12 · **Commit:** `3bbb68b` (+ plan mark `787456f`)
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|

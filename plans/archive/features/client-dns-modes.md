@@ -1,11 +1,13 @@
 ---
 type: feature
-status: in-progress
+status: completed
 created: 2026-10-06
 updated: 2026-10-08
 ---
 
 # Per-Client DNS Egress Modes (direct DoH default, hybrid over gateway-served DNS)
+
+## Status: Completed (2026-10-08 — 24f9267 + 31626ef (settings moved out of profiles same day))
 
 ## Summary
 

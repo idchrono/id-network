@@ -7,7 +7,7 @@ status: stable
 generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-13T12:00:00Z }
 sources:
   - id: plan
-    resource: plans/features/client-dns-modes.md
+    resource: plans/archive/features/client-dns-modes.md
     title: Feature plan (decisions 1–7, acceptance criteria)
   - id: win-plan
     resource: plans/bugs/windows-exit-rules-dns-observation.md

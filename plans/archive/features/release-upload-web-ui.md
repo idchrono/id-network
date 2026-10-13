@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-11
 updated: 2026-10-11
 ---
 
 # Publish Client Releases from the Admin Web UI
+
+## Status: Completed (2026-10-11 — 018ee96)
 
 ## Summary
 
@@ -66,7 +68,7 @@ Replace the release-publishing half of `scripts/deploy-server.sh` (the rsync of 
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-11 · **Commit:** uncommitted
+**Status:** completed · **Date:** 2026-10-11 · **Commit:** `018ee96`
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|

@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-11
 updated: 2026-10-12
 ---
 
 # Server Web UI → React (single-file build, committed dist)
+
+## Status: Completed (2026-10-12 — 3512f3d)
 
 
 ## Summary
@@ -73,7 +75,7 @@ Out:
 - Open: bundle size of the join/downloads entries on a phone over ssh-tunnel'd loopback-forwarded link — tiny React app expected (~150 KB), acceptable; revisit with Preact if not.
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-12 · **Commit:** uncommitted (all changes staged/unstaged in the working tree; commit left to review)
+**Status:** completed · **Date:** 2026-10-12 · **Commit:** `3512f3d`
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|
