@@ -47,7 +47,12 @@ public interface IClientPlatform
     /// <param name="escapeNonLocal">True when every captured upstream is a loopback stub (systemd-resolved's 127.0.0.53):
     /// that daemon's own queries toward real DNS must then pass through un-redirected, or it can never reach the internet
     /// while we observe and every forwarded query loops back into this machine.</param>
-    void SetupDnsRedirect(int localPort, bool escapeNonLocal = false);
+    /// <param name="serverAddress">The loopback address the local resolver ACTUALLY holds (plan
+    /// windows-exit-rules-dns-observation): Windows' adapter-DNS override writes server addresses — no ports — so when
+    /// the :53 bind-fallback chain moved the resolver onto a marker alias (127.0.0.54-58), the override must point the
+    /// adapters at THAT address instead of assuming 127.0.0.1. Null = the platform's default (loopback). Linux/macOS
+    /// ignore it: their kernel redirections match udp/tcp 53 whatever address the resolver bound.</param>
+    void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null);
 
     /// <summary>Undo <see cref="SetupDnsRedirect"/> (best effort, never throws) — session teardown; crash recovery goes through
     /// <see cref="CleanupRouting"/>.</summary>
@@ -114,7 +119,7 @@ public sealed class NoClientPlatform : IClientPlatform
     public void TeardownFullTunnel(TunnelRouting routing) { }
     public string? ExitNodeUnsupported => Reason;
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(Reason);
-    public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) => throw new PlatformNotSupportedException(Reason);
+    public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null) => throw new PlatformNotSupportedException(Reason);
     public void TeardownDnsRedirect() { } // nothing was ever installed — best-effort by contract
     public string? LocalExitUnsupported => Reason;
     public void SetupLocalExitBase(TunnelRouting routing) => throw new PlatformNotSupportedException(Reason);

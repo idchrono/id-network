@@ -27,9 +27,11 @@ namespace IdNet.Client.Windows;
 ///   LUID (next hop = its gateway), into-tunnel on the Wintun LUID (no next hop). The global default-via-tunnel piece is
 ///   installable/removable at runtime, so TUN-default ↔ LOCAL-default flips work without reconnect — same shape as Linux'
 ///   ip-rules and macOS' host routes.</item>
-/// <item>DNS redirection (per-domain exit routing) — an ADAPTER DNS override (<see cref="WinDnsOverride"/>): the
-///   default-route-owning interface's server list is pointed at this host's local resolver while rules are active, with
-///   exact snapshot/restore + crash recovery via a state file. No kernel-mode code (iphlpapi only); no netsh.</item>
+/// <item>DNS redirection (per-domain exit routing) — an ADAPTER DNS override (<see cref="WinDnsOverride"/>): while
+///   rules are active, EVERY UP adapter that carries a DNS server list gets that list pointed at this host's local
+///   resolver (the Windows DNS Client queries all adapters' lists in parallel), with per-adapter snapshot/restore +
+///   crash recovery via a state file. No kernel-mode code: reads are documented iphlpapi + registry; the write runs
+///   <c>Set-DnsClientServerAddress</c> through an injectable exec seam.</item>
 /// <item>Exit node — refused by name: NATting the overlay range needs a WFP callout driver (kernel-mode + signing),
 ///   deferred to v2, so the shared web UI can say so instead of silently doing nothing.</item>
 /// </list>
@@ -95,10 +97,13 @@ public sealed class WinPlatform : IClientPlatform
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(ExitNodeUnsupported);
 
     /// <summary>The adapter-DNS override form of the redirection (<see cref="WinDnsOverride"/>): while rules are active,
-    /// the default-route-owning interface's DNS server list points at this host's local resolver. There is no mDNSResponder
+    /// every UP adapter that carries a DNS server list points at this host's local resolver. There is no mDNSResponder
     /// indirection on Windows to escape — apps ask our port directly and our forwards go straight out (escapeNonLocal is a
-    /// deliberate no-op here). Throws on failure — the engine logs and continues without observation.</summary>
-    public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) => WinDnsOverride.Install(localPort, DnsStatePath);
+    /// deliberate no-op here). <paramref name="serverAddress"/> is the bind-fallback chain's pick
+    /// (<see cref="WinResolverBind"/>): the adapters are pointed at exactly the address the resolver holds — plain
+    /// loopback, or a 127.0.0.5x marker alias whose netsh add/remove rides the override's state file. Throws on failure —
+    /// the engine logs and continues without observation.</summary>
+    public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null) => WinDnsOverride.Install(localPort, DnsStatePath, serverAddress);
 
     public void TeardownDnsRedirect() => WinDnsOverride.Remove(DnsStatePath); // best-effort by contract — never throws (no state file → nothing to do)
 

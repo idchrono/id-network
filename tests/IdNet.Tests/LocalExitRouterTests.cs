@@ -31,7 +31,7 @@ public sealed class LocalExitRouterTests : IDisposable
         public string? ExitNodeUnsupported => "fake";
         public void SetupExitNodeNat() => throw new NotSupportedException();
 
-        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) => Log("dns-redirect"); // unused by the router — present for the interface
+        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null) => Log("dns-redirect"); // unused by the router — present for the interface
         public void TeardownDnsRedirect() { }
 
         public string? LocalExitUnsupported => null; // the whole point: this fake CAN do per-destination routing

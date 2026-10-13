@@ -77,8 +77,9 @@ public sealed class MacPlatform : IClientPlatform
     public void SetupExitNodeNat() => PfNat.Install();
 
     /// <summary>The pf form of the redirection: a marker block in /etc/pf.conf (see <see cref="PfDnsRedirect"/>). Only stub-resolver
-    /// hosts are supported — macOS always fronts DNS with mDNSResponder at 127.0.0.53, so that is the norm; non-stub hosts refuse by name.</summary>
-    public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) => PfDnsRedirect.Install(localPort, escapeNonLocal);
+    /// hosts are supported — macOS always fronts DNS with mDNSResponder at 127.0.0.53, so that is the norm; non-stub hosts refuse by name.
+    /// <paramref name="serverAddress"/> (the Windows marker-alias pick) is ignored: the pf rules match on PORT, whatever loopback address the resolver bound.</summary>
+    public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null) => PfDnsRedirect.Install(localPort, escapeNonLocal);
 
     public void TeardownDnsRedirect() => PfDnsRedirect.Remove(); // best-effort by contract — never throws (no block → nothing to do)
 

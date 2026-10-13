@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -14,7 +15,10 @@ namespace IdNet.Tests;
 /// <summary>Plan exit-node-domain-capture, end-to-end at the engine level: a real CoordinationServer + LoopbackTun behind a
 /// recording platform (no root needed) drives an actual Engine session. Observe-only with ZERO rules installs the forwarding
 /// resolver + system-DNS redirection and captures resolved names into registry+file; zero-rules-without-observe leaves the
-/// kernel untouched exactly as before this feature; mid-session flag flips re-apply within ~200 ms without reconnect.</summary>
+/// kernel untouched exactly as before this feature; mid-session flag flips re-apply within ~200 ms without reconnect. Also
+/// covers the inert diagnostics (plan windows-exit-rules-dns-observation): rules that cannot match anything because
+/// observation is not running say so once per apply — in the log and on <c>DnsStatus</c> — and stay quiet when nothing
+/// asked to observe.</summary>
 public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
 {
     // One class on purpose: xunit serializes methods of a single test class, and these share Engine.LocalDnsPort.
@@ -60,6 +64,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
 
         /// <summary>Test hook: the first N SetupDnsRedirect calls throw — a transient kernel fault (nft not ready at boot).</summary>
         public int FailFirstNDnsRedirects;
+        private int _redirectAttempts; // every call, failures included: what one apply's retry budget actually spent
 
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; } // the engine owns (and disposes) its end
@@ -69,10 +74,11 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         public string? ExitNodeUnsupported => "not needed in this test"; // never an exit node here — the NAT path stays off-limits
         public void SetupExitNodeNat() => throw new NotSupportedException();
 
-        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false)
+        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null)
         {
             lock (_gate)
             {
+                _redirectAttempts++;
                 if (FailFirstNDnsRedirects > 0)
                 {
                     FailFirstNDnsRedirects--;
@@ -109,6 +115,16 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
             lock (_gate)
             {
                 return _calls.Count(c => c.StartsWith(prefix, StringComparison.Ordinal));
+            }
+        }
+
+        /// <summary>Every SetupDnsRedirect call so far, failures included — the retry budget an apply spent
+        /// (plan windows-exit-rules-dns-observation: one inert verdict per apply, three install attempts per apply).</summary>
+        public int RedirectAttempts()
+        {
+            lock (_gate)
+            {
+                return _redirectAttempts;
             }
         }
     }
@@ -252,6 +268,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
 
         var dir = Path.Combine(Path.GetTempPath(), $"idnet-capture-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
+        var baseline = LogBaseline();
         try
         {
             var platform = new RecordingPlatform();
@@ -269,6 +286,9 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
                 Assert.Equal("zone-only", engine.DnsStatus!.Mode);        // the local resolver runs for mesh DNS…
                 Assert.False(engine.DnsStatus.RedirectInstalled);         // …but system DNS was NOT redirected — no observation without a wish (acceptance #1)
                 Assert.Equal(0, platform.Count("dns-redirect"));          // and the kernel-facing call never happened at all
+                Assert.False(engine.DnsStatus.ObservationActive);         // plan windows-exit-rules-dns-observation: nothing observes…
+                Assert.Null(engine.DnsStatus.ObservationInertReason);     // …but that is no fault — no rule asked for observation…
+                Assert.DoesNotContain(NewLines(baseline), l => l.Contains("exit-rules inert")); // …so the log stays quiet about it
 
                 await engine.DisconnectAsync();
             }
@@ -366,6 +386,209 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
             SystemNameservers.UpstreamSourceOverride = null;
             try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
         }
+    }
+
+    // ---- inert diagnostics (plan windows-exit-rules-dns-observation, step 5) ---------------------------------------------------
+    // "Rules enabled but observation dead" used to be silent: the pick path simply never matched anything, and nothing said
+    // why. These pin the loud side — one plain line per apply naming the reason, and the same words on DnsStatus for API/UI.
+
+    [Fact]
+    public async Task Rules_Without_Upstreams_Log_Exit_Rules_Inert_And_Report_Inactive_Observation()
+    {
+        // The incident shape: a rule is active, but this machine's upstream capture came back empty (DHCP-assigned servers
+        // the v1 capture could not read) ⇒ the resolver stays zone-only, no answer is ever observed, the rule can never match.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+
+        SystemNameservers.UpstreamSourceOverride = () => []; // faked capture: not one upstream on this machine
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-capture-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var baseline = LogBaseline();
+        try
+        {
+            var (engine, platform, settings) = await ConnectWithRuleAsync(fx, dir, failRedirects: 0, cts.Token);
+            try
+            {
+                await WaitUntilAsync(() => engine.DnsStatus is { Mode: "zone-only", ObservationActive: false, ObservationInertReason: not null }, cts.Token, 15_000);
+                Assert.False(engine.DnsStatus!.ObservationActive);                                       // nothing observes…
+                Assert.Contains("no upstream DNS servers were captured", engine.DnsStatus.ObservationInertReason); // …and the status carries why
+                Assert.Equal(0, platform.Count("dns-redirect"));                                          // a zone-only resolver is never redirected to
+
+                Assert.Contains(NewLines(baseline), l => l.Contains("exit-rules inert: DNS observation not running (no upstream DNS servers were captured")
+                    && l.Contains("per-domain rules cannot match"));                                       // …and the log says it plainly
+            }
+            finally { try { engine.Shutdown(); } catch { /* best effort */ } settings.Dispose(); }
+        }
+        finally
+        {
+            SystemNameservers.UpstreamSourceOverride = null;
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public async Task Rules_With_A_Failed_Redirect_Install_Log_Inert_Once_Per_Apply_Not_Per_Retry()
+    {
+        // The resolver forwards, but the platform cannot install the redirection (a kernel fault that never heals here), so
+        // observation is inert all the same and the install error is quoted. The retry loop logs every attempt — the inert
+        // verdict belongs to the APPLY, so one apply spending its three attempts says it exactly once.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        await using var fx = MeshServerFixture.Create();
+        await using var upstream = new FakeUpstream(IPAddress.Parse("203.0.113.9"));
+
+        SystemNameservers.UpstreamSourceOverride = () => [new IPEndPoint(IPAddress.Loopback, upstream.Port)];
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-capture-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var baseline = LogBaseline();
+        try
+        {
+            var (engine, platform, settings) = await ConnectWithRuleAsync(fx, dir, failRedirects: 100, cts.Token); // more than any retry budget — every attempt faults
+            try
+            {
+                await WaitUntilAsync(() => engine.DnsStatus is { Mode: "forwarding", RedirectInstalled: false, ObservationInertReason: not null }, cts.Token, 25_000);
+                Assert.False(engine.DnsStatus!.ObservationActive);                                              // forwarding, but nothing is sent to it
+                Assert.Contains("system DNS redirection could not be installed after 3 attempts", engine.DnsStatus.ObservationInertReason);
+                Assert.Contains("simulated transient iptables fault", engine.DnsStatus.ObservationInertReason);   // the platform's own error, quoted
+                Assert.Contains(NewLines(baseline), l => l.Contains("exit-rules inert") && l.Contains("simulated transient iptables fault"));
+
+                // One controlled apply (a second rule keeps forwarding wanted ⇒ no resolver rebuild, just the install retried).
+                var applyBaseline = LogBaseline();
+                var attemptsBefore = platform.RedirectAttempts();
+                Assert.Null(settings.AddExitRule("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6", @"second\.example"));
+                await WaitUntilAsync(() => platform.RedirectAttempts() >= attemptsBefore + 3 && NewLines(applyBaseline).Any(l => l.Contains("exit-rules inert")), cts.Token, 25_000);
+
+                var apply = NewLines(applyBaseline);
+                Assert.Equal(3, platform.RedirectAttempts() - attemptsBefore);                                  // the whole retry budget spent…
+                Assert.Equal(2, apply.Count(l => l.Contains("could not install system-DNS redirection (attempt "))); // …one line per failed attempt but the last…
+                Assert.Equal(1, apply.Count(l => l.Contains("exit-rules inert")));                              // …and ONE inert verdict for the apply
+            }
+            finally { try { engine.Shutdown(); } catch { /* best effort */ } settings.Dispose(); }
+        }
+        finally
+        {
+            SystemNameservers.UpstreamSourceOverride = null;
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public async Task Rules_With_A_Live_Redirect_Report_Active_Observation_And_Log_No_Inert_Line()
+    {
+        // The healthy control: the same rule and the same faked capture, but the platform installs the redirection — so
+        // observation IS active, no reason is stashed, and the session never logged an inert line at all.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        await using var upstream = new FakeUpstream(IPAddress.Parse("203.0.113.9"));
+
+        SystemNameservers.UpstreamSourceOverride = () => [new IPEndPoint(IPAddress.Loopback, upstream.Port)];
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-capture-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var baseline = LogBaseline();
+        try
+        {
+            var (engine, platform, settings) = await ConnectWithRuleAsync(fx, dir, failRedirects: 0, cts.Token);
+            try
+            {
+                await WaitUntilAsync(() => engine.DnsStatus is { Mode: "forwarding", RedirectInstalled: true, ObservationActive: true }, cts.Token, 20_000);
+                Assert.True(engine.DnsStatus!.ObservationActive);
+                Assert.Null(engine.DnsStatus.ObservationInertReason);
+                Assert.True(platform.Count("dns-redirect") >= 1);
+                Assert.DoesNotContain(NewLines(baseline), l => l.Contains("exit-rules inert"));
+            }
+            finally { try { engine.Shutdown(); } catch { /* best effort */ } settings.Dispose(); }
+        }
+        finally
+        {
+            SystemNameservers.UpstreamSourceOverride = null;
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public async Task Observe_Only_Zero_Rules_Zone_Only_Never_Logs_Inert()
+    {
+        // Nothing asked to steer traffic: observe-only capture with ZERO rules and an empty upstream capture leaves the
+        // resolver zone-only — the intended state, so it must not be reported (or logged) as a fault. (The observe flag OFF
+        // with zero rules is the same verdict — see Zero_Rules_No_Observe_Installs_No_Redirection.)
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+
+        SystemNameservers.UpstreamSourceOverride = () => []; // the same empty capture the rules-active test above warns about
+        var dir = Path.Combine(Path.GetTempPath(), $"idnet-capture-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var baseline = LogBaseline();
+        try
+        {
+            var platform = new RecordingPlatform();
+            var settings = new RoutingSettings(Path.Combine(dir, "routing.json"));
+            Assert.Null(settings.SetObserveDns(true)); // observe on, zero rules ⇒ WantsObservation without RuleCount
+            var engine = new Engine(platform) { CapturedDomainsPath = Path.Combine(dir, "captured-domains.json"), DnsBindPort = TakeFreeUdpPort() };
+            try
+            {
+                engine.ExitRouting = settings.Policy;
+                Assert.Equal(0, settings.Policy.RuleCount);
+                var (cfg, _) = fx.Mint(name: "capture-client");
+                Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null, false)));
+
+                await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "zone-only" }, cts.Token, 20_000);
+                Assert.False(engine.DnsStatus!.ObservationActive);       // inactive, but…
+                Assert.Null(engine.DnsStatus.ObservationInertReason);    // …not a fault: no rule wanted observation
+                Assert.DoesNotContain(NewLines(baseline), l => l.Contains("exit-rules inert"));
+
+                await engine.DisconnectAsync();
+            }
+            finally { try { engine.Shutdown(); } catch { /* best effort */ } settings.Dispose(); }
+        }
+        finally
+        {
+            SystemNameservers.UpstreamSourceOverride = null;
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>Connects a session with ONE exit rule already stored, so the policy wishes observation because a rule needs
+    /// it (the shape the inert diagnostics exist for). <paramref name="failRedirects"/> SetupDnsRedirect attempts throw
+    /// first. The caller owns all returns — Shutdown() the engine, dispose the settings.</summary>
+    private static async Task<(Engine Engine, RecordingPlatform Platform, RoutingSettings Settings)> ConnectWithRuleAsync(
+        MeshServerFixture fx, string dir, int failRedirects, CancellationToken ct)
+    {
+        var platform = new RecordingPlatform { FailFirstNDnsRedirects = failRedirects };
+        var settings = new RoutingSettings(Path.Combine(dir, "routing.json"));
+        try
+        {
+            Assert.Null(settings.AddExitRule("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6", @"inert\.example"));
+            Assert.Equal(1, settings.Policy.RuleCount); // ≥1 rule ⇒ WantsObservation, without the observe-only flag
+
+            var engine = new Engine(platform) { CapturedDomainsPath = Path.Combine(dir, "captured-domains.json"), DnsBindPort = TakeFreeUdpPort() };
+            try
+            {
+                engine.ExitRouting = settings.Policy; // the shared policy object — hot reloads reach the live session through it
+                var (cfg, _) = fx.Mint(name: "capture-client");
+                Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null, false)));
+                await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, ct, 25_000); // headroom for the 3-attempt redirect backoff
+                return (engine, platform, settings);
+            }
+            catch
+            {
+                try { engine.Shutdown(); } catch { /* best effort */ }
+                throw;
+            }
+        }
+        catch
+        {
+            settings.Dispose(); // the caller never got them — stop the file watcher before rethrowing
+            throw;
+        }
+    }
+
+    /// <summary>AppLog is process-wide and other test classes run in parallel, so every log assertion here is scoped to the
+    /// lines this test added (the house pattern from AutoUpdatePathTests).</summary>
+    private static string[] LogBaseline() => AppLog.Snapshot().Split('\n');
+
+    private static List<string> NewLines(string[] baseline)
+    {
+        var seen = new HashSet<string>(baseline);
+        return [.. AppLog.Snapshot().Split('\n').Where(l => !seen.Contains(l))];
     }
 
     [Fact]

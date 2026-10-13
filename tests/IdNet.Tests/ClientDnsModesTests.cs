@@ -460,6 +460,56 @@ public sealed class ClientDnsModesTests
         }
     }
 
+    [Fact]
+    public async Task Resolver_Bind_Selection_Flows_To_SetupDnsRedirect_And_The_Resolver_Bind()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile(), out _);
+        // Force the bind-fallback chain via the test seam: the resolver must bind the chosen address and the override
+        // must receive it. 127.0.0.2 (not a real 127.0.0.5x marker) because the resolver really binds it — every
+        // supported OS routes all of 127/8 to loopback, so the test needs no alias and never touches :53 or netsh.
+        var marker = Ip("127.0.0.2");
+        engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(marker, IsMarkerAlias: true, ReuseAddress: false);
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
+
+            // The chosen address flowed through to SetupDnsRedirect (the override points adapters at it)
+            var addresses = platform.RedirectServerAddresses();
+            Assert.Contains(addresses, a => marker.Equals(a));
+
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Resolver_Bind_Selection_Failure_Degrades_Doh_To_Gateway()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile(), out _);
+        // Script the bind-fallback chain to throw — simulates :53 being completely unavailable (every candidate exhausted).
+        // The doh-mode session must degrade to gateway, exactly like a busy DnsBindPort does today.
+        engine.ResolverBindSelector = _ => throw new Exception("loopback port 53 is unavailable to the local resolver — tried: 127.0.0.1:53 plain bind (address in use); 127.0.0.1:53 SO_REUSEADDR (refused); 127.0.0.54:53 alias add failed (access denied)");
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "gateway" }, cts.Token, 15_000);
+            Assert.Equal("zone-only", engine.DnsStatus!.Mode);
+            Assert.False(engine.DnsStatus.RedirectInstalled);
+            Assert.Equal(0, platform.Count("dns-redirect")); // nothing was pointed at a dead resolver
+            var log = AppLog.Snapshot();
+            Assert.Contains("falls back to gateway-served DNS", log);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------------------------
 
     private static Engine NewEngine(RecordingPlatform platform, string routesState, out FakeProvider handler, string? capturePath = null)
@@ -639,7 +689,7 @@ public sealed class ClientDnsModesTests
         public void TeardownFullTunnel(TunnelRouting r) => Log("teardown-full-tunnel");
         public string? ExitNodeUnsupported => "not needed in this test";
         public void SetupExitNodeNat() => throw new NotSupportedException();
-        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false) { if (FailRedirect) { throw new Exception("scripted redirect failure"); } Log($"dns-redirect :{localPort}"); }
+        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null) { if (FailRedirect) { throw new Exception("scripted redirect failure"); } Log($"dns-redirect :{localPort}{(serverAddress is null ? "" : $" @{serverAddress}")}"); }
         public void TeardownDnsRedirect() => Log("teardown-dns-redirect");
         public string? LocalExitUnsupported => null;
         public void SetupLocalExitBase(TunnelRouting r) => Log("setup-local-exit-base");
@@ -666,6 +716,20 @@ public sealed class ClientDnsModesTests
             lock (_gate)
             {
                 return _calls.Count(c => c.StartsWith(prefix, StringComparison.Ordinal));
+            }
+        }
+
+        /// <summary>The serverAddress values passed to SetupDnsRedirect — the bind-fallback chain's pick
+        /// (plan windows-exit-rules-dns-observation). Null entries mean the default (no marker).</summary>
+        public IReadOnlyList<IPAddress?> RedirectServerAddresses()
+        {
+            lock (_gate)
+            {
+                return [.. _calls.Where(c => c.StartsWith("dns-redirect ", StringComparison.Ordinal)).Select(c =>
+                {
+                    var atIdx = c.IndexOf(" @", StringComparison.Ordinal);
+                    return atIdx >= 0 ? IPAddress.Parse(c[(atIdx + 2)..]) : null;
+                })];
             }
         }
     }

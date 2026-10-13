@@ -398,11 +398,17 @@ public sealed class DnsServer : IAsyncDisposable
     /// and NXDOMAIN/SERVFAIL never fire it. Null = no observation.</param>
     /// <param name="upstreamBind">Source address for direct-mode upstream sockets (null = let the OS pick, as before).
     /// macOS passes <see cref="UpstreamSource"/>: without SO_MARK its pf redirection can only tell our forwards apart by sender.</param>
+    /// <param name="reuseAddress">Bind the listening socket with SO_REUSEADDR (plan windows-exit-rules-dns-observation):
+    /// lets the resolver share a port with a wildcard holder that did not exclude reuse (ICS' svchost on 0.0.0.0:53) —
+    /// Windows delivers each datagram to the most specific match, so our loopback bind wins. Must only be set when
+    /// <see cref="WinResolverBind.Select"/> picked the reuse step: the option changes bind-conflict semantics, and
+    /// every other caller keeps the default exclusive-of-conflicts shape.</param>
     public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null,
         IReadOnlyList<IPEndPoint>? upstreams = null, ForwardMode forwardMode = ForwardMode.Direct,
         Func<byte[], Task<byte[]?>>? tunnelForwarder = null, int socketMark = 0,
         TimeSpan? forwardTimeout = null, DohClient? doh = null, IPAddress? bind = null,
-        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null, IPAddress? upstreamBind = null)
+        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null, IPAddress? upstreamBind = null,
+        bool reuseAddress = false)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _diag = diag;
@@ -417,7 +423,21 @@ public sealed class DnsServer : IAsyncDisposable
         }
 
         _forwardTimeout = forwardTimeout ?? TimeSpan.FromSeconds(5);
-        _udp = new UdpClient(new IPEndPoint(bind ?? IPAddress.Any, port));
+        if (reuseAddress)
+        {
+            // SO_REUSEADDR must be set BEFORE the bind — the UdpClient(IPEndPoint) ctor binds immediately, so the reuse
+            // shape goes through the unbound ctor + an explicit Bind (ExclusiveAddressUse defaults to false, so no
+            // option conflict). WinResolverBind's reuse probe binds exactly this way — same recipe, faithful answer.
+            var udp = new UdpClient((bind ?? IPAddress.Any).AddressFamily);
+            udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            udp.Client.Bind(new IPEndPoint(bind ?? IPAddress.Any, port));
+            _udp = udp;
+        }
+        else
+        {
+            _udp = new UdpClient(new IPEndPoint(bind ?? IPAddress.Any, port));
+        }
+
         Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
 
         if (forwardMode is ForwardMode.Direct or ForwardMode.Doh)

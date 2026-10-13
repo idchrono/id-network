@@ -99,6 +99,10 @@ export interface DnsObsFrame {
   dohProvider?: string | null;
   dohPinned?: string[] | null;
   doH?: { errorCount?: number | null; lastErrorMessage?: string | null; lastErrorAtUtc?: string | null } | null;
+  // Observation health (plan windows-exit-rules-dns-observation): false while resolved names cannot reach the per-domain
+  // rules, and — when rules want them — the engine's own reason (the same words its "exit-rules inert" log line quotes).
+  observationActive?: boolean;
+  observationInertReason?: string | null;
 }
 
 export interface StatsSession {

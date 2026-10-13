@@ -25,7 +25,7 @@ public static class SystemNameservers
     {
         if (OperatingSystem.IsWindows())
         {
-            return WinDnsOverride.CaptureUpstreams(); // adapter DNS of the default-route-owning interface — read BEFORE any override is installed, so it IS the original list
+            return WinDnsOverride.CaptureUpstreams(); // deduped union of every DNS-carrying adapter's servers (default-route adapter first) — read BEFORE any override is installed, so it IS the original lists
         }
 
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())

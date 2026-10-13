@@ -212,7 +212,7 @@ export interface DnsObsView {
 
 // The "is it actually observing?" panel on the Routing page. Ported from renderDnsObs (the DOM parts became return values).
 export function dnsObsView(
-  d: { mode?: string | null; port?: number | null; redirectInstalled?: boolean; forwardedQueries?: number | null; failedForwards?: number | null; mappedNames?: number | null; capturedDomainCount?: number | null; upstreams?: string[] | null } | null | undefined,
+  d: { mode?: string | null; port?: number | null; redirectInstalled?: boolean; forwardedQueries?: number | null; failedForwards?: number | null; mappedNames?: number | null; capturedDomainCount?: number | null; upstreams?: string[] | null; observationInertReason?: string | null } | null | undefined,
   observeDns: boolean,
   ruleCount: number,
 ): DnsObsView | null {
@@ -233,6 +233,9 @@ export function dnsObsView(
   } else if (d.mode === "forwarding") {
     color = "var(--warn)"; // the plumbing half that can silently fail: forwarding up, but nothing is being sent to it
     head = "resolver forwards, but system DNS is NOT redirected through it — check the log for the IDNETDNS install step";
+  } else if (d.observationInertReason) {
+    color = "var(--warn)"; // rules are active but nothing is being observed (plan windows-exit-rules-dns-observation) — the engine's own words, so this panel and the log agree
+    head = `exit-rules inert — ${d.observationInertReason}`;
   } else if (observeDns) {
     color = "var(--warn)"; // capture was asked for but the resolver never went forwarding — usually no readable upstreams on this machine
     head = `observe-only capture is ON, but the local resolver is not forwarding yet (zone-only :${d.port}) — check the log`;

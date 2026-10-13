@@ -102,8 +102,15 @@ public class WinPlatformTests
         Platform.SetupLocalExitBase(new TunnelRouting("idnet", null, IPAddress.Parse("100.64.3.4"), ["192.168.1.0/24"])); // without a /1 split everything already exits directly; the egress capture is skipped when there is no server IP
 
     [Fact]
-    public void Dns_Redirection_Refuses_Off_Windows_By_Name() =>
-        Assert.Throws<PlatformNotSupportedException>(() => Platform.SetupDnsRedirect(53)); // adapter-DNS override needs iphlpapi — the OS gate fires before any state file is touched
+    public void Dns_Redirection_Refuses_Off_Windows_By_Name()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // on Windows the premise is false: this would run the REAL install — and elevated, mutate this host's adapter DNS (plan windows-exit-rules-dns-observation task 03); the production write path never runs from the suite — WinDnsOverrideTests covers it on seams
+        }
+
+        Assert.Throws<PlatformNotSupportedException>(() => Platform.SetupDnsRedirect(53)); // adapter-DNS override needs the IP Helper API + the external write tool — the OS gate fires before any state file is touched
+    }
 
     [Fact]
     public void Teardown_Dns_Redirection_Is_A_No_Op_Off_Windows_And_Never_Throws() =>
