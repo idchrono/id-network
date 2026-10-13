@@ -702,18 +702,27 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
     }
 
-    /// <summary>Record a node's observed public UDP endpoint; when newly learned, rebroadcast the directory entry
-    /// (within its own network) so peers can reach it directly instead of relying on relay.</summary>
+    /// <summary>Record a node's observed public UDP endpoint; when newly learned or CHANGED, rebroadcast the directory entry
+    /// (within its own network) so peers can reach it directly instead of relying on relay. When the endpoint changed from a
+    /// previously KNOWN one, also fan out one PunchHint carrying it (plan stale-endpoint-handshake-deadlock: after a peer
+    /// restarts with a new NAT binding, peers append it and handshake toward the live port instead of blackholing to the
+    /// stale candidate forever). A first observation rides only the PeerJoined entry — no hint kick at join time.</summary>
     private void RecordObserved(byte[] nodeId, IPEndPoint ep)
     {
         (Net N, Member M)? found = null;
+        bool firstObservation = false; // true when the endpoint was merely LEARNED now: it rides the PeerJoined entry below — a PunchHint here would only kick join-time handshakes peers don't need yet
         lock (_gate)
         {
             foreach (var n in _nets.Values)
             {
                 if (n.Members.TryGetValue(Identity.Display(nodeId), out var mm))
                 {
-                    if (mm.ObservedUdp is null || !mm.ObservedUdp.Equals(ep)) { mm.ObservedUdp = ep; found = (n, mm); }
+                    if (mm.ObservedUdp is null || !mm.ObservedUdp.Equals(ep))
+                    {
+                        firstObservation = mm.ObservedUdp is null; // the in-lock comparison IS the dedupe: unchanged probes never reach here at all
+                        mm.ObservedUdp = ep; found = (n, mm);
+                    }
+
                     break; // node ids are globally unique: first (only) partition hit wins
                 }
             }
@@ -724,6 +733,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         if (found is not null)
         {
             Broadcast(found.Value.N, new PeerJoined { Peer = ToEntry(found.Value.M) }, except: Identity.Display(nodeId));
+
+            // plan stale-endpoint-handshake-deadlock: the endpoint genuinely CHANGED from a previously KNOWN one — after a peer restarts with a fresh NAT binding this is what
+            // un-sticks peers blackholing to the stale candidate. One PunchHint per change (the comparison above dedupes), same-network only, never self-directed; mirrors OnPunchRequest's emission.
+            if (!firstObservation)
+            {
+                Broadcast(found.Value.N, new PunchHint { FromNodeIdHex = found.Value.M.NodeIdHex, Endpoints = [FromEp(ep)] }, except: Identity.Display(nodeId));
+            }
         }
     }
 
