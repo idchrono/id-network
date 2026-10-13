@@ -297,4 +297,135 @@ public class DnsServerTests
         var c = dns.Counters;
         Assert.Equal(1, c.Forwarded); // the observation rides on successful forwards only
     }
+
+    // ---- response codec: compression-pointer chains (plan dns-pointer-chain-parse-failure) -------------------
+
+    /// <summary>Captured dns.google snapshots from 2026-10-13 — never fetched live by tests. Every record owner / CNAME target
+    /// below that uses message compression goes through a CHAIN of two pointers, which the pre-fix TryReadName rejected at its
+    /// "second pointer" check (old DnsServer.cs line 273), reporting these legal responses as unparseable.</summary>
+
+    // us.i.posthog.com: CNAME whose target ends in a pointer to .com + 8 A records with two-pointer owner names.
+    private const string PosthogFixtureHex = "1234818000010009" +
+        "00000000027573016907706f7374686f6703636f6d0000010001c00c000500010000003c003c21706f7374686f672d696e" +
+        "67726573732d70726f642d75732d3235363435353437370975732d656173742d3103656c6209616d617a6f6e617773c019" +
+        "c02e000100010000002f00040329ca9ec02e000100010000002f00040329ca91c02e000100010000002f00040329caabc0" +
+        "2e000100010000002f00040329ca9ac02e000100010000002f00040329caa2c02e000100010000002f00040329caacc02e" +
+        "000100010000002f00040329caa0c02e000100010000002f00040329ca9f";
+
+    // mtalk.google.com: CNAME target = labels + pointer to .google.com, then one A record with a two-pointer owner name.
+    private const string MtalkFixtureHex = "1234818000010002" +
+        "00000000056d74616c6b06676f6f676c6503636f6d0000010001c00c000500010000012c00110c6d6f62696c652d6774616c6b016cc012" +
+        "c02e000100010000012c0004d155e9bc";
+
+    // clients1.google.com: CNAME target = labels + pointer, then six A records with two-pointer owner names.
+    private const string Clients1FixtureHex = "1234818000010007" +
+        "0000000008636c69656e74733106676f6f676c6503636f6d0000010001c00c000500010000012c000c07636c69656e7473016cc015" +
+        "c031000100010000012c00044a7dcd65c031000100010000012c00044a7dcd64c031000100010000012c00044a7dcd8a" +
+        "c031000100010000012c00044a7dcd66c031000100010000012c00044a7dcd8bc031000100010000012c00044a7dcd71";
+
+    [Fact]
+    public void TryParseResponse_Posthog_Pointer_Chain_Parses_Every_Answer()
+    {
+        Assert.True(DnsWire.TryParseResponse(Convert.FromHexString(PosthogFixtureHex), out var id, out var rcode, out var questionName, out var answers),
+            "unparseable DNS response for 'us.i.posthog.com'");
+        Assert.Equal(0x1234, id);
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        Assert.Equal("us.i.posthog.com", questionName);
+
+        var cname = Assert.Single(answers, a => a.Type == DnsWire.TypeCNAME); // target's trailing ".com" arrives via pointer c019
+        Assert.Equal("posthog-ingress-prod-us-256455477.us-east-1.elb.amazonaws.com", cname.CnameTarget);
+
+        // Every A owner name is a two-pointer chain (c02e -> labels inside the CNAME rdata -> c019): all eight must decode AND
+        // every record after each chained owner must still scan — that only holds when newOffset stops at the FIRST pointer pair.
+        var ips = answers.Where(a => a.Type == DnsWire.TypeA).Select(a => a.A!.ToString()).ToArray();
+        Assert.Equal(new[] { "3.41.202.158", "3.41.202.145", "3.41.202.171", "3.41.202.154", "3.41.202.162", "3.41.202.172", "3.41.202.160", "3.41.202.159" }, ips);
+    }
+
+    [Fact]
+    public void TryParseResponse_Mtalk_Chained_Owner_Name_Parses()
+    {
+        Assert.True(DnsWire.TryParseResponse(Convert.FromHexString(MtalkFixtureHex), out _, out var rcode, out var questionName, out var answers),
+            "unparseable DNS response for 'mtalk.google.com'");
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        Assert.Equal("mtalk.google.com", questionName);
+
+        var (cnameType, cnameTtl, _, cnameTarget) = Assert.Single(answers, a => a.Type == DnsWire.TypeCNAME);
+        Assert.Equal(DnsWire.TypeCNAME, cnameType);
+        Assert.Equal(300, cnameTtl);
+        Assert.Equal("mobile-gtalk.l.google.com", cnameTarget); // "mobile-gtalk" + "l" labels, then pointer c012 -> ".google.com"
+
+        var a = Assert.Single(answers, x => x.Type == DnsWire.TypeA); // owner name is the two-pointer chain through the CNAME rdata
+        Assert.Equal(IPAddress.Parse("209.85.233.188"), a.A);
+    }
+
+    [Fact]
+    public void TryParseResponse_Clients1_Six_Chained_A_Record_Owners_Parse()
+    {
+        Assert.True(DnsWire.TryParseResponse(Convert.FromHexString(Clients1FixtureHex), out _, out var rcode, out var questionName, out var answers),
+            "unparseable DNS response for 'clients1.google.com'");
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        Assert.Equal("clients1.google.com", questionName);
+
+        Assert.Equal("clients.l.google.com", Assert.Single(answers, a => a.Type == DnsWire.TypeCNAME).CnameTarget);
+        var ips = answers.Where(a => a.Type == DnsWire.TypeA).Select(a => a.A!.ToString()).ToArray();
+        Assert.Equal(new[] { "74.125.205.101", "74.125.205.100", "74.125.205.138", "74.125.205.102", "74.125.205.139", "74.125.205.113" }, ips);
+    }
+
+    [Fact]
+    public void TryParseResponse_Double_Pointer_Owner_Keeps_Next_Record_Aligned()
+    {
+        // Synthetic: question example.com; answer[0]'s owner is a DOUBLE pointer (c03d -> the pair at 61 -> c00c -> labels @12),
+        // answer[1] uses a plain single pointer. Extracting both A records in order proves newOffset after a chained name lands
+        // right past its first pointer pair — with any other end position record two would scan into garbage (pre-fix: parse fails).
+        var pkt = Convert.FromHexString(
+            "1234818000010002" + "00000000076578616d706c6503636f6d0000010001" +
+            "c03d000100010000003c0004c0000207" + // A 192.0.2.7, owner = chained double pointer
+            "c00c000100010000003c0004c0000209" + // A 192.0.2.9, owner = single pointer c00c
+            "c00c");                             // the second hop of answer[0]'s chain lives past every record
+        Assert.True(DnsWire.TryParseResponse(pkt, out _, out var rcode, out var questionName, out var answers), "chained-owner response rejected");
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        Assert.Equal("example.com", questionName);
+
+        var ips = answers.Select(a => a.A!.ToString()).ToArray(); // order-sensitive: answer[1] only decodes if the scan stayed aligned
+        Assert.Equal(new[] { "192.0.2.7", "192.0.2.9" }, ips);
+    }
+
+    [Fact]
+    public void TryParseResponse_Double_Pointer_Cname_Target_Decodes_Fully()
+    {
+        // Synthetic: CNAME whose target is written as two chained pointers (c02b -> pair at 43 -> c00c -> "example.com" @12).
+        var pkt = Convert.FromHexString(
+            "1234818000010001" + "00000000076578616d706c6503636f6d0000010001" +
+            "c00c000500010000003c0002c02bc00c"); // CNAME, rdata = pointer pair -> another pointer pair -> labels
+        Assert.True(DnsWire.TryParseResponse(pkt, out _, out var rcode, out var questionName, out var answers), "double-pointer target rejected");
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        Assert.Equal("example.com", questionName);
+
+        // Pre-fix the record parsed but its CNAME silently vanished (target read failed at the second pointer) — assert it is present.
+        var cname = Assert.Single(answers);
+        Assert.Equal(DnsWire.TypeCNAME, cname.Type);
+        Assert.Equal("example.com", cname.CnameTarget);
+    }
+
+    [Fact]
+    public void TryParseResponse_Pointer_Cycle_Returns_False_Without_Hanging()
+    {
+        // Synthetic: answer owner is pointer pair A -> B where B points back to A. The MaxPointerHops guard bounds the walk at a
+        // handful of iterations, so this terminates immediately rather than spinning (the test itself would time out otherwise).
+        var pkt = Convert.FromHexString(
+            "1234818000010001" + "00000000017804746573740000010001" + // question x.test, one answer follows
+            "c01ac018");                                              // pair @24 -> 26 ; pair @26 -> 24 : cycle A <-> B
+        Assert.False(DnsWire.TryParseResponse(pkt, out _, out _, out _, out _));
+    }
+
+    [Fact]
+    public void TryParseResponse_Chain_Beyond_Max_Hops_Returns_False()
+    {
+        // Synthetic: six forward-pointing pointer pairs as the answer owner — past MaxPointerHops (4), so it must fail safely.
+        var pkt = Convert.FromHexString(
+            "1234818000010001" + "00000000017804746573740000010001" + // question x.test, one answer follows
+            "c01ac01cc01ec020c022c024" +                              // P@24->26->28->30->32->34 : five hops then the guard trips
+            "00");                                                    // root label (never reached)
+        Assert.False(DnsWire.TryParseResponse(pkt, out _, out _, out _, out _));
+    }
 }

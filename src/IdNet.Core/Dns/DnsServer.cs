@@ -8,7 +8,7 @@ namespace IdNet.Core.Dns;
 
 /// <summary>Minimal DNS wire codec — just enough for idnet's embedded resolver (plan T6): A/AAAA queries for the
 /// <c>*.idnet</c> zone and their responses. No EDNS, no update, no compression in queries (resolvers don't compress
-/// the question section), one-level pointer handling in answers.</summary>
+/// the question section); answer names may use compression-pointer chains up to <see cref="MaxPointerHops"/> hops.</summary>
 public static class DnsWire
 {
     public const ushort TypeA = 1;
@@ -24,6 +24,10 @@ public static class DnsWire
     private const ushort FlagQR = 0x8000, FlagRD = 0x0100, FlagRA = 0x0080;
     private const int HeaderLen = 12, QuestionOffset = 12;
     private const ushort EdnsBufferSize = 4096;
+
+    /// <summary>Loop guard for compression-pointer following in <see cref="TryReadName"/>: RFC 1035 lets a pointed-to
+    /// name region contain further pointers (chains), so the only bound on following them is this hop limit.</summary>
+    private const int MaxPointerHops = 4;
 
     /// <summary>Builds a standard A/AAAA query with EDNS(0) OPT record advertising a 4096-byte buffer: header + question + additional, RD set.</summary>
     public static byte[] BuildQuery(ushort id, string name, ushort qtype)
@@ -241,15 +245,16 @@ public static class DnsWire
     }
 
     /// <summary>Reads a (possibly pointer-compressed) domain name. A label-length byte &gt;= 0xC0 is a compression
-    /// pointer — followed, with a hop guard; on success <paramref name="newOffset"/> points just past the name as
-    /// written (after the pointer bytes, not into the pointed-to section), so callers can keep scanning.</summary>
+    /// pointer — followed, and chains of pointers are legal (RFC 1035 §4.1.4), bounded by the <see cref="MaxPointerHops"/>
+    /// hop guard against cycles; on success <paramref name="newOffset"/> points just past the name as written (after
+    /// the FIRST pointer pair, not into the pointed-to section), so callers can keep scanning.</summary>
     private static bool TryReadName(ReadOnlySpan<byte> data, int offset, out string name, out int newOffset)
     {
         name = "";
         newOffset = offset; // defensive: valid value even on failure paths
         var sb = new StringBuilder();
         var at = offset;
-        var end = -1; // position just past the name as written; set once a pointer is followed
+        var end = -1; // position just past the name as written; set when the first pointer is followed
         var hops = 0;
         while (true)
         {
@@ -270,9 +275,9 @@ public static class DnsWire
             }
             if ((len & 0xC0) == 0xC0)
             {
-                if (end >= 0 || at + 1 >= data.Length)
+                if (at + 1 >= data.Length)
                 {
-                    return false; // pointer inside a pointed-to section / truncated
+                    return false; // truncated pointer pair
                 }
 
                 var ptr = ((len & 0x3F) << 8) | data[at + 1];
@@ -281,11 +286,15 @@ public static class DnsWire
                     return false;
                 }
 
-                end = at + 2;
-                at = ptr;
-                if (++hops > 4)
+                if (end < 0)
                 {
-                    return false;
+                    end = at + 2; // scan resumes after the FIRST pointer pair — further pointers in the chain don't move it
+                }
+
+                at = ptr;
+                if (++hops > MaxPointerHops)
+                {
+                    return false; // cycle or absurdly deep chain
                 }
 
                 continue;
