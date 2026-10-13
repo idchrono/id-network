@@ -1,5 +1,7 @@
 using Android.Content;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using IdNet.Core;
 using IdNet.Core.Protocol;
 
@@ -20,6 +22,11 @@ public static class UpdateFlow
     private static string? _error;                   // last failure message — visible until a retry succeeds or the offer changes
     private static string? _dismissedVersion;        // user dismissed this version's prompt: re-offer every OTHER version, stay quiet on this one (until process restart)
     private static bool _downloading;                // one download at a time — repeated announcements must not stack pipelines
+
+    /// <summary>VpnService.protect for the download socket, installed by IdNetVpnService on connect. Full tunnel routes 0.0.0.0/0 into our own
+    /// tun and Android has no server escape route (desktop installs one), so an unprotected GET to http://&lt;server-ip&gt;:&lt;dl-port&gt; would loop
+    /// into the tunnel and die as "Connection failure" — protecting the socket sends it out the physical network like the control link.</summary>
+    public static Func<Socket, bool>? ProtectSocket { get; set; }
 
     /// <summary>Raised after any state change, from whichever thread changed it (control thread / download task) — UI subscribers marshal.</summary>
     public static event Action? Changed;
@@ -162,7 +169,9 @@ public static class UpdateFlow
 
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(DownloadTimeoutMinutes) }; // house-style bounded client (cf. UpdateService.DownloadAsync / ClientConfig.FetchAsync)
+            // SocketsHttpHandler instead of the default AndroidMessageHandler: only a managed socket can be protect()-ed out of our own tunnel
+            using var handler = new SocketsHttpHandler { UseProxy = false, ConnectCallback = ConnectDirectAsync };
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(DownloadTimeoutMinutes) }; // house-style bounded client (cf. UpdateService.DownloadAsync / ClientConfig.FetchAsync)
             using var res = await client.GetAsync(offer.Url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
             if (!res.IsSuccessStatusCode)
             {
@@ -202,12 +211,42 @@ public static class UpdateFlow
         catch (Exception ex) // network/IO fault mid-download: visible error, offer kept for retry — never an unobserved task fault
         {
             try { if (File.Exists(path)) File.Delete(path); } catch { /* not created yet */ }
-            Fail($"download failed: {ex.Message}");
+            Fail($"download failed: {ex.GetBaseException().Message}"); // the inner socket error ("Connection refused", "timed out") is what tells a closed port from a routing problem
         }
         finally
         {
             Finish();
         }
+    }
+
+    /// <summary>Connects the download socket outside the VPN: resolve, protect, then connect. A failed protect is logged, not fatal — with no live
+    /// session there is no tunnel to escape and the socket is direct anyway.</summary>
+    private static async ValueTask<Stream> ConnectDirectAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+    {
+        var ep = context.DnsEndPoint;
+        IPAddress[] addresses = IPAddress.TryParse(ep.Host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(ep.Host, ct).ConfigureAwait(false);
+        Exception? last = null;
+        foreach (var address in addresses)
+        {
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                if (ProtectSocket is { } protect && !protect(socket))
+                {
+                    AppLog.Add($"update: could not protect the download socket to {address} — it may loop into the tunnel");
+                }
+
+                await socket.ConnectAsync(new IPEndPoint(address, ep.Port), ct).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                socket.Dispose();
+                last = ex; // try the next address
+            }
+        }
+
+        throw last ?? new SocketException((int)SocketError.HostNotFound);
     }
 
     private static void Fail(string message)

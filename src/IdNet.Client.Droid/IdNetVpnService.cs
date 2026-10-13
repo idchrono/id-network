@@ -123,6 +123,7 @@ public sealed class IdNetVpnService : VpnService
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
             _activeNodeRef = _node;
             _node.DnsPolicyChanged += OnDnsPolicyChanged;
+            UpdateFlow.ProtectSocket = s => { try { return Protect((int)s.Handle); } catch { return false; } }; // the APK download must bypass the full tunnel like the control link (no server escape route on Android)
             _node.UpdateChanged += UpdateFlow.OnAnnouncement; // plan client-auto-update task 13: an "android" entry in the registration announcement pre-downloads the APK + arms the install prompt
 
             AppLog.Add("registering with coordination server…");
