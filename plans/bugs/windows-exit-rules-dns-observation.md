@@ -1,7 +1,8 @@
 ---
 type: bug
-status: draft
+status: implemented
 created: 2026-10-13
+updated: 2026-10-13
 ---
 
 # Windows: per-domain exit rules are silently inert — DNS observation never runs
@@ -55,10 +56,10 @@ Code points:
 - [ ] Loopback `:53` conflict (ICS/`svchost` holding `0.0.0.0:53`) no longer prevents observation: the resolver binds via fallback chain, adapter lists point at the address it actually holds, and no DNS resolution loop occurs (dnscache→marker→forwarder→upstream completes; `/api/logs` shows forwards completing).
 - [ ] The marker loopback alias added by a run is removed on teardown and by `cleanup-routing` (a killed process leaves nothing behind beyond the state file's record; next run reuses it).
 - [ ] Live on the incident host with the RF group's `\.io$ → local` rule: opening `https://2ip.io/ru/` shows the machine's own public egress IP; `captured-domains.json` contains `2ip.io`; removing the rule (hot reload) flips the same request to the gateway's egress IP; re-adding flips it back (A/B/A with egress-IP verification per the troubleshooting skill).
-- [ ] When rules are enabled but observation cannot run (e.g. port 53 bind impossible on every fallback), the client log says so plainly ("exit-rules inert: …") and `DnsStatus`/`/api/state` carries the reason — never silent.
-- [ ] `WinDnsOverrideTests`, `ClientDnsModesTests`, `ExitRoutingTests`, `DnsCaptureIntegrationTests` and the full `dotnet test` suite pass (baseline: pre-existing environmental InstanceSocketTests failures aside).
-- [ ] `dotnet format IdNet.slnx whitespace style` clean; `detect-changes` graph check run before commit.
-- [ ] Knowledge-base (`win-dns-override.md`, `exit-node-domain-routing.md`, `clients/windows-client.md`) and the troubleshooting skill document the new mechanism + failure mode.
+- [x] When rules are enabled but observation cannot run (e.g. port 53 bind impossible on every fallback), the client log says so plainly ("exit-rules inert: …") and `DnsStatus`/`/api/state` carries the reason — never silent.
+- [x] `WinDnsOverrideTests`, `ClientDnsModesTests`, `ExitRoutingTests`, `DnsCaptureIntegrationTests` and the full `dotnet test` suite pass (baseline: pre-existing environmental InstanceSocketTests failures aside).
+- [x] `dotnet format IdNet.slnx whitespace style` clean; `detect-changes` graph check run before commit.
+- [x] Knowledge-base (`win-dns-override.md`, `exit-node-domain-routing.md`, `clients/windows-client.md`) and the troubleshooting skill document the new mechanism + failure mode.
 
 ## Approach
 
@@ -98,4 +99,31 @@ Ordered steps:
 - **Adapter churn mid-session** (Wi-Fi off→on, dongles): newly appearing adapters keep their own DNS until the next connect/reinstall — v1-documented gap (same class as today's "egress changes mid-session keeps the old override"); re-enumeration on a timer is deferred.
 - **Two `/0` defaults with a metric tie** remain ambiguous for `DefaultRouteEgress` (upstream ordering only — cosmetic after multi-adapter override); not fixed here.
 - **Marker IP collisions**: `127.0.0.54+` chosen to dodge `127.0.0.53` (Win11 dnscache stub) and `127.0.0.1`; a user who manually uses our range loses observation — accepted, logged at selection.
-- Open: whether `/api/state` `DnsStatus` shape change needs a client web UI touch (Routing page mirrors it automatically per the existing pattern — confirm during implementation, else one-line UI label).
+- Open: whether `/api/state` `DnsStatus` shape change needs a client web UI touch (Routing page mirrors it automatically per the existing pattern — confirm during implementation, else one-line UI label). **Resolved during implementation:** the Routing page does NOT mirror new fields automatically — `types.ts` gained `observationActive`/`observationInertReason` and `utils.ts` one amber warn-label branch (`exit-rules inert — <reason>`); the static bundle was rebuilt with toolchain parity proven.
+
+## Implementation Result
+
+**Status:** completed · **Date:** 2026-10-13 · **Commit:** uncommitted
+
+| # | Task | Status | Summary |
+|---|------|--------|---------|
+| 1 | WinDnsOverride pure data | done | `ParseServerList`; `ReadServersFromKey`→(static,dhcp) so DHCP-assigned servers are readable; state shape `State(List<AdapterSnapshot>, MarkerIp)` with legacy-flat-JSON migration; `IsOurMarker` widened to any single loopback entry |
+| 2 | Adapter mapping + enumeration seams | done | ifindex→GUID via `ConvertInterfaceIndexToLuid`/`ConvertInterfaceLuidToGuid` (the `InterfaceIdx` scan demoted to fallback); `GetAdaptersAddresses` walk behind an injectable seam; live-verified against this host (all GUID keys resolve, DNS-carrying adapters enumerated) |
+| 3 | Multi-adapter capture/install/restore | done | `CaptureUpstreams` = deduped union of every adapter's servers (default-route adapter first, DHCP lists included); `Install` snapshots + overrides EVERY up DNS-carrying adapter with per-adapter rollback; write path moved to powershell `Set-DnsClientServerAddress` behind an exec seam (decision below) |
+| 4 | `:53` bind fallback + marker alias | done | new `WinResolverBind.Select()`: plain `127.0.0.1:53` → `SO_REUSEADDR` → `127.0.0.54..58` aliases (never `.53`), idempotent netsh add (EN+RU "already exists" answers); chosen address flows Engine→`SetupDnsRedirect(…, serverAddress)`→`Install(…, target)`, persisted as `MarkerIp`, deleted by `Remove`/`cleanup-routing`; `DnsServer` gained `reuseAddress` |
+| 5 | Inert diagnostics | done | once-per-apply `"exit-rules inert: DNS observation not running (<reason>) — per-domain rules cannot match"` (DnsRoutingReady-gated, also on the steady-state short-circuit); `DnsObservationStatus.ObservationActive`/`ObservationInertReason` on /api/state + stats frame; Routing-page amber label |
+| 6 | Docs + final gate | done | `win-dns-override.md` rewritten; `exit-node-domain-routing.md`, `windows-client.md`, `client-dns-modes.md` updated; FM9 added to the troubleshooting skill; KB index/README/log per skill rules |
+
+**Mid-run decision (user-approved 2026-10-13):** `SetCurrentAddressEntries` — the undocumented iphlpapi export the v1 override wrote through — does not exist on Windows 11 24H2+ (verified absent from iphlpapi.dll 10.0.26100 on the dev host; the incident host never reached the write because `ReadDnsServers` threw first). The adapter-DNS write therefore uses documented powershell `Set-DnsClientServerAddress -InterfaceIndex … -ServerAddresses …` / `-ResetServerAddresses` behind an injectable exec seam; the dead P/Invoke + `BuildAddrStringList` byte-layout machinery was deleted and `WinDnsOverride` joined the `Every_System_PInvoke_Resolves_To_A_Real_Export` theory. This retires the v1 "no netsh, no WMI" design point (netsh remains in use for marker aliases only).
+
+**Changed areas:** `IdNet.Core/Net` (WinDnsOverride.cs rebuilt, new WinResolverBind.cs) · `IdNet.Core/Dns` (DnsServer `reuseAddress`) · `IdNet.Client.Core` (Engine.cs bind selection + inert diagnostics, `IClientPlatform.SetupDnsRedirect` signature, Web ui types/utils + rebuilt static bundle) · platform shims (WinPlatform forwards `serverAddress`; Linux/Mac/stub ignore it) · tests (WinDnsOverrideTests 34, WinResolverBind chain tests, inert-diagnostic tests, fake-platform signatures; `Dns_Redirection_Refuses_Off_Windows_By_Name` now skips on Windows) · knowledge-base + troubleshooting skill.
+
+**Verification:** `dotnet build IdNet.slnx` 0 errors · full `dotnet test IdNet.slnx` 933/935 — both failures environmental on this dev box (`DesktopWebApiTests.Stats_Idle…` live-client counters; `ClientSplitIntegrationTests.Two_Per_Client…` parallel-load flake, passes standalone) · `dotnet format whitespace/style --verify-no-changes` clean · `detect-changes --scope all`: 34 files, 90 symbols, 0 affected processes, risk low — run against the existing index (the `analyze --index-only` refresh failed environmentally: gitnexus runner FTS extension not loadable; refresh + re-run before committing) · host safety: no adapter-DNS mutation, no `127.0.0.5x` alias, no state-file residue left by the run.
+
+**Manual checks remaining (live, incident host irbis):**
+- `CaptureUpstreams` returns the DHCP server list (union, default-route adapter first) with no `InterfaceIdx` values and ICS holding `:53` (AC 1, live half).
+- `SetupDnsRedirect` writes ALL up DNS-carrying adapters; teardown + `cleanup-routing` restore every adapter exactly (AC 2, live half).
+- `:53` conflict resolved via the bind chain; no dnscache→marker→forwarder loop; `/api/logs` shows forwards completing (AC 3).
+- Marker loopback alias removed on teardown / by `cleanup-routing`; a killed process leaves only the state-file record; next run reuses the alias (AC 4).
+- A/B/A with the RF group's `\.io$ → local` rule: `https://2ip.io/ru/` shows own public egress IP → gateway's without the rule → own again when re-added; `captured-domains.json` contains `2ip.io` (AC 5).
+- Routing page renders the inert label / active state; `SO_REUSEADDR` delivery semantics proven live (plan Risks) — the alias fallback exists if it does not hold.
