@@ -6,7 +6,7 @@ using IdNet.Core.Protocol;
 namespace IdNet.Tests;
 
 /// <summary>Pure Android APK update logic (plan client-auto-update, task 13): src/IdNet.Client.Droid/ApkUpdate.cs is linked into this
-/// project (Android-free by design) so the offer selection, SHA-256 verification and install-intent inputs run on the host test runner.
+/// project (Android-free by design) so the offer selection, SHA-256 verification and install-session result mapping run on the host test runner.
 /// Mirrors UpdateServiceTests' fixture style — pinned stamps for the newer/equal/older matrix + hash helpers over in-memory bytes; the real-device
 /// install dialog flow stays on the manual-checks list.</summary>
 public class ApkUpdateFlowTests
@@ -95,30 +95,39 @@ public class ApkUpdateFlowTests
         Assert.False(ApkUpdate.Sha256Matches(new MemoryStream(big), Sha([.. big[..^1], (byte)(big[^1] ^ 0xFF)])));
     }
 
-    // ---- install intent inputs (assertable without a device; the system dialog itself stays manual-checks) ---------
+    // ---- install session results (assertable without a device; the system dialog itself stays manual-checks) ---------
 
-    [Fact]
-    public void Install_Intent_Spec_Carries_Provider_Uri_Mime_And_Grant_Flag()
+    [Theory]
+    [InlineData(ApkUpdate.StatusPendingUserAction)] // the confirmation dialog is next — not a failure
+    [InlineData(ApkUpdate.StatusSuccess)]
+    [InlineData(ApkUpdate.StatusFailureAborted)]    // the user's own cancel — Install stays offered without a red error line
+    public void Install_Status_That_Is_Not_A_Failure_Maps_To_No_Error(int status)
     {
-        var spec = ApkUpdate.ForInstall("idnet-update-2099.12.31.235959.apk");
-
-        Assert.Equal("android.intent.action.INSTALL_PACKAGE", spec.Action); // API 22+ action: accepts content:// URIs directly — no silent install path exists
-        Assert.Equal($"content://{ApkUpdate.ProviderAuthority}/idnet-update-2099.12.31.235959.apk", spec.UriString); // served by IdnetUpdateProvider; file:// would throw FileUriExposedException since API 24
-        Assert.Equal("application/vnd.android.package-archive", spec.MimeType);
-        Assert.NotEqual(0, spec.Flags & ApkUpdate.GrantReadUriPermissionFlag); // the installer may only read our non-exported provider through this grant
-
-        Assert.Equal("network.idnet.app.updates", ApkUpdate.ProviderAuthority);          // pinned: matches IdnetUpdateProvider's registered authority (the APK's manifest identity)
-        Assert.Equal(1 << 26, ApkUpdate.GrantReadUriPermissionFlag);                      // Intent.FLAG_GRANT_READ_URI_PERMISSION = 0x1 << 26 — literal so the host can assert it without Android bindings
+        Assert.Null(ApkUpdate.DescribeInstallFailure(status, "ignored"));
     }
 
     [Fact]
-    public void Install_Intent_Uri_Name_Tracks_The_Staged_File_Served_By_The_Provider()
+    public void Install_Conflict_Names_The_Signing_Key_And_Keeps_The_System_Message()
     {
-        // The provider resolves URIs by LAST PATH SEGMENT against its single served file — a spec built from the staged name must match it exactly.
-        var staged = Path.Combine("/data/user/0/network.idnet.app/files", "idnet-update-2099.12.31.235959.apk");
-        var spec = ApkUpdate.ForInstall(Path.GetFileName(staged));
+        var text = ApkUpdate.DescribeInstallFailure(5, "INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match"); // STATUS_FAILURE_CONFLICT
 
-        Assert.StartsWith($"content://{ApkUpdate.ProviderAuthority}/", spec.UriString);
-        Assert.Equal("idnet-update-2099.12.31.235959.apk", Uri.UnescapeDataString(spec.UriString.Split('/').Last())); // no path traversal: exactly one segment under the authority, named after the staged file
+        Assert.NotNull(text);
+        Assert.Contains("signing key", text);
+        Assert.EndsWith("INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match", text); // the system's own reason travels verbatim
+    }
+
+    [Fact]
+    public void Install_Unknown_Failure_Status_Still_Reports_Its_Code()
+    {
+        Assert.Equal("install failed (status 42)", ApkUpdate.DescribeInstallFailure(42, null));
+        Assert.Equal("not enough storage", ApkUpdate.DescribeInstallFailure(6, "  ")); // a blank system message is dropped, not appended
+    }
+
+    [Fact]
+    public void Install_Result_Extras_Match_The_Android_Constants()
+    {
+        Assert.Equal("android.content.pm.extra.STATUS", ApkUpdate.ExtraStatus);                 // PackageInstaller.EXTRA_STATUS
+        Assert.Equal("android.content.pm.extra.STATUS_MESSAGE", ApkUpdate.ExtraStatusMessage);  // PackageInstaller.EXTRA_STATUS_MESSAGE
+        Assert.Equal("android.intent.extra.INTENT", ApkUpdate.ExtraIntent);                     // Intent.EXTRA_INTENT — the confirmation activity
     }
 }

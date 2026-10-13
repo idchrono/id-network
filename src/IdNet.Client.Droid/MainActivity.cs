@@ -283,10 +283,10 @@ public sealed class MainActivity : Activity
         var s = UpdateFlow.Current();
         if (s.StagedApkPath is not null)
         {
-            var intent = UpdateFlow.BuildInstallIntent(); // content:// URI + grant-read; the SYSTEM dialog asks for confirmation — no silent install exists here
-            if (intent is null) { Fail("no verified update to install — retry"); return; }
-            StartActivity(intent);
-            AppLog.Add($"update: v{s.Offer?.Version} installer launched from main screen");
+            var staged = UpdateFlow.StagedApkForInstall();
+            if (staged is null) { Fail("no verified update to install — retry"); return; }
+            AppLog.Add($"update: v{s.Offer?.Version} install requested from main screen");
+            ApkInstaller.Install(this, staged); // PackageInstaller session; the SYSTEM dialog asks for confirmation — no silent install exists here
         }
         else
         {

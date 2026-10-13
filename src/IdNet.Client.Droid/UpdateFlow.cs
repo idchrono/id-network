@@ -1,4 +1,3 @@
-using Android.Content;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -9,8 +8,8 @@ namespace IdNet.Client.Droid;
 
 /// <summary>The Android update flow (plan client-auto-update task 13): process-wide state for the APK offer that a live session's
 /// registration announcement carries. "Auto" on Android = PRE-DOWNLOAD while connected + a persistent install prompt — the system
-/// confirmation dialog is never auto-confirmed and no silent install exists: apply ends in an ACTION_INSTALL_PACKAGE intent whose URI
-/// <see cref="IdnetUpdateProvider"/> serves to the installer, user taps through. Pure decisions (offer selection, hash verification,
+/// confirmation dialog is never auto-confirmed and no silent install exists: apply ends in a PackageInstaller session (<see cref="ApkInstaller"/>)
+/// whose system dialog the user taps through. Pure decisions (offer selection, hash verification,
 /// intent inputs) live in <see cref="ApkUpdate"/> so they run on the host test runner; this class is the Android glue + download.</summary>
 public static class UpdateFlow
 {
@@ -109,10 +108,9 @@ public static class UpdateFlow
         Changed?.Invoke();
     }
 
-    /// <summary>Builds the install intent for the staged APK: content:// URI on IdnetUpdateProvider's authority + package-archive MIME +
-    /// FLAG_GRANT_READ_URI_PERMISSION so the system installer can read our non-exported provider. Null when nothing is verified and staged —
-    /// an unverified artifact must NEVER reach an install intent. The user still confirms in the system dialog; this only opens it.</summary>
-    public static Intent? BuildInstallIntent()
+    /// <summary>The verified, staged APK to hand to <see cref="ApkInstaller"/>, or null when nothing is verified and staged — an unverified artifact
+    /// must NEVER reach the installer. The user still confirms in the system dialog; this only names the file.</summary>
+    public static string? StagedApkForInstall()
     {
         string? staged;
         lock (Gate)
@@ -126,13 +124,24 @@ public static class UpdateFlow
             return null;
         }
 
-        IdnetUpdateProvider.File = staged; // point the provider at exactly this file before the intent goes out (it resolves by name, lazily instantiated in our process)
-        var spec = ApkUpdate.ForInstall(Path.GetFileName(staged));
-        var intent = new Intent(spec.Action, Android.Net.Uri.Parse(spec.UriString))!;
-        intent.SetDataAndType(Android.Net.Uri.Parse(spec.UriString), spec.MimeType); // INSTALL_PACKAGE accepts content:// directly (API 22+)
-        intent.AddFlags((Android.Content.ActivityFlags)spec.Flags);                   // grant the installer temporary read access to the URI
-        AppLog.Add($"update: launching system installer for {Path.GetFileName(staged)} — waiting for user confirmation");
-        return intent;
+        return staged;
+    }
+
+    /// <summary>Records an install outcome from <see cref="ApkInstaller"/> / <see cref="InstallResultReceiver"/>: a failure message shows in the update
+    /// row (the button becomes Retry, which reinstalls the still-staged APK); null clears a previous one.</summary>
+    public static void ReportInstall(string? error)
+    {
+        lock (Gate)
+        {
+            _error = error;
+        }
+
+        if (error is not null)
+        {
+            AppLog.Add($"update: {error}");
+        }
+
+        Changed?.Invoke();
     }
 
     private static bool ShouldDownload()
