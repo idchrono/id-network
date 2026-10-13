@@ -4,11 +4,14 @@ title: Client DNS egress modes (direct-doh / tunnel-doh / gateway)
 description: Machine-wide choice of where a full-tunnel desktop client's foreign-name lookups go — DoH from the machine itself (default), DoH through the mesh, or gateway-served DNS — with the provider pinned at connect as recursion guard and no plaintext fallback.
 tags: [client, dns, doh, linux, macos, windows]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T19:22:18Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-13T12:00:00Z }
 sources:
   - id: plan
     resource: plans/features/client-dns-modes.md
     title: Feature plan (decisions 1–7, acceptance criteria)
+  - id: win-plan
+    resource: plans/bugs/windows-exit-rules-dns-observation.md
+    title: Bug plan (Windows :53 bind chain, multi-adapter override, inert diagnostics)
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: Connect-time pinning, EnsureLocalDns mode matrix, degrade-to-gateway, re-pin loop, DnsStatus
@@ -27,6 +30,9 @@ sources:
   - id: dnsserver
     resource: src/IdNet.Core/Dns/DnsServer.cs
     title: ForwardMode.Doh without upstreams = SERVFAIL (no plaintext fallback)
+  - id: bind
+    resource: src/IdNet.Core/Net/WinResolverBind.cs
+    title: Windows :53 bind-fallback chain (plain → SO_REUSEADDR → marker alias)
   - id: providers
     resource: src/IdNet.Client.Core/Storage/DohProviders.cs
     title: Provider preset table shared with the exit role (GatewayDnsSettings delegates)
@@ -110,7 +116,9 @@ server changes — the choice is purely client-side machine state and the wire f
      provider outage is SERVFAIL ("no plain upstreams configured, answering SERVFAIL" in the log), never plaintext :53.
    - Redirection: Linux [IDNETDNS chain](dns-redirect.md), macOS [pf anchor](pf-dns-redirect.md), Windows
      [adapter-DNS override](win-dns-override.md). The stub-escape flag is still derived from the captured upstreams when
-     present. On Windows the resolver binds loopback:53 whenever the override is wanted (adapter DNS has no port).
+      present. On Windows the resolver binds loopback:53 whenever the override is wanted (adapter DNS has no port) — at the
+      address `WinResolverBind`'s fallback chain could actually hold (plain → SO_REUSEADDR → a `127.0.0.54..58` marker alias,
+      never the dnscache stub's `127.0.0.53`), and the override points the adapters at exactly that address.
     - **Failed redirection installs are retried**: a failed `SetupDnsRedirect` is NOT converged state — it retries in place with
       a short backoff (3 attempts × 2 s), then again on every later policy change, without rebuilding an already-healthy resolver;
       one transient kernel fault at session start cannot leave system DNS unredirected for the whole session. A DoH resolver that
@@ -141,6 +149,7 @@ server changes — the choice is purely client-side machine state and the wire f
 | `DohProviderRoutes` | `SetPins`, `Apply`, `SetLocalDefault`, `Owns`, `Applied`, `Dispose`, `CleanupLeftovers` | `SetPins` only removes stale routes — adds wait for `Apply`, after the local-exit router released its own |
 | `LocalExitRouter` | ctor `excluded` predicate, `ModeChanged` event | the event fires after the pass converged, under the router's lock — handlers must not call back into it |
 | `Engine` | `DnsObservationStatus.DnsMode` / `DohProvider` / `DohPinned` / `DoH` | effective mode (a degraded session reports `gateway`); `Mode` gains `"doh"`; `Upstreams` = `[provider URL]` for a DoH resolver |
+| `Engine` | `DnsObservationStatus.ObservationActive` / `ObservationInertReason` | observation health (plan windows-exit-rules-dns-observation): whether resolved names are actually reaching the exit rules, and — when rules want them but nothing observes — the very reason the once-per-apply `exit-rules inert: …` log line quoted (Routing page's amber label); both optional + defaulted, so the wire shape only grows |
 | `Engine` (internal test seams) | `ProviderHostResolver`, `DohClientFactory`, `SocketMarkEscapes`, `DohRepinInterval`, `DohRoutesStatePath`, `LocalExitStatePath` | production keeps the defaults |
 
 # Status / UI
@@ -162,7 +171,8 @@ surface lives in `RoutingSettingsTests` (defaults, `SetDns` validation/merge, fi
 legacy-profiles migration incl. the DesktopApp first-start path) plus the `/api/routing` slot roundtrip in
 `DesktopWebApiTests` and the drop-the-ignored-keys coverage in `DesktopProfileTests`/`ClientDnsModesTests`. Still manual
 (plan acceptance criteria): WAN captures per platform, `tunnel-doh` in both bases, `cleanup-routing` after a killed
-client, Windows busy :53.
+client, Windows busy :53 on a live ICS/dnscache host (the bind chain itself is automated on faked probes/exec in
+`WinDnsOverrideTests` — plan windows-exit-rules-dns-observation).
 
 # Caveats
 
@@ -175,7 +185,8 @@ client, Windows busy :53.
 - macOS/Windows host routes cover ALL traffic to a pinned provider IP (e.g. a browser's own DoH to the same address).
 - macOS redirection still requires a stub-resolver host ([pf-dns-redirect](pf-dns-redirect.md)); a non-stub host degrades
   to `gateway`.
-- Windows: a busy loopback:53 degrades to `gateway`; the one-adapter limitation of [win-dns-override](win-dns-override.md)
-  applies.
+- Windows: a busy loopback:53 runs the bind-fallback chain (plain → SO_REUSEADDR → a `127.0.0.54..58` marker alias);
+  only when EVERY step fails does a DoH session degrade to `gateway`. The former one-adapter limitation is gone — the
+  override covers every UP DNS-carrying adapter ([win-dns-override](win-dns-override.md)).
 - `gateway` in LOCAL-default is unchanged from before: :53 leaves directly (or via observation upstreams), not through the
   gateway.

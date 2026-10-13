@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-09-30T14:17:52Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-13T12:00:00Z }
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -22,6 +22,7 @@ but the operating system.
 |---|---|---|
 | protocol, crypto, `MeshNode`, `DnsServer`, `ClientConfig` | `IdNet.Core` | identical on every client |
 | Wintun adapter (P/Invoke), IP Helper routing rows | `IdNet.Core` (`Tun/WinTun.cs`, `Net/WinNetConfig.cs`) | pure Win32 glue, unit-tested off-Windows through the route-list builders and refusal paths |
+| system-DNS redirection (adapter override + `:53` bind chain) | `IdNet.Core` (`Net/WinDnsOverride.cs`, `Net/WinResolverBind.cs`) | same discipline: live flows behind injectable seams (enumeration, registry read, external-tool exec, bind probe), pure parts tested anywhere ([concept](../features/system-dns/win-dns-override.md)) |
 | profiles, `Engine` state machine, stats, access rules, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-client-linux` / `-mac` |
 | the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
 | single-instance channel (named pipe) | `IdNet.Client.Core` (`WinInstanceChannel`, behind `IInstanceChannel`) | Unix keeps its UDS implementation in the same file family |
@@ -40,7 +41,8 @@ come from the shared host.
 | `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — every desktop connection is full tunnel, so this runs on every connect; teardown matches routes by destination and never throws |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
-| `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) |
+| `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Mesh DNS](#mesh-dns) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
+| `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + adapter-DNS restore from the state file (incl. its loopback marker alias) + local-exit route and DoH provider-route leftovers |
 
 Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
 `platform.exitNodeReason`, so the shared SPA can explain itself instead of silently doing nothing. `WinPlatform.SetupFullTunnel`
@@ -88,9 +90,17 @@ unicast row=80 (LUID@32), forward row 2=104, interface row=**168**. Two traps th
 
 ## Mesh DNS
 
-None on the platform side: parity with Linux/Mac after the DNS-forwarding removal. The shared Engine's zone-only resolver
-(`127.0.0.1:15353`) answers `*.idnet` from live mesh peers and REFUSEs foreign names; system/adapter DNS stays untouched —
-there is no `/etc/resolver` equivalent on Windows, and machine-wide redirection (WFP filter) is deliberately out of scope.
+Same shared Engine resolver as Linux/macOS: zone-only on `127.0.0.1:15353` it answers `*.idnet` from live mesh peers and REFUSEs
+foreign names. System-DNS redirection DOES exist on Windows — as an **adapter-DNS override**, not a packet filter
+([win-dns-override](../features/system-dns/win-dns-override.md)): every session in a DoH DNS mode, and gateway-mode sessions
+while exit-routing observation is wished, get EVERY UP adapter that carries a DNS server list pointed at the resolver, written
+via powershell's `Set-DnsClientServerAddress` (the v1 undocumented iphlpapi export is gone — it does not exist on Windows 11
+24H2+) with exact per-adapter snapshot/restore through `dns-override.json`. Adapter DNS entries carry no port, so the
+redirecting resolver binds loopback `:53` — through a fallback chain (`WinResolverBind`: plain `127.0.0.1:53` → `SO_REUSEADDR`
+coexistence → a `127.0.0.54..58` marker alias added via netsh, never the dnscache stub's `127.0.0.53`), and the adapters point
+at whatever address the chain actually holds. Kernel-mode redirection (WFP callout) stays deliberately out of scope. When ≥1
+exit rule is active but observation could not come up, the log says so plainly (`exit-rules inert: …`) and `/api/state` +
+the Routing page carry the reason — troubleshooting skill FM9.
 
 ## Configuration storage & single instance
 
@@ -161,6 +171,11 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   identical to access-denied and are called out in the same message.
 - Member-only: joins and full-tunnels its own traffic (every connection); it does not act as a mesh exit gateway —
   `--exit-node` is refused with that reason and `state.exitNode` stays `false`.
-- No per-domain resolver redirection on Windows (`*.idnet` only via the local zone-only resolver) — see [Mesh DNS](#mesh-dns).
+- System-DNS redirection ([Mesh DNS](#mesh-dns)) keeps narrow platform gaps — the old "one adapter only / static DNS only /
+  busy :53 = no observation" limitations are fixed (multi-adapter override, DHCP-assigned servers captured, bind-fallback
+  chain): an adapter appearing MID-SESSION (Wi-Fi off→on, dongles) keeps its own DNS until the next connect/re-setup; a user
+  manually squatting `127.0.0.54..58` loses the marker-alias fallback (logged at selection); netsh's loopback interface name
+  is localized, so on a non-English Windows whose alias adds fail the chain throws loudly instead of aliasing; each adapter
+  write spawns powershell (~0.5-1 s, one-shot setup/teardown paths only).
 - arm64: Wintun ships it and build.ps1 supports `-Runtime win-arm64`, but x64 is the tested target; the one-file artifact
   from build.sh is win-x64 only (mirrors mac's osx-arm64-only default).
