@@ -20,7 +20,12 @@
     </intent>
   </queries>
 
-  <application android:label="idnet" android:allowBackup="false">
+  <!-- usesCleartextTraffic: the server's /downloads endpoint (update APK) and join/config URLs are plain http://<ip>:<port>
+       by design — target SDK 28+ blocks cleartext by default, which made every update download fail with "CLEARTEXT
+       communication … not permitted". Integrity does not rest on transport: the APK is verified against the SHA-256 from
+       the authenticated registration announcement before it can reach the installer. A domain-scoped network security
+       config is not an option — the server is addressed by an arbitrary IP. -->
+  <application android:label="idnet" android:allowBackup="false" android:usesCleartextTraffic="true">
     <!-- Activities are declared via their [Activity] attributes: MainActivity (MainLauncher), ProfileSettingsActivity,
          ProfileEditActivity, AppPickerActivity, LogActivity, and JoinActivity (the exported idnet://join?url=… deep-link
          target of the server web ui's join page — see JoinActivity.cs for its [IntentFilter]). -->
