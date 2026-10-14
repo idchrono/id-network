@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-14
 updated: 2026-10-14
 ---
 
 # Access rules: "All nodes" wildcard rule
+
+## Status: Completed (2026-10-14 — 8c578d3)
 
 ## Summary
 
