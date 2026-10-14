@@ -93,6 +93,9 @@ public static class ClientHost
         // null here means neither was set and ~/.config/idnet/update-settings.json decides.
         app.AutoUpdateOverride = opts.AutoUpdate;
 
+        // Plan tcp-data-transport: --transport wins over routing.json for this run (null = the file decides at each connect).
+        app.TransportOverride = opts.Transport;
+
         // The running instance's side of a deep link: fetch + import only (no auto-connect), and the AppLog line is
         // visible live in the web ui's log tail over SSE.
         instance.UrlReceived += url => _ = Task.Run(async () =>

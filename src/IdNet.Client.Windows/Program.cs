@@ -47,6 +47,8 @@ const string Usage = """
        --stealth          with --config: force anti-DPI obfuscation on
       --auto-update ON|OFF  unattended self-updates: apply newer announced versions without asking (default OFF).
                          Overrides %LOCALAPPDATA%\idnet\update-settings.json; env IDNET_AUTO_UPDATE sits between them.
+      --transport UDP|TCP  data-plane transport for this run: tcp carries all mesh traffic over one TCP link to the
+                         server (relay-only; for networks where UDP is lossy/blocked). Overrides %LOCALAPPDATA%\idnet\routing.json (default udp).
       -v, --version      print the version and exit
       -h, --help         show this help
 

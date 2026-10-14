@@ -220,7 +220,7 @@ export function isExitDirty(s: ExitDirtyInput): boolean {
   return v;
 }
 
-export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", mode: "tunnel mode" };
+export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", mode: "tunnel mode", transport: "transport" };
 
 // What the reconnect banner lists, in a fixed order: the stored reasons (DNS / local subnets saved mid-session) plus
 // "mode" while the live session's mode disagrees with the "Full tunnel" box (plan mesh-only-mode) — derived, so flipping
@@ -228,7 +228,7 @@ export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "D
 export function reconnectReasons(s: Pick<Store, "st" | "fullTunnel" | "pendingReconnect">): ReconnectReason[] {
   if (s.st.state !== "connected") return [];
   const modePending = !!s.st.meshOnly !== !s.fullTunnel;
-  return (["dns", "subnets", "mode"] as const).filter((r) => (r === "mode" ? modePending : s.pendingReconnect.includes(r)));
+  return (["dns", "subnets", "mode", "transport"] as const).filter((r) => (r === "mode" ? modePending : s.pendingReconnect.includes(r)));
 }
 
 // ---- access rules ---------------------------------------------------------------------------

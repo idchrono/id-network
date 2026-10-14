@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS, and data-dir backups.
+description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI, embedded DNS, and data-dir backups.
 tags: [server, coordination, registry, backups]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-13T10:30:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -47,7 +47,7 @@ network-wide endpoint. The server stays stateless beyond that single field: no p
 server never sees data-plane packets), and an unknown/cleared preference falls back to `dnsEndpoint`. See
 [node-agent.md](../core/node-agent.md) for the client side of the switch.
 
-- **TCP** (control): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`.
+- **TCP** (control + [data-links](#tcp-data-links)): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`; a connection whose first frame is a `data-link` hello becomes that node's data-link instead of a control session (same port, no extra listener).
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.
 Both default to port `7443` in `idnet-server`; open both protocols in the firewall.
 - **TCP** (public downloads, optional): a second Kestrel app (`DownloadsServer`) bound to all interfaces on its own port — `--dl [PORT]` / `IDNET_DL=1` + `IDNET_DL_PORT`, default **8789**, off unless enabled for manual runs. It serves ONLY `/downloads/*` (client artifacts, published from the admin UI through the `/api/downloads` write routes) and is the server's ONE public HTTP surface by design: no admin route can reach it, while the web UI stays loopback-only. The same catalog also feeds each `Registered.Update` self-update announcement (re-read per registration from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart); the Downloads card on the loopback plane reads the catalog and IS the publish/rollback surface. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
@@ -68,7 +68,8 @@ In-memory, guarded by `_gate`:
 
 ```csharp
 Dictionary<string /*nodeIdHex*/, Member> _members;
-class Member { string NodeIdHex, PubKeyHex, OverlayIp; TcpClient? ControlConn; IPEndPoint? ObservedUdp; }
+class Member { string NodeIdHex, PubKeyHex, OverlayIp; TcpClient? ControlConn; IPEndPoint? ObservedUdp;
+               byte[]? DataToken /*fresh per registration*/; DataLink? DataLink /*bound tcp data-link*/; }
 uint _nextIp;   // monotonic counter into 100.64.0.0/16
 ```
 
@@ -100,7 +101,7 @@ After allocating an IP at registration, the server calls `_persistAssignedIp(net
    - **Unrecorded on ANY network** (the `default` network included): reject `unknown client for network '…' — add it via the web ui`. The legacy unrecorded shared-PSK path is removed.
    Any failure ⇒ a `RegisterRejected{Reason}` is sent and the connection closed (never a silent hang).
 3. Create-or-reuse the `Member`, bind its live `ControlConn`.
-4. Reply `Registered{AssignedIp, Peers[]}` — a snapshot of everyone *except* the newcomer.
+4. Reply `Registered{AssignedIp, Peers[], …, DataToken}` — a snapshot of everyone *except* the newcomer, plus a fresh 32-byte data-link token (hex) that replaces the previous registration's (omitted when data-links are disabled — see [TCP data-links](#tcp-data-links)).
 5. Broadcast `PeerJoined` to all other members so their directories stay fresh.
 
 On TCP disconnect (`HandleControlAsync` finally), the member is removed and `PeerLeft` is broadcast. **Revoke** (web UI) marks the record revoked, evicts the live session the same way (`EvictMember`), and makes the next (re)registration hit step 2's revoked branch — the config stops working.
@@ -146,13 +147,25 @@ switch (env.Type) {
 }
 ```
 
-`RelayTo` looks up `FindByNodeId(dstId)` and `_udp.Send(originalDatagram, target.ObservedUdp)`. If the destination's endpoint isn't known yet, the frame is dropped (it will be re-sent once endpoints propagate). Because relay also reveals the sender's address, `RecordObserved` runs on every relayed frame too.
+`RelayTo` looks up `FindByNodeId(dstId)` and hands the original datagram to `Deliver(target, datagram)`: the target's [data-link](#tcp-data-links) when one is bound (non-blocking enqueue), else `_udp.Send(datagram, target.ObservedUdp)`. If the destination has neither, the frame is dropped (it will be re-sent once endpoints propagate). Because relay also reveals the sender's address, `RecordObserved` runs on every relayed frame too.
 
 ### Endpoint propagation
 When a member's observed UDP endpoint becomes newly known or changes, `RecordObserved` **re-broadcasts** its directory entry as `PeerJoined`. That is how peers learn reachable addresses and can switch from relay to direct — no extra message type needed. When the endpoint changed from a previously KNOWN one (not a first observation), it additionally fans out exactly ONE `PunchHint{FromNodeIdHex, Endpoints=[observed]}` to same-network members with live control connections — never self-directed; the in-lock "changed" comparison is the dedupe, so steady-state WhoAmI probes stay silent. Clients append the hint's endpoints and opportunistically re-handshake, which un-sticks peers blackholing a stale candidate after a member restarts (plan stale-endpoint-handshake-deadlock).
 
 ### Stealth (per-network)
 With anti-DPI stealth enabled, control TCP and UDP datagrams are sealed (see [PROTOCOL.md](../core/PROTOCOL.md)). The server does not know which key sealed an incoming datagram (a sealed envelope carries no network id), so `TryParseAnyNetwork` tries the plain magic first, then each **network's** `StealthBox` in turn — an AEAD open under the wrong key is cryptographically negligible. There is exactly one box per network (keyed from the shared network PSK), so the cost is O(networks) per datagram. This is why stealth is per-network, not per-client: every client of a network shares its PSK, so a peer can open another peer's sealed datagram.
+
+## TCP data-links
+
+Plan tcp-data-transport: a node running the **tcp** transport carries all its data-plane frames over a second TCP connection to the control port instead of UDP; the server relays them exactly like UDP datagrams. Wire format and refusal rules: [PROTOCOL.md](../core/PROTOCOL.md#tcp-data-link-optional-data-plane-transport); client side: [node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link).
+
+- **Capability.** `OnRegister` mints `Member.DataToken` (32 random bytes) on every registration and sends it lowercase-hex in `Registered.DataToken`. The ctor's `enableDataLink` (default `true`) = `false` reproduces a pre-feature server: no token, every hello refused — clients then stay on UDP.
+- **Accept** (`AcceptDataLinkAsync`). A `DataLinkHello` is honoured only as the FIRST frame of a connection (after any other frame → close). The node is looked up across all networks and the token compared with `CryptographicOperations.FixedTimeEquals` against the current registration's; unknown node / mismatch / non-hex / disabled → diag `data-link: … refused — …` and close (no reply). Success → `DataLinkAccepted` written through the connection's mode-aware stream (sealed when the hello was), then the connection leaves the control loop.
+- **Bind** (`DataLinkLoopAsync`). The link replaces (and closes) any previous link of that member and clears `ObservedUdp`; when an endpoint was known, `PeerJoined` is re-broadcast so peers drop the stale UDP address. The member's `DataLink` object owns a bounded `Channel` (1024 frames, `DropOldest`) and a single writer task (`DataLinkFraming.WriteAsync` on the raw socket) — enqueue never blocks, so a stalled consumer only loses its OWN oldest frames and never stalls relay to other members.
+- **Read loop.** Raw `DataLinkFraming.ReadAsync` frames; each refreshes `LastSeenUtc`; `TryParseAnyNetwork` (plain or any network's stealth box); a `srcId` other than the bound node → dropped (anti-spoof); `WhoAmI` ignored; everything else → `RelayTo` + `AccountExitTraffic`, i.e. the UDP default branch incl. the same-network check. EOF / protocol error / reset → unbind (only if still the current link).
+- **Teardown.** `RemoveMember` (leave, presence reap, revoke/eviction) and `DisposeAsync` close the member's link.
+- **Visibility.** The per-minute stats diag gains `data-link: rx=… relayed=… dropped=…` (dropped also counts queue overflow); `MemberSnapshot.Transport` and the web API's `DeviceStatus.Transport` read `tcp` while a link is bound, else `udp` — the admin UI shows a `tcp` badge ([web-api-contract.md](web-api-contract.md#get-apinetworksidclients--configured-clients-iclientadmingetclients--live-presence)).
+- **Load.** Every tcp node's traffic, exit traffic included, transits the server, with one extra TCP connection per tcp node — size VPS bandwidth/CPU accordingly ([deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport)).
 
 ## Hole-punch signaling (`OnPunchRequest`)
 A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (carrying the requester's observed endpoints) to the target's control connection, so both sides can attempt simultaneous direct UDP toward each other. This is best-effort signaling only — there is no full ICE/port-prediction state machine yet ([security-and-limitations.md](../core/security-and-limitations.md)). `RecordObserved`'s endpoint-change fan-out (see Endpoint propagation) is a second, automatic producer of the same hint type; no client ever sends `PunchRequest`.

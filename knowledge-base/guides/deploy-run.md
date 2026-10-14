@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Deploy and run
-description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, backups/restore, update/rollback, migrating the legacy container deploys in place.
+description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, backups/restore, update/rollback, migrating the legacy container deploys in place.
 tags: [deployment, operations, guide, systemd]
 status: stable
-generated: { by: agent/opencode-qwen3.8-flash, at: 2026-10-11T18:00:35Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
 ---
 
 # Deploy and run
@@ -192,13 +192,38 @@ install migrate in place — server via section 2's migration note; client by re
 - **Ports**: the VPS must accept inbound TCP *and* UDP on the control/data ports. Clients only make outbound
   connections. Behind a router/NAT, forward **both protocols** — forwarding only TCP is a classic trap: presence/join
   work (control plane is TCP) but no traffic ever flows (`ip -s link show <tun>` RX stays 0 on the gateway; overlay
-  pings fail). Verify with `sudo tcpdump -ni any udp port 7443` while a client sends something.
+  pings fail). Verify with `sudo tcpdump -ni any udp port 7443` while a client sends something. (Nodes on the
+  [tcp transport](#tcp-data-plane-transport) need only the TCP port — their whole data plane rides it.)
 - **Secret mismatch / revoked** → a node registers but is rejected (bad MAC, or `client revoked`) and never gets an
   overlay IP; the server logs the refusal reason (`[mesh] ! refused … : <reason>`). For a revoked device, re-add it.
 - **No direct path** (symmetric NAT): traffic transparently falls back to server relay — connectivity still works, just
   slower.
 - **Server restart**: live membership is in-memory; all nodes re-register and re-handshake automatically on their next
-  activity. `clients.json`/`networks.json` persist under `/var/lib/idnet`, so records survive.
+  activity. `clients.json`/`networks.json` persist under `/var/lib/idnet`, so records survive. tcp-transport nodes
+  re-open their data-link with the new registration's token on their own.
+
+### TCP data-plane transport
+
+Each client chooses its data-plane transport (plan tcp-data-transport): **`udp`** (default — direct peer-to-peer where
+NAT allows, server relay otherwise) or **`tcp`** — every mesh frame of that client rides ONE TCP connection (the
+*data-link*) to the server's existing control port (`7443/tcp`, no extra port or firewall rule) and is relayed by the
+server, even between two peers that could talk directly. udp and tcp clients interoperate freely; the server needs no
+configuration (a current server always offers data-links; an older server simply leaves tcp-configured clients on UDP —
+the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`).
+
+- **When to use tcp**: only where UDP is the problem — UDP blocked or policed, aggressive UDP NAT timeouts, a UDP
+  forward you can't fix. It is a manual "UDP is bad here" switch; there is no automatic UDP→TCP fallback.
+- **TCP-over-TCP caveat**: on randomly lossy links inner TCP flows can do WORSE than over UDP (the outer TCP stream
+  blocks every peer behind one lost segment — head-of-line — and both layers retransmit). All of a client's peers
+  share its one link.
+- **Server load**: every tcp client's traffic — including its exit-node traffic, and an exit node running tcp
+  carries ALL its clients' exit traffic through the server — transits the VPS, with one extra TCP connection per tcp
+  client. Watch bandwidth/CPU; the server logs `data-link: rx=… relayed=… dropped=…` every minute and the admin UI's
+  clients table marks online tcp clients with a `tcp` badge.
+- **How to set it**: desktop — Connection page transport selector (or `"Transport": "tcp"` in
+  `~/.config/idnet/routing.json`, `/root/.config/idnet/` for the service), or `--transport udp|tcp` for one run
+  (works with `--exit-node`); Android — the **TCP transport** checkbox. Applies at the next connect. Confirm with the
+  `mesh up: … · tcp` log line (desktop) / `transport=tcp` (Android) and the heartbeat's `transport=tcp`.
 
 ## Run the client as a systemd service (Debian/Ubuntu)
 

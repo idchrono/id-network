@@ -1,10 +1,10 @@
 ---
 type: Architecture
 title: System architecture
-description: High-level system overview, server and client binaries, components, two-plane design, threading model, overlay addressing.
+description: High-level system overview, server and client binaries, components, two-plane design (UDP or TCP data-link data plane), threading model, overlay addressing.
 tags: [architecture, overview]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-23T00:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
 ---
 
 # Architecture
@@ -32,6 +32,16 @@ The Android client (`src/IdNet.Client.Droid`) reuses `MeshNode` unchanged (`VpnS
         └────────────┘
 ```
 
+With the optional **tcp** transport a node opens a **third connection** — a second TCP connection to the server's control port, the *data-link* — and carries all of its data-plane frames over it instead of UDP (relay-only; the server delivers each frame to its destination over that member's own link or UDP):
+
+```
+        ┌────────────┐   control (TCP/JSON)    ┌───────────────────┐   control (TCP/JSON)   ┌────────────┐
+        │ Node A     │◄───────────────────────►│  Coordination     │◄──────────────────────►│ Node B     │
+        │ (tcp mode) │   data-link (TCP,       │  Server           │   data (UDP) — or B's  │ (udp/tcp)  │
+        │            │◄─[u16 len][datagram])──►│  relay by dstId   │◄─ own data-link ──────►│            │
+        └────────────┘                         └───────────────────┘                        └────────────┘
+```
+
 ## The two planes
 
 ### Control plane — TCP + length-prefixed JSON
@@ -39,6 +49,8 @@ Node ↔ server only. Reliable, easy to reason about through NATs/firewalls. Car
 
 ### Data plane — UDP with a fixed envelope
 Node ↔ node (and server relay for fallback). Every datagram is `[magic|type|srcId16|dstId16|body]`. Because the destination id is always present, **one** UDP socket multiplexes every peer *and* can be relayed by the server verbatim — there is no separate "relay" message type. Details in [wire-protocol.md](wire-protocol.md).
+
+**Optional carrier: TCP data-link** (plan tcp-data-transport). A machine-wide, manual `transport = tcp` choice sends the same datagrams, byte for byte, as `[u16 len][datagram]` frames over a dedicated TCP connection to the server (same port as control, opened with a `data-link` hello carrying the `Registered.DataToken`). Such a node never sends UDP and never goes direct — every frame is relayed by the server, which picks link or UDP per destination. A server without support omits the token and the node silently stays on UDP. See [node-agent.md](node-agent.md#data-plane-transport-udp--tcp-data-link).
 
 ## Components (Core)
 
@@ -56,13 +68,14 @@ Node ↔ node (and server relay for fallback). Every datagram is `[magic|type|sr
 
 ## Threading model
 
-Nothing is pinned to a specific thread; concurrency comes from independent loops that communicate through concurrent collections (`ConcurrentDictionary`) and per-peer locks. On the **server**: one `AcceptLoopAsync` spawns a fire-and-forget `HandleControlAsync` per TCP connection, plus a single `UdpLoopAsync`. Registry mutations take `_gate`; broadcasts are best-effort (a vanished peer is cleaned up by its own read loop).
+Nothing is pinned to a specific thread; concurrency comes from independent loops that communicate through concurrent collections (`ConcurrentDictionary`) and per-peer locks. On the **server**: one `AcceptLoopAsync` spawns a fire-and-forget `HandleControlAsync` per TCP connection, plus a single `UdpLoopAsync`; a connection whose first frame is a `data-link` hello becomes a `DataLinkLoopAsync` (reader) with its own writer task draining a bounded per-link queue. Registry mutations take `_gate`; broadcasts are best-effort (a vanished peer is cleaned up by its own read loop).
 
 On a **node**, after registration completes (`StartAsync` returns), these run concurrently:
 - the TUN reader — on Linux a dedicated blocking thread inside `LinuxTun.RunAsync` (so it never starves the ThreadPool);
 - `UdpReceiveLoopAsync` — decrypts inbound frames and writes them into the TUN;
 - `ControlReadLoopAsync` — applies directory/punch updates;
-- `WhoAmILoopAsync` — re-probes our public endpoint every 10 s so peers keep a reachable address.
+- `WhoAmILoopAsync` — re-probes our public endpoint every 10 s so peers keep a reachable address (tcp transport: no probe, heartbeat only);
+- tcp transport only: the data-link supervisor — one reader feeding the same dispatch as `UdpReceiveLoopAsync`, one writer draining a bounded drop-oldest queue, reconnect with backoff.
 
 Shared per-peer state (session ciphers, pending handshake, output queue) is guarded by locking on the peer object during transitions.
 
@@ -86,7 +99,7 @@ sequenceDiagram
     B->>App: decrypt → write to TUN(B)
 ```
 
-If a direct UDP path is unavailable, `MeshNode.SendFrameAsync` sends the same envelope to the server instead; the server forwards it verbatim to `dstId`'s observed endpoint. The receiving code is identical either way — relay transparency lives entirely in routing, not in new message types. See [node-agent.md](node-agent.md#path-selection--relay-fallback).
+If a direct UDP path is unavailable, `MeshNode.SendFrameAsync` sends the same envelope to the server instead; the server forwards it verbatim to `dstId`'s observed endpoint. The receiving code is identical either way — relay transparency lives entirely in routing, not in new message types. See [node-agent.md](node-agent.md#path-selection--relay-fallback-sendframeasync).
 
 ## Overlay addressing
 

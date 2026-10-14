@@ -132,7 +132,8 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         int udpPort = 0,
         Action<string>? serverDiag = null,
         Func<string, DnsEndpoint?>? dnsEndpoint = null,
-        Func<UpdateAnnouncement?>? updateAnnouncement = null)
+        Func<UpdateAnnouncement?>? updateAnnouncement = null,
+        bool enableDataLink = true)
     {
         var networks = new NetworkStore(null, defaultPsk ?? ControlClient.PskDefault);
         foreach (var n in extraNetworks ?? [])
@@ -141,7 +142,7 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         }
 
         var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
-        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint, updateAnnouncement);
+        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint, updateAnnouncement, enableDataLink);
     }
 
     /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
@@ -158,9 +159,10 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout,
         Action<string>? serverDiag = null,
         Func<string, DnsEndpoint?>? dnsEndpoint = null,
-        Func<UpdateAnnouncement?>? updateAnnouncement = null)
+        Func<UpdateAnnouncement?>? updateAnnouncement = null,
+        bool enableDataLink = true)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps, presenceTimeout: presenceTimeout, diag: serverDiag, dnsEndpoint: dnsEndpoint, updateAnnouncement: updateAnnouncement);
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps, presenceTimeout: presenceTimeout, diag: serverDiag, dnsEndpoint: dnsEndpoint, updateAnnouncement: updateAnnouncement, enableDataLink: enableDataLink);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NetworkId, e.NodeIdHex); // production wiring: drop the live session
         return new MeshServerFixture(networks, clients, server);

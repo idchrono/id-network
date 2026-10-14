@@ -4,12 +4,22 @@ title: Wire protocol
 description: UDP data-plane envelope and TCP control-plane framing with all message types, fields, and membership MAC.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-11T00:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+sources:
+  - id: wire
+    resource: src/IdNet.Core/Protocol/Wire.cs
+    title: UDP envelope
+  - id: control
+    resource: src/IdNet.Core/Protocol/Control.cs
+    title: control messages + framing
+  - id: datalink
+    resource: src/IdNet.Core/Protocol/DataLinkFraming.cs
+    title: TCP data-link binary framing
 ---
 
 # Wire protocol
 
-Two transports: a **UDP data plane** (encrypted traffic + handshake) and a **TCP control plane** (registration/directory/punch). Source of truth: `src/IdNet.Core/Protocol/Wire.cs` and `Control.cs`.
+Two planes: a **data plane** (encrypted traffic + handshake — UDP by default, optionally carried over a [TCP data-link](#tcp-data-link-optional-data-plane-carrier) to the server) and a **TCP control plane** (registration/directory/punch). Source of truth: `src/IdNet.Core/Protocol/Wire.cs`, `Control.cs` and `DataLinkFraming.cs`.
 
 > **The server/client split (plan SPLIT) changed NO wire format** — every frame, field and type below is exactly as it
 > was. What changed is *server-side policy* only: a node's identity is now frequently a server-minted node key (web-UI
@@ -55,7 +65,17 @@ A periodic sweep (every `Options.KeepaliveInterval`, default **20 s**) keeps idl
 - **Stale session** — we keep sending but no frame has *authenticated* from the peer for 3× the interval: its state was reset (a restart starts counters at 0, so every frame fails AEAD silently forever). The sweep tears the session down (keys + `DirectEp`), and the next packet re-handshakes over current directory endpoints. Buffered traffic is queued drop-oldest (256 packets) meanwhile; endpoint candidates are tried newest-first since a restarted peer's fresh address arrives last.
 
 ### Relay semantics
-The server treats *any* peer-directed type (everything except `WhoAmI`) uniformly: it looks up `dstId`'s observed UDP endpoint and forwards the **entire original datagram verbatim**. The receiver parses an identical envelope whether it arrived directly or through the relay — routing is transparent. See [server.md](../server/server.md).
+The server treats *any* peer-directed type (everything except `WhoAmI`) uniformly: it looks up `dstId`'s member and forwards the **entire original datagram verbatim** — over that member's TCP data-link when one is bound, else to its observed UDP endpoint. The receiver parses an identical envelope whether it arrived directly, through the UDP relay or over a data-link — routing is transparent. See [server.md](../server/server.md).
+
+### TCP data-link (optional data-plane carrier)
+
+With the machine-wide **tcp** transport (plan tcp-data-transport) a node sends the very same datagrams — byte for byte, stealth-sealed or plain — over a second TCP connection to the server's **control port** instead of UDP. Sequence:
+
+1. `registered.DataToken` present (the server supports links) → the node dials the control host:port again and sends `data-link {NodeIdHex, Token}` as the connection's first frame (control framing, sealed when stealth is on).
+2. The server checks the node is registered and the token matches the current registration (constant time) → `data-link-ok`; otherwise it just closes the connection.
+3. From then on both directions are binary frames on the raw stream: `[len : u16 BE][datagram]`, `1 ≤ len ≤ 65535` (`DataLinkFraming`; len 0 or a truncated frame = protocol error, close).
+
+Server side, a link speaks only for its bound node (a frame with another `srcId` is dropped), `WhoAmI` is ignored, cross-network frames are dropped as on UDP, and the per-link send queue is bounded (1024, drop-oldest). A tcp node is relay-only — it sends no UDP at all. No `DataToken` → the node stays on UDP. Normative details and golden vectors: [PROTOCOL.md](PROTOCOL.md#tcp-data-link-optional-data-plane-transport); behaviour: [node-agent.md](node-agent.md#data-plane-transport-udp--tcp-data-link) and [server.md](../server/server.md#tcp-data-links).
 
 ### Endpoint encoding
 Used in `WhoAmIResp` bodies and control-plane punch hints:
@@ -77,7 +97,7 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
 | `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `LanSubnets?` (CIDRs of the physical LAN behind this gateway, advertised for subnet-aware exit selection + into-tunnel rules — plan lan-subnet-access; absent = none, old clients omit it; server strips it from non-gateways and drops malformed entries), `Dns?` (this gateway serves mesh DNS on its overlay IP with DoH egress — plan gateway-doh-dns; absent = false, old clients omit it), `ClientVersion?` (app build stamp for server-side diagnostics; old clients omit it), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below) |
-| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `Dns?` (`DnsEndpoint` — the network's DNS endpoint; absent on old servers / while no gateway is registered), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or `--dl` is off, old clients ignore it. The per-platform SHA-256 map travels only here while files come from the unauthenticated `BaseUrl` — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape |
+| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `Dns?` (`DnsEndpoint` — the network's DNS endpoint; absent on old servers / while no gateway is registered), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or `--dl` is off, old clients ignore it. The per-platform SHA-256 map travels only here while files come from the unauthenticated `BaseUrl` — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape; `DataToken?` (lowercase hex of 32 random bytes, fresh per registration) — present only when the server accepts [TCP data-links](#tcp-data-link-optional-data-plane-carrier); its absence is the "no support" signal (old servers), old clients ignore it |
 | `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
@@ -85,6 +105,8 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 | `punch-hint` | `PunchHint` | server → target node | `FromNodeIdHex`, `Endpoints[]` (requester's observed addresses) |
 | `dns-policy` | `DnsPolicy` | server → node | `Dns?` (`DnsEndpoint`) — pushed to a network's members when the served DNS endpoint changes (gateway (re)registration, leave, or a web-UI change); also sent **per client** in reply to `select-gateway`, pointing at that client's chosen exit-node; `null` = the server no longer serves DNS for that network (clients fall back to their normal DNS) |
 | `select-gateway` | `SelectGateway` | node → server | `NodeIdHex?` — this client's preferred exit-node gateway (`null`/absent = clear, auto-pick). The server stores it on the member and answers with a per-client `DnsPolicy` for that gateway's overlay IP (falling back to the network-wide endpoint when cleared or unknown) so DNS follows the selected exit |
+| `data-link` | `DataLinkHello` | node → server | `NodeIdHex`, `Token` (the current `Registered.DataToken`) — valid ONLY as the first frame of a separate TCP connection to the control port; turns that connection into the node's data-link. Any other position → the server closes the connection |
+| `data-link-ok` | `DataLinkAccepted` | server → node | no fields — hello accepted; the next bytes in both directions are binary `[u16 len][datagram]` frames (a refusal is a plain close, no message) |
 
 ### Unknown discriminators (protocol evolution)
 

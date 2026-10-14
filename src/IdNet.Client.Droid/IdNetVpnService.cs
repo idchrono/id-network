@@ -107,7 +107,7 @@ public sealed class IdNetVpnService : VpnService
         _activeCfg = cfg;
         try
         {
-            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} stealth={cfg.Stealth} apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} lan={(cfg.LocalSubnets is { Count: > 0 } l ? string.Join(",", l) : "none")} app v{AppVersion.Current} network: {DescribeNetwork()}");
+            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} transport={(cfg.Transport == DataTransport.Tcp ? "tcp" : "udp")} stealth={cfg.Stealth} apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} lan={(cfg.LocalSubnets is { Count: > 0 } l ? string.Join(",", l) : "none")} app v{AppVersion.Current} network: {DescribeNetwork()}");
             PostNotification("idnet: connecting…");
 
             KeyPair kp;
@@ -119,7 +119,7 @@ public sealed class IdNetVpnService : VpnService
             _cts = new CancellationTokenSource();
             _deferred = new DeferredTun("idnet");
 
-            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name, PreferredGatewayNodeId: cfg.PreferredExitNodeId, Access: PeerAccessRules.Policy);
+            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name, PreferredGatewayNodeId: cfg.PreferredExitNodeId, Access: PeerAccessRules.Policy, Transport: cfg.Transport);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
             _activeNodeRef = _node;
             _node.DnsPolicyChanged += OnDnsPolicyChanged;
@@ -479,7 +479,7 @@ public sealed class IdNetVpnService : VpnService
     }
 }
 
-public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", string? PreferredExitNodeId = null, IReadOnlyList<string>? LocalSubnets = null);
+public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", string? PreferredExitNodeId = null, IReadOnlyList<string>? LocalSubnets = null, DataTransport Transport = DataTransport.Udp);
 
 /// <summary>The TUN read loop died within a second of Establish() — netd's wiring race on some Android builds. Transient:
 /// the supervisor retries with a fresh Establish() instead of surfacing a dead-end failure to the user.</summary>

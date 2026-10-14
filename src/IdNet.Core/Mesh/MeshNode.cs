@@ -8,6 +8,7 @@ using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Threading.Channels;
 
 namespace IdNet.Core.Mesh;
 
@@ -46,11 +47,14 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="LanSubnets">Optional LAN CIDRs this device can reach on its physical interfaces (plan exit-node-lan-access):
     /// sent in Register — sanitized, and only while <see cref="AdvertiseGateway"/> is active — so peers route per-subnet to us.
     /// Null/empty = advertise nothing; the pick path of OTHER nodes consumes what we send through their directory.</param>
+    /// <param name="Transport">Data-plane transport (plan tcp-data-transport). <see cref="DataTransport.Tcp"/> carries every
+    /// frame over a TCP data-link to the server (relay-only, no UDP datagrams) — when the server offers one
+    /// (<c>Registered.DataToken</c>); otherwise the node silently runs on UDP. See <see cref="ActiveTransport"/>.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
         string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null, bool ServeDns = false,
-        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null);
+        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -69,7 +73,35 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Whether raw "direct" sends from the data socket bypass our own tunnel (see field above). Test hook — also
     /// what makes full-tunnel nodes on unmarked platforms relay-only instead of self-encapsulating.</summary>
     public bool DirectSendsBypassTunnel => _directSendsBypassTunnel;
-    private TcpClient? _control;   // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
+
+    /// <summary>Whether a frame may go out raw to a peer endpoint (confirmed or candidate) instead of via the server:
+    /// the socket exemption holds, relay is not forced, and the data plane runs on UDP — tcp transport is relay-only.</summary>
+    private bool DirectSendsAllowed => _directSendsBypassTunnel && !_opt.ForceRelay && ActiveTransport == DataTransport.Udp;
+
+    // ---- TCP data-link state (plan tcp-data-transport) ----
+    private volatile int _activeTransport;           // (int)DataTransport — Tcp only while the server advertised a DataToken
+    private volatile string? _dataToken;             // the latest registration's Registered.DataToken (null = server offers no data-link)
+    private bool _noDataLinkLogged;                  // the "server has no tcp data-link" fallback line is logged once per node
+    private volatile DataLinkConn? _link;            // the live data-link (null while down)
+    private CancellationTokenSource? _linkCts;       // the current link supervisor's lifetime — cancelled on control loss / re-registration / dispose
+    private readonly object _linkGate = new();
+    private volatile bool _disposed;
+
+    /// <summary>The effective data-plane transport: <see cref="DataTransport.Tcp"/> only while <see cref="Options.Transport"/>
+    /// asks for it AND the server advertised a data-link at the last registration; else <see cref="DataTransport.Udp"/>
+    /// (also before the first registration).</summary>
+    public DataTransport ActiveTransport => (DataTransport)_activeTransport;
+
+    /// <summary>Test hook — whether the TCP data-link is currently connected and accepted.</summary>
+    internal bool DataLinkUp => _link is not null;
+
+    /// <summary>Test hook — UDP data-plane frames this node sent (tcp transport must keep this at zero).</summary>
+    internal long UdpFramesSent => _stats.UdpFramesSent;
+
+    /// <summary>Test hook — frames this node sent over its TCP data-link.</summary>
+    internal long LinkFramesSent => _stats.LinkFramesSent;
+
+    private TcpClient? _control;  // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
     private Stream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
     private long _lastControlActivityUtcTicks = DateTime.UtcNow.Ticks; // refreshed by every received frame incl. Pong
 
@@ -445,6 +477,14 @@ public sealed class MeshNode : IAsyncDisposable
         _ = Task.Run(() => WhoAmILoopAsync(ct), CancellationToken.None);                  // keep our observed addr fresh on server
         _ = Task.Run(() => KeepaliveSweepAsync(ct), CancellationToken.None);              // idle-peer probes + stale-session teardown
 
+        // Tcp transport: bring the data-link up before the TUN pump starts, so the first packets don't hit a down link.
+        // Bounded — a slow/unreachable link keeps retrying in the background and StartAsync still returns.
+        if (RestartDataLink(ct) is { } firstLinkAttempt)
+        {
+            try { await firstLinkAttempt.WaitAsync(TimeSpan.FromSeconds(12), ct).ConfigureAwait(false); }
+            catch (TimeoutException) { /* still connecting — the link supervisor carries on */ }
+        }
+
         // Drive the data plane in the background so StartAsync returns once we're registered.
         // A single bad packet (e.g. a queued ICMP-refused SocketException from a dead endpoint) must not
         // kill the reader loop — the control plane staying up would hide a silent data-plane death.
@@ -458,6 +498,9 @@ public sealed class MeshNode : IAsyncDisposable
 
     private void ApplyRegistration(Registered reg)
     {
+        // Transport first: OverlayIp is the "registered" signal hosts poll for (WaitForOverlayIpAsync), so ActiveTransport
+        // must already be settled when it appears — the desktop engine logs the effective transport right after.
+        ApplyTransport(reg.DataToken);
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
         if (!string.IsNullOrEmpty(reg.Subnet))
         {
@@ -471,6 +514,21 @@ public sealed class MeshNode : IAsyncDisposable
         {
             UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion, p.Dns, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
         }
+    }
+
+    /// <summary>Plan tcp-data-transport: records the registration's data-link token and derives the effective transport.
+    /// A tcp-configured node against a server without data-links (no token) runs on UDP and says so once.</summary>
+    private void ApplyTransport(string? dataToken)
+    {
+        _dataToken = string.IsNullOrEmpty(dataToken) ? null : dataToken;
+        var tcp = _opt.Transport == DataTransport.Tcp && _dataToken is not null;
+        if (_opt.Transport == DataTransport.Tcp && !tcp && !_noDataLinkLogged)
+        {
+            _noDataLinkLogged = true;
+            Diag?.Invoke("transport: server has no tcp data-link — using udp");
+        }
+
+        _activeTransport = (int)(tcp ? DataTransport.Tcp : DataTransport.Udp);
     }
 
     private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null, bool servesDns = false, IReadOnlyList<string>? lanSubnets = null)
@@ -891,7 +949,8 @@ public sealed class MeshNode : IAsyncDisposable
 
         // _directSendsBypassTunnel: on full-tunnel platforms without socket exemption (macOS), a raw send to an internet
         // endpoint would be routed back into our own utun and re-encapsulated by the active gateway — relay instead.
-        if (_directSendsBypassTunnel && !_opt.ForceRelay && peer?.DirectEp is not null)
+        // DirectSendsAllowed also folds in ForceRelay and the tcp transport (relay-only over the data-link).
+        if (DirectSendsAllowed && peer?.DirectEp is not null)
         {
             if (type != UdpType.Data)
             {
@@ -900,7 +959,7 @@ public sealed class MeshNode : IAsyncDisposable
 
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
         }
-        else if (_directSendsBypassTunnel && !_opt.ForceRelay && peer is not null && !peer.LastRxViaRelay && FirstRoutableEndpoint(peer) is { } ep)
+        else if (DirectSendsAllowed && peer is not null && !peer.LastRxViaRelay && FirstRoutableEndpoint(peer) is { } ep)
         {
             if (type != UdpType.Data)
             {
@@ -908,6 +967,26 @@ public sealed class MeshNode : IAsyncDisposable
             }
 
             await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false);
+        }
+        else if (ActiveTransport == DataTransport.Tcp)
+        {
+            // Tcp transport (plan tcp-data-transport): the same datagram rides the data-link; the server relays it as
+            // if it had arrived on UDP. A down link drops it (counted) — handshake retries and keepalives heal that.
+            if (type != UdpType.Data)
+            {
+                Diag?.Invoke($"tcp: {type} -> {dstNodeIdHex}: relay via data-link");
+            }
+
+            if (_link is { } link && link.TryEnqueue(datagram))
+            {
+                _stats.LinkFrameSent(datagram.Length);
+            }
+            else
+            {
+                _stats.DropDataLink();
+            }
+
+            return;
         }
         else
         {
@@ -961,9 +1040,9 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>The endpoint a raw (non-relayed) send to this peer would target — mirrors SendFrameAsync's direct branches
     /// exactly: FM4 gate (<c>_directSendsBypassTunnel == false</c> or ForceRelay => relay only, null), then the confirmed
     /// DirectEp, else the most-recently-learned non-loopback candidate while our replies are not pinned to the reply path
-    /// (LastRxViaRelay). Null = must go via server. Keep in sync with SendFrameAsync.</summary>
+    /// (LastRxViaRelay). Null = must go via server (always so on the tcp transport). Keep in sync with SendFrameAsync.</summary>
     private IPEndPoint? RawSendTarget(Peer? peer) =>
-        _directSendsBypassTunnel && !_opt.ForceRelay
+        DirectSendsAllowed
             ? peer?.DirectEp ?? (peer is not null && !peer.LastRxViaRelay ? FirstRoutableEndpoint(peer) : null)
             : null;
 
@@ -988,33 +1067,51 @@ public sealed class MeshNode : IAsyncDisposable
 
             try // a single malformed or foreign packet must never kill the receive loop — log and keep going
             {
-                if (!Wire.TryParseAny(r.Buffer, _udpBox, out var env))
-                {
-                    continue; // not our protocol / foreign traffic
-                }
-
-                _stats.UdpFrameReceived(r.Buffer.Length);
-                // Reply-path hint: remember how this peer reached us (relay vs direct) so our next frame to it follows
-                // the same path until a direct one is confirmed — see SendFrameAsync.
-                if (env.SrcId.Length == 16 && _peers.TryGetValue(Identity.Display(env.SrcId), out var known))
-                {
-                    known.LastRxViaRelay = r.RemoteEndPoint.Equals(_opt.ServerUdp);
-                    known.LastRxSealed = env.Sealed;
-                }
-
-                switch (env.Type)
-                {
-                    case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint, env.Sealed).ConfigureAwait(false); break;
-                    case UdpType.HsReply: await OnHandshakeReply(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
-                    case UdpType.Data: await OnData(env.SrcId, env.Body.ToArray(), r.RemoteEndPoint).ConfigureAwait(false); break;
-                    case UdpType.Ping: await OnPing(env.SrcId, r.RemoteEndPoint).ConfigureAwait(false); break;
-                    case UdpType.Pong: OnPong(env.SrcId, r.RemoteEndPoint); break;
-                }
+                await HandleDatagramAsync(r.Buffer, r.RemoteEndPoint).ConfigureAwait(false);
             }
             catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; } // teardown in flight — end the loop cleanly
             catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; } // tun/udp disposed by a racing teardown
             catch (Exception e) { Diag?.Invoke($"udp: receive handler faulted ({e.GetType().Name}: {e.Message}) — frame dropped, loop continues"); }
+        }
+    }
+
+    /// <summary>Parses one received data-plane datagram and dispatches it — shared by the UDP receive loop and the TCP
+    /// data-link reader (plan tcp-data-transport). The link reader passes <see cref="Options.ServerUdp"/> as
+    /// <paramref name="from"/>, so every relay rule (LastRxViaRelay, no DirectEp learning from relayed frames,
+    /// LastRxSealed) applies to link frames unchanged; <paramref name="viaLink"/> only picks the traffic counter.
+    /// Throws on handler faults — the caller's loop logs and continues.</summary>
+    private async Task HandleDatagramAsync(byte[] buffer, IPEndPoint from, bool viaLink = false)
+    {
+        if (!Wire.TryParseAny(buffer, _udpBox, out var env))
+        {
+            return; // not our protocol / foreign traffic
+        }
+
+        if (viaLink)
+        {
+            _stats.LinkFrameReceived(buffer.Length);
+        }
+        else
+        {
+            _stats.UdpFrameReceived(buffer.Length);
+        }
+
+        // Reply-path hint: remember how this peer reached us (relay vs direct) so our next frame to it follows
+        // the same path until a direct one is confirmed — see SendFrameAsync.
+        if (env.SrcId.Length == 16 && _peers.TryGetValue(Identity.Display(env.SrcId), out var known))
+        {
+            known.LastRxViaRelay = from.Equals(_opt.ServerUdp);
+            known.LastRxSealed = env.Sealed;
+        }
+
+        switch (env.Type)
+        {
+            case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray(), from, env.Sealed).ConfigureAwait(false); break;
+            case UdpType.HsReply: await OnHandshakeReply(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
+            case UdpType.Data: await OnData(env.SrcId, env.Body.ToArray(), from).ConfigureAwait(false); break;
+            case UdpType.Ping: await OnPing(env.SrcId, from).ConfigureAwait(false); break;
+            case UdpType.Pong: OnPong(env.SrcId, from); break;
         }
     }
 
@@ -1442,6 +1539,7 @@ public sealed class MeshNode : IAsyncDisposable
             var dead = Interlocked.Exchange(ref _control, null); // close the broken socket so the server observes our departure...
             try { dead?.Dispose(); } catch { /* already gone */ }
             _controlStream = null; // no live channel until the dial below lands — the read phase above must not touch it
+            StopDataLink(); // the data-link belongs to the dead registration — re-opened with the next registration's token
             Diag?.Invoke($"tcp: reconnect attempt #{++_reconnects} to {_opt.ServerControlTcp}…");
             try
             {
@@ -1450,6 +1548,7 @@ public sealed class MeshNode : IAsyncDisposable
                 Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
                 _controlStream = stream;
                 backoff = TimeSpan.FromSeconds(1);
+                _ = RestartDataLink(ct); // tcp transport: a fresh link bound to this registration's token (no-op on udp)
                 if (_linkLostAtUtc is { } lostAt) // the first loop pass is a fresh start, not a restore
                 {
                     var now = DateTime.UtcNow;
@@ -1462,7 +1561,9 @@ public sealed class MeshNode : IAsyncDisposable
         }
     }
 
-    /// <summary>Periodically ask the server for our observed public endpoint so peers can reach us directly.</summary>
+    /// <summary>Periodically ask the server for our observed public endpoint so peers can reach us directly. On the tcp
+    /// transport no probe is sent (the node has no UDP presence) — the loop only keeps the stats heartbeat; it resumes
+    /// probing if a later registration falls back to UDP.</summary>
     private async Task WhoAmILoopAsync(CancellationToken ct)
     {
         var probe = Wire.Encode(UdpType.WhoAmI, _kp.Id, Array.Empty<byte>(), ReadOnlySpan<byte>.Empty);
@@ -1473,14 +1574,256 @@ public sealed class MeshNode : IAsyncDisposable
 
         for (var tick = 0; !ct.IsCancellationRequested; tick++)
         {
-            try { await _udp.SendAsync(probe, _opt.ServerUdp, ct).ConfigureAwait(false); } catch { /* transient */ }
+            var tcp = ActiveTransport == DataTransport.Tcp;
+            if (!tcp)
+            {
+                try { await _udp.SendAsync(probe, _opt.ServerUdp, ct).ConfigureAwait(false); } catch { /* transient */ }
+            }
+
             if (_opt.Diag is not null && tick % 6 == 5) // ~every minute: a heartbeat of the data plane so "connected but silent" is visible in logs
             {
-                Diag?.Invoke($"stats: udp tx={_stats.UdpFramesSent} rx={_stats.UdpFramesReceived}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}");
+                var linkPart = tcp ? $", link tx={_stats.LinkFramesSent} rx={_stats.LinkFramesReceived} drop={_stats.DataLinkDrops} {(_link is not null ? "up" : "down")}" : "";
+                Diag?.Invoke($"stats: udp tx={_stats.UdpFramesSent} rx={_stats.UdpFramesReceived}{linkPart}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}, transport={(tcp ? "tcp" : "udp")}");
             }
 
             try { await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
         }
+    }
+
+    // ---- TCP data-link (plan tcp-data-transport) -----------------------------------------
+
+    /// <summary>Budget for dial + DataLinkHello + DataLinkAccepted on one link attempt.</summary>
+    private static readonly TimeSpan DataLinkOpenTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>The server closed a data-link right after our hello (stale/unknown token) — retrying with the same token
+    /// is pointless; the next registration brings a fresh one.</summary>
+    private sealed class DataLinkRefusedException() : Exception("the server refused the data-link hello");
+
+    /// <summary>One accepted data-link: the socket, its raw stream (binary <see cref="DataLinkFraming"/> after the
+    /// accept) and a bounded drop-oldest send queue drained by a single writer — producers (TUN pump, receive handlers,
+    /// keepalive sweep) never block on a slow TCP send.</summary>
+    private sealed class DataLinkConn
+    {
+        private const int QueueCapacity = 1024;
+        private readonly TcpClient _client;
+        private readonly Channel<byte[]> _queue;
+        private int _closed;
+
+        public Stream Raw { get; }
+
+        public DataLinkConn(TcpClient client, Stream raw, Action onDropped)
+        {
+            _client = client;
+            Raw = raw;
+            _queue = Channel.CreateBounded<byte[]>(
+                new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true },
+                _ => onDropped());
+        }
+
+        /// <summary>Never blocks: a full queue evicts its oldest frame. False once the link is closed.</summary>
+        public bool TryEnqueue(byte[] datagram) => Volatile.Read(ref _closed) == 0 && _queue.Writer.TryWrite(datagram);
+
+        /// <summary>The single writer: drains the queue onto the socket until the link closes or a write fails.</summary>
+        public async Task WriterAsync()
+        {
+            try
+            {
+                await foreach (var d in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
+                {
+                    await DataLinkFraming.WriteAsync(Raw, d, CancellationToken.None).ConfigureAwait(false); // a stalled write is unblocked by Close disposing the socket
+                }
+            }
+            catch { /* socket gone — the reader observes it too */ }
+            finally { Close(); }
+        }
+
+        public void Close()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0)
+            {
+                return;
+            }
+
+            _queue.Writer.TryComplete();
+            try { _client.Dispose(); } catch { /* already gone */ }
+        }
+    }
+
+    /// <summary>Tears down the current data-link (and its supervisor) and — when the tcp transport is active and the
+    /// last registration carried a token — starts a fresh supervisor for it. Returns a task that completes after the
+    /// new supervisor's FIRST open attempt (success or not), or null when no link is wanted. Called after every
+    /// successful (re)registration.</summary>
+    private Task? RestartDataLink(CancellationToken nodeCt)
+    {
+        var token = _dataToken;
+        CancellationTokenSource? old, next = null;
+        lock (_linkGate)
+        {
+            old = _linkCts;
+            _linkCts = null;
+            if (!_disposed && ActiveTransport == DataTransport.Tcp && token is not null)
+            {
+                next = CancellationTokenSource.CreateLinkedTokenSource(nodeCt);
+                _linkCts = next;
+            }
+        }
+
+        CancelQuietly(old);
+        if (next is null)
+        {
+            return null;
+        }
+
+        var firstAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(() => DataLinkSupervisorAsync(token!, next, firstAttempt), CancellationToken.None);
+        return firstAttempt.Task;
+    }
+
+    /// <summary>Stops the data-link supervisor and closes its link (control loss, dispose). Idempotent.</summary>
+    private void StopDataLink()
+    {
+        CancellationTokenSource? old;
+        lock (_linkGate)
+        {
+            old = _linkCts;
+            _linkCts = null;
+        }
+
+        CancelQuietly(old);
+    }
+
+    private static void CancelQuietly(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { /* its supervisor already ended */ }
+    }
+
+    /// <summary>Owns one registration's data-link: opens it, runs it until it drops, and reconnects with capped backoff
+    /// (1→2→4…30 s) using the same token. A refusal ends the supervisor — the next registration starts a new one.</summary>
+    private async Task DataLinkSupervisorAsync(string token, CancellationTokenSource cts, TaskCompletionSource firstAttempt)
+    {
+        var ct = cts.Token;
+        var backoff = TimeSpan.FromSeconds(1);
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                DataLinkConn? link = null;
+                string? failure = null;
+                try { link = await OpenDataLinkAsync(token, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+                catch (DataLinkRefusedException) { Diag?.Invoke("transport: data-link refused by the server — waiting for the next registration"); return; }
+                catch (Exception e) { failure = $"{e.GetType().Name}: {e.Message}"; }
+
+                if (link is not null)
+                {
+                    _link = link;
+                    firstAttempt.TrySetResult();
+                    Diag?.Invoke($"transport: tcp data-link up to {_opt.ServerControlTcp}");
+                    backoff = TimeSpan.FromSeconds(1);
+                    var reason = await RunDataLinkAsync(link, ct).ConfigureAwait(false);
+                    if (ct.IsCancellationRequested)
+                    {
+                        Diag?.Invoke("transport: tcp data-link closed");
+                        return;
+                    }
+
+                    Diag?.Invoke($"transport: tcp data-link down ({reason}) — reconnecting in {(int)backoff.TotalSeconds}s");
+                }
+                else
+                {
+                    firstAttempt.TrySetResult();
+                    Diag?.Invoke($"transport: tcp data-link failed ({failure}) — retrying in {(int)backoff.TotalSeconds}s");
+                }
+
+                try { await Task.Delay(backoff, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+                backoff = TimeSpan.FromSeconds(Math.Min(30, backoff.TotalSeconds * 2));
+            }
+        }
+        finally
+        {
+            firstAttempt.TrySetResult();
+            cts.Dispose();
+        }
+    }
+
+    /// <summary>Dials the server's control port with a fresh socket (marked/protected like the control socket), sends
+    /// <see cref="DataLinkHello"/> through <see cref="ControlCryptoStream"/> (sealed when stealth is on) and waits for
+    /// <see cref="DataLinkAccepted"/>. Throws <see cref="DataLinkRefusedException"/> when the server closes instead.</summary>
+    private async Task<DataLinkConn> OpenDataLinkAsync(string token, CancellationToken ct)
+    {
+        var client = new TcpClient(AddressFamily.InterNetwork); // created up front so it can be marked/protected before connect
+        try
+        {
+            if (_opt.FullTunnel && OperatingSystem.IsLinux())
+            {
+                TryMark(client.Client); // route the data-link out the real gateway, not into the TUN
+            }
+
+            _opt.ProtectSocket?.Invoke(client.Client); // Android: protect BEFORE connecting
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(DataLinkOpenTimeout);
+            try
+            {
+                await client.ConnectAsync(_opt.ServerControlTcp, timeout.Token).ConfigureAwait(false);
+                client.NoDelay = true; // small frames (handshakes, keepalives, interactive traffic) must not wait for Nagle
+                client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                var raw = client.GetStream();
+                using var hello = new ControlCryptoStream(raw, _psk, _opt.Stealth); // only the hello/accept exchange; disposing it leaves the socket open
+                await ControlFraming.WriteAsync(hello, new DataLinkHello { NodeIdHex = NodeIdHex, Token = token }, timeout.Token).ConfigureAwait(false);
+                if (await ControlFraming.ReadAsync(hello, timeout.Token).ConfigureAwait(false) is not DataLinkAccepted)
+                {
+                    throw new DataLinkRefusedException();
+                }
+
+                return new DataLinkConn(client, raw, _stats.DropDataLink);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"no data-link answer within {(int)DataLinkOpenTimeout.TotalSeconds}s");
+            }
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Runs an accepted link until it drops or <paramref name="ct"/> fires: the writer drains the send queue,
+    /// this method reads frames and dispatches them as relayed datagrams (from = ServerUdp). Returns the drop reason.</summary>
+    private async Task<string> RunDataLinkAsync(DataLinkConn link, CancellationToken ct)
+    {
+        var writer = link.WriterAsync();
+        var reason = "closed";
+        try
+        {
+            using var stop = ct.Register(link.Close);
+            while (true)
+            {
+                var frame = await DataLinkFraming.ReadAsync(link.Raw, ct).ConfigureAwait(false);
+                if (frame is null)
+                {
+                    reason = "server closed the link";
+                    break;
+                }
+
+                try { await HandleDatagramAsync(frame, _opt.ServerUdp, viaLink: true).ConfigureAwait(false); }
+                catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; }
+                catch (Exception e) { Diag?.Invoke($"tcp: data-link receive handler faulted ({e.GetType().Name}: {e.Message}) — frame dropped, link continues"); }
+            }
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested) { reason = $"{e.GetType().Name}: {e.Message}"; }
+        catch (Exception) { /* cancelled: torn down on purpose */ }
+        finally
+        {
+            Interlocked.CompareExchange(ref _link, null, link); // only the CURRENT link unbinds
+            link.Close();
+        }
+
+        await writer.ConfigureAwait(false); // never throws — it ends once Close completed the queue
+        return reason;
     }
 
     // ---- helpers ---------------------------------------------------------------------
@@ -1521,6 +1864,8 @@ public sealed class MeshNode : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
+        StopDataLink(); // closes the data-link socket — the server unbinds it
         _udp.Dispose();
         _control?.Dispose(); // closing the control socket makes the server observe our departure and broadcast PeerLeft
         _udpBox.Dispose();

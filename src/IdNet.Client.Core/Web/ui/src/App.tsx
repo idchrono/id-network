@@ -97,6 +97,7 @@ export default function App() {
           dnsMode: data.dnsMode || "direct-doh", // missing key (pre-move file) reads as the default
           dohProvider: data.dohProvider || "cloudflare",
           fullTunnel: data.fullTunnel !== false, // plan mesh-only-mode: missing key (pre-feature file) reads as ON — exactly the historical behavior
+          transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: missing key / unknown value reads as udp, like routing.json itself
           exitDefault: (data.exitNodes && data.exitNodes.default) || "",
           exitGroups: canon.groups,
           exitRules: canon.rules,

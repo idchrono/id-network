@@ -45,6 +45,7 @@ describe("pendingReconnect", () => {
     expect(reconnectReasons({ ...base, fullTunnel: false })).toEqual(["subnets", "mode"]); // box flipped to mesh-only mid-session
     expect(reconnectReasons({ ...base, st: { ...connected, meshOnly: true }, fullTunnel: false })).toEqual(["subnets"]);
     expect(reconnectReasons({ ...base, st: idle, fullTunnel: false })).toEqual([]);
+    expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last
   });
 });
 
@@ -175,12 +176,13 @@ describe("in the app", () => {
     expect(badgesIn(c.querySelector("#save-dns")?.closest("section"))).toEqual(["next-connect"]); // DNS card
     expect(badgesIn(c.querySelector("#save-local-subnets")?.closest("section"))).toEqual(["next-connect"]); // Local subnets
     expect(badgesIn(c.querySelector('label[for="full-tunnel-cb"]'))).toEqual(["next-connect"]); // Full tunnel
+    expect(badgesIn(c.querySelector('label[for="transport-select"]'))).toEqual(["next-connect"]); // Transport (plan tcp-data-transport)
     expect(badgesIn(c.querySelector("#exit-enabled")?.closest("label"))).toEqual(["live"]); // exit-routing master switch
     expect(badgesIn(c.querySelector("#observe-dns")?.closest("label"))).toEqual(["live"]); // observe-DNS
     expect(badgesIn(h2("Exit nodes"))).toEqual(["on-save"]); // exit rules editor head
     expect(badgesIn(c.querySelector("#advertised-lans-card"))).toEqual(["re-register"]); // Advertised LANs
     expect(badgesIn(c.querySelector("#auto-update-toggle")?.closest("label"))).toEqual(["live"]); // auto-update
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(8); // nothing else carries one
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(9); // nothing else carries one
     expect(c.querySelector('[data-apply="next-connect"]')?.textContent).toBe("next connect");
   });
 
@@ -206,6 +208,45 @@ describe("in the app", () => {
     await settle();
     expect(c.querySelector("#mode-pending-note")).toBeNull();
     expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(tunnel mode)");
+  });
+
+  it("the Transport selector reads routing.json, PUTs the choice and feeds the banner mid-session", async () => {
+    const { view } = await renderAuthed();
+    const c = view.container;
+    const sel = () => c.querySelector<HTMLSelectElement>("#transport-select")!;
+    expect(sel().value).toBe("udp"); // the ROUTING fixture has no transport key — a pre-feature file reads as udp
+    expect([...sel().options].map((o) => o.textContent)).toEqual(["UDP", "TCP"]);
+    fireEvent.change(sel(), { target: { value: "tcp" } });
+    await settle();
+    const puts = fetchMock.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
+    expect(puts).toEqual([{ transport: "tcp" }]); // exactly the one field — nothing else in routing.json is rewritten
+    expect(sel().value).toBe("tcp");
+    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(transport)"); // a live session keeps its transport
+  });
+
+  it("a rejected Transport save reverts the selector and toasts the server's reason", async () => {
+    const { view } = await renderAuthed();
+    const c = view.container;
+    const ok = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (path: string, init?: RequestInit) =>
+      init?.method === "PUT" ? ({ status: 400, ok: false, statusText: "Bad Request", json: async () => ({ error: "unknown transport" }) } as never) : ok(path, init),
+    );
+    fireEvent.change(c.querySelector("#transport-select")!, { target: { value: "tcp" } });
+    await settle();
+    expect(c.querySelector<HTMLSelectElement>("#transport-select")!.value).toBe("udp");
+    expect(document.body.textContent).toContain("unknown transport");
+    expect(c.querySelector("#reconnect-banner")).toBeNull();
+  });
+
+  it("an idle client keeps the banner away; a stored tcp reads back as TCP", async () => {
+    cleanup();
+    stubServer({ "/api/routing": { ...ROUTING, transport: "tcp" }, "/api/state": { state: "idle", status: "idle", peers: [] } });
+    const { view } = await renderAuthed();
+    const c = view.container;
+    expect(c.querySelector<HTMLSelectElement>("#transport-select")!.value).toBe("tcp");
+    fireEvent.change(c.querySelector("#transport-select")!, { target: { value: "udp" } });
+    await settle();
+    expect(c.querySelector("#reconnect-banner")).toBeNull(); // idle: the next connect applies it anyway
   });
 
   it("the banner's Reconnect disconnects, waits for the drop and connects", async () => {

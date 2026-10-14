@@ -52,7 +52,8 @@ public sealed record DeviceStatus(
     DateTime LastSeenUtc,       // last control frame received; basis for both Online and a "last seen" column
     string? PublicEndpoint,     // observed public UDP endpoint "ip:port"; null until learned via whoami/relay
     bool Gateway = false,       // advertises internet exit (full-tunnel) service
-    string ClientVersion = "")  // build stamp reported at registration; "" when an old client omitted it
+    string ClientVersion = "",  // build stamp reported at registration; "" when an old client omitted it
+    string Transport = "udp")   // data-plane path the server delivers this member's frames over: "tcp" while a data-link is bound, else "udp" (plan tcp-data-transport)
 { }
 
 /// <summary>Presence transition pushed to management subscribers (bridged onto the SSE stream). Joined=true — member
@@ -138,7 +139,8 @@ public sealed record ClientStatus(
     bool Revoked,
     string ClientVersion = "", // build stamp of the live session; "" while offline
     bool Gateway = false,     // the live session advertises internet exit (an exit node in the mesh)
-    IReadOnlyDictionary<string, ExitTrafficStats>? ExitTraffic = null) // per-exit-node traffic: key=exitNodeIdHex
+    IReadOnlyDictionary<string, ExitTrafficStats>? ExitTraffic = null, // per-exit-node traffic: key=exitNodeIdHex
+    string? Transport = null) // data-plane path of the live session: "udp" | "tcp"; null while offline (plan tcp-data-transport)
 { }
 
 public sealed record ExitTrafficStats(long TxBytes, long RxBytes);

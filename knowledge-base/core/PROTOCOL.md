@@ -4,12 +4,22 @@ title: Wire protocol (v1) normative spec
 description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors.
 tags: [protocol, wire-format, spec]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+sources:
+  - id: control
+    resource: src/IdNet.Core/Protocol/Control.cs
+    title: control messages incl. DataLinkHello / DataLinkAccepted / Registered.DataToken
+  - id: datalink-framing
+    resource: src/IdNet.Core/Protocol/DataLinkFraming.cs
+    title: binary data-link framing [u16 len][datagram]
+  - id: vectors
+    resource: tests/IdNet.Tests/ProtocolVectorsTests.cs
+    title: golden vectors
 ---
 
 # idnet wire protocol (v1) — normative spec for second implementations
 
-Everything here is implemented in `src/IdNet.Core` (`Wire.cs`, `Noise.cs`, `Crypto.cs`, `CipherState.cs`, `Control.cs`, `Identity.cs`) and pinned by golden tests in `tests/IdNet.Tests/ProtocolVectorsTests.cs`. A new client (Android/Kotlin, iOS) must match this byte-for-byte.
+Everything here is implemented in `src/IdNet.Core` (`Wire.cs`, `Noise.cs`, `Crypto.cs`, `CipherState.cs`, `Control.cs`, `DataLinkFraming.cs`, `Identity.cs`) and pinned by golden tests in `tests/IdNet.Tests/ProtocolVectorsTests.cs`. A new client (Android/Kotlin, iOS) must match this byte-for-byte.
 
 ## Identity & membership
 
@@ -18,7 +28,7 @@ Everything here is implemented in `src/IdNet.Core` (`Wire.cs`, `Noise.cs`, `Cryp
 
 ## Control plane (TCP)
 
-Framing: `[4-byte big-endian length][UTF-8 JSON]`, one polymorphic object per frame, discriminator property `"t"` written **first**. Unknown types must be ignored, not fatal. Types: `register` / `registered` / `rejected` (`{"t":"rejected","reason":"..."}` — server refuses the register (bad membership MAC), then closes; clients must surface it, never hang) / `peer-joined` / `peer-left` / `punch-req` / `punch-hint` / `ping` (node→server keepalive) — server replies to ping with a Pong on the same stream; any received frame refreshes liveness. A client waiting for `registered` must apply its own response timeout (~10 s) against silent servers. Optional version fields (`register.clientVersion`, `registered.serverVersion`, peer-entry `clientVersion`) carry each side's build stamp and are omitted when null — old peers/clients interoperate unchanged. The optional `registered.Update` field (`{"Version","BaseUrl","Artifacts":{platform→sha256}}`) announces client artifacts published on the server's public download endpoint for self-update; it is a FIELD, not a new message type (no discriminator change), omitted when the server has no published artifacts or downloads are disabled — old clients ignore unknown fields. Integrity: the per-platform SHA-256 map travels only over this authenticated channel while files come from the unauthenticated `baseUrl`, so a MITM can swap files but cannot forge their hashes.
+Framing: `[4-byte big-endian length][UTF-8 JSON]`, one polymorphic object per frame, discriminator property `"t"` written **first**. Unknown types must be ignored, not fatal. Types: `register` / `registered` / `rejected` (`{"t":"rejected","reason":"..."}` — server refuses the register (bad membership MAC), then closes; clients must surface it, never hang) / `peer-joined` / `peer-left` / `punch-req` / `punch-hint` / `ping` (node→server keepalive) — server replies to ping with a Pong on the same stream; any received frame refreshes liveness. A client waiting for `registered` must apply its own response timeout (~10 s) against silent servers. Optional version fields (`register.clientVersion`, `registered.serverVersion`, peer-entry `clientVersion`) carry each side's build stamp and are omitted when null — old peers/clients interoperate unchanged. The optional `registered.Update` field (`{"Version","BaseUrl","Artifacts":{platform→sha256}}`) announces client artifacts published on the server's public download endpoint for self-update; it is a FIELD, not a new message type (no discriminator change), omitted when the server has no published artifacts or downloads are disabled — old clients ignore unknown fields. Integrity: the per-platform SHA-256 map travels only over this authenticated channel while files come from the unauthenticated `baseUrl`, so a MITM can swap files but cannot forge their hashes. The optional `registered.DataToken` field (lowercase hex of 32 random bytes) announces that the server accepts a TCP data-link (see [TCP data-link](#tcp-data-link-optional-data-plane-transport)); `data-link` / `data-link-ok` are the two message types that open one.
 
 Liveness contract: node sends `"t":"ping"` every 15 s of silence and treats the link dead after 60 s without any inbound frame; server evicts members silent >45 s (authoritative presence). Server closes all control connections on shutdown so clients observe EOF immediately.
 
@@ -27,6 +37,24 @@ Liveness contract: node sends `"t":"ping"` every 15 s of silence and treats the 
 Every datagram: `[magic u32 BE = "IDN1" (0x49444E31)][type u8][srcId 16B][dstId 16B][body...]`.
 Types: `1 HsInit`, `2 HsReply` (bodies are Noise m1/m2; an unanswered handshake attempt is re-initiated after ~8 s), `3 Data` (CipherState frame, see below — a zero-length payload inside the encrypted frame is a keepalive probe: it refreshes the receiver's liveness clock but is deliberately **not** answered in kind — an echo is itself a probe and two answering nodes would bounce empty frames at line rate forever — and it is never written to the TUN), `6 WhoAmI` (empty body; server replies type `7` with body = encoded endpoint and records the sender's observed address), `4 Ping` / `5 Pong` — plaintext liveness probes: a node answers only when srcId is a known member (no reflection for strangers); a directly-received Pong confirms the UDP path but, being unauthenticated, never counts as session life. A sweep every 20 s (`Options.KeepaliveInterval`) probes idle peers; a session with no *authenticated* reply for 3× that interval while we keep sending is torn down and re-handshaked (a restarted peer's reset counters would otherwise fail AEAD silently forever).
 Server relays any non-WhoAmI datagram verbatim to `dstId`'s member. Endpoint encoding: `[family u8 0=v4|1=v6][addr][port u16 BE]`; endpoint lists prefix with `[count u8]`.
+
+## TCP data-link (optional data-plane transport)
+
+A node configured for the **tcp** transport carries every data-plane datagram (handshakes, `Data`, keepalives, `Ping`/`Pong`) over a second TCP connection to the server — the **data-link** — instead of UDP. The datagrams themselves are unchanged; only their carrier differs. Old clients and old servers are unaffected.
+
+1. **Capability + credential.** A server that supports data-links includes `"DataToken":"<64 lowercase hex chars>"` in **every** `registered` (32 fresh random bytes per registration; the property is omitted otherwise — PascalCase, written after `Update` when present). A token is valid only for the registration that issued it: a re-registration replaces it, so an older token no longer opens links. A client that asked for tcp but receives no `DataToken` MUST run on UDP for that registration (silent fallback; the reference client logs one diag line `transport: server has no tcp data-link — using udp`).
+2. **Dial.** The node opens a NEW TCP connection to the **same host:port as the control channel** (no extra port). The connection is a data-link from its first frame; it never carries a control session.
+3. **Hello.** The FIRST frame is `{"t":"data-link","NodeIdHex":"<node id hex>","Token":"<DataToken>"}`, sent with control framing (`[4-byte BE len][JSON]`) and — when stealth is on — sealed exactly like a control frame (the server's first-frame sniffer picks the mode; c2s/s2c keys as for control). A `data-link` frame anywhere but first on a connection makes the server close that connection.
+4. **Accept / refuse.** The server looks the node up across all networks and compares the token in constant time against the CURRENT registration's. Match → it replies `{"t":"data-link-ok"}` (control framing, same seal mode). Unknown node, missing/non-hex/mismatching token, or a server with data-links disabled → it closes the connection without a reply. The node treats EOF or any frame other than `data-link-ok` as a refusal and must not retry with the same token (wait for the next registration's token). The reference client bounds dial + hello + accept to 10 s.
+5. **Binary phase.** Immediately after `data-link-ok`, both directions switch — on the RAW TCP stream, never through the control seal — to a sequence of frames:
+
+   ```
+   [len : u16 big-endian][datagram : len bytes]        1 ≤ len ≤ 65535
+   ```
+
+   `datagram` is byte-identical to what would be sent as one UDP datagram: a plain `Wire` envelope, or the stealth-sealed box when stealth is on (it is already AEAD/stealth-protected, hence no extra layer). `len = 0`, a truncated header or a payload cut short by EOF is a protocol error → close the link; EOF exactly at a frame boundary is a clean close. Each frame is written with a single write and each direction has a single writer (no interleaving). Real frames are ≤ ~1600 B.
+6. **Server rules on a bound link.** A node has at most one link: a new accepted link replaces (closes) the previous one. Binding clears the member's observed UDP endpoint (re-broadcast as `peer-joined` when one was known), so peers never chase a stale UDP address. Every received frame refreshes the member's liveness. A frame whose `srcId` ≠ the bound node is dropped (anti-spoof); `WhoAmI` (type 6) is ignored; every other type is relayed exactly like a UDP datagram — verbatim by `dstId`, same-network only. Delivery to ANY member (whether the frame came over UDP or a link) uses that member's link when one is bound, else UDP to its observed endpoint, else the frame is dropped. The server's per-link send queue is bounded (1024 frames) and drops the OLDEST frame when full, so one stalled consumer never blocks relay to others. Member removal (leave, eviction, revoke, shutdown) closes its link.
+7. **Node rules.** A tcp node is relay-only: it never sends a UDP datagram (no `WhoAmI`, no direct or candidate sends) and never learns a direct endpoint from link frames (they are treated as relayed — "from the server"). It re-opens the link after every (re)registration with the new token; a link lost while the control channel stays up is re-dialled with the same token (reference backoff 1→2→4…30 s). While the link is down, outbound frames are dropped (handshake retries and keepalives heal the session).
 
 ## Handshake (`Noise.cs`, protocol name `"IdNet-XK-1"`) — XK-like, initiator knows responder's static from the directory
 
@@ -65,6 +93,16 @@ CipherState(key=42x32, counter 0) seal("idnet") =
 control Register JSON (exact bytes, discriminator first; Network is REQUIRED — a register without it is refused):
   {"t":"register","NodeIdHex":"2397...ec017","PubKeyHex":"7a1a...8522","Hostname":"phone","Gateway":true,"Dns":false,"Network":"default","AuthMac":"3eb3...3f0d"}
 control Ping JSON: {"t":"ping"}
+
+data-link (token = 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff):
+  hello JSON:    {"t":"data-link","NodeIdHex":"2397429a87d7d9ba0bbcf46f399ec017","Token":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}
+  accepted JSON: {"t":"data-link-ok"}
+  registered with token (AssignedIp=100.64.0.2, no peers, other optional fields null):
+                 {"t":"registered","AssignedIp":"100.64.0.2","Peers":[],"DataToken":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}
+  a registered WITHOUT DataToken still parses (DataToken = null) and re-serializes without the key
+  binary frame of the 5-byte datagram 49444e3106 → "000549444e3106"
+  malformed (reader must reject): "0000" (len 0), "00" (truncated header), "000501020304" (payload 4 of 5 bytes)
+  writer refuses len 0 and len 65536; frames of 1, 1600 and 65535 bytes round-trip; EOF at a boundary = clean end
 ```
 
 ## Obfuscation ("stealth", anti-DPI) — optional, per-network
@@ -72,4 +110,5 @@ control Ping JSON: {"t":"ping"}
 Enabled by the client (`up --stealth`, Android checkbox); the server auto-detects and needs no flag. Keys derive from the mesh PSK: `SHA256(label || psk)` with labels `idnet-stealth-tcp-c2s-v1` / `-s2c-` (control, direction-separated) and `idnet-stealth-udp-v1`.
 
 * Control TCP: each frame becomes `[4-byte BE len][nonce(12)||ct||tag]` sealing the whole plain frame; server sniffs the first body byte (`{` = plain). Old clients unaffected.
+* TCP data-link: the hello/accept pair is sealed like any control frame; the binary datagrams after it are NOT re-sealed — each carries the same stealth box it would carry on UDP.
 * UDP envelope: sealed as `[nonce][ct||tag]` over the full `Wire` datagram with 0..32 B random padding (also inside control seals, up to 64 B) so sizes stop fingerprinting. Receivers dual-parse — magic first, then box open — so mixed meshes work and the relay still forwards verbatim; a wrong PSK simply fails authentication like foreign traffic.

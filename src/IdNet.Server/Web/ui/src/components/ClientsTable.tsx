@@ -55,6 +55,12 @@ function ClientRowView({ c }: { c: ClientRow }) {
                         exit
                     </span>
                 ) : null}
+                {c.online && c.transport === "tcp" ? (
+                    // plan tcp-data-transport — the live session's data plane runs over its TCP data-link, not UDP.
+                    <span className="badge tcp" title="this device's mesh traffic is carried over a TCP data-link to the server instead of UDP">
+                        tcp
+                    </span>
+                ) : null}
             </td>
             <td>
                 {c.revoked ? (

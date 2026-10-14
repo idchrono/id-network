@@ -41,7 +41,10 @@ public sealed record ConnectParams(
     // no default route, no per-destination carve-ins, no system-DNS redirection. Stored exit-routing values (rules,
     // observation wishes, advertised subnets, DoH provider routes) are ignored, exactly like an exit-node session ignores
     // them for its own flows. The combination with ExitNode is refused at connect — nothing is installed before the refusal.
-    bool MeshOnly = false);
+    bool MeshOnly = false,
+    // Plan tcp-data-transport: the data-plane transport. Tcp carries every frame over one TCP data-link to the server
+    // (relay-only); against a server without data-links the node silently runs on UDP (MeshNode.ActiveTransport).
+    DataTransport Transport = DataTransport.Udp);
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, full-tunnel policy routing — every connection routes all traffic through the mesh's exit
@@ -588,7 +591,8 @@ public sealed class Engine
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
                 Access: Access, // per-peer access rules (plan mesh-inter-device-access); null = allow all
                 GatewayCandidatesFor: candidatesFor, // per-domain exit routing; null = no opinion
-                RuleGatewaysFor: ruleGatewaysFor)); // matched rules beat the selection; null = legacy pick order
+                RuleGatewaysFor: ruleGatewaysFor, // matched rules beat the selection; null = legacy pick order
+                Transport: p.Transport)); // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
             // One handler instance, kept on the session: the DnsPolicyChanged event must be unsubscribed with the
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
             Action<DnsEndpoint?> dnsPolicyHandler = ep => OnDnsPolicyChanged(node, ep);
@@ -633,6 +637,7 @@ public sealed class Engine
                 // Plan mesh-only-mode: the mesh-only token replaces "full tunnel" AND the dns token reports the EFFECTIVE
                 // resolver shape (zone-only — system DNS is never touched), not the stored mode this session ignores.
                 (p.MeshOnly ? " · mesh only · dns zone-only" : !p.ExitNode ? $" · full tunnel · dns {dnsMode.ToWire()}" : "") + (p.Stealth ? " · stealth" : "") +
+                (p.Transport == DataTransport.Tcp ? " · tcp" : "") + // plan tcp-data-transport: the REQUESTED transport; "mesh up" reports the effective one once registered
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
             FireStateChanged();
@@ -1133,6 +1138,12 @@ public sealed class Engine
         }
     }
 
+    /// <summary>The session log's transport token (plan tcp-data-transport), read once registered: nothing for plain udp,
+    /// <c> · tcp</c> when the data-link transport is in effect, and the fallback note when tcp was asked for but the
+    /// server advertised no data-link (the node then runs on udp).</summary>
+    internal static string TransportToken(DataTransport requested, DataTransport active) =>
+        requested != DataTransport.Tcp ? "" : active == DataTransport.Tcp ? " · tcp" : " · tcp→udp (server lacks data-link)";
+
     private async Task PumpAsync(Session s)
     {
         var ct = s.Cts.Token;
@@ -1164,7 +1175,7 @@ public sealed class Engine
 
             _platform.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet);
             s.ConfiguredIp = ip;
-            AppLog.Add($"mesh up: {s.Tun.Name} = {ip}/{NetConfig.Prefix(s.Node.OverlaySubnet)} (server v{s.Node.ServerVersion ?? "?"})");
+            AppLog.Add($"mesh up: {s.Tun.Name} = {ip}/{NetConfig.Prefix(s.Node.OverlaySubnet)} (server v{s.Node.ServerVersion ?? "?"})" + TransportToken(s.Params.Transport, s.Node.ActiveTransport));
 
             if (s.Params.ExitNode)
             {

@@ -1,5 +1,6 @@
 using IdNet.Client.App;
 using IdNet.Client.Storage;
+using IdNet.Core.Mesh;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -1324,5 +1325,161 @@ public class RoutingSettingsTests
                 File.Delete(routing);
             }
         }
+    }
+
+    // ---- data-plane transport (plan tcp-data-transport) -------------------------------------------------------
+
+    [Fact]
+    public void Transport_Defaults_To_Udp_And_Persists_Only_An_Explicit_Tcp()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Equal(DataTransport.Udp, r.Transport); // a fresh machine (no key yet) reads as udp
+
+            Assert.Null(r.SetTransport("tcp"));           // the user picks TCP…
+            Assert.Equal(DataTransport.Tcp, r.Transport);  // …memory flips at once…
+            Assert.Contains("\"Transport\":\"tcp\"", File.ReadAllText(path)); // …and the file carries it
+
+            using (var reloaded = new RoutingSettings(path)) // round-trip: a fresh process reads tcp back
+            {
+                Assert.Equal(DataTransport.Tcp, reloaded.Transport);
+            }
+
+            Assert.Null(r.SetTransport(" UDP "));          // tolerant input; back to udp removes the key entirely…
+            Assert.Equal(DataTransport.Udp, r.Transport);
+            Assert.DoesNotContain("Transport", File.ReadAllText(path)); // …so a machine that never switches keeps the old file shape
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Transport_Rejects_Unknown_Values_And_Keeps_The_Stored_Choice()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetTransport("tcp"));
+            Assert.Contains("unknown transport", r.SetTransport("quic"));
+            Assert.NotNull(r.SetTransport(null));
+            Assert.Equal(DataTransport.Tcp, r.Transport); // the rejected writes changed nothing
+            using var reloaded = new RoutingSettings(path);
+            Assert.Equal(DataTransport.Tcp, reloaded.Transport);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Invalid_Transport_On_Disk_Reads_As_Udp_And_Keeps_The_Rest()
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"FullTunnel":false,"Transport":"carrier-pigeon"}""");
+            using var r = new RoutingSettings(path);
+            Assert.Equal(DataTransport.Udp, r.Transport);            // garbage never reaches connect…
+            Assert.Equal(new[] { "10.9.8.0/24" }, r.LocalSubnets);    // …and the rest of the file still loads
+            Assert.False(r.FullTunnel);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Static_Save_And_Legacy_Seed_Preserve_A_Stored_Tcp_Transport()
+    {
+        var profiles = TempPath("profiles");
+        var path = TempPath();
+        try
+        {
+            new RoutingSettings(path).SetTransport("tcp");
+            RoutingSettings.Save(path, ["10.0.0.0/8"]); // the first-start migration's writer…
+            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"}],"Active":"p1"}""");
+            RoutingSettings.SeedFromLegacyProfiles(profiles, path); // …and the legacy DNS seed must not flip tcp back to udp
+
+            using var r = new RoutingSettings(path);
+            Assert.Equal(DataTransport.Tcp, r.Transport);
+            Assert.Equal(new[] { "10.0.0.0/8" }, r.LocalSubnets);
+        }
+        finally
+        {
+            File.Delete(profiles);
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Hand_Edited_Transport_Hot_Reloads_Memory()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            r.SetLocalSubnets(["192.168.1.0/24"]);
+            File.WriteAllText(path + ".tmp", """{"LocalSubnets":["192.168.1.0/24"],"Transport":"tcp"}""");
+            File.Move(path + ".tmp", path, overwrite: true);
+
+            var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
+            while (r.Transport != DataTransport.Tcp && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.Equal(DataTransport.Tcp, r.Transport);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Cli_Transport_Flag_Parses_Udp_Or_Tcp_And_Defaults_To_Null()
+    {
+        const string usage = "usage: idnet-client-test [OPTIONS]";
+        Assert.Null(IdNet.Client.Cli.CliOptions.Parse([], usage).Options!.Transport); // not given → routing.json decides
+        Assert.Equal(DataTransport.Tcp, IdNet.Client.Cli.CliOptions.Parse(["--transport", "tcp"], usage).Options!.Transport);
+        Assert.Equal(DataTransport.Udp, IdNet.Client.Cli.CliOptions.Parse(["--transport", "UDP"], usage).Options!.Transport);
+
+        var exit = IdNet.Client.Cli.CliOptions.Parse(["--exit-node", "--transport", "tcp", "node.json"], usage).Options!; // the exit-node role takes it too
+        Assert.True(exit.ExitNode);
+        Assert.Equal(DataTransport.Tcp, exit.Transport);
+        Assert.Equal("node.json", exit.ConfigPath);
+
+        Assert.Contains("--transport 'quic'", IdNet.Client.Cli.CliOptions.Parse(["--transport", "quic"], usage).Error); // a typo fails at start-up
+        Assert.Contains("'udp' or 'tcp'", IdNet.Client.Cli.CliOptions.Parse(["--transport"], usage).Error);
+    }
+
+    [Fact]
+    public void Session_Log_Transport_Token_Reports_The_Effective_Transport()
+    {
+        Assert.Equal("", IdNet.Client.Tunnel.Engine.TransportToken(DataTransport.Udp, DataTransport.Udp)); // plain udp: no token (old log shape)
+        Assert.Equal(" · tcp", IdNet.Client.Tunnel.Engine.TransportToken(DataTransport.Tcp, DataTransport.Tcp));
+        Assert.Equal(" · tcp→udp (server lacks data-link)", IdNet.Client.Tunnel.Engine.TransportToken(DataTransport.Tcp, DataTransport.Udp));
     }
 }

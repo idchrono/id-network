@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Android client (IdNet.Client.Droid)
-description: .NET for Android client reusing IdNet.Core with platform-specific TUN, server-controlled DNS via in-place VpnService rebuilds, exit-node selection, and the one-time join-link flow.
+description: .NET for Android client reusing IdNet.Core with platform-specific TUN, server-controlled DNS via in-place VpnService rebuilds, exit-node selection, a UDP/TCP data-plane transport switch, and the one-time join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-09-29T05:10:09Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
 ---
 
 # Android client (IdNet.Client.Droid) — architecture
@@ -14,7 +14,7 @@ generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-BF16, at: 2026-09-29T05:10:
 ## The two seams into Core
 
 - **`ITun` → `AndroidTun`**: Android hands out an already-configured tunnel fd from `VpnService.Builder.Establish()` (no `/dev/net/tun`, no root). Reads block for packets apps send; writes deliver decrypted mesh frames into the stack.
-- **`Options.ProtectSocket`** (`Func<Socket,bool>?`): called on both sockets — UDP data plane at construction, TCP control before connect. Android passes `VpnService.Protect((int)socket.Handle)` so idnet's own traffic bypasses its tunnel (loop avoidance). On Linux the hook stays null and SO_MARK policy routing does the job instead; Core guards that path with `OperatingSystem.IsLinux()`.
+- **`Options.ProtectSocket`** (`Func<Socket,bool>?`): called on every idnet socket — UDP data plane at construction, TCP control before connect, and (tcp transport) the TCP data-link before connect. Android passes `VpnService.Protect((int)socket.Handle)` so idnet's own traffic bypasses its tunnel (loop avoidance). On Linux the hook stays null and SO_MARK policy routing does the job instead; Core guards that path with `OperatingSystem.IsLinux()`.
 
 ## Chicken-and-egg: IP before establish, establish needs IP
 
@@ -128,11 +128,13 @@ imported config (no node key / network) cannot connect — Connect refuses it wi
 
 ## Connection settings (global, not per-profile)
 
-Full-tunnel mode, per-app selection, the preferred exit-node and the **local subnets** are **global connection settings**, not per-profile fields — LAN bypass has no server-side meaning, so it is configured only on this device.
-The main screen shows a **Full tunnel** checkbox, an **Apps** label/button that opens the app picker, and (while connected)
+Full-tunnel mode, per-app selection, the preferred exit-node, the **data-plane transport** and the **local subnets** are **global connection settings**, not per-profile fields — LAN bypass has no server-side meaning, so it is configured only on this device.
+The main screen shows a **Full tunnel** checkbox, a **TCP transport** checkbox under it, an **Apps** label/button that opens the app picker, and (while connected)
 the **Exit node** spinner; the ⚙ Settings screen (`ProfileSettingsActivity`) carries the profile list plus a **Local subnets** field — comma-separated CIDRs saved with one button. All of it applies to whichever profile is currently selected. `ProfileEditActivity` no longer carries these
 fields — it edits only connection identity (name, host, ports, stealth).
 The `ProfileStore` persists the settings as one JSON blob (`connection_settings_json`) in SharedPreferences alongside the active profile index, so they survive restarts independently of any single profile; a saved value without the newer key deserializes to its default.
+
+**TCP transport** (plan tcp-data-transport) — `ConnectionSettings.Transport` (`"udp"` default, `"tcp"`; a missing key, null or any other value reads as udp through the `[JsonIgnore] EffectiveTransport` property, normalized locally because Droid only references `IdNet.Core`). Ticking the checkbox ("TCP transport (relay all traffic over TCP; for networks where UDP is lossy or blocked)") saves immediately and applies at the **next connect**: `MainActivity.Connect` puts `EffectiveTransport` into `ConnectionConfig.Transport`, `IdNetVpnService` passes it as `MeshNode.Options.Transport` (reconnects reuse the same config), and the connect log line shows `transport=tcp|udp`. In tcp mode the phone sends no UDP at all — every frame rides one protected TCP data-link to the server (relay-only); a server without data-link support leaves it on UDP with the diag line `transport: server has no tcp data-link — using udp` in the app log. Mechanics: [node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link).
 
 In full-tunnel mode each configured subnet becomes a **disallowed route** on `VpnService.Builder` (both the initial establish and the DNS-policy rebuild), so traffic to it stays on the phone's physical interface — Android's equivalent of the desktop client's LAN-bypass routes (`routing.json`). A bad CIDR is logged and skipped per entry instead of failing the tunnel; split mode ignores the list entirely.
 

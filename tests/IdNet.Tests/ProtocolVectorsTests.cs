@@ -96,4 +96,88 @@ public class ProtocolVectorsTests
         Assert.Equal("""{"t":"ping"}""", // serialized as the base type — discriminator first, nulls omitted
             Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes((ControlMessage)new ControlPing(), ControlFraming.Json)));
     }
+
+    private const string TokenHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    [Fact]
+    public void DataLink_Control_Json_Is_Stable()
+    {
+        ControlMessage hello = new DataLinkHello { NodeIdHex = "2397429a87d7d9ba0bbcf46f399ec017", Token = TokenHex };
+        Assert.Equal("""{"t":"data-link","NodeIdHex":"2397429a87d7d9ba0bbcf46f399ec017","Token":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}""",
+            Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(hello, ControlFraming.Json)));
+
+        Assert.Equal("""{"t":"data-link-ok"}""",
+            Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes((ControlMessage)new DataLinkAccepted(), ControlFraming.Json)));
+
+        ControlMessage reg = new Registered { AssignedIp = "100.64.0.2", Peers = new(), DataToken = TokenHex };
+        Assert.Equal("""{"t":"registered","AssignedIp":"100.64.0.2","Peers":[],"DataToken":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}""",
+            Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(reg, ControlFraming.Json)));
+    }
+
+    [Fact]
+    public void Registered_Without_DataToken_Still_Parses()
+    {
+        var old = JsonSerializer.Deserialize<ControlMessage>("""{"t":"registered","AssignedIp":"100.64.0.2","Peers":[]}""", ControlFraming.Json);
+        var reg = Assert.IsType<Registered>(old);
+        Assert.Null(reg.DataToken);
+        Assert.DoesNotContain("DataToken", Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes((ControlMessage)reg, ControlFraming.Json)));
+    }
+
+    [Fact]
+    public async Task ControlFraming_Reads_DataLink_Messages_As_Typed()
+    {
+        var ms = new MemoryStream();
+        await ControlFraming.WriteAsync(ms, new DataLinkHello { NodeIdHex = "2397429a87d7d9ba0bbcf46f399ec017", Token = TokenHex }, CancellationToken.None);
+        await ControlFraming.WriteAsync(ms, new DataLinkAccepted(), CancellationToken.None);
+        ms.Position = 0;
+
+        var hello = Assert.IsType<DataLinkHello>(await ControlFraming.ReadAsync(ms, CancellationToken.None));
+        Assert.Equal("2397429a87d7d9ba0bbcf46f399ec017", hello.NodeIdHex);
+        Assert.Equal(TokenHex, hello.Token);
+        Assert.IsType<DataLinkAccepted>(await ControlFraming.ReadAsync(ms, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task DataLink_Framing_Bytes_Are_Stable()
+    {
+        var ms = new MemoryStream();
+        await DataLinkFraming.WriteAsync(ms, new byte[] { 0x49, 0x44, 0x4e, 0x31, 0x06 }, CancellationToken.None);
+        Assert.Equal("000549444e3106", Convert.ToHexString(ms.ToArray()).ToLowerInvariant()); // [len u16 BE][datagram]
+    }
+
+    [Fact]
+    public async Task DataLink_Framing_Round_Trips()
+    {
+        var big = Enumerable.Range(0, 1600).Select(i => (byte)i).ToArray();
+        var max = new byte[DataLinkFraming.MaxDatagram];
+        var ms = new MemoryStream();
+        await DataLinkFraming.WriteAsync(ms, new byte[] { 0xAB }, CancellationToken.None);
+        await DataLinkFraming.WriteAsync(ms, big, CancellationToken.None);
+        await DataLinkFraming.WriteAsync(ms, max, CancellationToken.None);
+        ms.Position = 0;
+
+        Assert.Equal(new byte[] { 0xAB }, await DataLinkFraming.ReadAsync(ms, CancellationToken.None));
+        Assert.Equal(big, await DataLinkFraming.ReadAsync(ms, CancellationToken.None));
+        Assert.Equal(max, await DataLinkFraming.ReadAsync(ms, CancellationToken.None));
+        Assert.Null(await DataLinkFraming.ReadAsync(ms, CancellationToken.None)); // clean EOF at a frame boundary
+    }
+
+    [Theory]
+    [InlineData("0000")]         // len 0
+    [InlineData("00")]           // truncated header
+    [InlineData("000501020304")] // truncated payload (4 of 5 bytes)
+    public async Task DataLink_Framing_Rejects_Malformed(string hex)
+    {
+        var ms = new MemoryStream(Convert.FromHexString(hex));
+        await Assert.ThrowsAsync<InvalidDataException>(() => DataLinkFraming.ReadAsync(ms, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task DataLink_Framing_Refuses_To_Write_Invalid_Lengths()
+    {
+        var ms = new MemoryStream();
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => DataLinkFraming.WriteAsync(ms, Array.Empty<byte>(), CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => DataLinkFraming.WriteAsync(ms, new byte[DataLinkFraming.MaxDatagram + 1], CancellationToken.None));
+        Assert.Equal(0, ms.Length);
+    }
 }

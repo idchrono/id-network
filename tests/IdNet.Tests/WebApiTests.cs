@@ -216,6 +216,34 @@ public class WebApiTests : IAsyncLifetime
         Assert.False(row.GetProperty("gateway").GetBoolean()); // not an exit node
         Assert.True(row.TryGetProperty("createdAtUtc", out _));
         Assert.True(row.TryGetProperty("lastSeenUtc", out _));
+        Assert.Equal("udp", row.GetProperty("transport").GetString()); // default data-plane path of a live session
+    }
+
+    [Fact]
+    public async Task Get_Clients_Reports_Transport_For_Online_Rows_Only()
+    {
+        string tcpId, offId;
+        using (var created = await AuthAsync(HttpMethod.Post, "/api/networks/home-net/clients", new { name = "tcp-laptop" }))
+        {
+            tcpId = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("client").GetProperty("clientId").GetString()!;
+        }
+
+        using (var created = await AuthAsync(HttpMethod.Post, "/api/networks/home-net/clients", new { name = "sleepy" }))
+        {
+            offId = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("client").GetProperty("clientId").GetString()!;
+        }
+
+        var records = _clients.GetClients("home-net");
+        _registry.UpsertDevice("home-net", new DeviceStatus(records.Single(c => c.ClientId == tcpId).NodeIdHex, "tcp-laptop", "100.64.1.3",
+            Online: true, LastSeenUtc: DateTime.UtcNow, PublicEndpoint: null, Transport: "tcp"));
+        _registry.UpsertDevice("home-net", new DeviceStatus(records.Single(c => c.ClientId == offId).NodeIdHex, "sleepy", "100.64.1.4",
+            Online: false, LastSeenUtc: DateTime.UtcNow.AddHours(-1), PublicEndpoint: null, Transport: "tcp"));
+
+        using var res = await AuthAsync(HttpMethod.Get, "/api/networks/home-net/clients");
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        var rows = doc.RootElement.GetProperty("clients").EnumerateArray().ToArray();
+        Assert.Equal("tcp", rows.Single(r => r.GetProperty("clientId").GetString() == tcpId).GetProperty("transport").GetString());
+        Assert.False(rows.Single(r => r.GetProperty("clientId").GetString() == offId).TryGetProperty("transport", out _)); // offline: null, omitted
     }
 
     [Fact]

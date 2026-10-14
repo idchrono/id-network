@@ -103,6 +103,10 @@ public sealed class DesktopApp
     /// set from the CLI's <c>--exit-node</c> flag; applies to every connection started for its lifetime.</summary>
     public bool ExitNode { get; set; }
 
+    /// <summary>The CLI's <c>--transport udp|tcp</c> override (plan tcp-data-transport); null = routing.json's machine-wide
+    /// <see cref="RoutingSettings.Transport"/> decides at each connect. Set once at start-up by ClientHost.</summary>
+    public DataTransport? TransportOverride { get; set; }
+
     // ---- plan client-auto-update: autoUpdate switch -------------------------------------------------
 
     /// <summary>The CLI/env override of the auto-update switch (plan client-auto-update): CliOptions resolves explicit
@@ -427,7 +431,9 @@ public sealed class DesktopApp
             DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider,
             // Plan mesh-only-mode: the machine-wide "Full tunnel" checkbox, read at connect time — mesh-only sessions
             // skip every platform routing/DNS call (zero host footprint) and conflict with the exit-node role.
-            MeshOnly: Routing.MeshOnly));
+            MeshOnly: Routing.MeshOnly,
+            // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
+            Transport: TransportOverride ?? Routing.Transport));
         if (err is null)
         {
             PersistSelection(p.Id);

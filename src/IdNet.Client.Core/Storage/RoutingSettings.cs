@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using IdNet.Client.Tunnel;
+using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 
 namespace IdNet.Client.Storage;
@@ -31,6 +32,7 @@ public sealed class RoutingSettings : IDisposable
     private List<ExitNodeRule> _exitRules;
     private List<ExitNodeGroup> _exitGroups;
     private bool? _fullTunnel; // null = never set (pre-feature file) or set back to on — treated as ON (full tunnel), so old files keep working unchanged
+    private string? _transport; // null = never set (pre-feature file) or set back to udp — treated as udp; only an explicit "tcp" lands in the file (plan tcp-data-transport)
     private FileSystemWatcher? _watcher;
 
     /// <summary>The default LAN — the seed value profiles used to carry, so a fresh install behaves exactly as before.</summary>
@@ -57,7 +59,7 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel, _transport) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -178,6 +180,41 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
+    /// <summary>The data-plane transport for the next connect (plan tcp-data-transport): <see cref="DataTransport.Udp"/>
+    /// (direct P2P where possible, server relay otherwise) or <see cref="DataTransport.Tcp"/> (every frame over one TCP
+    /// data-link to the coordination server). One machine-wide choice, applied at CONNECT time only — a live session keeps
+    /// the transport it connected with. A missing key (pre-feature files) or an unrecognized hand edit reads as udp.</summary>
+    public DataTransport Transport { get { lock (_gate) { return ParseTransport(_transport) ?? DataTransport.Udp; } } }
+
+    /// <summary>Sets the transport (<c>udp</c> | <c>tcp</c>, case-insensitive) and persists it. Only an explicit tcp lands in
+    /// the file — udp removes the key, so a machine that never switches keeps the exact old file shape. No policy re-apply:
+    /// the value shapes the next connect only (like <see cref="SetFullTunnel"/>). Returns an error message, or null when persisted.</summary>
+    public string? SetTransport(string? transport)
+    {
+        if (ParseTransport(transport) is not { } parsed)
+        {
+            return $"unknown transport '{transport?.Trim()}' — use udp or tcp";
+        }
+
+        lock (_gate)
+        {
+            _transport = parsed == DataTransport.Tcp ? "tcp" : null; // null serializes as NO key (WhenWritingNull) — udp is the shape a pre-feature file already has
+            PersistLocked();
+        }
+        return null;
+    }
+
+    /// <summary>The wire name of a transport — what routing.json, <c>/api/routing</c> and the CLI use.</summary>
+    public static string TransportName(DataTransport t) => t == DataTransport.Tcp ? "tcp" : "udp";
+
+    /// <summary>Parses a transport name (<c>udp</c> | <c>tcp</c>, trimmed, case-insensitive); null when unrecognized.</summary>
+    public static DataTransport? ParseTransport(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
+    {
+        "udp" => DataTransport.Udp,
+        "tcp" => DataTransport.Tcp,
+        _ => null,
+    };
+
     /// <summary>Swaps the shared policy to match current state: stored default+rules when enabled, EMPTY when disabled. The
     /// observation wish is "enabled AND (≥1 rule OR observe flag)" — so a bare observe-on with zero rules still turns on the
     /// plumbing while expressing NO routing opinion at all (plan exit-node-domain-capture). Called with <c>_gate</c> held from every mutation and reload.</summary>
@@ -204,7 +241,9 @@ public sealed class RoutingSettings : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DohProvider,
         // Mesh-only mode (plan mesh-only-mode): omitted unless explicitly off — a machine that never unticks keeps the exact old file shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? FullTunnel,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes,
+        // Data-plane transport (plan tcp-data-transport): omitted unless tcp — a machine that never switches keeps the exact old file shape.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Transport = null);
 
     /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule nor any
     /// group is set — pre-feature files (and machines that never configure this) keep their exact old shape.</summary>
@@ -455,6 +494,7 @@ public sealed class RoutingSettings : IDisposable
             _dnsMode = fresh.Value.Dns;         // a hand edit that drops the key resets to the default at the next connect
             _dohProvider = fresh.Value.Provider;
             _fullTunnel = fresh.Value.FullTunnel; // a hand edit that drops the key resets to full tunnel at the next connect
+            _transport = fresh.Value.Transport;   // likewise: a dropped key resets to udp at the next connect
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
             _exitGroups = fresh.Value.Groups; // a hand edit / CLI write that drops the key clears groups — same last-good-state rule as rules themselves
@@ -465,11 +505,11 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. A pre-groups
     /// file simply yields an empty group list — every old shape still parses. DNS values are normalized here: an unknown
     /// mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never reaches connect.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel)? TryLoadAll(string path)
+    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel, string? Transport)? TryLoadAll(string path)
     {
         if (!File.Exists(path))
         {
-            return ([DefaultLan], [], null, null, null, null, null, [], [], null);
+            return ([DefaultLan], [], null, null, null, null, null, [], [], null, null);
         }
 
         try
@@ -486,13 +526,15 @@ public sealed class RoutingSettings : IDisposable
                 shape?.ExitNodes?.Rules is { } rules && rules.Count > 0 ? new List<ExitNodeRule>(rules.Where(r => r is not null)) : [],
                 // Trim on read so a hand-edited file with stray whitespace still resolves its rule refs (matched case-insensitively).
                 shape?.ExitNodes?.Groups is { } groups && groups.Count > 0 ? [.. groups.Where(g => g is not null).Select(g => g with { Name = g.Name.Trim(), Gateway = g.Gateway.Trim() })] : [],
-                shape?.FullTunnel);
+                shape?.FullTunnel,
+                // Normalized like the DNS keys: only an explicit tcp survives; udp or an unknown value reads as null (= udp).
+                ParseTransport(shape?.Transport) == DataTransport.Tcp ? "tcp" : null);
         }
         catch (Exception) { return null; } // corrupt/partial/unreadable — the caller keeps what it has
     }
 
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
-    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null);
+    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?, string?) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null, null);
 
     public static List<string> Load(string path) => LoadAll(path).Item1;
 
@@ -507,7 +549,8 @@ public sealed class RoutingSettings : IDisposable
             existing?.Enabled, existing?.Observe,
             dnsMode ?? existing?.Dns, dohProvider ?? existing?.Provider, // an explicit seed wins; otherwise the stored choice survives
             existing?.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel
-            BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : [])));
+            BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : []),
+            existing?.Transport)); // a migration must never flip a stored tcp choice back to udp
     }
 
     /// <summary>Atomic tmp+move so an external reader (the CLI, a hand edit) never sees a half-written file.</summary>
@@ -521,7 +564,7 @@ public sealed class RoutingSettings : IDisposable
                 Directory.CreateDirectory(dir);
             }
 
-            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _fullTunnel, BuildBlock(_defaultExitNode, _exitGroups, _exitRules)));
+            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _fullTunnel, BuildBlock(_defaultExitNode, _exitGroups, _exitRules), _transport));
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }
@@ -768,7 +811,8 @@ public sealed class RoutingSettings : IDisposable
                 existing.Value.Enabled, existing.Value.Observe,
                 dnsMode, dohProvider,
                 existing.Value.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel
-                BuildBlock(existing.Value.Default, existing.Value.Groups, existing.Value.Rules)));
+                BuildBlock(existing.Value.Default, existing.Value.Groups, existing.Value.Rules),
+                existing.Value.Transport)); // a migration must never flip a stored tcp choice back to udp
         }
         catch (Exception) { /* missing/corrupt profiles.json — best effort */ }
     }

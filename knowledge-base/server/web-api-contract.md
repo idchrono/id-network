@@ -4,7 +4,7 @@ title: Web management API contract
 description: REST/SSE JSON shapes for the server web UI, client CRUD, join links, backups, release downloads, and DNS-by-name semantics.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-12T09:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
 ---
 
 # Web management API — contract (T0)
@@ -75,9 +75,14 @@ that resolves as `<name>.<networkId>.idnet`.
     "lastSeenUtc": "2026-09-16T04:40:00Z",
     "publicEndpoint": "203.0.113.7:51234",
     "gateway": false,
-    "clientVersion": "2026.09.16.044000"
+    "clientVersion": "2026.09.16.044000",
+    "transport": "udp"
 } ] }
 ```
+
+`transport` (`DeviceStatus.Transport`, plan tcp-data-transport) is the member's effective data-plane transport: `"tcp"`
+while a TCP data-link is bound on the server, else `"udp"` (see [server.md](server.md#tcp-data-links)). A tcp member has
+no observed UDP endpoint, so its `publicEndpoint` is omitted.
 
 ### POST /api/networks/{id}/clients — add device (IClientAdmin.CreateClient)
 
@@ -179,12 +184,17 @@ listed (audit) with `revoked: true` and no live fields.
     "createdAtUtc": "2026-09-15T18:02:11Z",
     "revoked": false,
     "clientVersion": "2026.09.16.044000",
-    "gateway": false
+    "gateway": false,
+    "transport": "tcp"
 } ] }
 ```
 
-`online`/`overlayIp`/`lastSeenUtc`/`clientVersion`/`gateway` come from the live session (false/""/omitted while
-offline); `createdAtUtc`/`revoked` come from the stored record. `gateway: true` marks an exit node.
+`online`/`overlayIp`/`lastSeenUtc`/`clientVersion`/`gateway`/`transport` come from the live session (false/""/omitted while
+offline); `createdAtUtc`/`revoked` come from the stored record. `gateway: true` marks an exit node. `transport`
+(`ClientStatus.Transport`, plan tcp-data-transport) is `"udp"` or `"tcp"` for an ONLINE row — the effective data-plane
+transport, `"tcp"` while a TCP data-link is bound — and is null/omitted for offline rows. The admin SPA's clients table
+(`components/ClientsTable.tsx`) shows a small `tcp` badge next to the name of an online tcp row (udp rows show none). SSE
+`presence` events carry no transport — the UI refetches the clients list on each event.
 
 ### DELETE /api/networks/{id}/clients/{clientId} — revoke (IClientAdmin.RevokeClient)
 

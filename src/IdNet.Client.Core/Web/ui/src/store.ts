@@ -18,7 +18,10 @@ import { appendRulesToGroups, canonicalizeExitRules, firstEnabledGw, nextUid, pu
 
 // Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the "Full tunnel"
 // mode (the last one is derived from the live session vs the checkbox, see reconnectReasons in utils.ts).
-export type ReconnectReason = "dns" | "subnets" | "mode";
+/** The data-plane transport (plan tcp-data-transport): "tcp" carries all mesh traffic over one TCP link to the server. */
+export type Transport = "udp" | "tcp";
+
+export type ReconnectReason = "dns" | "subnets" | "mode" | "transport";
 
 export const TOKEN_KEY = "idnet.client.token"; // localStorage key — unchanged from app.js, a token saved by the old UI still works
 
@@ -44,6 +47,7 @@ export interface Store {
   dnsMode: string; // machine-wide DNS egress (plan client-dns-modes)
   dohProvider: string; // preset name or custom https URL
   fullTunnel: boolean; // the Connection page's "Full tunnel" checkbox (plan mesh-only-mode) — off = mesh only; a pre-feature file reads as on
+  transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
   exitGroups: ExitGroup[]; // {uid,name,gateway} in file order — one label + ONE gateway per group
   exitRules: ExitRule[]; // {uid,id,pattern,gateway,group?} — canonical layout: each group's block then ungrouped last
@@ -97,6 +101,7 @@ export function initStore(): Store {
     dnsMode: "direct-doh",
     dohProvider: "cloudflare",
     fullTunnel: true, // full tunnel is the historical behavior — the default until /api/routing says otherwise
+    transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     exitDefault: "",
     exitGroups: [],
     exitRules: [],
@@ -132,8 +137,8 @@ export type Action =
   | { type: "profiles"; profiles: Profile[]; activeId: string | null }
   | { type: "active-id"; id: string | null }
   // routing settings
-  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "exitDefault" | "exitGroups" | "exitRules"> }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel">> }
+  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "transport" | "exitDefault" | "exitGroups" | "exitRules"> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "transport">> }
   // exit-rules editor (working set — nothing persists until save)
   | { type: "add-exit-rule" } // "+ add rule": ungrouped row prefilled with the active pick
   | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position

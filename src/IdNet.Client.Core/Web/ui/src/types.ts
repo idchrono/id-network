@@ -188,6 +188,7 @@ export interface RoutingResponse {
   dnsMode?: string | null; // missing key (pre-move file) reads as "direct-doh"
   dohProvider?: string | null;
   fullTunnel?: boolean | null; // plan mesh-only-mode: missing key (pre-feature file) reads as on — unchecked = mesh only (overlay IPs reachable, nothing else touched)
+  transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key (pre-feature server) reads as udp
   exitNodes?: {
     default?: string | null;
     groups?: { name: string; gateway: string }[] | null; // [] on pre-groups files

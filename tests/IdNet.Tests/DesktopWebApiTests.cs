@@ -877,6 +877,54 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
     }
 
+    // ---- /api/routing: data-plane transport (plan tcp-data-transport) ---------------------------
+
+    [Fact]
+    public async Task Routing_Transport_Slot_Reads_Udp_By_Default_Sets_On_Present_And_Rejects_Unknown()
+    {
+        // a fresh store reads the default: udp (a pre-feature file has no key at all)
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("udp", doc.RootElement.GetProperty("transport").GetString());
+        }
+
+        // present sets — next connect only…
+        var tcp = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"tcp"}""");
+        Assert.Equal(HttpStatusCode.OK, tcp.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("tcp", doc.RootElement.GetProperty("transport").GetString());
+        }
+
+        // …absent keeps…
+        var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":true}""");
+        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("tcp", doc.RootElement.GetProperty("transport").GetString());
+        }
+
+        // …an unknown value or a wrong type is a 400 that saves NOTHING — not even the body's other valid slots
+        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":false,"transport":"quic"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Contains("unknown transport", await bad.Content.ReadAsStringAsync());
+        var wrongType = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":1}""");
+        Assert.Equal(HttpStatusCode.BadRequest, wrongType.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("tcp", doc.RootElement.GetProperty("transport").GetString());
+            Assert.True(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
+        }
+
+        // …and switching back to udp lands as udp
+        var udp = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"udp"}""");
+        Assert.Equal(HttpStatusCode.OK, udp.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("udp", doc.RootElement.GetProperty("transport").GetString());
+        }
+    }
+
     // ---- static UI ---------------------------------------------------------------------------
 
     [Fact]

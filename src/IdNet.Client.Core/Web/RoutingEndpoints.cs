@@ -36,6 +36,7 @@ internal static class RoutingEndpoints
             exitRulesEnabled = o.App.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
             observeDns = o.App.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
             fullTunnel = o.App.Routing.FullTunnel, // plan mesh-only-mode: the connect-mode choice — a pre-feature file reads as true (full tunnel, exactly as before)
+            transport = RoutingSettings.TransportName(o.App.Routing.Transport), // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
             dnsMode = o.App.Routing.DnsMode.ToWire(), // plan client-dns-modes: machine-wide DNS egress — a pre-move file reads as direct-doh
             dohProvider = o.App.Routing.DohProvider,  // preset name or https URL — a pre-move file reads as cloudflare
             exitNodes = new
@@ -59,6 +60,17 @@ internal static class RoutingEndpoints
 
             try
             {
+                // Data-plane transport (plan tcp-data-transport): validated before ANY slot is written — an unknown value is a 400 that saves nothing.
+                string? transport = null;
+                if (body.TryGetPropertyValue("transport", out var tr) && tr is not null)
+                {
+                    transport = tr.GetValue<string>();
+                    if (RoutingSettings.ParseTransport(transport) is null)
+                    {
+                        return ApiResults.Err(ctx, $"unknown transport '{transport.Trim()}' — use udp or tcp", StatusCodes.Status400BadRequest);
+                    }
+                }
+
                 // The exit block: per-key tri-state. `default` present-string sets it, present-null/"" clears it, ABSENT keeps the stored pick;
                 // `rules`/`groups` a present array replaces ([] = clear), absent/null keeps — so a pre-groups client's plain rules save cannot wipe groups.
                 var defPresent = false; string? defValue = null; List<ExitNodeRule>? rules = null; List<ExitGroupDto>? groupDtos = null;
@@ -131,6 +143,11 @@ internal static class RoutingEndpoints
                 if (body.TryGetPropertyValue("fullTunnel", out var ft) && ft is not null)
                 {
                     o.App.Routing.SetFullTunnel(ft.GetValue<bool>()); // plan mesh-only-mode: no policy re-apply — the value shapes the NEXT connect only (a live session keeps its mode)
+                }
+
+                if (transport is not null)
+                {
+                    o.App.Routing.SetTransport(transport); // plan tcp-data-transport: validated above; no policy re-apply — the NEXT connect only (a live session keeps its transport)
                 }
             }
             catch (Exception e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }

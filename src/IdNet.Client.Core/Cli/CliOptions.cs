@@ -1,4 +1,5 @@
 using System.Net;
+using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 
 namespace IdNet.Client.Cli;
@@ -11,7 +12,10 @@ public sealed record StartOptions(
     // Plan client-auto-update: the EFFECTIVE autoUpdate precedence is explicit --auto-update flag > env IDNET_AUTO_UPDATE
     // (both resolved here) > persisted ~/.config/idnet/update-settings.json — this slot carries only the first two;
     // null means neither was set and the file decides.
-    bool? AutoUpdate = null);
+    bool? AutoUpdate = null,
+    // Plan tcp-data-transport: --transport udp|tcp overrides routing.json's machine-wide choice for this run (any role,
+    // exit node included); null = not given, so routing.json decides at each connect.
+    DataTransport? Transport = null);
 
 /// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
 /// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
@@ -34,6 +38,7 @@ internal static class CliOptions
         var noDnsFlag = false; // plan gateway-doh-dns: opt out of serving mesh DNS in the exit role (on by default)
         string? dohUrl = null;  // plan gateway-doh-dns: DoH provider preset name or https URL for the exit node's foreign-name egress
         bool? autoUpdateFlag = null; // plan client-auto-update: explicit --auto-update on|off — wins over IDNET_AUTO_UPDATE, which wins over update-settings.json
+        DataTransport? transport = null; // plan tcp-data-transport: explicit --transport udp|tcp — wins over routing.json for this run
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -94,6 +99,19 @@ internal static class CliOptions
                     }
 
                     break;
+                case "--transport": // plan tcp-data-transport: data-plane transport for this run; routing.json keeps its own value
+                    if (++i >= args.Length)
+                    {
+                        return (null, "error: --transport needs 'udp' or 'tcp'");
+                    }
+
+                    transport = IdNet.Client.Storage.RoutingSettings.ParseTransport(args[i]);
+                    if (transport is null)
+                    {
+                        return (null, $"error: --transport '{args[i]}' is not 'udp' or 'tcp'");
+                    }
+
+                    break;
                 default:
                     if (args[i].StartsWith('-'))
                     {
@@ -131,7 +149,7 @@ internal static class CliOptions
         // like the exit-node env) > persisted file — null here means "the file decides" (DesktopApp.IsAutoUpdateEnabled).
         var autoUpdate = autoUpdateFlag ?? ParseBoolFlag(Environment.GetEnvironmentVariable("IDNET_AUTO_UPDATE"));
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, stealthFlag, exitNodeFlag, noDnsFlag, dohUrl, autoUpdate), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, stealthFlag, exitNodeFlag, noDnsFlag, dohUrl, autoUpdate, transport), null);
     }
 
     /// <summary>Tri-state boolean flag value shared by the --auto-update argument and the IDNET_AUTO_UPDATE env var:

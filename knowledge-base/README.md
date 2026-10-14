@@ -19,10 +19,10 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Coordination/  CoordinationServer.cs Registry.cs NetworkStore.cs ClientStore.cs ClientConfig.cs JoinLinks.cs
   Crypto/        Crypto.cs Noise.cs CipherState.cs Identity.cs Obfuscation.cs
   Dns/           DnsServer.cs DohClient.cs MeshDeviceDirectory.cs
-  Mesh/          MeshNode.cs AccessControl.cs TrafficStats.cs
+  Mesh/          MeshNode.cs AccessControl.cs TrafficStats.cs DataTransport.cs
   Net/           NetConfig.cs MacNetConfig.cs WinNetConfig.cs ExitNode.cs SocketMarking.cs
                  DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs PfNat.cs   # system-DNS redirection (incl. the Windows :53 bind chain) + macOS exit NAT
-  Protocol/      Wire.cs Control.cs ControlCryptoStream.cs IpPacket.cs
+  Protocol/      Wire.cs Control.cs ControlCryptoStream.cs DataLinkFraming.cs IpPacket.cs
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
 src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + DNS (Linux, loopback-only web)
   Program.cs  Backup/BackupService.cs TarGz.cs  Net/PublicAddress.cs

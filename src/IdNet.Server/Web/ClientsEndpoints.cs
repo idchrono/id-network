@@ -142,7 +142,8 @@ internal static class ClientsEndpoints
                     Revoked: r.Revoked,
                     ClientVersion: d?.ClientVersion ?? "",
                     Gateway: d?.Gateway ?? false,
-                    ExitTraffic: exitTraffic.Count > 0 ? exitTraffic : null);
+                    ExitTraffic: exitTraffic.Count > 0 ? exitTraffic : null,
+                    Transport: d is { Online: true } ? d.Transport : null); // offline rows carry no transport (null-omitted)
             }).ToArray();
             return ApiResults.Ok(ctx, new { clients });
         });

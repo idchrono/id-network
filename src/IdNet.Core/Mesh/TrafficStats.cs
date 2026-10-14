@@ -22,6 +22,8 @@ internal sealed class TrafficCounters
     private long _rxAuthFailed, _staleSessions;        // received but failed AEAD/replay / session torn down as stale
     private long _dropAccessBlocked;                   // per-peer access rules said no
     private long _dnsSteered;                          // DNS queries rewritten toward the selected gateway (plan gateway-doh-dns)
+    private long _linkFramesSent, _linkFramesReceived; // frames carried by the TCP data-link (plan tcp-data-transport) — their bytes go into the wire totals too
+    private long _dropDataLink;                        // tcp transport: frame lost because the data-link was down or its queue overflowed
 
     /// <summary>One IP packet left the TUN toward the mesh (bytes + one packet).</summary>
     public void TunPacketSent(int bytes) { Interlocked.Add(ref _tunTxBytes, bytes); Interlocked.Increment(ref _tunTxPackets); }
@@ -58,6 +60,24 @@ internal sealed class TrafficCounters
 
     /// <summary>A DNS query was rewritten toward the selected gateway's overlay IP instead of its original destination (plan gateway-doh-dns).</summary>
     public void DnsSteered() => Interlocked.Increment(ref _dnsSteered);
+
+    /// <summary>One frame went out on the TCP data-link (plan tcp-data-transport); its bytes count as wire bytes like a UDP datagram's.</summary>
+    public void LinkFrameSent(int wireBytes) { Interlocked.Increment(ref _linkFramesSent); Interlocked.Add(ref _udpTxBytes, wireBytes); }
+
+    /// <summary>One parsed frame arrived on the TCP data-link; its bytes count as wire bytes like a UDP datagram's.</summary>
+    public void LinkFrameReceived(int wireBytes) { Interlocked.Increment(ref _linkFramesReceived); Interlocked.Add(ref _udpRxBytes, wireBytes); }
+
+    /// <summary>Tcp transport: a frame was dropped because the data-link was down, or evicted from its full send queue (drop-oldest).</summary>
+    public void DropDataLink() => Interlocked.Increment(ref _dropDataLink);
+
+    /// <summary>Frames sent over the TCP data-link since start.</summary>
+    public long LinkFramesSent => Interlocked.Read(ref _linkFramesSent);
+
+    /// <summary>Frames received over the TCP data-link since start.</summary>
+    public long LinkFramesReceived => Interlocked.Read(ref _linkFramesReceived);
+
+    /// <summary>Frames lost to a down/overflowing data-link since start.</summary>
+    public long DataLinkDrops => Interlocked.Read(ref _dropDataLink);
 
     /// <summary>UDP frames sent since start (the WhoAmI heartbeat log line).</summary>
     public long UdpFramesSent => Interlocked.Read(ref _udpFramesSent);

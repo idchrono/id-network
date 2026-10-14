@@ -5,6 +5,8 @@ using IdNet.Core.Crypto;
 using IdNet.Core.Dns;
 using IdNet.Core.Protocol;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Threading.Channels;
 
 namespace IdNet.Core.Coordination;
 
@@ -45,6 +47,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly Action<string, string, string>? _persistAssignedIp;
     private readonly Action<IPEndPoint>? _endpointObserved; // every received datagram's source (plan auto-server-address)
     private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
+    private long _linkRx, _linkDropped, _linkRelayed; // the same for TCP data-links (plan tcp-data-transport); _linkDropped also counts send-queue overflow (drop-oldest)
+    private readonly bool _enableDataLink; // false = behave like a pre-data-link server: no Registered.DataToken, every DataLinkHello refused
     private readonly ConcurrentDictionary<string, ExitTrafficCounters> _exitTraffic = new();
     private CancellationTokenSource _cts = new();
 
@@ -100,7 +104,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     .SelectMany(n => n.Members.Values)
                     .Select(m => new MemberSnapshot(
                         m.NodeIdHex, m.Hostname ?? "", m.OverlayIp, m.LastSeenUtc,
-                        m.ObservedUdp is null ? null : FromEp(m.ObservedUdp), m.IsGateway, m.ClientVersion ?? "")),
+                        m.ObservedUdp is null ? null : FromEp(m.ObservedUdp), m.IsGateway, m.ClientVersion ?? "",
+                        m.DataLink is null ? "udp" : "tcp")),
             ];
         }
     }
@@ -138,6 +143,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public Stream? ControlStream; // the member's MODE-AWARE stream (crypto-wrapped when stealth) — never write raw to ControlConn.GetStream(): broadcasts leaked plaintext into sealed sessions
         public IPEndPoint? ObservedUdp;   // learned from WhoAmI or any relayed packet's source
         public string? PreferredGatewayNodeId; // per-client preferred exit-node (set via SelectGateway message)
+        public byte[]? DataToken;           // plan tcp-data-transport: fresh per registration, proves a DataLinkHello belongs to this registration; null when data-links are disabled
+        public volatile DataLink? DataLink; // the bound TCP data-link (plan tcp-data-transport); non-null = deliver this member's frames over it instead of UDP
 
         /// <summary>Refreshed on every control frame received (incl. pings). The presence reaper evicts members
         /// silent for longer than the timeout — authoritative liveness even when a NAT blackholes the socket.</summary>
@@ -146,6 +153,57 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         /// <summary>Serializes writes to this member's control stream: broadcasts, registration replies and pongs
         /// all target it from different threads; interleaved frames would corrupt the length-prefixed JSON.</summary>
         public readonly SemaphoreSlim SendGate = new(1, 1);
+    }
+
+    /// <summary>A member's TCP data-link (plan tcp-data-transport): the relay side enqueues datagrams without ever
+    /// blocking (bounded, drop-oldest — a stalled consumer only loses its OWN oldest frames), and one writer task drains
+    /// the queue onto the raw socket with <see cref="DataLinkFraming"/>. Closing is idempotent and ends the writer.</summary>
+    private sealed class DataLink
+    {
+        private const int QueueCapacity = 1024;
+        private readonly TcpClient _conn;
+        private readonly Stream _raw;
+        private readonly Channel<byte[]> _queue;
+        private readonly CancellationTokenSource _cts = new();
+        private int _closed;
+
+        public DataLink(TcpClient conn, Stream raw, Action onDropped)
+        {
+            _conn = conn;
+            _raw = raw;
+            _queue = Channel.CreateBounded<byte[]>(
+                new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true },
+                _ => onDropped());
+            _ = WriterAsync();
+        }
+
+        /// <summary>Never blocks: a full queue drops its oldest frame. False only once the link is closed.</summary>
+        public bool TryEnqueue(byte[] datagram) => Volatile.Read(ref _closed) == 0 && _queue.Writer.TryWrite(datagram);
+
+        private async Task WriterAsync()
+        {
+            try
+            {
+                await foreach (var d in _queue.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
+                {
+                    await DataLinkFraming.WriteAsync(_raw, d, _cts.Token).ConfigureAwait(false);
+                }
+            }
+            catch { /* socket gone or link closed — the read loop observes it and unbinds */ }
+            finally { Close(); }
+        }
+
+        public void Close()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0)
+            {
+                return;
+            }
+
+            _queue.Writer.TryComplete();
+            try { _cts.Cancel(); } catch { /* already disposed */ }
+            try { _conn.Dispose(); } catch { /* already gone */ }
+        }
     }
 
     /// <param name="networks">Hosted networks (from a NetworkStore snapshot). The default network must be among them —
@@ -170,7 +228,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// startup) and allowed to return null: a host that only learns its public address later starts announcing on the
     /// next join instead of emitting an unresolvable URL now. null = this server publishes no artifacts — the field is
     /// omitted and every client behaves exactly as before.</param>
-    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, Action<string, string, string>? persistAssignedIp = null, Func<string, IReadOnlyList<(string NodeIdHex, string Ip)>>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<string, DnsEndpoint?>? dnsEndpoint = null, Func<UpdateAnnouncement?>? updateAnnouncement = null)
+    /// <param name="enableDataLink">(plan tcp-data-transport) Accept TCP data-links: hand out a fresh
+    /// <see cref="Registered.DataToken"/> per registration and honour <see cref="DataLinkHello"/>. false reproduces a
+    /// server predating the feature (no token, hellos refused) — clients then stay on UDP.</param>
+    public CoordinationServer(IReadOnlyList<HostedNetwork> networks, int tcpPort, int udpPort, Func<string, string, ClientEntry?> clientLookup, Action<string, string, string>? persistAssignedIp = null, Func<string, IReadOnlyList<(string NodeIdHex, string Ip)>>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<string, DnsEndpoint?>? dnsEndpoint = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, bool enableDataLink = true)
     {
         if (networks.Count == 0)
         {
@@ -183,6 +244,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _endpointObserved = endpointObserved;
         _dnsEndpoint = dnsEndpoint;
         _updateAnnouncement = updateAnnouncement;
+        _enableDataLink = enableDataLink;
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         foreach (var n in networks)
         {
@@ -244,6 +306,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             }
 
             _diag?.Invoke($"udp: rx={Interlocked.Read(ref _udpRx)} relayed={Interlocked.Read(ref _udpRelayed)} dropped={Interlocked.Read(ref _udpDropped)}, members={members}"); // dropped>0 with rx==0 => wrong PSK or port not really forwarded; rx growing but clients see nothing => forward points elsewhere
+            _diag?.Invoke($"data-link: rx={Interlocked.Read(ref _linkRx)} relayed={Interlocked.Read(ref _linkRelayed)} dropped={Interlocked.Read(ref _linkDropped)}");
         }
     }
 
@@ -267,6 +330,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         string? nodeIdHex = null;
         Member? self = null; // bound after a successful Register; carries the send gate + liveness clock for this connection
         Net? selfNet = null;
+        bool firstFrame = true;      // a DataLinkHello is honoured only as the very first frame of a connection
+        string? dataLinkNode = null; // set once this connection became a data-link (for the close diag)
         var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
         _diag?.Invoke($"tcp: connection from {remote}");
         try
@@ -281,6 +346,26 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 {
                     break; // peer closed
                 }
+
+                if (msg is DataLinkHello hello) // plan tcp-data-transport: this connection becomes a data-link (never mixed with a control session)
+                {
+                    if (!firstFrame)
+                    {
+                        _diag?.Invoke($"data-link: {remote} sent a hello after other control frames — closing");
+                        return;
+                    }
+
+                    var bound = await AcceptDataLinkAsync(hello, stream, remote, ct).ConfigureAwait(false);
+                    if (bound is null)
+                    {
+                        return; // refused — finally closes the socket
+                    }
+
+                    dataLinkNode = bound.NodeIdHex;
+                    await DataLinkLoopAsync(bound, client, remote, ct).ConfigureAwait(false);
+                    return;
+                }
+                firstFrame = false;
 
                 self?.LastSeenUtc = DateTime.UtcNow; // any frame — including pings — proves the member is alive
 
@@ -330,7 +415,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 RemoveMember(selfNet!, nodeIdHex!);
             }
 
-            _diag?.Invoke($"tcp: {remote} closed{(nodeIdHex is null ? " (never registered)" : $" node={nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}")}");
+            _diag?.Invoke($"tcp: {remote} closed{(dataLinkNode is not null ? $" (data-link node={dataLinkNode[..Math.Min(8, dataLinkNode.Length)]})" : nodeIdHex is null ? " (never registered)" : $" node={nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}")}");
             client.Dispose();
         }
     }
@@ -400,7 +485,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         List<PeerEntry> snapshot;
-        string assignedIp, displayName; bool isNewMember, wasGateway; Member member;
+        string assignedIp, displayName; string? dataToken; bool isNewMember, wasGateway; Member member;
         lock (_gate)
         {
             isNewMember = !net.Members.ContainsKey(reg.NodeIdHex);
@@ -425,15 +510,17 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
             }
 
+            member.DataToken = _enableDataLink ? RandomNumberGenerator.GetBytes(32) : null; // plan tcp-data-transport: fresh per registration — an older registration's token no longer opens links
             member.ControlConn = client;   // (re)bind the live control connection
             member.ControlStream = stream; // and its mode-aware wrapper — all server->client writes go through it
             assignedIp = member.OverlayIp;
             displayName = member.Hostname;
+            dataToken = member.DataToken is null ? null : Convert.ToHexString(member.DataToken).ToLowerInvariant();
 
             snapshot = net.Members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList(); // this network's directory only
         }
 
-        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Dns = _dnsEndpoint?.Invoke(net.Id), Update = _updateAnnouncement?.Invoke() }, ct).ConfigureAwait(false);
+        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Dns = _dnsEndpoint?.Invoke(net.Id), Update = _updateAnnouncement?.Invoke(), DataToken = dataToken }, ct).ConfigureAwait(false);
 
         // Tell everyone else in THIS network about the newcomer.
         Broadcast(net, new PeerJoined { Peer = ToEntry(net.Members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
@@ -653,16 +740,172 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 }
             }
         }
-        var ep = target?.M.ObservedUdp;
-        if (ep is null)
+        var dst = target?.M;
+        if (dst is null || (dst.DataLink is null && dst.ObservedUdp is null))
         {
             return false; // no known destination (or none in this server's networks) -> drop
         }
 
         if (source is not null && target is not null && source.Value.N != target.Value.N)
         { _diag?.Invoke($"udp: cross-network relay blocked: {Identity.Display(srcId)} ({source.Value.N.Id}) -> {Identity.Display(dstId)} ({target.Value.N.Id})"); return false; }
-        _udp.Send(originalDatagram, ep); // the server forwards verbatim — no re-encoding, no special relay message type
+        return Deliver(dst, originalDatagram);
+    }
+
+    /// <summary>Transport-aware delivery (plan tcp-data-transport): the member's data-link when one is bound (enqueue
+    /// never blocks), else UDP to its observed endpoint, else drop. Verbatim either way — the server forwards with no
+    /// re-encoding and no special relay message type.</summary>
+    private bool Deliver(Member target, byte[] datagram)
+    {
+        if (target.DataLink is { } link && link.TryEnqueue(datagram))
+        {
+            return true;
+        }
+
+        var ep = target.ObservedUdp;
+        if (ep is null)
+        {
+            return false;
+        }
+
+        _udp.Send(datagram, ep);
         return true;
+    }
+
+    // ---- Data plane (TCP data-links, plan tcp-data-transport) -------------------------
+
+    /// <summary>Validates a <see cref="DataLinkHello"/> (registered node, constant-time token match) and replies
+    /// <see cref="DataLinkAccepted"/> through the mode-aware control stream. Null = refused (the caller closes).</summary>
+    private async Task<Member?> AcceptDataLinkAsync(DataLinkHello hello, Stream stream, string remote, CancellationToken ct)
+    {
+        var who = hello.NodeIdHex ?? "";
+        var shortId = who[..Math.Min(8, who.Length)];
+        if (!_enableDataLink)
+        {
+            _diag?.Invoke($"data-link: {remote} node={shortId} refused — data-links disabled on this server");
+            return null;
+        }
+
+        Member? member = null;
+        byte[]? expected = null;
+        lock (_gate)
+        {
+            foreach (var n in _nets.Values)
+            {
+                if (n.Members.TryGetValue(who, out var m))
+                {
+                    member = m;
+                    expected = m.DataToken;
+                    break;
+                }
+            }
+        }
+
+        byte[] provided;
+        try { provided = Convert.FromHexString(hello.Token ?? ""); }
+        catch (FormatException) { provided = []; }
+
+        if (member is null || expected is null || !CryptographicOperations.FixedTimeEquals(expected, provided))
+        {
+            _diag?.Invoke($"data-link: {remote} node={shortId} refused — {(member is null ? "node not registered" : "token mismatch")}");
+            return null;
+        }
+
+        await ControlFraming.WriteAsync(stream, new DataLinkAccepted(), ct).ConfigureAwait(false); // before the link's writer exists: nothing else writes this socket yet
+        return member;
+    }
+
+    /// <summary>Runs an accepted data-link: binds it to the member (replacing and closing any previous link), then reads
+    /// <see cref="DataLinkFraming"/> frames off the RAW socket and relays them exactly like the UDP default branch.
+    /// Frames whose srcId is not the bound node are dropped (anti-spoof); WhoAmI is meaningless here and ignored.</summary>
+    private async Task DataLinkLoopAsync(Member member, TcpClient client, string remote, CancellationToken ct)
+    {
+        var raw = client.GetStream();
+        var link = new DataLink(client, raw, () => Interlocked.Increment(ref _linkDropped));
+        DataLink? old = null; Net? net = null; bool hadUdp = false;
+        lock (_gate)
+        {
+            foreach (var n in _nets.Values)
+            {
+                if (n.Members.TryGetValue(member.NodeIdHex, out var cur) && ReferenceEquals(cur, member))
+                {
+                    net = n;
+                    break;
+                }
+            }
+
+            if (net is not null)
+            {
+                old = member.DataLink;
+                member.DataLink = link;
+                hadUdp = member.ObservedUdp is not null;
+                member.ObservedUdp = null; // a tcp node is reached over its link — never advertise a stale UDP endpoint for it
+            }
+        }
+        old?.Close();
+        if (net is null)
+        {
+            link.Close(); // removed between hello and bind
+            return;
+        }
+
+        _diag?.Invoke($"data-link: {remote} bound to node={member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)]}{(old is not null ? " (replaced previous link)" : "")}");
+        if (hadUdp)
+        {
+            Broadcast(net, new PeerJoined { Peer = ToEntry(member) }, except: member.NodeIdHex); // directory refresh without the dropped UDP endpoint
+        }
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var frame = await DataLinkFraming.ReadAsync(raw, ct).ConfigureAwait(false);
+                if (frame is null)
+                {
+                    break; // clean EOF
+                }
+
+                member.LastSeenUtc = DateTime.UtcNow; // link traffic proves liveness like control frames do
+                if (!TryParseAnyNetwork(frame, out var env))
+                {
+                    Interlocked.Increment(ref _linkDropped);
+                    continue;
+                }
+
+                Interlocked.Increment(ref _linkRx);
+                if (Identity.Display(env.SrcId) != member.NodeIdHex)
+                {
+                    Interlocked.Increment(ref _linkDropped); // anti-spoof: a link speaks only for its bound node
+                    continue;
+                }
+
+                if (env.Type == UdpType.WhoAmI || env.DstId.Length != 16)
+                {
+                    continue; // no UDP endpoint to report over a TCP link
+                }
+
+                if (RelayTo(env.DstId, frame, env.SrcId))
+                {
+                    Interlocked.Increment(ref _linkRelayed);
+                    AccountExitTraffic(env.SrcId, env.DstId, frame.Length);
+                }
+                else { Interlocked.Increment(ref _linkDropped); _diag?.Invoke($"data-link: relay dropped — no same-network destination for {Identity.Display(env.DstId)}"); }
+            }
+        }
+        catch (InvalidDataException e) { _diag?.Invoke($"data-link: {remote} protocol error — {e.Message}"); }
+        catch (IOException) { /* reset, or closed by a replacement link / member removal */ }
+        catch (ObjectDisposedException) { /* closed out-of-band */ }
+        catch (OperationCanceledException) { /* server shutting down */ }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(member.DataLink, link))
+                {
+                    member.DataLink = null; // only the CURRENT link unbinds — a replacement keeps its binding
+                }
+            }
+            link.Close();
+        }
     }
 
     private void AccountExitTraffic(byte[] srcId, byte[] dstId, int bytes)
@@ -883,6 +1126,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             return; // already gone (e.g. a re-registering peer's stale connection closing)
         }
 
+        CloseDataLink(gone);
+
         Broadcast(net, new PeerLeft { NodeIdHex = nodeIdHex }, except: null);
         PresenceChanged?.Invoke(new MeshPresence(nodeIdHex, hostname, overlayIp, false, "", net.Id));
         RaiseRegistryPresence(false, net, gone);
@@ -890,6 +1135,18 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         {
             GatewayPresenceChanged?.Invoke(net.Id); // the endpoint is gone — push a null policy so clients drop the mesh DNS
         }
+    }
+
+    /// <summary>Unbinds and closes a member's data-link, if any (removal, eviction, shutdown).</summary>
+    private void CloseDataLink(Member m)
+    {
+        DataLink? link;
+        lock (_gate)
+        {
+            link = m.DataLink;
+            m.DataLink = null;
+        }
+        link?.Close();
     }
 
     /// <summary>Sends one control message to every connected member of a network (optionally skipping one). The
@@ -989,7 +1246,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         LastSeenUtc: m.LastSeenUtc,
         PublicEndpoint: m.ObservedUdp is null ? null : FromEp(m.ObservedUdp),
         Gateway: m.IsGateway,
-        ClientVersion: m.ClientVersion ?? "");
+        ClientVersion: m.ClientVersion ?? "",
+        Transport: m.DataLink is null ? "udp" : "tcp");
 
     private DeviceStatus ToStatus(Net net, Member m) => ToStatus(net, m, _presenceTimeout);
 
@@ -1033,6 +1291,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         foreach (var m in members)
         {
             try { m.ControlConn?.Dispose(); } catch { /* already gone */ }
+            CloseDataLink(m);
         }
 
         _udp.Dispose();
@@ -1044,5 +1303,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 }
 
 /// <summary>Flat, serializable projection of one member for the management plane (web UI, tests). A raw server view
-/// across ALL networks — the per-network, liveness-evaluated form is <see cref="DeviceStatus"/>.</summary>
-public sealed record MemberSnapshot(string NodeIdHex, string Name, string OverlayIp, DateTime LastSeenUtc, string? ObservedUdp, bool Gateway, string ClientVersion);
+/// across ALL networks — the per-network, liveness-evaluated form is <see cref="DeviceStatus"/>. <c>Transport</c> (plan
+/// tcp-data-transport) is the member's effective data-plane transport: "tcp" while a data-link is bound, else "udp".</summary>
+public sealed record MemberSnapshot(string NodeIdHex, string Name, string OverlayIp, DateTime LastSeenUtc, string? ObservedUdp, bool Gateway, string ClientVersion, string Transport = "udp");

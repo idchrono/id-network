@@ -8,24 +8,24 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Core — mesh engine & protocol (`core/`)
 
-* [System architecture](core/architecture.md) — High-level system overview, two-plane design, threading model, overlay addressing
-* [Node agent (MeshNode)](core/node-agent.md) — Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback
+* [System architecture](core/architecture.md) — High-level system overview, two-plane design (UDP data plane or the optional TCP data-link), threading model, overlay addressing
+* [Node agent (MeshNode)](core/node-agent.md) — Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback, UDP or relay-only TCP data-link transport
 * [Cryptography & handshake](core/crypto-and-handshake.md) — Primitives and XK-like authenticated key exchange, transport frames, replay protection
-* [Wire protocol](core/wire-protocol.md) — UDP data-plane envelope and TCP control-plane framing with all message types and membership MAC
+* [Wire protocol](core/wire-protocol.md) — UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and membership MAC
 * [Wire protocol (v1) normative spec](core/PROTOCOL.md) — Byte-level specification for second implementations, pinned by golden test vectors
 * [Security model & limitations](core/security-and-limitations.md) — Trust model, what the data plane protects, known limitations, roadmap
 
 ## Server (`server/`)
 
-* [Coordination server](server/server.md) — VPS coordination server with registry, IP allocation, registration, relay, web admin UI, embedded DNS, data-dir backups
-* [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes for the server web UI, client CRUD, join links, DNS-by-name
+* [Coordination server](server/server.md) — VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI, embedded DNS, data-dir backups
+* [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes for the server web UI, client CRUD (incl. per-client `transport`), join links, DNS-by-name
 
 ## Clients (`clients/`)
 
-* [Linux desktop client](clients/desktop-client.md) — Profiles, embedded web UI (selector-store React SPA: card layout, apply badges + reconnect banner, `#/<page>` tabs, Vitest/ESLint workflow), service mode, full-tunnel connections (all traffic via the mesh's advertised exit node; machine-wide mesh-only opt-out), runtime exit-node selection, local DNS resolver
+* [Linux desktop client](clients/desktop-client.md) — Profiles, embedded web UI (selector-store React SPA: card layout, apply badges + reconnect banner, `#/<page>` tabs, Vitest/ESLint workflow), service mode, full-tunnel connections (all traffic via the mesh's advertised exit node; machine-wide mesh-only opt-out), UDP/TCP data-plane transport selector + `--transport`, runtime exit-node selection, local DNS resolver
 * [macOS client](clients/macos-client.md) — The same client on Darwin: utun TUN, ifconfig/route full tunnel (/1 default split + escape route), `/etc/resolver` mesh DNS, launchd service; shares `IdNet.Client.Core` with the Linux client and refuses the exit-node role by name
 * [Windows client](clients/windows-client.md) — The same client on Windows: Wintun TUN (pre-signed driver via wintun.dll), IP Helper API full tunnel (/1 split + server escape, LUID from the open handle), LocalSystem service mode, `idnet://` registry scheme; cross-builds from any host as plain net10.0
-* [Android client](clients/android-client.md) — .NET for Android client with platform-specific TUN, exit-node selection, server-controlled DNS via in-place VpnService rebuilds, in-session auto-reconnect with dead-on-arrival detection and a TUN liveness self-test, one-time join-link flow
+* [Android client](clients/android-client.md) — .NET for Android client with platform-specific TUN, exit-node selection, server-controlled DNS via in-place VpnService rebuilds, in-session auto-reconnect with dead-on-arrival detection and a TUN liveness self-test, TCP transport switch, one-time join-link flow
 
 ## Feature: exit routing (`features/exit-routing/`)
 
@@ -34,7 +34,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [Local exit node (direct internet)](features/exit-routing/local-exit-node.md) — "local" as a first-class exit choice: per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh
 * [Mesh-only mode ("Full tunnel" checkbox)](features/exit-routing/mesh-only-mode.md) — Machine-wide opt-out of full tunnel: zero host footprint, peers reachable by overlay IP only; stored exit rules, DNS mode and observation ignored; applied at the next connect, refused together with the exit-node role
 * [LAN access through an exit node](features/exit-routing/lan-subnet-access.md) — reach the physical LAN behind a gateway: manual CIDR declaration, `LanSubnets` directory propagation, subnet-aware pick + into-tunnel rules for LOCAL-default (v1 Linux full tunnel)
-* [Routing settings store (routing.json)](features/exit-routing/routing-settings.md) — Machine-local routing file: LAN-bypass subnets, machine-wide DNS egress keys, the full-tunnel/mesh-only connect choice + exit-node block, watcher-hot-reloaded into live sessions
+* [Routing settings store (routing.json)](features/exit-routing/routing-settings.md) — Machine-local routing file: LAN-bypass subnets, machine-wide DNS egress keys, the full-tunnel/mesh-only connect choice, the udp/tcp data-plane transport + exit-node block, watcher-hot-reloaded into live sessions
 * [macOS exit-node NAT (pf)](features/exit-routing/pf-nat.md) — Marker block in /etc/pf.conf: NATs the overlay space out the WAN + passes its flows — the pf twin of Linux' MASQUERADE
 
 ## Feature: system-DNS redirection (`features/system-dns/`)
@@ -51,5 +51,5 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Guides — deployment & usage (`guides/`)
 
-* [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH), client join, verification, revocation, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)
+* [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH), client join, verification, revocation, UDP vs TCP data-plane transport, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)
 * [Accessing mesh peers & per-peer access rules](guides/mesh-access.md) — SSH/RDP between members: DNS names vs overlay IPs, split vs full-tunnel behavior, allow/block rule semantics + storage/hot-reload per platform, troubleshooting

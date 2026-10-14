@@ -29,6 +29,7 @@ public sealed class MainActivity : Activity
     private TextView _updateText = null!;
     private Button _installBtn = null!;
     private CheckBox _fullTunnelCb = null!;
+    private CheckBox _tcpTransportCb = null!;
     private TextView _appsLabel = null!;
     private List<string> _selectedApps = [];
     private Spinner _gatewaySpinner = null!;
@@ -63,6 +64,15 @@ public sealed class MainActivity : Activity
         {
             var settings = ProfileStore.LoadConnectionSettings(this);
             ProfileStore.SaveConnectionSettings(this, settings with { FullTunnel = e.IsChecked });
+        };
+
+        // Data-plane transport (plan tcp-data-transport): a manual "UDP is bad here" switch — takes effect on the next connect.
+        _tcpTransportCb = new CheckBox(this) { Text = "TCP transport (relay all traffic over TCP; for networks where UDP is lossy or blocked)" };
+        form.AddView(_tcpTransportCb, Lp(LinearLayout.LayoutParams.MatchParent));
+        _tcpTransportCb.CheckedChange += (_, e) =>
+        {
+            var settings = ProfileStore.LoadConnectionSettings(this);
+            ProfileStore.SaveConnectionSettings(this, settings with { Transport = e.IsChecked ? "tcp" : "udp" });
         };
 
         var appsRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
@@ -126,6 +136,7 @@ public sealed class MainActivity : Activity
         ReloadItems();
         var settings = ProfileStore.LoadConnectionSettings(this);
         _fullTunnelCb.Checked = settings.FullTunnel;
+        _tcpTransportCb.Checked = settings.EffectiveTransport == IdNet.Core.Mesh.DataTransport.Tcp;
         _selectedApps = [.. settings.AllowedApps];
         UpdateAppsLabel();
         UpdateUi();
@@ -311,7 +322,8 @@ public sealed class MainActivity : Activity
         var gs = ProfileStore.LoadConnectionSettings(this);
         var cfg = new ConnectionConfig(
             new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, gs.FullTunnel, AllowedApps: [.. gs.AllowedApps], Stealth: p.Stealth,
-            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, PreferredExitNodeId: gs.PreferredExitNodeId, LocalSubnets: [.. gs.LocalSubnets]);
+            NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, PreferredExitNodeId: gs.PreferredExitNodeId, LocalSubnets: [.. gs.LocalSubnets],
+            Transport: gs.EffectiveTransport);
 
         IdNetVpnService.PendingConfig = cfg;
 

@@ -22,7 +22,24 @@ using Crypto = IdNet.Core.Crypto.Crypto; // the class — from within IdNet.Core
 [JsonDerivedType(typeof(RegisterRejected), "rejected")]
 [JsonDerivedType(typeof(DnsPolicy), "dns-policy")]
 [JsonDerivedType(typeof(SelectGateway), "select-gateway")]
+[JsonDerivedType(typeof(DataLinkHello), "data-link")]
+[JsonDerivedType(typeof(DataLinkAccepted), "data-link-ok")]
 public abstract record ControlMessage;
+
+/// <summary>Node -> server, as the FIRST frame of a second TCP connection (plan tcp-data-transport): turn this
+/// connection into a data-link carrying mesh datagrams for the already-registered node <see cref="NodeIdHex"/>.
+/// <see cref="Token"/> is the <see cref="Registered.DataToken"/> handed out on that node's control channel — it
+/// binds the data-link to the authenticated registration. After <see cref="DataLinkAccepted"/> both directions
+/// switch to <see cref="DataLinkFraming"/>.</summary>
+public sealed record DataLinkHello : ControlMessage
+{
+    public required string NodeIdHex { get; init; }
+    public required string Token { get; init; }
+}
+
+/// <summary>Server -> node: the <see cref="DataLinkHello"/> was accepted; the next bytes in both directions are
+/// <see cref="DataLinkFraming"/> frames.</summary>
+public sealed record DataLinkAccepted : ControlMessage;
 
 /// <summary>One DNS endpoint the server tells clients to point their DNS at (plan server-controlled-dns): the
 /// built-in gateway's mesh-routable overlay IP plus the server's DNS listener port. Clients never configure
@@ -88,6 +105,8 @@ public sealed record Registered : ControlMessage
     public DnsEndpoint? Dns { get; init; }               // the DNS endpoint to use for this network (plan server-controlled-dns); null = the server serves none (no exit node / DNS disabled) — old servers omit the field
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UpdateAnnouncement? Update { get; init; }     // published client artifacts for self-update (plan client-auto-update): omitted when the server has no published artifacts or downloads are disabled — old clients ignore unknown fields. Integrity: hashes travel over this authenticated channel, files come from the unauthenticated BaseUrl
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DataToken { get; init; }              // plan tcp-data-transport: hex of 32 random bytes, fresh per registration; presence = the server accepts TCP data-links (DataLinkHello). Old servers omit it (→ client stays on UDP); old clients ignore it
 }
 
 /// <summary>Server -> node: the DNS endpoint for this network changed at runtime (plan server-controlled-dns) —
@@ -215,7 +234,7 @@ public static class ControlFraming
     private static readonly HashSet<string> KnownTypes = new()
     {
         "register", "registered", "peer-joined", "peer-left", "punch-req", "punch-hint",
-        "ping", "pong", "rejected", "dns-policy", "select-gateway",
+        "ping", "pong", "rejected", "dns-policy", "select-gateway", "data-link", "data-link-ok",
     };
 
     private static bool TryGetKnownType(ReadOnlySpan<byte> json, out string type)

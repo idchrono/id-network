@@ -24,6 +24,7 @@ export interface ClientRow {
     revoked?: boolean | null;
     clientVersion?: string | null;
     gateway?: boolean | null;
+    transport?: "udp" | "tcp" | null; // data-plane path of the live session; absent (null-omitted) while offline
     exitTraffic?: Record<string, ExitTrafficStats> | null; // keyed by exit nodeIdHex (app.js renderExitTraffic)
 }
 

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Android.Content;
 
 namespace IdNet.Client.Droid;
@@ -36,10 +37,19 @@ public sealed record Profile
     public string DeviceName { get; init; } = "";
 }
 
-/// <summary>The machine-local connection settings (global, not per-profile): full-tunnel mode, the allowed-apps list
-/// and the preferred exit-node — plus the LAN-bypass subnets. Old saved values without a key deserialize to its default.</summary>
-public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps, string? PreferredExitNodeId = null)
+/// <summary>The machine-local connection settings (global, not per-profile): full-tunnel mode, the allowed-apps list,
+/// the preferred exit-node and the data-plane transport — plus the LAN-bypass subnets. Old saved values without a key
+/// deserialize to its default.</summary>
+/// <param name="Transport">Data-plane transport for the next connect (plan tcp-data-transport): "udp" (default) or
+/// "tcp". A missing key, null or any other value means udp — read it through <see cref="EffectiveTransport"/>.</param>
+public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps, string? PreferredExitNodeId = null, string Transport = "udp")
 {
+    /// <summary>The normalized <see cref="Transport"/>: <see cref="IdNet.Core.Mesh.DataTransport.Tcp"/> only for "tcp"
+    /// (case/whitespace-insensitive), else <see cref="IdNet.Core.Mesh.DataTransport.Udp"/>. Not persisted.</summary>
+    [JsonIgnore]
+    public IdNet.Core.Mesh.DataTransport EffectiveTransport =>
+        string.Equals(Transport?.Trim(), "tcp", StringComparison.OrdinalIgnoreCase) ? IdNet.Core.Mesh.DataTransport.Tcp : IdNet.Core.Mesh.DataTransport.Udp;
+
     /// <summary>CIDRs that must stay on the phone's own network even in full-tunnel mode (LAN, printer…) — a device
     /// setting, never part of a server profile. Empty = no bypass (everything through the mesh).</summary>
     public List<string> LocalSubnets { get; init; } = new();

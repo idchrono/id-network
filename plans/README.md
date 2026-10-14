@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Feature | Description | Blockers |
+|---------|-------------|----------|
+| [TCP data-plane transport](features/tcp-data-transport.md) | Manual machine-wide `udp \| tcp` transport: in tcp mode a node carries all data-plane frames over a dedicated TCP data-link to the server (same port, token from `Registered.DataToken`), relayed like UDP; silent UDP fallback on old servers; admin UI shows each client's transport. Desktop, Android, exit nodes. | Implemented 2026-10-15 (uncommitted) — manual checks remain: Android build + device test, live tcp clients on Linux/macOS/Windows (escape route), tcp exit node, admin badge + Connection selector in a browser |
 
 ## Tasks
 

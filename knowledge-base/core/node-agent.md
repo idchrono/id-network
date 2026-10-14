@@ -4,7 +4,17 @@ title: Node agent (MeshNode)
 description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+sources:
+  - id: meshnode
+    resource: src/IdNet.Core/Mesh/MeshNode.cs
+    title: MeshNode engine (incl. the TCP data-link lifecycle)
+  - id: transport
+    resource: src/IdNet.Core/Mesh/DataTransport.cs
+    title: DataTransport { Udp, Tcp }
+  - id: counters
+    resource: src/IdNet.Core/Mesh/TrafficStats.cs
+    title: traffic counters (UDP + link frames)
 ---
 
 # Node agent (`MeshNode`)
@@ -19,10 +29,11 @@ Runs on every device in the mesh: owns the TUN interface, establishes encrypted 
    - `_tun.RunAsync(OnTunPacket…)` — the data-plane driver,
    - `UdpReceiveLoopAsync` — inbound frames → decrypt → write to TUN,
     - `ControlReadLoopAsync` — apply `PeerJoined` / `PunchHint`,
-    - `WhoAmILoopAsync` — send a `WhoAmI` probe immediately, then every 10 s,
+    - `WhoAmILoopAsync` — send a `WhoAmI` probe immediately, then every 10 s (no probe while the tcp transport is active — the loop then only carries the stats heartbeat),
     - `KeepaliveSweepAsync` — every 20 s: encrypted keepalive to idle sessioned peers, plaintext Pings around in-flight handshakes, stale-session teardown.
+4. With `Options.Transport = Tcp` and a `Registered.DataToken`, open the [TCP data-link](#data-plane-transport-udp--tcp-data-link) before returning (waits ≤ 12 s for the first attempt; a slow link keeps retrying in the background).
 
-The UDP socket is bound to an ephemeral local port in the constructor (so receives work and `WhoAmI` reports a real address).
+The UDP socket is bound to an ephemeral local port in the constructor (so receives work and `WhoAmI` reports a real address); it stays bound in tcp mode too (unused, so a fallback-to-UDP session behaves exactly as before).
 
 ## TUN device (`Tun.cs`)
 
@@ -47,7 +58,7 @@ flowchart TD
 `ExtractDestination` reads the IPv4 destination at header offset 16 (IPv4-only in this MVP). If no session exists yet, the packet is queued and a handshake begins; once it completes, `FlushQueueAsync` drains buffered packets as Data frames.
 
 ## Inbound path: UDP → TUN (`UdpReceiveLoopAsync`)
-Parses the envelope and dispatches `HsInit` / `HsReply` / `Data` / `Ping` / `Pong`. Each packet is processed inside a per-frame guard so one bad frame can never kill the receive loop: `CryptographicFailure` (forged handshake/data) is dropped silently, any other exception is logged (`udp: receive handler faulted (…) — frame dropped, loop continues`) and skipped; cancellation/disposal during teardown ends the loop cleanly. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN (on macOS that write must use a pinned buffer — see [macos-client.md](../clients/macos-client.md#known-pitfalls)). A zero-length decrypted payload is a keepalive probe, not an IP packet — it is answered in kind and never handed to the stack.
+Per-datagram dispatch lives in `HandleDatagramAsync(buffer, from)`, shared by the UDP loop (`from` = the datagram's source) and the TCP data-link reader (`from` = `Options.ServerUdp`, so link frames count as relayed — `LastRxViaRelay`, no `DirectEp` learning, `LastRxSealed` all apply unchanged). It parses the envelope and dispatches `HsInit` / `HsReply` / `Data` / `Ping` / `Pong`. Each packet is processed inside a per-frame guard so one bad frame can never kill the receive loop: `CryptographicFailure` (forged handshake/data) is dropped silently, any other exception is logged (`udp: receive handler faulted (…) — frame dropped, loop continues`) and skipped; cancellation/disposal during teardown ends the loop cleanly. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN (on macOS that write must use a pinned buffer — see [macos-client.md](../clients/macos-client.md#known-pitfalls)). A zero-length decrypted payload is a keepalive probe, not an IP packet — it is answered in kind and never handed to the stack.
 
 ## Session establishment
 - **Initiator** (`StartHandshakeAsync`): `Handshake.Initiate(ourPriv, peerPub)`, store `Pending`, send `HsInit`. On `HsReply`: `Pending.Complete(m2)` → set Send/Recv ciphers → flush queue. An attempt that never gets an `HsReply` (dropped packet, peer still starting, stale/dead endpoint) is abandoned and re-initiated on the next outbound packet once it is older than 8 s — a single lost first attempt must not wedge the peer pair forever. A placeholder peer whose static key the directory hasn't delivered yet is skipped (nothing to authenticate against) until `UpsertPeer` adopts the real key. **Stale-endpoint fallback:** each re-initiation increments a per-peer unanswered counter; at 2 consecutive failures every subsequent HsInit goes out twice — raw candidate send plus an explicit relay copy to the server, which forwards from its fresh view of the peer's socket (dual-send diag line `udp: HsInit -> … dual-send (candidate + relay) after N failures`). The counter resets on any authenticated frame from the peer, when `DirectEp` moves, or when the endpoint list grows. FM4 nodes (`_directSendsBypassTunnel == false`) and `ForceRelay` never raw-send at all — single copy via server (plan stale-endpoint-handshake-deadlock; tests: StaleEndpointHandshakeTests).
@@ -57,12 +68,22 @@ Parses the envelope and dispatches `HsInit` / `HsReply` / `Data` / `Ping` / `Pon
 ## Path selection & relay fallback (`SendFrameAsync`)
 For each outbound frame, in priority order:
 
-1. **`ForceRelay`** set → always send to the server (used by tests; also a manual "relay-only" mode).
+1. **Direct sends not allowed** (`DirectSendsAllowed` false — `ForceRelay` set (tests; a manual "relay-only" mode), an FM4 node without the socket exemption, or the tcp transport active) → always send to the server.
 2. peer has `DirectEp` (a confirmed direct endpoint) → send there directly.
 3. peer has directory endpoints but none confirmed yet → try the **most recently learned** non-loopback candidate directly (endpoints are only appended, so after a peer restarts its fresh address beats stale entries that would blackhole frames).
 4. otherwise → send to the **server**, which relays it verbatim by `dstId`.
 
-The receiving code is identical regardless of path — relay transparency lives entirely in routing, not new message types (see [wire-protocol.md](wire-protocol.md)).
+"Send to the server" means UDP to `Options.ServerUdp` — or, while `ActiveTransport == Tcp`, an enqueue on the data-link (see below). The receiving code is identical regardless of path — relay transparency lives entirely in routing, not new message types (see [wire-protocol.md](wire-protocol.md)).
+
+## Data-plane transport (UDP / TCP data-link)
+
+`Options.Transport` (`DataTransport { Udp, Tcp }`, default `Udp`; plan tcp-data-transport) is a manual "UDP is bad here" switch. With `Tcp`, every data-plane frame — handshakes, `Data`, keepalives, `Ping`/`Pong` — rides ONE TCP connection to the coordination server (the **data-link**, on the control port), and the server relays it exactly as it relays UDP. Wire details: [wire-protocol.md](wire-protocol.md#tcp-data-link-optional-data-plane-carrier), normative: [PROTOCOL.md](PROTOCOL.md#tcp-data-link-optional-data-plane-transport).
+
+- **Effective transport.** `ActiveTransport` is `Tcp` only while `Options.Transport == Tcp` AND the last registration carried `Registered.DataToken`; otherwise `Udp` (also before the first registration). It is settled in `ApplyRegistration` BEFORE `OverlayIp` is published, so hosts that wait for the overlay IP read a final value. A server without data-links → `Udp` plus one diag line `transport: server has no tcp data-link — using udp` (once per node).
+- **Relay-only.** `DirectSendsAllowed => _directSendsBypassTunnel && !ForceRelay && ActiveTransport == Udp` gates `SendFrameAsync`, `RawSendTarget` and therefore the dual-copy HsInit fallback — a tcp node sends one copy, via the link, and **zero UDP datagrams** (no `WhoAmI`, no direct/candidate sends; pinned by tests). Peer-to-peer TCP does not exist; a tcp node's exit traffic always transits the server.
+- **Link lifecycle.** After every successful (re)registration `RestartDataLink` tears down the old link and starts a supervisor bound to the new token: dial `ServerControlTcp` (socket `TryMark`ed on Linux full tunnel and passed to `ProtectSocket` on Android, both before connect — like the control socket; `NoDelay`, `SO_KEEPALIVE`), send `DataLinkHello` through a `ControlCryptoStream` (sealed when stealth is on), await `DataLinkAccepted` (10 s budget for dial + hello + accept), then run a reader (`HandleDatagramAsync` per frame) and a single writer draining a bounded send queue (1024 frames, drop-oldest — producers never block). A link lost while control stays up is re-dialled with the same token, backoff 1→2→4…30 s; a refusal (close instead of accept) ends the supervisor until the next registration brings a fresh token. Control loss stops the link (it belongs to the dead registration); `DisposeAsync` closes it. While the link is down, frames are dropped and counted — handshake retries and keepalives heal the session.
+- **Diagnostics.** Event lines only: `transport: tcp data-link up to …`, `… down (…) — reconnecting in Ns`, `… failed (…) — retrying in Ns`, `… refused by the server — waiting for the next registration`, plus a non-Data `tcp: <type> -> <peer>: relay via data-link` trace. The stats heartbeat gains `link tx=… rx=… drop=… up|down` and `transport=tcp|udp`; link bytes also count into the wire tx/rx totals (`TrafficCounters.LinkFrameSent/Received`, `DropDataLink`).
+- **Trade-offs.** TCP-over-TCP: helps where loss is UDP-specific (policing, aggressive UDP NAT timeouts), can be worse than UDP on randomly lossy links (outer head-of-line blocking + double retransmission); all of a node's peers share one stream. See [deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport).
 
 ## Client (`idnet-client-linux`)
 
@@ -84,7 +105,7 @@ key or network is refused at connect with a hint to re-import a fresh config.
 The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal): connect/disconnect,
 mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and `[diag]` event diagnostics —
 handshake establishment, unanswered-handshake retries and failures, stale-session teardown, control-plane reconnects,
-and a per-minute UDP counter heartbeat (`stats: udp tx=… rx=…, peers=…, control=…`).
+and a per-minute UDP counter heartbeat (`stats: udp tx=… rx=…[, link tx=… rx=… drop=… up|down], peers=…, control=…, transport=udp|tcp`).
 Per-packet send/recv lines are deliberately NOT logged: on a busy mesh they flood the log and load the system — traffic
 volume stays visible in the stats heartbeat's tx/rx counters. This is the first thing to look at when a member
 "connects" but traffic doesn't flow (repeated `udp: handshake … went unanswered — re-initiating` with a flat rx counter).
@@ -117,7 +138,7 @@ An exit node is **a mesh member running the client's exit role**: `idnet-client-
 
 A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **consumer** connection BY DEFAULT (the exit-node role and the machine-wide [mesh-only mode](../features/exit-routing/mesh-only-mode.md) are excluded — see below), or the Android client's "full tunnel" switch) differs from a split one in two ways:
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
-- **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP) and data-plane (UDP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-client-linux cleanup-routing`) removes those rules without touching the main routing table.
+- **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP), data-plane (UDP) and — tcp transport — data-link (TCP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-client-linux cleanup-routing`) removes those rules without touching the main routing table.
 
 Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext — and, since the server delivers the exit's
 overlay IP as the mesh's DNS endpoint (plan server-controlled-dns), members' DNS queries ride the tunnel to it too.

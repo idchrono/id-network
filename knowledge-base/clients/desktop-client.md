@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Linux desktop client (idnet-client-linux)
-description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections with runtime exit-node selection, and a local DNS resolver.
+description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-14T18:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
 sources:
   - id: web-ui-store
     resource: src/IdNet.Client.Core/Web/ui/src/store.ts
@@ -20,7 +20,13 @@ sources:
     title: npm scripts (build / test / lint / dev)
   - id: routing-check
     resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
-    title: POST /api/routing/check dry-run endpoint
+    title: POST /api/routing/check dry-run endpoint + the /api/routing transport slot
+  - id: transport-cli
+    resource: src/IdNet.Client.Core/Cli/CliOptions.cs
+    title: --transport udp|tcp override
+  - id: transport-ui
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
+    title: Connection-page transport selector
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -83,7 +89,9 @@ Machine-local routing settings live in a separate file, **`~/.config/idnet/routi
  client-dns-modes, moved out of the brief per-profile shape 2026-10-08; see
  [client DNS modes](../features/system-dns/client-dns-modes.md)) and the full-tunnel/mesh-only connect choice
  (`FullTunnel`, plan mesh-only-mode — the Connection page's "Full tunnel" checkbox, applied at the next connect; see
- [mesh-only mode](../features/exit-routing/mesh-only-mode.md)). Missing/corrupt file → the default `192.168.1.0/24`;
+ [mesh-only mode](../features/exit-routing/mesh-only-mode.md)) and the data-plane transport (`Transport`, plan
+ tcp-data-transport — `udp` default or `tcp`, the Connection page's transport selector, applied at the next connect; see
+ [Data-plane transport](#data-plane-transport-udp--tcp)). Missing/corrupt file → the default `192.168.1.0/24`;
 an explicit list — even empty ("route everything through the mesh") — is respected as-is. On first start after
 upgrading, a pre-move `profiles.json` that still carries per-profile `LocalSubnets` seeds this file once
 (order-preserving deduped union across all profiles), and a 24f9267-era one's per-profile `DnsMode`/`DohProvider`
@@ -144,7 +152,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
  | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
- | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `dnsMode`/`dohProvider`, the `exitNodes` block); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` shapes the NEXT connect only). Persisted to `routing.json` |
+ | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` and `transport` shape the NEXT connect only; a `transport` other than the string `udp`/`tcp` is a 400). Persisted to `routing.json` |
 | `POST /api/routing/check` | dry run for the exit-rules editor, **nothing persisted**: body `{rules:[{pattern,gateway,…}], default?, domain?}` (the unsaved working set) → 200 `{errors:[{index,message}]}` — per-index pattern errors from the SAME `RoutingSettings.ValidatePattern` the save path runs (the PUT 400 is that message prefixed `rule #N: `); with a non-blank `domain` also `match: {ruleIndex, gateway, candidates[]}` — the first valid rule that matches the domain (request index, explicit `null` when none), its gateway, and the policy's gateway candidates (the `default` alone when nothing matches). 400 on bad JSON |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
@@ -154,7 +162,7 @@ by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
 query parameter, which the UI consumes on load. The page splits into five views behind a nav bar — **Connection** (the connection
 card with profiles and the machine-wide "Full tunnel" checkbox — off = [mesh-only mode](../features/exit-routing/mesh-only-mode.md),
-applied at the next connect — the machine-wide DNS egress card, and the Exit Node panel while connected; while mesh-only is SET
+applied at the next connect — the `#transport-select` UDP | TCP selector next to it, also next-connect — the machine-wide DNS egress card, and the Exit Node panel while connected; while mesh-only is SET
 the last two hide with a dim hint and the Routing page's exit-rules/observation controls disable, stored values kept), **Routing** (local subnets —
 the LAN bypass list), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
 checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md)),
@@ -188,10 +196,10 @@ navigation.
   search, all/online/blocked chips and an "online first" sort (kept in `localStorage`); a `prefers-color-scheme: light`
   theme overrides the CSS variables.
 - **Apply semantics.** Every setting shows WHEN it takes effect with a `components/ApplyBadge.tsx` badge: `live` (exit-rules
-  master switch, DNS observation, auto-update), `next connect` (Full tunnel, DNS card, local subnets), `on save · live` (the
+  master switch, DNS observation, auto-update), `next connect` (Full tunnel, transport, DNS card, local subnets), `on save · live` (the
   exit-rules working set) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
   records a reconnect reason; `components/ReconnectBanner.tsx` then shows "settings changed — reconnect to apply (…)" listing
-  the reasons (`DNS`, `local subnets`, `tunnel mode`) under the nav with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →
+  the reasons (`DNS`, `local subnets`, `tunnel mode`, `transport`) under the nav with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →
   connect, ~20 s deadline). The `tunnel mode` reason is derived (live `meshOnly` vs the checkbox), so flipping it back
   clears it; the banner renders only while connected and clears when the next session connects.
 - **Unsaved exit rules.** `isExitDirty` compares the working set with the last loaded/saved snapshot (uid-blind: order,
@@ -325,10 +333,32 @@ A TUN device can die mid-session (fd read error, interface reset): the pump task
 Unchanged: control-link flaps still ride Core's supervisor (`LinkLost`/`LinkRestored` in stats), and overlay-IP
 reassignment (a server restart resets its allocator) still uses the interface-reconfigure path inside `PumpAsync`.
 
+## Data-plane transport (UDP / TCP)
+
+Plan tcp-data-transport: a machine-wide, manual choice of how this device's mesh traffic travels — `udp` (default:
+direct peer-to-peer where possible, server relay as fallback) or `tcp` (every frame over ONE TCP data-link to the
+coordination server, relay-only — for networks where UDP is lossy, policed or blocked). Mechanics:
+[node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link); when to use it and the TCP-over-TCP caveat:
+[deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport).
+
+- **Setting.** `routing.json` `Transport` (absent = udp; [routing settings](../features/exit-routing/routing-settings.md)),
+  edited through the Connection page's `#transport-select` (UDP | TCP, `next connect` apply badge; optimistic PUT
+  `{transport}`, reverted with a toast on failure; a change while connected adds `transport` to the reconnect banner).
+- **CLI.** `--transport udp|tcp` overrides the file for this run only (`DesktopApp.TransportOverride`, like
+  `--auto-update`) — any role, including `--exit-node`; the file keeps its own value.
+- **Connect.** `DesktopApp.RequestConnect` passes `TransportOverride ?? Routing.Transport` as `ConnectParams.Transport`
+  → `MeshNode.Options.Transport`. The `connect:` log line appends `· tcp` when tcp was REQUESTED; the post-registration
+  `mesh up:` line reports the EFFECTIVE one: `· tcp`, or `· tcp→udp (server lacks data-link)` when the server offered no
+  data-link (`Engine.TransportToken`). udp sessions add nothing to either line. Not part of `SessionInfo`/stats.
+- **Escape routes.** The data-link dials the same server address as the control channel, so Linux full tunnel marks it
+  (`SO_MARK`) and the macOS (`route add -host <server>`) / Windows (`<server>/32`) escape host routes — destination-only,
+  no protocol selector — cover it exactly like control TCP and UDP (real-host verification remains a deployment item).
+- An exit node may run with tcp; its clients' exit traffic then always transits the server.
+
 ## Service mode (headless)
 
 ```
-idnet-client-linux --config /etc/idnet/office.json [--stealth] [--web off]
+idnet-client-linux --config /etc/idnet/office.json [--stealth] [--web off] [--transport udp|tcp]
 idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'   # the one-time join link
 ```
 
