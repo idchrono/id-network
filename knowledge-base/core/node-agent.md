@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-13T10:30:00Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
 ---
 
 # Node agent (`MeshNode`)
@@ -115,7 +115,7 @@ The gateway advertises itself with `Register.Gateway=true`; the server stores it
 
 An exit node is **a mesh member running the client's exit role**: `idnet-client-linux --exit-node` advertises the gateway over the control channel like any other client (its config keypair + TUN, `AdvertiseGateway=true`). Remote members reach it by direct UDP or relay; at startup the host enables forwarding + MASQUERADE for the overlay space (`100.64.0.0/10`) using idempotent iptables chains. The coordination server itself never joins the mesh — internet exit is a client duty (run an exit-role client on any trusted egress host).
 
-A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **consumer** connection (the exit-node role is excluded — see below), or the Android client's "full tunnel" switch) differs from a split one in two ways:
+A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **consumer** connection BY DEFAULT (the exit-node role and the machine-wide [mesh-only mode](../features/exit-routing/mesh-only-mode.md) are excluded — see below), or the Android client's "full tunnel" switch) differs from a split one in two ways:
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
 - **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP) and data-plane (UDP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-client-linux cleanup-routing`) removes those rules without touching the main routing table.
 
@@ -142,6 +142,11 @@ table — plus NAT/forwarding still apply). Without that exclusion, packets it w
 other members' traffic would match the priority-100 rule, get re-routed back out through this node's own mesh and
 re-exit via whatever gateway *its* `PickExitPeer()` auto-picks — silently blackholing "switched" egress onto a
 different exit. (Regression of 2a03b3f, which made full tunnel unconditional for every desktop connection.)
+
+A desktop [mesh-only](../features/exit-routing/mesh-only-mode.md) consumer session does the same for the opposite
+reason — zero host footprint: the Engine skips `SetupFullTunnel`/`SetupLocalExitBase`, never creates the per-destination
+routers, and passes `FullTunnel=false`, so only the interface's overlay-subnet route exists and peers are reachable by
+overlay IP alone.
 
 Full-tunnel clients choose which one to use: `PickExitPeer()` resolves *preferred* (set at connect time via
 `Options.PreferredGatewayNodeId`, or live via `SetPreferredGateway(nodeIdHex?)`) → anchored gateway (`_gatewayNodeId`,

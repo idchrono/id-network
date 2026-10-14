@@ -14,7 +14,7 @@
 | Feature | Description | Blockers |
 |---------|-------------|----------|
 | [Access rules: "All nodes" wildcard rule](features/access-rules-all-nodes.md) | Let a Firewall-tab access rule target every peer via `"*"` node id (default-deny with exceptions): matcher gains an all-nodes scope below exact-node precedence, web UI modal/table/toggle support it; desktop-only creation. | None |
-| [Mesh-only connection mode ("Full tunnel" checkbox)](features/mesh-only-mode.md) | Desktop machine-wide mesh-only mode via a Droid-parity "Full tunnel" checkbox: connect touches neither default route nor system DNS, peers reachable by overlay IP only; Exit Node panel, DNS card and exit rules blocked/ignored while off. | None |
+| [Mesh-only connection mode ("Full tunnel" checkbox)](features/mesh-only-mode.md) | Desktop machine-wide mesh-only mode via a Droid-parity "Full tunnel" checkbox: connect touches neither default route nor system DNS, peers reachable by overlay IP only; Exit Node panel, DNS card and exit rules blocked/ignored while off. | Implemented 2026-10-14 (uncommitted) — per-platform manual mesh-only host verification remains (routing/DNS before-after diff, peer ping by overlay IP, WAN capture) |
 
 ## Tasks
 

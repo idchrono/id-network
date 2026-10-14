@@ -1,10 +1,10 @@
 ---
 type: Domain
 title: Local exit node (direct-internet gateway)
-description: "local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh, driven by DNS observation.
+description: '"local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine''s own internet instead of the mesh, driven by DNS observation.'
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-10-07T00:00:00Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
 sources:
   - id: plan
     resource: plans/archive/features/local-exit-node.md
@@ -74,6 +74,7 @@ The router's second job ([LAN access through an exit node](lan-subnet-access.md)
 
 # Dependencies & scope
 
+- A **mesh-only** session ([mesh-only mode](mesh-only-mode.md) — the Connection page's "Full tunnel" checkbox off) never creates the router at all: no base install, no per-destination carve-ins, no advertised-subnet routes — zero host footprint is the whole point, and the stored default/rules are ignored.
 - Built on [exit-node domain routing](exit-node-domain-routing.md): same observation map (its `Changed` event + `LiveIps()` drive this), same policy object (`FirstRuleMatch` is the intent decision that never appends the default — a rule opinion must be told apart from the fallback).
 - [routing.json](routing-settings.md) stores it unchanged: `"local"` is just another non-empty gateway string (validation stays shape-only, as before); no new keys.
 - No protocol/server changes; Android unaffected (desktop-only routing surface).

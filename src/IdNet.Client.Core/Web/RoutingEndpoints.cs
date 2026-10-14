@@ -31,6 +31,7 @@ internal static class RoutingEndpoints
             advertisedSubnets = o.App.Routing.AdvertisedSubnets, // plan exit-node-lan-access: the LAN CIDRs this device advertises through its exit node (advertised only while the exit role is active)
             exitRulesEnabled = o.App.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
             observeDns = o.App.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
+            fullTunnel = o.App.Routing.FullTunnel, // plan mesh-only-mode: the connect-mode choice — a pre-feature file reads as true (full tunnel, exactly as before)
             dnsMode = o.App.Routing.DnsMode.ToWire(), // plan client-dns-modes: machine-wide DNS egress — a pre-move file reads as direct-doh
             dohProvider = o.App.Routing.DohProvider,  // preset name or https URL — a pre-move file reads as cloudflare
             exitNodes = new
@@ -107,7 +108,7 @@ internal static class RoutingEndpoints
                     return ApiResults.Err(ctx, derr, StatusCodes.Status400BadRequest);
                 }
 
-                // The other three slots: present sets, absent keeps — plain value semantics.
+                // The other four slots: present sets, absent keeps — plain value semantics.
                 if (body.TryGetPropertyValue("localSubnets", out var ls) && ls is not null)
                 {
                     o.App.Routing.SetLocalSubnets(ls.Deserialize<List<string>>(ApiResults.Json) ?? []);
@@ -121,6 +122,11 @@ internal static class RoutingEndpoints
                 if (body.TryGetPropertyValue("exitRulesEnabled", out var ee) && ee is not null)
                 {
                     o.App.Routing.SetExitRoutingEnabled(ee.GetValue<bool>()); // master switch — independent of the block above
+                }
+
+                if (body.TryGetPropertyValue("fullTunnel", out var ft) && ft is not null)
+                {
+                    o.App.Routing.SetFullTunnel(ft.GetValue<bool>()); // plan mesh-only-mode: no policy re-apply — the value shapes the NEXT connect only (a live session keeps its mode)
                 }
             }
             catch (Exception e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }

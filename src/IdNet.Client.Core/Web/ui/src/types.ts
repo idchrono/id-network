@@ -51,6 +51,7 @@ export interface StateFrame {
   appVersion?: string | null;
   serverVersion?: string | null;
   exitNode?: boolean; // this device currently runs as an exit node (advertised-LANs card shows only then)
+  meshOnly?: boolean | null; // plan mesh-only-mode: the LIVE session's mode (false while idle) — a mid-session checkbox flip does not change it until reconnect
   platform?: PlatformInfo | null;
   gateways?: GatewayInfo[] | null;
   activeGateway?: string | null; // the Connection page's pick, incl. the "local" sentinel
@@ -113,6 +114,7 @@ export interface StatsSession {
   txPackets: number;
   udpRxBytes?: number | null; // wire overhead (shown in the cumulative line)
   udpTxBytes?: number | null;
+  meshOnly?: boolean | null; // plan mesh-only-mode: the session's effective mode, carried from Engine.SessionInfo
 }
 
 export interface StatsFrame {
@@ -179,6 +181,7 @@ export interface RoutingResponse {
   observeDns?: boolean | null; // missing key (pre-feature file) reads as off
   dnsMode?: string | null; // missing key (pre-move file) reads as "direct-doh"
   dohProvider?: string | null;
+  fullTunnel?: boolean | null; // plan mesh-only-mode: missing key (pre-feature file) reads as on — unchecked = mesh only (overlay IPs reachable, nothing else touched)
   exitNodes?: {
     default?: string | null;
     groups?: { name: string; gateway: string }[] | null; // [] on pre-groups files

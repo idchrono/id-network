@@ -36,6 +36,7 @@ export interface Store {
   observeDns: boolean; // capture flag (plan exit-node-domain-capture)
   dnsMode: string; // machine-wide DNS egress (plan client-dns-modes)
   dohProvider: string; // preset name or custom https URL
+  fullTunnel: boolean; // the Connection page's "Full tunnel" checkbox (plan mesh-only-mode) — off = mesh only; a pre-feature file reads as on
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
   exitGroups: ExitGroup[]; // {uid,name,gateway} in file order — one label + ONE gateway per group
   exitRules: ExitRule[]; // {id,pattern,gateway,group?} — canonical layout: each group's block then ungrouped last
@@ -69,6 +70,7 @@ export function initStore(): Store {
     observeDns: false,
     dnsMode: "direct-doh",
     dohProvider: "cloudflare",
+    fullTunnel: true, // full tunnel is the historical behavior — the default until /api/routing says otherwise
     exitDefault: "",
     exitGroups: [],
     exitRules: [],
@@ -100,8 +102,8 @@ export type Action =
   | { type: "profiles"; profiles: Profile[]; activeId: string | null }
   | { type: "active-id"; id: string | null }
   // routing settings
-  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "exitDefault" | "exitGroups" | "exitRules"> }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider">> }
+  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "exitDefault" | "exitGroups" | "exitRules"> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel">> }
   // exit-rules editor (working set — nothing persists until save)
   | { type: "add-exit-rule" } // "+ add rule": ungrouped row prefilled with the active pick
   | { type: "update-exit-rule"; i: number; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> }

@@ -11,7 +11,8 @@ namespace IdNet.Client.Storage;
 /// configured locally. Persisted as one JSON object at <c>~/.config/idnet/routing.json</c>, next to profiles.json: the
 /// LAN-bypass subnets (CIDRs that must stay on the physical interface even in full-tunnel mode — LAN, printer, NAS…),
 /// the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DohProvider"/>, plan client-dns-modes — one
-/// for every profile, applied at connect time) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
+/// for every profile, applied at connect time), the full-tunnel/mesh-only connect choice (<see cref="FullTunnel"/>,
+/// plan mesh-only-mode — applied at connect time) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
 /// <see cref="DefaultExitNodeId"/>, plan exit-node-domain-rules). Hot-reloaded through a FileSystemWatcher when edited
 /// externally (the CLI's <c>exit-rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped
 /// in place so live sessions see edits on their next packet without reconnect. Memory is authoritative: a failed or
@@ -29,6 +30,7 @@ public sealed class RoutingSettings : IDisposable
     private string? _defaultExitNode;
     private List<ExitNodeRule> _exitRules;
     private List<ExitNodeGroup> _exitGroups;
+    private bool? _fullTunnel; // null = never set (pre-feature file) or set back to on — treated as ON (full tunnel), so old files keep working unchanged
     private FileSystemWatcher? _watcher;
 
     /// <summary>The default LAN — the seed value profiles used to carry, so a fresh install behaves exactly as before.</summary>
@@ -55,7 +57,7 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -151,6 +153,31 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
+    /// <summary>Whether connecting routes ALL of this machine's traffic through the mesh (plan mesh-only-mode): one
+    /// machine-wide choice for every profile, applied at CONNECT time only — hot-reloaded into memory when the file is
+    /// edited externally, but a live session keeps the mode it connected with (no mid-session hot-swap, same rule as
+    /// <see cref="DnsMode"/>). A missing key (pre-feature files) reads as on: full tunnel, exactly as before this
+    /// setting existed.</summary>
+    public bool FullTunnel { get { lock (_gate) { return _fullTunnel ?? true; } } }
+
+    /// <summary>The internal name for consumers of <see cref="FullTunnel"/> == false (plan mesh-only-mode): join the
+    /// network and reach peers by their overlay IPs only — no default route, no carve-in routes, no system DNS
+    /// redirection; everything else on the host stays untouched. Connect-time only, like <see cref="FullTunnel"/>.</summary>
+    public bool MeshOnly => !FullTunnel;
+
+    /// <summary>Sets the full-tunnel/mesh-only choice and persists it. Only an explicit OFF lands in the file — ticking
+    /// the box back on removes the key, so a machine that never unticks keeps the exact old file shape. No policy
+    /// re-apply: the value shapes the next connect only (like <see cref="SetDns"/>). Returns null when persisted.</summary>
+    public string? SetFullTunnel(bool on)
+    {
+        lock (_gate)
+        {
+            _fullTunnel = on ? null : false; // null serializes as NO key (WhenWritingNull) — on is the shape a pre-feature file already has
+            PersistLocked();
+        }
+        return null;
+    }
+
     /// <summary>Swaps the shared policy to match current state: stored default+rules when enabled, EMPTY when disabled. The
     /// observation wish is "enabled AND (≥1 rule OR observe flag)" — so a bare observe-on with zero rules still turns on the
     /// plumbing while expressing NO routing opinion at all (plan exit-node-domain-capture). Called with <c>_gate</c> held from every mutation and reload.</summary>
@@ -175,6 +202,8 @@ public sealed class RoutingSettings : IDisposable
         // DNS egress (plan client-dns-modes): omitted while never set, so a pre-move file keeps its exact old shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DnsMode,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DohProvider,
+        // Mesh-only mode (plan mesh-only-mode): omitted unless explicitly off — a machine that never unticks keeps the exact old file shape.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? FullTunnel,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes);
 
     /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule nor any
@@ -425,6 +454,7 @@ public sealed class RoutingSettings : IDisposable
             _observeDns = fresh.Value.Observe;
             _dnsMode = fresh.Value.Dns;         // a hand edit that drops the key resets to the default at the next connect
             _dohProvider = fresh.Value.Provider;
+            _fullTunnel = fresh.Value.FullTunnel; // a hand edit that drops the key resets to full tunnel at the next connect
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
             _exitGroups = fresh.Value.Groups; // a hand edit / CLI write that drops the key clears groups — same last-good-state rule as rules themselves
@@ -435,11 +465,11 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. A pre-groups
     /// file simply yields an empty group list — every old shape still parses. DNS values are normalized here: an unknown
     /// mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never reaches connect.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups)? TryLoadAll(string path)
+    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel)? TryLoadAll(string path)
     {
         if (!File.Exists(path))
         {
-            return ([DefaultLan], [], null, null, null, null, null, [], []);
+            return ([DefaultLan], [], null, null, null, null, null, [], [], null);
         }
 
         try
@@ -455,18 +485,19 @@ public sealed class RoutingSettings : IDisposable
                 CleanId(shape?.ExitNodes?.Default),
                 shape?.ExitNodes?.Rules is { } rules && rules.Count > 0 ? new List<ExitNodeRule>(rules.Where(r => r is not null)) : [],
                 // Trim on read so a hand-edited file with stray whitespace still resolves its rule refs (matched case-insensitively).
-                shape?.ExitNodes?.Groups is { } groups && groups.Count > 0 ? [.. groups.Where(g => g is not null).Select(g => g with { Name = g.Name.Trim(), Gateway = g.Gateway.Trim() })] : []);
+                shape?.ExitNodes?.Groups is { } groups && groups.Count > 0 ? [.. groups.Where(g => g is not null).Select(g => g with { Name = g.Name.Trim(), Gateway = g.Gateway.Trim() })] : [],
+                shape?.FullTunnel);
         }
         catch (Exception) { return null; } // corrupt/partial/unreadable — the caller keeps what it has
     }
 
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
-    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, null, [], []);
+    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null);
 
     public static List<string> Load(string path) => LoadAll(path).Item1;
 
     /// <summary>Persists the subnets (and optionally the DNS egress keys — the first-start migration's seed path) while
-    /// preserving whatever advertised list, DNS choice and exit-node block are already on disk
+    /// preserving whatever advertised list, DNS choice, full-tunnel choice and exit-node block are already on disk
     /// (read-modify-write — only the migration calls this, but it must never wipe a configured value).</summary>
     public static void Save(string path, List<string> localSubnets, string? dnsMode = null, string? dohProvider = null)
     {
@@ -475,6 +506,7 @@ public sealed class RoutingSettings : IDisposable
             existing?.Advertised is { Count: > 0 } a ? [.. a] : null, // an empty list serializes as NO key (WhenWritingNull takes an actual null) — pre-feature files keep their exact old shape
             existing?.Enabled, existing?.Observe,
             dnsMode ?? existing?.Dns, dohProvider ?? existing?.Provider, // an explicit seed wins; otherwise the stored choice survives
+            existing?.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel
             BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : [])));
     }
 
@@ -489,7 +521,7 @@ public sealed class RoutingSettings : IDisposable
                 Directory.CreateDirectory(dir);
             }
 
-            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, BuildBlock(_defaultExitNode, _exitGroups, _exitRules)));
+            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _fullTunnel, BuildBlock(_defaultExitNode, _exitGroups, _exitRules)));
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }
@@ -722,6 +754,7 @@ public sealed class RoutingSettings : IDisposable
                 existing.Value.Advertised.Count > 0 ? [.. existing.Value.Advertised] : null,
                 existing.Value.Enabled, existing.Value.Observe,
                 dnsMode, dohProvider,
+                existing.Value.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel
                 BuildBlock(existing.Value.Default, existing.Value.Groups, existing.Value.Rules)));
         }
         catch (Exception) { /* missing/corrupt profiles.json — best effort */ }

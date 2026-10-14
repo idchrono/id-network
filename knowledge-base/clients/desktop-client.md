@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Linux desktop client (idnet-client-linux)
-description: Linux desktop client with profiles, embedded web UI, service mode, full-tunnel connections with runtime exit-node selection, and a local DNS resolver.
+description: Linux desktop client with profiles, embedded web UI, service mode, full-tunnel (or machine-wide mesh-only) connections with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T19:22:18Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -33,7 +33,7 @@ with three front doors.
 No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
 exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →
 `ip addr/route` on the TUN → full-tunnel policy routing (every **consumer** connection routes all traffic through
-the mesh's advertised exit node — except when running as an **exit-node**, which forwards other members' packets out its own WAN and must not route its host via the TUN, see [node-agent.md](../core/node-agent.md#exit-node--full-tunnel); if the setup fails, the tunnel stays up with only mesh traffic routed) →
+the mesh's advertised exit node — except when running as an **exit-node**, which forwards other members' packets out its own WAN and must not route its host via the TUN, see [node-agent.md](../core/node-agent.md#exit-node--full-tunnel), and except in the machine-wide **mesh-only mode** — the Connection page's "Full tunnel" checkbox off — which installs NO routing beyond the TUN's overlay-subnet route and forces the DNS resolver zone-only, see [mesh-only mode](../features/exit-routing/mesh-only-mode.md); if the setup fails, the tunnel stays up with only mesh traffic routed) →
 overlay-IP reassignment watch (a server restart resets its allocator; the interface is reconfigured when the IP
 changes) → teardown on stop (full-tunnel rules removed, TUN closed). The TUN/routing helpers were factored out of
 the CLI into **`IdNet.Core/Net/NetConfig.cs`** so `idnet` and `idnet-client-linux` share one implementation (table 200,
@@ -50,7 +50,8 @@ Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`**
 (`{"profiles":[…],"active":"<id>"}`) created **0600** — a profile is credential material (it carries the device's
 private key + network PSK). Missing or corrupt file → reseeded with one empty profile, so the UI always has
 something to select (the Droid behaviour). Old files may still carry a `"mode"` field (`split`/`full`/`extended`) —
-the selectable mode no longer exists (every connection is full tunnel), so it is ignored on load and dropped on
+the selectable per-profile mode no longer exists (the connect mode is machine-wide: full tunnel by default, or
+mesh-only with the "Full tunnel" checkbox off — [mesh-only mode](../features/exit-routing/mesh-only-mode.md)), so it is ignored on load and dropped on
 the next save.
 
 The store also keeps the **last UI selection**: `active` is the profile id to connect with next. A reopened web UI
@@ -59,12 +60,14 @@ profile on load. The selected exit-node gateway is **not** persisted — it rese
 (Android does persist its choice; see [android-client.md](android-client.md)).
 
 Machine-local routing settings live in a separate file, **`~/.config/idnet/routing.json`** (`{"LocalSubnets":[…]}`,
-0600) — owned by `RoutingSettings`, not the profile store. The LAN-bypass subnets (CIDRs that stay on the physical
-interface even though every connection is full tunnel: LAN, printer, NAS…) used to be a per-profile field; they have no
-server-side meaning and are configured only locally now, so they moved out of `profiles.json` into this file and
-apply to **every** profile — as does the machine-wide DNS egress choice (`DnsMode`/`DohProvider`, plan
-client-dns-modes, moved out of the brief per-profile shape 2026-10-08; see
-[client DNS modes](../features/system-dns/client-dns-modes.md)). Missing/corrupt file → the default `192.168.1.0/24`;
+ 0600) — owned by `RoutingSettings`, not the profile store. The LAN-bypass subnets (CIDRs that stay on the physical
+ interface even though a full-tunnel connection routes everything else through the mesh: LAN, printer, NAS…) used to be a per-profile field; they have no
+ server-side meaning and are configured only locally now, so they moved out of `profiles.json` into this file and
+ apply to **every** profile — as does the machine-wide DNS egress choice (`DnsMode`/`DohProvider`, plan
+ client-dns-modes, moved out of the brief per-profile shape 2026-10-08; see
+ [client DNS modes](../features/system-dns/client-dns-modes.md)) and the full-tunnel/mesh-only connect choice
+ (`FullTunnel`, plan mesh-only-mode — the Connection page's "Full tunnel" checkbox, applied at the next connect; see
+ [mesh-only mode](../features/exit-routing/mesh-only-mode.md)). Missing/corrupt file → the default `192.168.1.0/24`;
 an explicit list — even empty ("route everything through the mesh") — is respected as-is. On first start after
 upgrading, a pre-move `profiles.json` that still carries per-profile `LocalSubnets` seeds this file once
 (order-preserving deduped union across all profiles), and a 24f9267-era one's per-profile `DnsMode`/`DohProvider`
@@ -75,8 +78,9 @@ connect time, so a change applies to the next connection.
 A `Profile` is field-for-field the Android client's (minus the Android-only per-app allowlist, which has no Linux
 equivalent) plus a stable `Id` the API addresses it by:
 
-- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `Stealth`. **No mode field** — every
-  consumer connection is full tunnel (the exit-node role excepted); old files with a per-profile `FullTunnel` key load fine (ignored) and
+- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `Stealth`. **No mode field** — the
+  connect mode is machine-wide, not per-profile: full tunnel by default (the exit-node role excepted), or mesh-only
+  with the "Full tunnel" checkbox off ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)); old files with a per-profile `FullTunnel` key load fine (ignored) and
   the key is dropped on the next save.
   No DNS fields: the mesh zone is server-authoritative (plan server-controlled-dns) and foreign-name egress is a
   machine-wide routing setting (plan client-dns-modes, `routing.json` — above), so old profiles with `dns`/`doh*` keys
@@ -111,10 +115,10 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 
 | endpoint | what it does |
 |---|---|
- | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth`, `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` capability boolean + reason string — the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
-| `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
+ | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth`, `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` capability boolean + reason string — the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
+ | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` keeps its historical "not an exit node" meaning),`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
 | `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
-  | `POST /api/connect` | `{profileId?}` → 202 when starting (every connection is full tunnel); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, or "already connected — disconnect first" |
+  | `POST /api/connect` | `{profileId?}` → 202 when starting (full tunnel unless the machine-wide mesh-only mode is on); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
  | `GET /api/profiles` | `{profiles:[…], activeId}` — `activeId` is the persisted selection (see above) |
  | `POST /api/selection` | `{profileId?}` — persist which profile to connect with next; the UI calls it on every dropdown change so a reopened window restores it → 200 `{ok}`; **400** unknown target. A legacy `mode` field in the body is ignored |
@@ -124,7 +128,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
  | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
- | `GET/PUT /api/routing` | machine-local routing settings: `GET` `{localSubnets:[…]}`; `PUT {localSubnets:[…]}` replaces the whole list (entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time) → 200 `{ok}`. Persisted to `routing.json`, applied at connect |
+ | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `dnsMode`/`dohProvider`, the `exitNodes` block); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` shapes the NEXT connect only). Persisted to `routing.json` |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
 The SPA is a **single generated file** — `Web/static/index.html`, a React 19 + TypeScript + Vite bundle (JS + CSS inlined
@@ -132,7 +136,9 @@ by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web
 `app.js` + `style.css` in 2026-10 (a 1-for-1 behavior port that keeps every element id). It is served from **embedded resources**
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
 query parameter, which the UI consumes on load. The page splits into five views behind a nav bar — **Connection** (the connection
-card with profiles, the machine-wide DNS egress card, and the Exit Node panel while connected), **Routing** (local subnets —
+card with profiles and the machine-wide "Full tunnel" checkbox — off = [mesh-only mode](../features/exit-routing/mesh-only-mode.md),
+applied at the next connect — the machine-wide DNS egress card, and the Exit Node panel while connected; while mesh-only is SET
+the last two hide with a dim hint and the Routing page's exit-rules/observation controls disable, stored values kept), **Routing** (local subnets —
 the LAN bypass list), **Firewall** (mesh devices + per-peer access rules), **Statistics** (live speed/traffic counters, the drop
 history, plus a "clear" button that resets the persistent journal) and **Logs**; Connection is the default on load and after
 every token entry. All views share one SSE stream, so log lines, stats and peer updates keep flowing while another page is
@@ -163,7 +169,8 @@ disappears with its presence). The client does two things with the policy:
   root/CAP_NET_ADMIN) REDIRECTs the host's own DNS (udp/tcp 53) to `127.0.0.1:15353`. A leading
   `-d 100.64.0.0/10 -j RETURN` is loop avoidance: the resolver's own upstream queries (destined for the overlay
   space) must not re-enter the redirect. The chain is installed when a policy arrives, removed on a null policy,
-  on disconnect, and by `cleanup-routing`.
+  on disconnect, and by `cleanup-routing`. A [mesh-only](../features/exit-routing/mesh-only-mode.md) session never
+  installs it — its resolver stays zone-only and the host keeps its own DNS.
 
 The policy is applied on a worker thread (`Engine.EnsureLocalDns`, serialized with in-flight teardowns by
 `_dnsGate`) and **hot-swaps mid-session**: a new endpoint rebinds the resolver's upstream, a cleared policy
@@ -255,7 +262,8 @@ idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'   # the on
 ```
 
 `--config FILE|URL` (a bare positional path/url works too) is the whole setup: it imports the profile, connects —
-every connection routes all of this host's traffic through the mesh's advertised exit node (full tunnel) — and on a
+full tunnel by default (all of this host's traffic routes through the mesh's advertised exit node; the machine-wide
+[mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out) — and on a
 failed initial connect **stays up**: the web UI can fix the profile (bad PSK/host) and retry without restarting the
 service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP; anything else is a
 config file. The `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules (also wired as the

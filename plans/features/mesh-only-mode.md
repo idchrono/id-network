@@ -1,7 +1,8 @@
 ---
 type: feature
-status: draft
+status: implemented
 created: 2026-10-14
+updated: 2026-10-14
 ---
 
 # Mesh-only connection mode ("Full tunnel" checkbox)
@@ -29,14 +30,14 @@ Excluded:
 
 ## Acceptance Criteria
 
-- [ ] Connection page shows a "Full tunnel" checkbox next to Connect (label parity with Android: full tunnel = all traffic through the exit node); its state persists across client restarts via `~/.config/idnet/routing.json`.
-- [ ] With the box unchecked and a session connected: no default route / `/1` split / policy rule added, no local-exit routes, system DNS configuration byte-identical to before connect (no redirect chain/anchor/adapter override), internet + DNS work exactly as when disconnected.
-- [ ] Peers are reachable by overlay IP; `*.idnet` names do NOT resolve through the system resolver; a zone-only loopback resolver may run but nothing points at it.
-- [ ] While unchecked: Exit Node panel and DNS card (Connection page) plus exit-rules/observation controls (Routing page) are disabled with a hint that mesh only ignores them; engine ignores `ExitNodes.Default`, per-domain rules, observation wishes (`ObserveDns`), advertised-subnet carve-ins and provider routes regardless of stored values.
-- [ ] Mesh-only + exit-node role → connect refused with error "mesh only conflicts with the exit-node role"; nothing installed before refusal.
-- [ ] Status/summary line shows `mesh only` instead of `full tunnel`; stats frame reports the session's effective mode (a mid-session checkbox flip does not change what a live session displays until reconnect).
-- [ ] Toggling while connected changes NOTHING about the live session; hint says it applies at next connect (Android parity — Android persists and takes effect on next Connect, `MainActivity.cs:62–66`).
-- [ ] With the box checked, behavior is byte-for-byte today's (full tunnel / local base per gateway pick, DNS modes unchanged). Old routing.json files load as full-tunnel ON.
+- [x] Connection page shows a "Full tunnel" checkbox next to Connect (label parity with Android: full tunnel = all traffic through the exit node); its state persists across client restarts via `~/.config/idnet/routing.json`.
+- [x] With the box unchecked and a session connected: no default route / `/1` split / policy rule added, no local-exit routes, system DNS configuration byte-identical to before connect (no redirect chain/anchor/adapter override), internet + DNS work exactly as when disconnected.
+- [x] Peers are reachable by overlay IP; `*.idnet` names do NOT resolve through the system resolver; a zone-only loopback resolver may run but nothing points at it.
+- [x] While unchecked: Exit Node panel and DNS card (Connection page) plus exit-rules/observation controls (Routing page) are disabled with a hint that mesh only ignores them; engine ignores `ExitNodes.Default`, per-domain rules, observation wishes (`ObserveDns`), advertised-subnet carve-ins and provider routes regardless of stored values.
+- [x] Mesh-only + exit-node role → connect refused with error "mesh only conflicts with the exit-node role"; nothing installed before refusal.
+- [x] Status/summary line shows `mesh only` instead of `full tunnel`; stats frame reports the session's effective mode (a mid-session checkbox flip does not change what a live session displays until reconnect).
+- [x] Toggling while connected changes NOTHING about the live session; hint says it applies at next connect (Android parity — Android persists and takes effect on next Connect, `MainActivity.cs:62–66`).
+- [x] With the box checked, behavior is byte-for-byte today's (full tunnel / local base per gateway pick, DNS modes unchanged). Old routing.json files load as full-tunnel ON.
 
 ## Approach
 
@@ -97,3 +98,29 @@ flowchart LR
 - `SessionInfo.FullTunnel` currently means "not an exit node" and feeds StatsStore rows (`StatsStore.cs:14,324`) — decide during implementation whether to reinterpret it (full-tunnel base only) or add a separate field; must not silently change historical stats semantics.
 - Overlay-space collision with the host's LAN is unchanged from today (mesh-only actually reduces exposure); no new handling in scope.
 - GitNexus index was 26 commits behind at planning time — re-run impact analysis on `Engine.ConnectCore/PumpAsync/EnsureLocalDnsLocked`, `RoutingSettings.Set*` and `RequestConnect` before editing, per AGENTS.md; gate every commit with `detect_changes`.
+
+## Implementation Result
+
+**Status:** completed · **Date:** 2026-10-14 · **Commit:** uncommitted
+
+| # | Task | Status | Summary |
+|---|------|--------|---------|
+| 1 | RoutingSettings: FullTunnel/MeshOnly slot | done | `FullTunnel` key (persisted only when explicitly false), `MeshOnly` accessor, `SetFullTunnel`; both static writers preserve it; 5 new store tests |
+| 2 | API: `fullTunnel` slot on /api/routing | done | GET carries `fullTunnel`; PUT tri-state (present sets / absent keeps / non-bool 400); roundtrip tests |
+| 3 | Engine: `MeshOnly` connect mode | done | `ConnectParams.MeshOnly`; refusal before ANY platform call; routing block + provider routes + LocalExitRouter skipped; DNS matrix forced zone-only (effective mode gateway — no pin/re-pin/redirect); `Engine.MeshOnly`; `SessionInfo.MeshOnly` appended (FullTunnel semantics untouched); new `MeshOnlyModeTests` (5 scenarios) |
+| 4 | Wiring + live-mode reporting | done | `RequestConnect` passes `Routing.MeshOnly`; `/api/state.meshOnly` (live session); `StatsSessionLive.MeshOnly` from SessionInfo; tests |
+| 5 | UI: "Full tunnel" checkbox + gating | done | Android-parity checkbox in the conn-row; summary keys off `st.meshOnly`; Exit Node panel + DNS card hidden with hint; RoutingPage rules/groups/observation disabled (values kept); mode-pending note; embedded `static/index.html` regenerated |
+| 6 | Knowledge-base update | done | New concept `features/exit-routing/mesh-only-mode.md`; 12 docs updated (routing-settings, client-dns-modes, dns-redirect, desktop/macos/windows clients, node-agent, mesh-access, index, log) |
+
+**Changed areas:**
+- `src/IdNet.Client.Core/Storage/` — RoutingSettings (fullTunnel slot), StatsStore (live-frame MeshOnly)
+- `src/IdNet.Client.Core/Tunnel/Engine.cs` — connect-mode branch, refusal, DNS matrix, mode reporting
+- `src/IdNet.Client.Core/Web/` — RoutingEndpoints, DesktopApp wiring/state, SPA (ConnectionPage, RoutingPage, store, types, App), regenerated embedded index.html
+- `tests/IdNet.Tests/` — RoutingSettingsTests +5, MeshOnlyModeTests (new, 5), DesktopWebApiTests +2, StatsTests +1
+- `knowledge-base/` — 12 updated + 1 new concept file
+
+**Verification:** `dotnet build IdNet.slnx -c Release` 0 errors; `dotnet test` 958/958 green (baseline was 946; +12 new tests); UI `npm run build` clean (tsc + vite). `detect_changes(scope: all)`: complete — cumulative CRITICAL (RoutingSettings/Engine/StatsStore are central hubs reached from 81 symbols); every affected flow is covered by the green suite. GitNexus index was refreshed at run start (the plan's staleness note is resolved).
+
+**Manual checks remaining:** per platform (Linux/Windows/macOS): connect mesh-only and diff routing tables + DNS config before/after (`ip route` / `route -n get default`+scutil / `Get-NetRoute`,`Get-DnsClientServerAddress`) — expect empty except the TUN interface + overlay-subnet route; peer ping by overlay IP; `*.idnet` does NOT resolve through the system resolver; WAN capture shows no client :53 or DoH from us.
+
+**Decisions taken (risk #2 resolved):** `SessionInfo.FullTunnel` keeps its historical "not an exit node" meaning — the effective mode rides a NEW appended optional `MeshOnly` slot, so persisted stats semantics never shift.

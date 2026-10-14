@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, /etc/resolver mesh DNS, launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-27B-UD-Q8_K_XL, at: 2026-09-27T11:49:46Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
 ---
 
 # macOS client (`idnet-client-mac`) — architecture
@@ -43,7 +43,7 @@ shared host.
 |---|---|
 | `CreateTun()` | `MacTun` — a `utun` unit on the built-in kernel control socket (see below) |
 | `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
-| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — every desktop connection is full tunnel, so this runs on every connect |
+| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect; a [mesh-only](../features/exit-routing/mesh-only-mode.md) session skips it entirely |
 | `InstallDnsRedirect` / `RemoveDnsRedirect` | writes / deletes `/etc/resolver/idnet` (see below) |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Darwin has no equivalent of |
 | `CleanupRouting()` | `NetConfig.CleanupRouting()` — flushes the `/1` defaults and removes the resolver file |
@@ -157,8 +157,9 @@ idnet-client-mac --config /etc/idnet/office.json [--stealth] [--web off]
 idnet-client-mac --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
 ```
 
-`--config` (a bare positional argument works too) is the whole setup: it imports the profile and connects — every
-connection routes all of this host's traffic through the mesh's advertised exit node (full tunnel). On a failed
+`--config` (a bare positional argument works too) is the whole setup: it imports the profile and connects — full
+tunnel by default (all of this host's traffic routes through the mesh's advertised exit node; the machine-wide
+[mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out). On a failed
 initial connect it **stays up** — the web UI can fix the profile (bad PSK/host) and retry without restarting.
 `scripts/install-service-macos.sh --config FILE|URL` installs it: a root **LaunchDaemon**
 (`/Library/LaunchDaemons/network.idnet.mac.plist`, label `network.idnet.mac`) with `RunAtLoad` + `KeepAlive`
@@ -208,7 +209,7 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
 - The utun control socket is a **public-but-undocumented** kernel interface (stable 15+ years, used by
   wireguard-go/OpenVPN/ziti) — Apple gives no stability guarantee, so pin and test on the target OS versions
   (Sonoma/Sequoia, Apple Silicon). x64 Macs are not built (`osx-arm64` only).
-- Member-only: this client joins and full-tunnels its own traffic (every connection); it does not act as a mesh exit
+- Member-only: this client joins and full-tunnels its own traffic (the default — [mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out); it does not act as a mesh exit
   gateway (no NAT/forwarding) — that is the Linux node agent / server's job. `--exit-node` is refused with that
   reason and `state.exitNode` stays `false`.
 - No menu-bar status item; management is the web UI.

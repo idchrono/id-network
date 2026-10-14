@@ -145,6 +145,7 @@ public sealed class DesktopApp
             profile = e.ProfileLabel,
             stealth = e.Stealth,
             exitNode = e.ExitNode,
+            meshOnly = e.MeshOnly, // plan mesh-only-mode: the LIVE session's mode — a mid-session checkbox flip does not change what a connected session displays (the setting applies at next connect)
             overlayIp = e.OverlayIp?.ToString(),
             subnet = e.Subnet,
             serverVersion = e.ServerVersion,
@@ -362,8 +363,10 @@ public sealed class DesktopApp
         return ImportConfig(cfg.ToJson());
     }
 
-    /// <summary>Connect using the active (or given) profile. Every connection is full tunnel — all traffic routes
-    /// through the mesh's advertised exit node. Returns an error message or null when connecting.</summary>
+    /// <summary>Connect using the active (or given) profile. Connections are full tunnel (all traffic routes
+    /// through the mesh's advertised exit node) unless the machine-wide mesh-only mode is on — plan mesh-only-mode:
+    /// then the session joins the mesh with zero host footprint and peers are reachable by overlay IP only.
+    /// Returns an error message or null when connecting.</summary>
     public string? RequestConnect(string? profileId = null)
     {
         string? target;
@@ -421,7 +424,10 @@ public sealed class DesktopApp
                                                                                                                                          // Plan gateway-doh-dns: the CLI flag ANDs with the machine-local file; both default on.
             ServeMeshDns: ServeMeshDns && GatewayDns.Enabled, MeshDohUrl: MeshDohUrl,
             // Plan client-dns-modes: this machine's DNS egress (Routing → DNS) — one choice for every profile; never set → direct DoH.
-            DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider));
+            DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider,
+            // Plan mesh-only-mode: the machine-wide "Full tunnel" checkbox, read at connect time — mesh-only sessions
+            // skip every platform routing/DNS call (zero host footprint) and conflict with the exit-node role.
+            MeshOnly: Routing.MeshOnly));
         if (err is null)
         {
             PersistSelection(p.Id);

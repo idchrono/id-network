@@ -128,6 +128,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("idle", root.GetProperty("state").GetString());
         Assert.False(string.IsNullOrEmpty(root.GetProperty("appVersion").GetString()));
         Assert.Equal(0, root.GetProperty("peers").GetArrayLength());
+        Assert.False(root.GetProperty("meshOnly").GetBoolean()); // plan mesh-only-mode: idle → no live session, so the default (full tunnel) is reported
         Assert.False(root.TryGetProperty("overlayIp", out _)); // null properties are omitted
         Assert.False(root.TryGetProperty("profile", out _));
     }
@@ -283,7 +284,7 @@ public class DesktopWebApiTests : IAsyncLifetime
             var p = doc.RootElement.GetProperty("profile");
             Assert.Equal("office", p.GetProperty("name").GetString());
             Assert.True(p.GetProperty("stealth").GetBoolean());
-            Assert.False(p.TryGetProperty("fullTunnel", out _)); // full tunnel is unconditional — never a profile field
+            Assert.False(p.TryGetProperty("fullTunnel", out _)); // the connect-mode choice is machine-wide (/api/routing fullTunnel) — never a profile field
             id = p.GetProperty("id").GetString()!;
         }
 
@@ -705,6 +706,50 @@ public class DesktopWebApiTests : IAsyncLifetime
         {
             Assert.Equal("tunnel-doh", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing…
             Assert.Equal("https://dns.example/dns-query", doc.RootElement.GetProperty("dohProvider").GetString());
+        }
+    }
+
+    // ---- /api/routing: full-tunnel/mesh-only connect choice (plan mesh-only-mode) ----------------
+
+    [Fact]
+    public async Task Routing_Full_Tunnel_Slot_Sets_On_Present_And_Keeps_On_Absent()
+    {
+        // a fresh store reads the default: full tunnel ON (a pre-feature file has no key at all)
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.True(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
+        }
+
+        // present sets — unticking the box persists mesh-only…
+        var off = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":false}""");
+        Assert.Equal(HttpStatusCode.OK, off.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.False(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
+        }
+
+        // …absent keeps — a body without the key (another section's save) cannot flip the choice back…
+        var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{}""");
+        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.False(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
+        }
+
+        // …and ticking it back on lands as true
+        var on = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":true}""");
+        Assert.Equal(HttpStatusCode.OK, on.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.True(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
+        }
+
+        // a wrong-typed value is a 400 (same contract as every other slot) and leaves the stored choice untouched
+        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":"yes"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.True(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
         }
     }
 
