@@ -4,7 +4,7 @@ title: Exit-node domain routing (per-domain exit rules)
 description: Steer full-tunnel egress to different gateways by destination domain — user regex rules plus a persisted default, hot-reloaded without reconnect.
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-13T12:00:00Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
 sources:
   - id: plan
     resource: plans/archive/features/exit-node-domain-rules.md
@@ -74,6 +74,7 @@ The mesh only ever sees IPs; domains enter through **client-side DNS observation
 
 # Dependencies & scope
 
+- A **mesh-only** session ([mesh-only mode](mesh-only-mode.md) — the Connection page's "Full tunnel" checkbox off) ignores this feature ENTIRELY, exactly like an exit-node session ignores it for its own flows: the stored default, rules, groups and the observation wish never apply (no carve-in routes, resolver zone-only, no redirection), and the Routing page's rules/groups/observation controls disable while the setting is off — values kept, not applied.
 - The DNS redirection is on **all three desktop platforms** (plan [desktop-platform-parity](../../../plans/archive/features/desktop-platform-parity.md)): Linux via the iptables IDNETDNS chain ([dns-redirect](../system-dns/dns-redirect.md)), macOS via a marker block in /etc/pf.conf — stub-resolver hosts only, the macOS norm: mDNSResponder at 127.0.0.53 ([pf form](../system-dns/pf-dns-redirect.md)) — and Windows by pointing EVERY up DNS-carrying adapter's server list at the resolver's actual loopback address (documented powershell cmdlet, :53 bind-fallback chain with a 127.0.0.5x marker alias) with exact per-adapter snapshot/restore + state-file crash recovery, no kernel-mode code ([win-dns-override](../system-dns/win-dns-override.md)). A platform that cannot redirect refuses by name (`SetupDnsRedirect` throws) — its persisted *default* still applies, and settings/UI/CLI are shared across all three platforms.
 - No protocol or server changes: gateways are ordinary advertised exit nodes.
 - The gateway value may also be the `local` sentinel — "this machine's own internet" as an exit destination; its per-destination kernel routing is a separate feature built on this one's map + policy ([local exit node](local-exit-node.md)).

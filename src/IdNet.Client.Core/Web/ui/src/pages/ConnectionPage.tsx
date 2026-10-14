@@ -10,6 +10,9 @@ import { LOCAL_EXIT, dnsModeLineView, localExitSupported } from "../utils";
 
 const DNS_PRESETS = ["cloudflare", "google", "adguard"];
 
+// Plan mesh-only-mode: the one hint every gated surface shows while the "Full tunnel" box is off.
+const MESH_ONLY_HINT = "mesh only — internet, DNS and exit routing are untouched";
+
 export default function ConnectionPage({ hidden }: { hidden: boolean }) {
   const { s, d, api, toast, refreshProfiles, pushSelection, doConnect, selectGateway } = useClient();
   const [modal, setModal] = useState<null | { kind: "profile"; profile?: Profile } | { kind: "import" }>(null);
@@ -23,6 +26,10 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
   const active = st.activeGateway || null;
   // Plan local-exit-node: the panel is also where you pick "this device" — so it shows even with zero mesh gateways when this OS can do per-destination routing.
   const panelVisible = up && (gateways.length > 0 || localExitSupported(st.platform));
+  // Plan mesh-only-mode: the checkbox is the machine-wide SETTING (applies at the next connect); the live session's mode
+  // is st.meshOnly — while connected the two can disagree (a mid-session flip), which the modePending note explains.
+  const meshOnlySet = !s.fullTunnel;
+  const modePending = up && !!st.meshOnly !== meshOnlySet;
 
   const gwSelectValue = active && (active === LOCAL_EXIT || gateways.some((g) => g.nodeId === active)) ? active : "";
   let gatewayStatus = "";
@@ -43,7 +50,9 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
   const summary = p
     ? `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
       (st.exitNode ? " · EXIT NODE" : "") +
-      (up ? " · full tunnel" : "") +
+      // plan mesh-only-mode: keys off the LIVE session's mode (st.meshOnly), NOT the checkbox — a mid-session flip
+      // must not change what a connected session displays until reconnect
+      (up ? (st.meshOnly ? " · mesh only" : " · full tunnel") : "") +
       (st.overlayIp ? ` · ${st.overlayIp}/${(st.subnet || "").split("/")[1] || 16}` : "")
     : "";
   const statusText = st.status || (up ? "connected" : "idle");
@@ -56,6 +65,24 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
       toast("profile deleted");
       await refreshProfiles();
     } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+
+  // The "Full tunnel" checkbox (plan mesh-only-mode): optimistic flip, reverted on failure — the same pattern the
+  // Routing page's toggleObserveDns uses. Persisted machine-wide via PUT /api/routing { fullTunnel }; a live session
+  // keeps the mode it connected with (Android parity, MainActivity._fullTunnelCb: applies at the NEXT connect).
+  const toggleFullTunnel = async (on: boolean) => {
+    d({ type: "routing-patch", patch: { fullTunnel: on } });
+    try {
+      await api("/api/routing", { method: "PUT", body: JSON.stringify({ fullTunnel: on }) });
+      toast(
+        on
+          ? "full tunnel on — all traffic through the exit node; applies at the next connect"
+          : "mesh only — peers reachable by overlay IP, nothing else on this machine is touched; applies at the next connect",
+      );
+    } catch (e) {
+      d({ type: "routing-patch", patch: { fullTunnel: !on } }); // revert the box on failure so it never lies about state
       toast((e as Error).message, true);
     }
   };
@@ -100,6 +127,16 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
           >
             {up ? "Disconnect" : busy ? "Connecting…" : "Connect"}
           </button>
+          {/* plan mesh-only-mode: label text is the Android checkbox's verbatim (MainActivity.cs:59) */}
+          <label htmlFor="full-tunnel-cb" title="machine-wide, stored in routing.json — applies at the next connect">
+            <input
+              id="full-tunnel-cb"
+              type="checkbox"
+              checked={s.fullTunnel}
+              onChange={(e) => void toggleFullTunnel(e.target.checked)}
+            />{" "}
+            Full tunnel (all traffic through the exit node)
+          </label>
         </div>
 
         <p id="summary" className="dim mono">
@@ -115,6 +152,13 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
         >
           {dnsLine?.text || ""}
         </p>
+        {modePending && (
+          // plan mesh-only-mode: connected and the checkbox disagrees with the live session's mode
+          <p id="mode-pending-note" className="dim hint">
+            the “Full tunnel” choice changed mid-session — the live session keeps the mode it connected with; the new
+            mode applies at the next connect
+          </p>
+        )}
         <table id="profiles">
           <thead>
             <tr>
@@ -150,7 +194,9 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
         </p>
       </section>
 
-      <section className="card-block" id="gateway-panel" style={panelVisible ? undefined : { display: "none" }}>
+      {/* plan mesh-only-mode: while the setting is off the panel hides (same display:none technique as panelVisible)
+          with the dim hint in its place — the stored exit-node pick is untouched */}
+      <section className="card-block" id="gateway-panel" style={panelVisible && !meshOnlySet ? undefined : { display: "none" }}>
         <h2>Exit Node</h2>
         <div className="net-head">
           <span className="dim">
@@ -185,8 +231,9 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
           no exit-nodes in the mesh right now — traffic can still go out via this device's own internet.
         </p>
       </section>
+      {meshOnlySet && <p className="dim hint">{MESH_ONLY_HINT}</p>}
 
-      <DnsCard />
+      <DnsCard meshOnly={meshOnlySet} />
 
       <UpdatesCard />
 
@@ -198,8 +245,10 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
 
 // The Connection page's DNS card (plan client-dns-modes; still stored via /api/routing): machine-wide DNS egress.
 // Form values are page-local drafts — synced from the store whenever it was re-fetched (routingRev), exactly the moments
-// app.js called renderDnsSettings(); a failed save leaves the draft untouched.
-function DnsCard() {
+// app.js called renderDnsSettings(); a failed save leaves the draft untouched. While mesh-only is set (plan
+// mesh-only-mode) the card hides with the dim hint — the control ids stay in the DOM and the stored mode/provider are
+// untouched (no auto-clear); a mesh-only session never redirects DNS anyway.
+function DnsCard({ meshOnly }: { meshOnly: boolean }) {
   const { s, d, api, toast } = useClient();
 
   const presetOf = (provider: string) => (DNS_PRESETS.includes(String(provider || "cloudflare").toLowerCase()) ? String(provider).toLowerCase() : "custom");
@@ -230,52 +279,55 @@ function DnsCard() {
   };
 
   return (
-    <section className="card-block">
-      <h2>DNS</h2>
-      <div className="net-head">
-        <span className="dim">
-          Where foreign-name lookups go while connected — one machine-wide choice for every profile (<code>*.idnet</code>{" "}
-          always resolves from the mesh)
-        </span>
-        <span className="spacer"></span>
-        <button id="save-dns" className="primary" onClick={() => void save()}>
-          save
-        </button>
-      </div>
-      <div className="field">
-        <label>DNS for foreign names</label>
-        <select id="dns-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
-          <option value="direct-doh">DoH, direct — from this machine's own connection (default)</option>
-          <option value="tunnel-doh">DoH through the mesh — leaves from the exit gateway</option>
-          <option value="gateway">Served by the exit gateway (DNS rides the tunnel)</option>
-        </select>
-      </div>
-      <div className="field" id="dns-provider-box" style={mode === "gateway" ? { display: "none" } : undefined}>
-        {/* gateway mode has no provider choice */}
-        <label>DoH provider</label>
-        <select id="dns-provider" value={preset} onChange={(e) => setPreset(e.target.value)}>
-          <option value="cloudflare">cloudflare</option>
-          <option value="google">google</option>
-          <option value="adguard">adguard</option>
-          <option value="custom">custom URL…</option>
-        </select>
-        <input
-          id="dns-provider-url"
-          className={preset === "custom" ? undefined : "hidden"}
-          placeholder="https://dns.example/dns-query"
-          spellCheck="false"
-          style={{ marginTop: 6 }}
-          value={customUrl}
-          onChange={(e) => setCustomUrl(e.target.value)}
-        />
-      </div>
-      <p className="dim hint">
-        Machine-local (<code>~/.config/idnet/routing.json</code>) and applied at connect time — a live session keeps the
-        mode it connected with, so reconnect after saving. Not per profile: DNS egress shapes every connection this device
-        makes. Direct DoH: lookups are attributed to this machine's IP at the provider; your ISP only sees TLS to it.
-        Gateway: the pre-DoH path (needs a Dns-capable exit node).
-      </p>
-    </section>
+    <>
+      <section className="card-block" style={meshOnly ? { display: "none" } : undefined}>
+        <h2>DNS</h2>
+        <div className="net-head">
+          <span className="dim">
+            Where foreign-name lookups go while connected — one machine-wide choice for every profile (<code>*.idnet</code>{" "}
+            always resolves from the mesh)
+          </span>
+          <span className="spacer"></span>
+          <button id="save-dns" className="primary" onClick={() => void save()}>
+            save
+          </button>
+        </div>
+        <div className="field">
+          <label>DNS for foreign names</label>
+          <select id="dns-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
+            <option value="direct-doh">DoH, direct — from this machine's own connection (default)</option>
+            <option value="tunnel-doh">DoH through the mesh — leaves from the exit gateway</option>
+            <option value="gateway">Served by the exit gateway (DNS rides the tunnel)</option>
+          </select>
+        </div>
+        <div className="field" id="dns-provider-box" style={mode === "gateway" ? { display: "none" } : undefined}>
+          {/* gateway mode has no provider choice */}
+          <label>DoH provider</label>
+          <select id="dns-provider" value={preset} onChange={(e) => setPreset(e.target.value)}>
+            <option value="cloudflare">cloudflare</option>
+            <option value="google">google</option>
+            <option value="adguard">adguard</option>
+            <option value="custom">custom URL…</option>
+          </select>
+          <input
+            id="dns-provider-url"
+            className={preset === "custom" ? undefined : "hidden"}
+            placeholder="https://dns.example/dns-query"
+            spellCheck="false"
+            style={{ marginTop: 6 }}
+            value={customUrl}
+            onChange={(e) => setCustomUrl(e.target.value)}
+          />
+        </div>
+        <p className="dim hint">
+          Machine-local (<code>~/.config/idnet/routing.json</code>) and applied at connect time — a live session keeps the
+          mode it connected with, so reconnect after saving. Not per profile: DNS egress shapes every connection this device
+          makes. Direct DoH: lookups are attributed to this machine's IP at the provider; your ISP only sees TLS to it.
+          Gateway: the pre-DoH path (needs a Dns-capable exit node).
+        </p>
+      </section>
+      {meshOnly && <p className="dim hint">{MESH_ONLY_HINT}</p>}
+    </>
   );
 }
 

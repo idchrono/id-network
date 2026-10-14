@@ -22,7 +22,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Clients (`clients/`)
 
-* [Linux desktop client](clients/desktop-client.md) — Profiles, embedded web UI, service mode, full-tunnel connections (all traffic via the mesh's advertised exit node), runtime exit-node selection, local DNS resolver
+* [Linux desktop client](clients/desktop-client.md) — Profiles, embedded web UI, service mode, full-tunnel connections (all traffic via the mesh's advertised exit node; machine-wide mesh-only opt-out), runtime exit-node selection, local DNS resolver
 * [macOS client](clients/macos-client.md) — The same client on Darwin: utun TUN, ifconfig/route full tunnel (/1 default split + escape route), `/etc/resolver` mesh DNS, launchd service; shares `IdNet.Client.Core` with the Linux client and refuses the exit-node role by name
 * [Windows client](clients/windows-client.md) — The same client on Windows: Wintun TUN (pre-signed driver via wintun.dll), IP Helper API full tunnel (/1 split + server escape, LUID from the open handle), LocalSystem service mode, `idnet://` registry scheme; cross-builds from any host as plain net10.0
 * [Android client](clients/android-client.md) — .NET for Android client with platform-specific TUN, exit-node selection, server-controlled DNS via in-place VpnService rebuilds, in-session auto-reconnect with dead-on-arrival detection and a TUN liveness self-test, one-time join-link flow
@@ -32,8 +32,9 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [Exit-node domain routing](features/exit-routing/exit-node-domain-routing.md) — Per-domain regex rules + default steer full-tunnel egress across gateways; hot-reloaded, DNS observation on all three desktop platforms
 * [Domain capture mode (observe-only)](features/exit-routing/domain-capture-mode.md) — Observe DNS with zero exit rules, record every resolved domain per session, bulk-create rules from what was captured
 * [Local exit node (direct internet)](features/exit-routing/local-exit-node.md) — "local" as a first-class exit choice: per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh
+* [Mesh-only mode ("Full tunnel" checkbox)](features/exit-routing/mesh-only-mode.md) — Machine-wide opt-out of full tunnel: zero host footprint, peers reachable by overlay IP only; stored exit rules, DNS mode and observation ignored; applied at the next connect, refused together with the exit-node role
 * [LAN access through an exit node](features/exit-routing/lan-subnet-access.md) — reach the physical LAN behind a gateway: manual CIDR declaration, `LanSubnets` directory propagation, subnet-aware pick + into-tunnel rules for LOCAL-default (v1 Linux full tunnel)
-* [Routing settings store (routing.json)](features/exit-routing/routing-settings.md) — Machine-local routing file: LAN-bypass subnets, machine-wide DNS egress keys + exit-node block, watcher-hot-reloaded into live sessions
+* [Routing settings store (routing.json)](features/exit-routing/routing-settings.md) — Machine-local routing file: LAN-bypass subnets, machine-wide DNS egress keys, the full-tunnel/mesh-only connect choice + exit-node block, watcher-hot-reloaded into live sessions
 * [macOS exit-node NAT (pf)](features/exit-routing/pf-nat.md) — Marker block in /etc/pf.conf: NATs the overlay space out the WAN + passes its flows — the pf twin of Linux' MASQUERADE
 
 ## Feature: system-DNS redirection (`features/system-dns/`)

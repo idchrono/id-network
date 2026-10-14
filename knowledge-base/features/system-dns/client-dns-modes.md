@@ -4,7 +4,7 @@ title: Client DNS egress modes (direct-doh / tunnel-doh / gateway)
 description: Machine-wide choice of where a full-tunnel desktop client's foreign-name lookups go — DoH from the machine itself (default), DoH through the mesh, or gateway-served DNS — with the provider pinned at connect as recursion guard and no plaintext fallback.
 tags: [client, dns, doh, linux, macos, windows]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-13T12:00:00Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
 sources:
   - id: plan
     resource: plans/archive/features/client-dns-modes.md
@@ -65,7 +65,10 @@ what happens to every other name, and whether system DNS is redirected through t
 | `tunnel-doh` | same | redirected (always) | DoH through the mesh, leaving from the exit gateway | the gateway's IP |
 | `gateway` | zone-only, or forwarding to the captured upstreams while observation is wished | redirected only for observation | :53 rides the TUN; `MeshNode` steers it to a Dns-capable exit node ([gateway-served DNS](../../../README.md#dns-exit-node-served)) | the exit node's IP (its own provider choice) |
 
-An exit-node session never full-tunnels itself: zone-only resolver, no redirection, the mode is ignored. No protocol or
+An exit-node session never full-tunnels itself: zone-only resolver, no redirection, the mode is ignored. A **mesh-only**
+session ([mesh-only mode](../exit-routing/mesh-only-mode.md) — the Connection page's "Full tunnel" checkbox off) forces
+the exact same shape regardless of the stored mode: effective `gateway` (reported as such by `DnsStatus.DnsMode`), no
+provider pre-resolution or pin at connect, no re-pin loop, zone-only resolver, no redirection. No protocol or
 server changes — the choice is purely client-side machine state and the wire format is untouched. Android is out of scope (v1).
 
 # Settings & API

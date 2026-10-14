@@ -4,7 +4,7 @@ title: System-DNS redirection (IDNETDNS nat chain)
 description: Named iptables nat chain redirecting the host's own DNS to the local resolver, with mark + overlay loop avoidance.
 tags: [core, linux, dns, iptables]
 status: stable
-generated: { by: agent/opencode-qwen3.8-27b, at: 2026-10-07T14:00:00Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
 sources:
   - id: impl
     resource: src/IdNet.Core/Net/DnsRedirect.cs
@@ -13,7 +13,7 @@ sources:
 
 # Purpose
 
-Make the machine use its local resolver (`127.0.0.1:<port>`) for DNS without any resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed for EVERY session in a DoH [client DNS mode](client-dns-modes.md) (`direct-doh` — the default — or `tunnel-doh`), and in `gateway` mode while [per-domain exit routing](../exit-routing/exit-node-domain-routing.md) WISHES observation (rules present, or observe-only [capture mode](../exit-routing/domain-capture-mode.md) with zero rules); removed on disconnect and by crash recovery (`cleanup-routing`). In the DoH modes the resolver has no UDP upstreams at all (DoH is 443, not redirected); the stub-escape rule below is still derived from the captured upstreams when present.
+Make the machine use its local resolver (`127.0.0.1:<port>`) for DNS without any resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed for EVERY session in a DoH [client DNS mode](client-dns-modes.md) (`direct-doh` — the default — or `tunnel-doh`), and in `gateway` mode while [per-domain exit routing](../exit-routing/exit-node-domain-routing.md) WISHES observation (rules present, or observe-only [capture mode](../exit-routing/domain-capture-mode.md) with zero rules); NEVER for a [mesh-only](../exit-routing/mesh-only-mode.md) session — its resolver is forced zone-only and the host keeps its own DNS untouched, whatever the stored mode says. Removed on disconnect and by crash recovery (`cleanup-routing`). In the DoH modes the resolver has no UDP upstreams at all (DoH is 443, not redirected); the stub-escape rule below is still derived from the captured upstreams when present.
 
 # Design
 

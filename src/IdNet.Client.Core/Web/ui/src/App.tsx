@@ -89,6 +89,7 @@ export default function App() {
           observeDns: data.observeDns === true, // missing key (pre-feature file) reads as off
           dnsMode: data.dnsMode || "direct-doh", // missing key (pre-move file) reads as the default
           dohProvider: data.dohProvider || "cloudflare",
+          fullTunnel: data.fullTunnel !== false, // plan mesh-only-mode: missing key (pre-feature file) reads as ON — exactly the historical behavior
           exitDefault: (data.exitNodes && data.exitNodes.default) || "",
           exitGroups: canon.groups,
           exitRules: canon.rules,

@@ -38,6 +38,10 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
 
   const st = s.st;
   const gateways = st.gateways || [];
+  // Plan mesh-only-mode: while the Connection page's "Full tunnel" box is off, everything exit-routing/DNS-observation
+  // is inert — the engine ignores the default, the rules and the observation wish. The controls disable (with the dim
+  // hint below) but NO stored value is dropped: flipping the box back on restores exactly what was configured.
+  const meshOnly = !s.fullTunnel;
 
   // A deleted group's pick must not linger in the target selector (vanilla rebuilt the options and kept prev only if present).
   const capGroupExists = !capGroup || s.exitGroups.some((g) => g.name === capGroup);
@@ -159,6 +163,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
               value={r.pattern}
               placeholder="example\.ru|mail\."
               spellCheck="false"
+              disabled={meshOnly}
               onChange={(e) => d({ type: "update-exit-rule", i: idx, patch: { pattern: e.target.value } })}
             />
           </td>
@@ -169,6 +174,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
               <select
                 className="er-gateway"
                 value={r.gateway}
+                disabled={meshOnly}
                 onChange={(e) => d({ type: "update-exit-rule", i: idx, patch: { gateway: e.target.value } })}
               >
                 <LocalExitOption platform={st.platform} />
@@ -181,7 +187,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
             </td>
           )}
           <td className="row-actions">
-            <button className="danger" onClick={() => d({ type: "delete-exit-rule", i: idx })}>
+            <button className="danger" disabled={meshOnly} onClick={() => d({ type: "delete-exit-rule", i: idx })}>
               delete
             </button>
           </td>
@@ -325,22 +331,30 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
             is selected on the Connection page)
           </span>
           <span className="spacer"></span>
-          <button id="new-group" className="ghost" onClick={() => setShowNewGroup(true)}>
+          <button id="new-group" className="ghost" disabled={meshOnly} onClick={() => setShowNewGroup(true)}>
             + new group
           </button>
-          <button id="add-exit-rule" className="ghost" onClick={() => d({ type: "add-exit-rule" })}>
+          <button id="add-exit-rule" className="ghost" disabled={meshOnly} onClick={() => d({ type: "add-exit-rule" })}>
             + add rule
           </button>
-          <button id="save-exit-nodes" className="primary" onClick={() => void saveExitNodes()}>
+          <button id="save-exit-nodes" className="primary" disabled={meshOnly} onClick={() => void saveExitNodes()}>
             save
           </button>
         </div>
+
+        {meshOnly && (
+          <p className="dim hint">
+            mesh only — per-domain exit routing, groups and DNS observation are ignored while “Full tunnel” is off (the
+            Connection page); rules are kept, not applied
+          </p>
+        )}
 
         <label style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12 }}>
           <input
             type="checkbox"
             id="exit-enabled"
             checked={s.exitEnabled}
+            disabled={meshOnly}
             onChange={(e) => void toggleExitEnabled(e.target.checked)}
           />{" "}
           per-domain exit routing{" "}
@@ -419,6 +433,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
               type="checkbox"
               id="observe-dns"
               checked={s.observeDns}
+              disabled={meshOnly}
               onChange={(e) => void toggleObserveDns(e.target.checked)}
             />{" "}
             observe-only capture{" "}
@@ -465,6 +480,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
             <button
               id="capture-add"
               className="primary"
+              disabled={meshOnly} // plan mesh-only-mode: it writes + saves rules — the editor is inert while mesh-only
               onClick={() => void addSelectedToRules({ groupName: capGroup, gateway: capGw })}
             >
               add selected to rules
@@ -544,6 +560,7 @@ function GroupHeaderRow({
 }) {
   const { s, d, toast } = useClient();
   const [nameDraft, setNameDraft] = useState(g.name);
+  const meshOnly = !s.fullTunnel; // plan mesh-only-mode: the group editor is inert while mesh-only — kept, not applied
 
   useEffect(() => {
     setNameDraft(g.name);
@@ -572,6 +589,7 @@ function GroupHeaderRow({
             value={nameDraft}
             placeholder="group name (e.g. Youtube Video)"
             spellCheck="false"
+            disabled={meshOnly}
             onChange={(e) => setNameDraft(e.target.value)}
             onBlur={commit}
             onKeyDown={(e) => {
@@ -582,6 +600,7 @@ function GroupHeaderRow({
           <select
             className="er-gateway er-ggw"
             value={g.gateway}
+            disabled={meshOnly}
             onChange={(e) => d({ type: "set-group-gateway", uid: g.uid, gateway: e.target.value })}
           >
             <LocalExitOption platform={s.st.platform} />
@@ -593,6 +612,7 @@ function GroupHeaderRow({
           </select>
           <button
             className="ghost"
+            disabled={meshOnly}
             onClick={() =>
               // a manual pattern straight into this group's block (gateway inherited from the header)
               d({ type: "add-rules", rules: [{ id: "", pattern: "", gateway: g.gateway, group: g.name }] })
@@ -600,7 +620,7 @@ function GroupHeaderRow({
           >
             + pattern
           </button>
-          <button className="danger ghost" onClick={onDelete}>
+          <button className="danger ghost" disabled={meshOnly} onClick={onDelete}>
             delete group
           </button>
         </div>

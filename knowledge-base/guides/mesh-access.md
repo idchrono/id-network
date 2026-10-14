@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs, split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-10-14T09:36:27Z }
+generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
 ---
 
 # Accessing mesh peers & per-peer access rules (plan `mesh-inter-device-access`)
@@ -19,17 +19,20 @@ run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — direct P2P with re
 
 ## Split vs full tunnel
 
-The desktop clients connect as **full tunnel** unconditionally; the choice below applies to the Android client,
-which offers both modes:
+The desktop clients connect as **full tunnel** by default; their machine-wide "Full tunnel" checkbox (Connection page —
+[mesh-only mode](../features/exit-routing/mesh-only-mode.md)) opts out and leaves the desktop with the overlay-ranges-only
+shape Android's split mode has. The choice below applies to the Android client, which offers both modes:
 
 | Mode | What reaches peers directly | Notes |
 | --- | --- | --- |
 | **Split** (default on Android) | Traffic to `100.64/16` + `100.65/16` overlay ranges only | Everything else goes out the normal network interface. SSH/RDP apps must be in the VPN's allowed-apps list, or they bypass the tunnel entirely (see below). |
-| **Full tunnel** | All traffic; non-mesh destinations ride an exit gateway | Peer-to-peer traffic behaves identically to split mode — it is still addressed straight at the peer. Only *internet* egress changes. This is what every desktop connection does. |
+| **Full tunnel** | All traffic; non-mesh destinations ride an exit gateway | Peer-to-peer traffic behaves identically to split mode — it is still addressed straight at the peer. Only *internet* egress changes. This is every desktop connection's default. |
 
 DNS works in both modes: the client points its resolver at the mesh's served endpoint (Linux desktop via a local
 `IDNETDNS` redirect, macOS via `/etc/resolver/idnet`, Android via the VPN builder), so `*.idnet` names resolve wherever you are — as long as the
-**gateway is registered**; without it members keep their normal DNS and mesh names simply don't resolve.
+**gateway is registered**; without it members keep their normal DNS and mesh names simply don't resolve. Desktop
+**mesh-only** is the exception: the system DNS is never touched, so `*.idnet` names do NOT resolve there by design —
+peers are reachable by their overlay IPs only.
 
 ## Finding peers' addresses
 
@@ -105,8 +108,10 @@ edits the JSON file directly, which is why it works even when you want a rule ap
    (ping) is dropped by a wildcard *block* even when some ports are allowed — test with an in-range TCP service first
    (`nc -vz peer 22`).
 4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.65.x.y`
-   works but the name doesn't, check that a gateway is registered (mesh DNS only exists while one is) and that your
-   client's resolver redirect is active (`iptables -t nat -nL IDNETDNS` on Linux, `cat /etc/resolver/idnet` on macOS).
+   works but the name doesn't, check that a gateway is registered (mesh DNS only exists while one is), that your
+   client's resolver redirect is active (`iptables -t nat -nL IDNETDNS` on Linux, `cat /etc/resolver/idnet` on macOS),
+   and that the client is not in [mesh-only mode](../features/exit-routing/mesh-only-mode.md) — there names never
+   resolve by design (overlay IPs only).
 5. **Android split-tunnel app filtering**: with an allowed-apps list set, the SSH/RDP *app itself* must be in it —
    otherwise its traffic never enters the VPN and "can't connect" means "never tunneled". Use ALL apps or add the app
    (main screen → Apps…). Full tunnel has no such filter.

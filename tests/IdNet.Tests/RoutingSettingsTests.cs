@@ -1157,4 +1157,172 @@ public class RoutingSettingsTests
             }
         }
     }
+
+    // ---- full-tunnel / mesh-only connect mode (plan mesh-only-mode) ------------------------------------------
+
+    [Fact]
+    public void FullTunnel_Defaults_To_On_And_Persists_Only_An_Explicit_Off()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.True(r.FullTunnel);  // a fresh machine (no key yet) reads as full tunnel ON — pre-feature files keep working…
+            Assert.False(r.MeshOnly);   // …and the consumer-facing name is its negation
+
+            Assert.Null(r.SetFullTunnel(false)); // the user unticks the box…
+            Assert.False(r.FullTunnel);          // …memory flips at once (no reconnect needed to observe it)…
+            Assert.True(r.MeshOnly);
+            Assert.Contains("\"FullTunnel\":false", File.ReadAllText(path)); // …and the file carries the explicit false…
+
+            using (var reloaded = new RoutingSettings(path)) // …which a fresh process reads back as mesh-only
+            {
+                Assert.False(reloaded.FullTunnel);
+                Assert.True(reloaded.MeshOnly);
+            }
+
+            Assert.Null(r.SetFullTunnel(true)); // ticking it back on writes NOTHING — the key leaves the file entirely…
+            Assert.True(r.FullTunnel);
+            Assert.False(r.MeshOnly);
+            Assert.DoesNotContain("FullTunnel", File.ReadAllText(path)); // …so a machine that never unticks keeps the exact old shape
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Legacy_File_Without_The_FullTunnel_Key_Reads_As_On_And_Keeps_Its_Old_Shape()
+    {
+        var path = TempPath();
+        try
+        {
+            // A pre-feature file: only the subnets key — it must read as full tunnel ON…
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"]}""");
+            using (var legacy = new RoutingSettings(path))
+            {
+                Assert.True(legacy.FullTunnel);
+                Assert.False(legacy.MeshOnly);
+            }
+
+            // …and an unrelated save must not start writing a FullTunnel key (the upgrade keeps the file byte-identical).
+            new RoutingSettings(path).SetLocalSubnets(["10.9.8.0/24"]);
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("FullTunnel", raw);
+            Assert.Equal("""{"LocalSubnets":["10.9.8.0/24"]}""", raw);
+
+            Assert.True(new RoutingSettings(path).FullTunnel); // a fresh process still reads ON from the untouched file
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Hand_Edited_FullTunnel_Hot_Reloads_Memory()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            r.SetLocalSubnets(["192.168.1.0/24"]); // create the file so there is something to hand-edit
+            Assert.True(r.FullTunnel);
+
+            // An external writer (the CLI, a hand edit) flips the switch — atomic tmp+move like any editor.
+            File.WriteAllText(path + ".tmp", """{"LocalSubnets":["192.168.1.0/24"],"FullTunnel":false}""");
+            File.Move(path + ".tmp", path, overwrite: true);
+
+            var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
+            while (!r.MeshOnly && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.True(r.MeshOnly);    // the live store picked up the external edit…
+            Assert.False(r.FullTunnel); // …hot: no reconnect, no re-read by anyone else
+
+            // Dropping the key again resets memory to full tunnel ON (the last-good-state rule, applied at the next connect).
+            File.WriteAllText(path + ".tmp", """{"LocalSubnets":["192.168.1.0/24"]}""");
+            File.Move(path + ".tmp", path, overwrite: true);
+            var back = DateTime.UtcNow.AddSeconds(5);
+            while (r.MeshOnly && DateTime.UtcNow < back)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.True(r.FullTunnel);
+            Assert.False(r.MeshOnly);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Static_Save_Preserves_A_Stored_FullTunnel_Off()
+    {
+        var path = TempPath();
+        try
+        {
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.Null(r.SetFullTunnel(false));
+            }
+
+            // The first-start migration's writer must not flip a stored mesh-only choice back to full tunnel.
+            RoutingSettings.Save(path, ["10.0.0.0/8"]);
+
+            using var reloaded = new RoutingSettings(path);
+            Assert.Equal(new[] { "10.0.0.0/8" }, reloaded.LocalSubnets); // …what it was told to write…
+            Assert.False(reloaded.FullTunnel);                          // …without touching the mesh-only choice on disk
+            Assert.True(reloaded.MeshOnly);
+            Assert.Contains("\"FullTunnel\":false", File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void SeedFromLegacyProfiles_Preserves_A_Stored_FullTunnel_Off()
+    {
+        var profiles = TempPath("profiles");
+        var routing = TempPath();
+        try
+        {
+            new RoutingSettings(routing).SetFullTunnel(false); // the machine already runs mesh-only…
+            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"}],"Active":"p1"}""");
+
+            RoutingSettings.SeedFromLegacyProfiles(profiles, routing); // …and a legacy upgrade must not flip it back
+
+            using var r = new RoutingSettings(routing);
+            Assert.False(r.FullTunnel); // the mesh-only choice survived the migration…
+            Assert.True(r.MeshOnly);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, r.DnsMode); // …while the DNS choice was merged in
+            Assert.Equal("google", r.DohProvider);
+        }
+        finally
+        {
+            File.Delete(profiles); if (File.Exists(routing))
+            {
+                File.Delete(routing);
+            }
+        }
+    }
 }
