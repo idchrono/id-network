@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-14
-updated: 2026-10-14
+updated: 2026-10-15
 ---
 
 # Client Web UI Improvements (performance, structure, UX)
+
+## Status: Completed (2026-10-15 — 70cd157)
 
 > Implemented 2026-10-14 (uncommitted) — see Implementation Result below.
 

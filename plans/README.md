@@ -15,9 +15,7 @@ _None open._
 
 ## Tasks
 
-| Task | Description | Blockers |
-|------|-------------|----------|
-| [Client Web UI Improvements](tasks/client-web-ui-improvements.md) | Follow-up to the React port in 6 phases: selector-based store (no whole-app re-render per stats frame) + page split; quick UX fixes (logs follow/filter, sticky error toasts, accessible modal + useConfirm, tab in URL hash, responsive tables); apply-semantics badges + reconnect banner + unsaved-rules guard; exit-rules editor (reorder, server-side `POST /api/routing/check` for .NET regex errors + "test domain"); page polish (status hero, sparkline, peer search, light theme); Vitest/ESLint + stale-bundle check. | Implemented 2026-10-14 (uncommitted) — manual browser checks remain (Profiler on a live client, 480 px, light-theme contrast, beforeunload, live reconnect, self-update overlay) and `Web/static/index.html` must be regenerated via `scripts/ui-build.sh` |
+_None open._
 
 
 ## Bugs
@@ -30,6 +28,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Client Web UI Improvements](archive/tasks/client-web-ui-improvements.md) | task | 2026-10-15 (70cd157; Web/static/index.html regeneration via scripts/ui-build.sh plus live-browser checks — Profiler, 480 px, light-theme contrast, beforeunload, live reconnect, self-update overlay — remain as deployment-time verification) |
 | [Mesh-only connection mode ("Full tunnel" checkbox)](archive/features/mesh-only-mode.md) | feature | 2026-10-14 (f27bec5; per-platform manual mesh-only host verification remains as deployment-time verification) |
 | [Access rules: "All nodes" wildcard rule](archive/features/access-rules-all-nodes.md) | feature | 2026-10-14 (8c578d3; live browser check of the modal/ALL NODES row and effective-toggle end-to-end on a two-device mesh remain as deployment-time verification) |
 | [DNS codec rejects responses with chained compression pointers](archive/bugs/dns-pointer-chain-parse-failure.md) | bug | 2026-10-14 (38562a3; live client-restart dig check remains as deployment-time verification) |
