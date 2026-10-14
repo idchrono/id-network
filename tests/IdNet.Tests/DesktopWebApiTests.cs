@@ -589,6 +589,43 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
     }
 
+    [Fact]
+    public async Task Access_Rule_All_Nodes_Wildcard_Roundtrip_And_The_Policy_Follows()
+    {
+        // the all-nodes sentinel: one rule covering every mesh peer (plan access-rules-all-nodes)
+        var res = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "*", action = "block" });
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+        string id;
+        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
+        {
+            var r = doc.RootElement.GetProperty("rule");
+            id = r.GetProperty("id").GetString()!;
+            Assert.Equal("*", r.GetProperty("nodeId").GetString());
+        }
+
+        // list shows it back verbatim
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/access-rules")).Content.ReadAsStringAsync()))
+        {
+            var listed = doc.RootElement.GetProperty("rules").EnumerateArray().Single();
+            Assert.Equal("*", listed.GetProperty("nodeId").GetString());
+        }
+
+        // while it exists the shared policy denies arbitrary peers on any port
+        var p = _app.AccessRules.Policy;
+        Assert.False(p.IsAllowed("aabbccddeeff00112233445566778899", 80));
+        Assert.False(p.IsAllowed("deadbeefcafe", 22));
+
+        // an exact-node allow outranks the wildcard: that one node is re-permitted, everyone else stays blocked
+        var allow = await SendAsync(HttpMethod.Post, "/api/access-rules", new { nodeId = "1234567890abcdef", action = "allow" });
+        Assert.Equal(HttpStatusCode.Created, allow.StatusCode);
+        Assert.True(p.IsAllowed("1234567890abcdef", 80));
+        Assert.False(p.IsAllowed("aabbccddeeff00112233445566778899", 80));
+
+        // DELETE by rule id removes only the wildcard — arbitrary peers are allowed again (the exact allow is now moot)
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, $"/api/access-rules/{id}")).StatusCode);
+        Assert.True(p.IsAllowed("aabbccddeeff00112233445566778899", 80));
+    }
+
     // ---- /api/routing: exit-node rules + groups (plan exit-node-rule-groups) -------------------
 
     [Fact]

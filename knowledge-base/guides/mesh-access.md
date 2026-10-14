@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs, split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-25T14:00:00Z }
+generated: { by: agent/qwen3.8, at: 2026-10-14T09:36:27Z }
 ---
 
 # Accessing mesh peers & per-peer access rules (plan `mesh-inter-device-access`)
@@ -35,8 +35,10 @@ DNS works in both modes: the client points its resolver at the mesh's served end
 
 - **Desktop web UI** → *Devices*: name, overlay IP, DNS name, online/offline (a peer counts as online while its session
   is live or has had authenticated traffic within the stale-session window), plus copy buttons for the overlay IP, the
-  SSH command (`ssh user@<dns>` — replace `user`), and a per-peer **block/unblock** toggle. *Access rules* table below it:
-  add (node id + allow/block + optional ports) / delete.
+  SSH command (`ssh user@<dns>` — replace `user`), and a per-peer **block/unblock** toggle reflecting the *effective* state
+  (a peer covered only by an all-nodes block reads as blocked; toggling it creates a per-peer exception rule). Below that:
+  the *Access rules* table: add (node id, or tick **all nodes**, + allow/block + optional ports) / delete; wildcard rows
+  show an **ALL NODES** badge instead of a hex id.
 - **CLI**: `idnet-client-linux peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-client-mac peers` on macOS — same
   command, shared code) — reads the running instance's web API
   (default port 8788; the token is printed at startup).
@@ -44,18 +46,23 @@ DNS works in both modes: the client points its resolver at the mesh's served end
 
 ## Per-peer access rules — semantics
 
-A rule says what traffic **from this machine to one peer** (identified by its node id hex) may do, optionally restricted
-to destination port ranges. Rules are enforced on the sending side only, in `MeshNode.OnTunPacketAsync`, and only for
-traffic addressed to a specific member (`directPeerHit`) — exit-gateway routing (full tunnel / DNS via exit) is never
-rule-checked.
+A rule says what traffic **from this machine to one peer** (identified by its node id hex) — or, with the `"*"` all-nodes
+sentinel, **to every mesh peer at once** — may do, optionally restricted to destination port ranges. Rules are enforced on
+the sending side only, in `MeshNode.OnTunPacketAsync`, and only for traffic addressed to a specific member
+(`directPeerHit`) — exit-gateway routing (full tunnel / DNS via exit) is never rule-checked.
 
-Matching (`PeerAccessPolicy.Evaluate`):
+Matching (`PeerAccessPolicy.Evaluate`) picks the most specific applicable rule — node scope first, then ports:
 
-1. Only rules whose node id matches (case-insensitive) participate.
-2. A wildcard rule (no ports) applies to every protocol/port; a range rule only when the packet carries a TCP/UDP port
-   inside one of its ranges — **portless traffic (ICMP, raw IP) can never match a range rule**.
-3. Most specific wins: an explicit range hit beats any wildcard. At equal specificity **Block beats Allow** (deny on
-   ambiguity). No matching rule = allowed.
+1. A rule applies when its node id matches the peer's (case-insensitive) **or** is the all-nodes sentinel `"*"` — one
+   rule covering every mesh peer at once, including devices that join later. Node ids are public-key hex (`[0-9a-f]`), so
+   `"*"` can never collide with a real id; hand-edited JSON may pad it with whitespace (matching trims). The sentinel is
+   enforced on every platform sharing `PeerAccessPolicy`, Android included — its UI just has no way to create such rules.
+2. **An exact-node rule always outranks an all-nodes one, regardless of action**: any applicable exact match decides and
+   `"*"` rules are never consulted for that packet; a non-matching exact rule (port miss) does not suppress the fallback.
+3. Within each node scope port specificity applies: an explicit range hit beats a wildcard (no ports = every protocol/
+   port), and a range rule only matches when the packet carries a TCP/UDP port inside one of its ranges — **portless
+   traffic (ICMP, raw IP) can never match a range rule**. At equal specificity **Block beats Allow** (deny on ambiguity).
+   No applicable rule = allowed.
 
 Consequences worth knowing:
 
@@ -63,7 +70,17 @@ Consequences worth knowing:
   unreachable back), so a blocked peer learns nothing about your rules or topology. Dropped packets are counted in the
   client's stats (`DropAccessBlocked`, visible as "lost (local)" in the web UI) but not logged per packet.
 - The classic "allow one service" shape is two rules: `block` (wildcard) + `allow --ports 22`. Adding only an allow rule
-  changes nothing — absence of a block already means allowed.
+  changes nothing — absence of a block already means allowed. With `"*"` this generalizes to the first-class **default-deny**
+  posture for the whole mesh — one wildcard block plus exact-node allows as exceptions:
+
+  ```bash
+  idnet-client-linux access-rules add "*" block          # deny every peer, present and future
+  idnet-client-linux access-rules add <nodeId> allow     # exception: this device reaches everything (all ports)
+  idnet-client-linux access-rules remove <ruleId>        # delete one rule by its id (`list` prints ids)
+  ```
+
+- `access-rules remove "*"` deletes **every all-nodes rule at once** — the CLI's node-id form matches them all. To drop a
+  single wildcard rule, pass its rule id; the web UI always deletes by id anyway.
 - Rules take effect on the **very next packet** (`PeerAccessPolicy.SetRules` swaps an immutable snapshot under a volatile
   write; no tunnel restart, no reconnect).
 
@@ -83,9 +100,10 @@ edits the JSON file directly, which is why it works even when you want a rule ap
 2. **Is the peer online?** The Devices/Peers panel marks it offline when its session is gone and no authenticated traffic
    arrived within the stale window (default 60 s). An offline peer's overlay IP may already be re-allocated — wait for it
    to reconnect before debugging further.
-3. **Did you block it?** `idnet-client-linux access-rules list` / Devices → Access rules; on Android, Peers… shows the toggle
-   state. Remember portless traffic (ping) is dropped by a wildcard *block* even when some ports are allowed — test with
-   an in-range TCP service first (`nc -vz peer 22`).
+3. **Did you block it?** `idnet-client-linux access-rules list` / Devices → Access rules (check for an **ALL NODES** row —
+   one wildcard rule blocks every peer at once); on Android, Peers… shows the toggle state. Remember portless traffic
+   (ping) is dropped by a wildcard *block* even when some ports are allowed — test with an in-range TCP service first
+   (`nc -vz peer 22`).
 4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.65.x.y`
    works but the name doesn't, check that a gateway is registered (mesh DNS only exists while one is) and that your
    client's resolver redirect is active (`iptables -t nat -nL IDNETDNS` on Linux, `cat /etc/resolver/idnet` on macOS).

@@ -1,7 +1,8 @@
 ---
 type: feature
-status: draft
+status: implemented
 created: 2026-10-14
+updated: 2026-10-14
 ---
 
 # Access rules: "All nodes" wildcard rule
@@ -41,20 +42,20 @@ targets; migration tooling (none needed).
 
 ## Acceptance Criteria
 
-- [ ] `PeerAccessPolicy.Evaluate`: with only a `"*"` block wildcard, traffic to any peer is blocked; an exact-node allow
+- [x] `PeerAccessPolicy.Evaluate`: with only a `"*"` block wildcard, traffic to any peer is blocked; an exact-node allow
       wildcard re-permits that one peer for all ports/protocols.
-- [ ] Precedence: "block *" + "allow node X port 22" → allowed to `X:22`, blocked to `X:80` and to ICMP/ping at X; a
+- [x] Precedence: "block *" + "allow node X port 22" → allowed to `X:22`, blocked to `X:80` and to ICMP/ping at X; a
       non-matching exact rule (port miss) does not suppress the `"*"` fallback.
-- [ ] With no `"*"` rules present, behavior is bit-for-bit what it was before this change (existing tests pass unmodified).
+- [x] With no `"*"` rules present, behavior is bit-for-bit what it was before this change (existing tests pass unmodified).
 - [ ] Web UI modal has an "all nodes" checkbox that disables the node-id input and creates a rule shown in the table as
       **ALL NODES** instead of hex; delete works by rule id.
 - [ ] With "block all nodes", every peer row's toggle reads `unblock`; clicking it POSTs an allow wildcard for that
       peer, after which traffic is permitted (effective state reflected).
-- [ ] CLI: `access-rules add "*" block` and `remove <ruleId>` work; usage text documents `"*"`; `list` prints the rule.
-- [ ] API accepts `{ "nodeId": "*", ... }`; empty/missing nodeId still rejected (`Access_Rule_Requires_A_Node_Id`).
-- [ ] Old client builds reading a file containing `"*"` ignore it silently (matcher compares against literal hex ids) —
+- [x] CLI: `access-rules add "*" block` and `remove <ruleId>` work; usage text documents `"*"`; `list` prints the rule.
+- [x] API accepts `{ "nodeId": "*", ... }`; empty/missing nodeId still rejected (`Access_Rule_Requires_A_Node_Id`).
+- [x] Old client builds reading a file containing `"*"` ignore it silently (matcher compares against literal hex ids) —
       verified by reasoning/unit test, no crash.
-- [ ] `knowledge-base/guides/mesh-access.md` documents the wildcard and precedence; UI hint text mentions all-nodes rules.
+- [x] `knowledge-base/guides/mesh-access.md` documents the wildcard and precedence; UI hint text mentions all-nodes rules.
 
 ## Approach
 
@@ -118,3 +119,21 @@ targets; migration tooling (none needed).
 - A user hand-editing JSON could write `"*"` with surrounding whitespace inconsistently (`Add` trims on creation only);
   matcher should compare trimmed or exact `"*"`. Decide during implementation: trim-tolerant match recommended.
 - `remove "*"` (CLI/API by-nodeId form) deletes every all-nodes rule at once — accepted, document it; no open question.
+
+
+## Implementation Result
+
+**Status:** completed · **Date:** 2026-10-14 · **Commit:** uncommitted
+
+| # | Task | Status | Summary |
+|---|------|--------|---------|
+| 1 | Core matcher: all-nodes wildcard scope + tests | done | `PeerAccessRule.AllNodes = "*"`; `Evaluate` now ranks `(scope, ports)` lexicographically — exact-node beats `"*"` regardless of action, range-hit > wildcard within a scope, Block wins ties; trim-tolerant sentinel match, allocation-free single pass; 5 new matcher facts. |
+| 2 | Web API round-trip test for "*" rules | done | New `Access_Rule_All_Nodes_Wildcard_Roundtrip_And_The_Policy_Follows` (POST "*" → listed → policy denies arbitrary peers, exact allow re-permits one node, DELETE by id restores); POST comment documents sentinel + remove-all. No validation change needed. |
+| 3 | CLI usage text + store wildcard docs | done | All three `access-rules` usage strings show the `<nodeId\|*>` form; AccessRuleStore Add/Remove doc-comments note the sentinel and that `remove "*"` drops all all-nodes rules at once; live round-trip proven with an isolated XDG config dir. No logic change. |
+| 4 | Web UI: modal checkbox, ALL NODES badge, effective toggle + bundle rebuild | done | Modal "all nodes" checkbox disables the id input and sends `"*"`; wildcard rows render an ALL NODES badge (cell + title); `peerDefaultAction` mirrors the matcher for portless traffic; quick-toggle under a "*" block POSTs a per-peer allow exception; section hint mentions all-nodes rules. Bundle regenerated (`scripts/ui-build.sh`, tsc+vite clean). |
+| 5 | Update knowledge-base via the `knowledge-base` skill | done | `mesh-access.md`: sentinel semantics, precedence (exact outranks "*"), default-deny CLI examples, remove-all note, troubleshooting hint; desktop-client.md UI line + log.md entry refreshed per conventions. |
+
+**Changed areas:** IdNet.Core matcher (`AccessControl.cs`) — applies to every platform sharing the policy incl. Android; Client.Core storage/CLI/web-API comments; client web UI (utils/App/FirewallPage) + regenerated `Web/static/index.html`; tests (+6); knowledge-base docs.
+**Verification:** final full suite 952 passed / 0 failed (baseline was 946, all pre-existing tests unmodified — diffs are additions only); DesktopWebApi filter 34/34; CLI round-trip reproduced against an isolated config dir; `npm run build` clean and the bundle contains the new modal/badge markers.
+**Manual checks remaining:** live browser pass on a running desktop client (modal checkbox interaction, ALL NODES row rendering) — logic proven by unit tests + code inspection only; effective-toggle end-to-end ("unblock" click under an active `block "*"` restores traffic) needs a two-device mesh.
+

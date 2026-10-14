@@ -25,7 +25,7 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { LOCAL_EXIT, appendRulesToGroups, canonicalizeExitRules, capturedFamilies, firstEnabledGw, nextUid, peerDefaultAction } from "./utils";
+import { ALL_NODES, LOCAL_EXIT, appendRulesToGroups, canonicalizeExitRules, capturedFamilies, firstEnabledGw, nextUid, peerDefaultAction } from "./utils";
 
 let toastId = 0;
 
@@ -251,7 +251,8 @@ export default function App() {
   );
 
   // The per-peer quick toggle keeps exactly one all-ports rule for the node: flip it in place, or normalize a
-  // messy state (none / several wildcard rules) down to a single fresh rule.
+  // messy state (none / several wildcard rules) down to a single fresh rule. When the block comes only from an
+  // all-nodes "*" rule the peer owns no wildcard — unblocking must materialize a per-peer allow exception instead.
   const togglePeerAccess = useCallback(
     async (nodeId: string) => {
       const st0 = sRef.current;
@@ -263,9 +264,10 @@ export default function App() {
           await api("/api/access-rules/" + encodeURIComponent(wildcards[0].id), { method: "PUT", body: JSON.stringify({ action: want }) });
         } else {
           for (const r of wildcards) await api("/api/access-rules/" + encodeURIComponent(r.id), { method: "DELETE" }).catch(() => {});
-          if (want === "block")
-            // allow is the default — only materialize a rule when blocking
-            await api("/api/access-rules", { method: "POST", body: JSON.stringify({ nodeId, action: want }) });
+          // allow is the default — materialize a rule when blocking, or when unblocking under an all-nodes "*" wildcard that still decides this peer
+          const starStillBlocks = want === "allow" && st0.accessRules.some((r) => String(r.nodeId || "").trim() === ALL_NODES && !(r.ports && r.ports.length) && r.action === "block"); // Block wins ties among "*" wildcards, so any block decides
+          if (want === "block" || starStillBlocks)
+            await api("/api/access-rules", { method: "POST", body: JSON.stringify({ nodeId, action: want }) }); // the allow POST is the per-peer exception under a "*" block
         }
         await refreshAccessRules();
         toast(want === "block" ? "peer blocked (direct traffic)" : "peer unblocked");

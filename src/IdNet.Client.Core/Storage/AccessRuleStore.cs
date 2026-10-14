@@ -41,7 +41,9 @@ public sealed class AccessRuleStore : IDisposable
     /// <summary>The current rules (a copy — safe to iterate off this object).</summary>
     public IReadOnlyList<PeerAccessRule> Rules { get { lock (_gate) { return _rules.ToList(); } } }
 
-    /// <summary>Adds a rule. Returns the stored rule, or null when an identical one already exists.</summary>
+    /// <summary>Adds a rule. Returns the stored rule, or null when an identical one already exists. A nodeId of
+    /// <c>"*"</c> (<see cref="PeerAccessRule.AllNodes"/>) is the all-nodes sentinel: it matches every peer while exact-node
+    /// rules outrank it.</summary>
     public PeerAccessRule? Add(string nodeId, PeerAccessAction action, List<PortRange>? ports = null)
     {
         if (string.IsNullOrWhiteSpace(nodeId))
@@ -87,7 +89,9 @@ public sealed class AccessRuleStore : IDisposable
         }
     }
 
-    /// <summary>Removes one rule by its id — or EVERY rule for that node when given a node id (the CLI form). True when anything was removed.</summary>
+    /// <summary>Removes one rule by its id — or EVERY rule for that node when given a node id (the CLI form). True when anything was removed.
+    /// Given the all-nodes sentinel <c>"*"</c> (<see cref="PeerAccessRule.AllNodes"/>) this removes ALL all-nodes rules at once;
+    /// the UI deletes them individually by rule id.</summary>
     public bool Remove(string idOrNodeId)
     {
         if (string.IsNullOrWhiteSpace(idOrNodeId))

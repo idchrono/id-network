@@ -110,6 +110,67 @@ public class MeshAccessControlTests
     }
 
     [Fact]
+    public void All_Nodes_Block_Blocks_Any_Peer_And_Exact_Allow_Repermits_One()
+    {
+        var p = new PeerAccessPolicy([new PeerAccessRule("r1", PeerAccessRule.AllNodes, PeerAccessAction.Block)]);
+        Assert.False(p.IsAllowed("aa", 22));   // any peer...
+        Assert.False(p.IsAllowed("bb", null)); // ...any port or protocol (AC1)
+
+        var p2 = new PeerAccessPolicy([
+            new PeerAccessRule("r1", PeerAccessRule.AllNodes, PeerAccessAction.Block),
+            new PeerAccessRule("r2", "aa", PeerAccessAction.Allow),
+        ]);
+        Assert.True(p2.IsAllowed("aa", 80));   // exact-node allow outranks "*" for every port...
+        Assert.True(p2.IsAllowed("aa", null)); // ...and protocol (AC1)
+        Assert.False(p2.IsAllowed("bb", 80)); // other peers stay blocked by the wildcard
+    }
+
+    [Fact]
+    public void Exact_Port_Allow_Beats_Block_Star_And_Miss_Falls_Back_To_It()
+    {
+        var p = new PeerAccessPolicy([
+            new PeerAccessRule("r1", PeerAccessRule.AllNodes, PeerAccessAction.Block),
+            new PeerAccessRule("r2", "aa", PeerAccessAction.Allow, [new PortRange(22, 22)]),
+        ]);
+        Assert.True(p.IsAllowed("aa", 22));    // exact-node range hit beats "*" (AC2)
+        Assert.False(p.IsAllowed("aa", 80));   // port miss on the exact rule does not suppress the "*" fallback
+        Assert.False(p.IsAllowed("aa", null)); // ICMP at aa: a range never matches portless traffic -> "*" blocks
+    }
+
+    [Fact]
+    public void Port_Specificity_Inside_All_Nodes_Scope()
+    {
+        var p = new PeerAccessPolicy([
+            new PeerAccessRule("r1", PeerAccessRule.AllNodes, PeerAccessAction.Block),
+            new PeerAccessRule("r2", PeerAccessRule.AllNodes, PeerAccessAction.Allow, [new PortRange(80, 90)]),
+        ]);
+        Assert.True(p.IsAllowed("aa", 85));    // range hit beats the wildcard block — same rule as for exact nodes
+        Assert.False(p.IsAllowed("aa", 75));   // a range miss falls back to the other "*" rule (the block)
+        Assert.False(p.IsAllowed("aa", null)); // portless traffic never matches a range -> "*" block applies
+
+        var p2 = new PeerAccessPolicy([
+            new PeerAccessRule("r1", PeerAccessRule.AllNodes, PeerAccessAction.Block),
+            new PeerAccessRule("r2", PeerAccessRule.AllNodes, PeerAccessAction.Allow),
+        ]);
+        Assert.False(p2.IsAllowed("bb", 85)); // equal (scope, ports) tie -> Block wins (deny on ambiguity)
+    }
+
+    [Fact]
+    public void All_Nodes_Sentinel_Is_Trim_Tolerant()
+    {
+        var p = new PeerAccessPolicy([new PeerAccessRule("r1", " * ", PeerAccessAction.Block)]); // hand-edited JSON spacing (AC: open question decision)
+        Assert.False(p.IsAllowed("aa", 22)); // a padded "*" still counts as all-nodes
+    }
+
+    [Fact]
+    public void All_Nodes_Sentinel_Can_Never_Equal_A_Real_Node_Id()
+    {
+        // Old builds compared NodeIds literally, so a stored "*" was inert there — never crash (AC8). Public-key hex
+        // ids are [0-9a-f], and '*' is not one of those characters.
+        Assert.DoesNotMatch("^[0-9a-f]+$", PeerAccessRule.AllNodes);
+    }
+
+    [Fact]
     public void SetRules_Swaps_The_Snapshot_Atomically()
     {
         var p = new PeerAccessPolicy([new PeerAccessRule("r1", "aa", PeerAccessAction.Block)]);

@@ -107,6 +107,13 @@ export function appendRulesToGroups(existing: ExitRule[], groups: ExitGroup[], t
 }
 
 // ---- access rules ---------------------------------------------------------------------------
+export const ALL_NODES = "*"; // sentinel nodeId meaning "every mesh peer" (plan access-rules-all-nodes) — public-key hex ids are [0-9a-f], so "*" can never collide
+
+// Display text for an all-nodes rule target (table badge, modal).
+export function allNodesLabel(): string {
+  return "ALL NODES";
+}
+
 export function fmtPorts(ports: PortRangeLike[] | null | undefined): string {
   if (!ports || !ports.length) return "all";
   return ports.map((r) => (r.start === r.end ? String(r.start) : r.start + "-" + r.end)).join(", ");
@@ -114,14 +121,23 @@ export function fmtPorts(ports: PortRangeLike[] | null | undefined): string {
 
 type PortRangeLike = { start: number; end: number };
 
-// The peer's default (all-ports) access state, mirroring the server matcher: wildcard rules only apply here,
-// Block wins ties at equal specificity, no rule = allowed. Port-specific rules are managed in the table below.
+// The peer's default (all-ports) access state, mirroring PeerAccessPolicy.Evaluate for portless traffic (dstPort = null):
+// an exact-node rule always outranks an all-nodes "*" one regardless of action; within equal scope Block wins ties. A range
+// rule never applies to portless traffic — those are managed in the table below. No applicable rule = allowed.
 export function peerDefaultAction(accessRules: AccessRule[], nodeId: string): "allow" | "block" {
+  let bestScope = -1; // matcher scope priority: 0 = all-nodes "*", 1 = exact node id
   let blocked = false;
   for (const r of accessRules) {
-    if ((r.nodeId || "").toLowerCase() !== String(nodeId).toLowerCase()) continue;
-    if (r.ports && r.ports.length) continue;
-    if (r.action === "block") blocked = true;
+    const rid = String(r.nodeId || "");
+    let scope: number;
+    if (rid.toLowerCase() === String(nodeId).toLowerCase()) scope = 1;
+    else if (rid.trim() === ALL_NODES) scope = 0; // trim-tolerant, as the matcher is for hand-edited files
+    else continue;
+    if (r.ports && r.ports.length) continue; // portless traffic never matches a range rule
+    if (scope > bestScope || (scope === bestScope && r.action === "block")) {
+      blocked = r.action === "block"; // lexicographic scope, Block wins ties at equal specificity
+      bestScope = scope;
+    }
   }
   return blocked ? "block" : "allow";
 }

@@ -8,7 +8,8 @@ namespace IdNet.Client.Web;
 /// the allow/block rules a running instance hot-reloads from its file.</summary>
 internal static class PeersEndpoints
 {
-    // Per-peer access control: ports are inclusive ranges; null/absent = all ports.
+    // Per-peer access control: ports are inclusive ranges; null/absent = all ports. nodeId may be the "*" sentinel —
+    // an all-nodes rule covering every mesh peer (exact-node rules outrank it); DELETE with id "*" removes them all at once.
     private sealed record AccessRulePort(int Start, int End);
     private sealed record AccessRuleBody(string? NodeId, string? Action, List<AccessRulePort>? Ports);
     private sealed record AccessRuleActionBody(string? Action);

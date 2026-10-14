@@ -12,7 +12,7 @@ internal static class AccessRulesCommand
 {
     public static int Run(string[] args, string binary)
     {
-        if (args.Length < 2) { Console.Error.WriteLine($"usage: {binary} access-rules list | add <nodeId> allow|block [--ports 22,80-90] | remove <ruleId|nodeId>"); return 2; }
+        if (args.Length < 2) { Console.Error.WriteLine($"usage: {binary} access-rules list | add <nodeId|*> allow|block [--ports 22,80-90] | remove <ruleId|nodeId> — \"*\" covers every peer; exact-node rules outrank it"); return 2; }
         using var store = new AccessRuleStore(); // default path — a running instance watches this file and hot-reloads
 
         switch (args[1])
@@ -28,7 +28,7 @@ internal static class AccessRulesCommand
 
             case "add":
                 {
-                    if (args.Length < 4) { Console.Error.WriteLine($"usage: {binary} access-rules add <nodeId> allow|block [--ports 22,80-90]"); return 2; }
+                    if (args.Length < 4) { Console.Error.WriteLine($"usage: {binary} access-rules add <nodeId|*> allow|block [--ports 22,80-90] — \"*\" covers every peer; exact-node rules outrank it"); return 2; }
                     var action = string.Equals(args[3], "allow", StringComparison.OrdinalIgnoreCase) ? PeerAccessAction.Allow
                         : string.Equals(args[3], "block", StringComparison.OrdinalIgnoreCase) ? PeerAccessAction.Block
                         : (PeerAccessAction?)null;
@@ -58,7 +58,7 @@ internal static class AccessRulesCommand
                 }
 
             default:
-                Console.Error.WriteLine($"usage: {binary} access-rules list | add <nodeId> allow|block [--ports …] | remove <ruleId|nodeId>");
+                Console.Error.WriteLine($"usage: {binary} access-rules list | add <nodeId|*> allow|block [--ports …] | remove <ruleId|nodeId> — \"*\" covers every peer; exact-node rules outrank it");
                 return 2;
         }
     }

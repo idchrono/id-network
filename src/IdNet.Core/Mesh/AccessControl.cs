@@ -14,7 +14,13 @@ public sealed record PeerAccessRule(
     string Id,
     string NodeId,
     PeerAccessAction Action,
-    IReadOnlyList<PortRange>? Ports = null);
+    IReadOnlyList<PortRange>? Ports = null)
+{
+    /// <summary>Sentinel <see cref="NodeId"/> meaning "every mesh peer" (plan access-rules-all-nodes). Public-key hex
+    /// ids are [0-9a-f] only, so "*" can never equal a real id — old builds that compared node ids literally ignored
+    /// such rules silently.</summary>
+    public const string AllNodes = "*";
+}
 
 /// <summary>The thread-safe rule snapshot the TUN hot path consults on every outgoing packet (plan
 /// mesh-inter-device-access). Hosts swap in a new list when rules change — file reload, web UI edit, CLI; readers
@@ -36,25 +42,35 @@ public sealed class PeerAccessPolicy
     /// <paramref name="dstPort"/> (null = no transport port — ICMP and friends)? No matching rule = allowed.</summary>
     public bool IsAllowed(string peerNodeIdHex, int? dstPort) => Evaluate(_rules, peerNodeIdHex, dstPort);
 
-    /// <summary>Pure matching over a snapshot: most specific wins — an explicit-port-range rule beats a wildcard one;
-    /// at equal specificity Block beats Allow (deny on ambiguity). A range rule only applies when the packet carries
-    /// a port inside it. No applicable rule = allowed.</summary>
+    /// <summary>Pure matching over a snapshot: node scope first — an exact-node rule always beats an all-nodes one,
+    /// regardless of action; within equal (scope, ports) Block still wins ties (deny on ambiguity). A range rule only
+    /// applies when the packet carries a port inside it. No applicable rule = allowed.</summary>
     public static bool Evaluate(IReadOnlyList<PeerAccessRule> rules, string peerNodeIdHex, int? dstPort)
     {
         PeerAccessAction? best = null;
-        var bestSpecificity = -1; // 0 = wildcard (all ports), 1 = explicit range hit
+        var bestScope = -1; // 0 = all-nodes "*", 1 = exact node id — an exact match always outranks the wildcard
+        var bestPorts = -1; // 0 = wildcard (all ports), 1 = explicit range hit
 
         foreach (var r in rules)
         {
-            if (!string.Equals(r.NodeId, peerNodeIdHex, StringComparison.OrdinalIgnoreCase))
+            int scope;
+            if (string.Equals(r.NodeId, peerNodeIdHex, StringComparison.OrdinalIgnoreCase))
+            {
+                scope = 1;
+            }
+            else if (r.NodeId is not null && r.NodeId.AsSpan().Trim().SequenceEqual(PeerAccessRule.AllNodes)) // trim-tolerant: a hand-edited " * " still counts as all-nodes
+            {
+                scope = 0;
+            }
+            else
             {
                 continue;
             }
 
-            int specificity;
+            int ports;
             if (r.Ports is null || r.Ports.Count == 0)
             {
-                specificity = 0; // a wildcard rule applies to every protocol/port
+                ports = 0; // a wildcard rule applies to every protocol/port
             }
             else
             {
@@ -64,14 +80,15 @@ public sealed class PeerAccessPolicy
                     continue; // range rules never apply to portless traffic (ICMP, raw IP) or out-of-range ports
                 }
 
-                specificity = 1;
+                ports = 1;
             }
 
             var action = r.Action;
-            if (specificity > bestSpecificity || (specificity == bestSpecificity && action == PeerAccessAction.Block))
+            if (scope > bestScope || (scope == bestScope && (ports > bestPorts || (ports == bestPorts && action == PeerAccessAction.Block))))
             {
-                best = action; // Block wins ties at the same specificity — deny on ambiguity
-                bestSpecificity = specificity;
+                best = action; // lexicographic (scope, ports); Block wins ties — deny on ambiguity
+                bestScope = scope;
+                bestPorts = ports;
             }
         }
 

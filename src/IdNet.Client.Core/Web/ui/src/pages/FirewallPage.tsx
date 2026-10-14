@@ -4,7 +4,9 @@ import { useState } from "react";
 import Modal from "../components/Modal";
 import { useClient } from "../client";
 import type { AccessRule, PeerInfo, PortRange } from "../types";
-import { fmtPorts, lanCollisionWarning, parsePortSpecs, peerDefaultAction } from "../utils";
+import { ALL_NODES, allNodesLabel, fmtPorts, lanCollisionWarning, parsePortSpecs, peerDefaultAction } from "../utils";
+
+const isAllNodesRule = (nodeId: string): boolean => String(nodeId || "").trim() === ALL_NODES; // trim-tolerant, as the matcher is for hand-edited files
 
 export default function FirewallPage({ hidden }: { hidden: boolean }) {
   const { s, api, toast, refreshAccessRules, togglePeerAccess, copyText } = useClient();
@@ -60,7 +62,7 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
 
         <h3 style={{ margin: "16px 0 8px" }}>Access rules</h3>
         <div className="net-head">
-          <span className="dim">Per-peer allow/block for direct mesh traffic (default: allow all)</span>
+          <span className="dim">Per-peer or all-nodes allow/block for direct mesh traffic (default: allow all; a specific-node rule always outranks an all-nodes one)</span>
           <span className="spacer"></span>
           <button id="add-access-rule" className="ghost" onClick={() => setShowAddRule(true)}>
             + add rule
@@ -78,9 +80,15 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           <tbody>
             {s.accessRules.map((r) => (
               <tr key={r.id}>
-                <td className="mono">
-                  {peerNameFor(r.nodeId) || r.nodeId.slice(0, 12) + "…"}
-                  <span className="dim"> {r.nodeId.slice(0, 8)}</span>
+                <td className="mono" title={isAllNodesRule(r.nodeId) ? "this rule applies to every mesh peer — " + allNodesLabel() : undefined}>
+                  {isAllNodesRule(r.nodeId) ? (
+                    <span className="badge key">{allNodesLabel()}</span>
+                  ) : (
+                    <>
+                      {peerNameFor(r.nodeId) || r.nodeId.slice(0, 12) + "…"}
+                      <span className="dim"> {r.nodeId.slice(0, 8)}</span>
+                    </>
+                  )}
                 </td>
                 <td>
                   <span className={"badge " + (r.action === "block" ? "err-badge" : "key")}>{r.action}</span>
@@ -173,17 +181,18 @@ function PeerRow({
   );
 }
 
-// The add-access-rule modal (app.js's openAccessRuleModal): pick a connected peer or paste a full hex node id, an
-// action and optional port specs ("22, 80-90"; empty = all ports).
+// The add-access-rule modal (app.js's openAccessRuleModal): pick a connected peer or paste a full hex node id — or tick
+// "all nodes" to target every mesh peer with one rule — an action and optional port specs ("22, 80-90"; empty = all ports).
 function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () => void }) {
   const { api, toast, refreshAccessRules } = useClient();
   const [nodeId, setNodeId] = useState("");
+  const [allNodes, setAllNodes] = useState(false); // checkbox — disables the id input and sends nodeId "*" (plan access-rules-all-nodes)
   const [action, setAction] = useState<"block" | "allow">("block");
   const [ports, setPorts] = useState("");
   const [err, setErr] = useState("");
 
   const save = async () => {
-    const id = nodeId.trim();
+    const id = allNodes ? ALL_NODES : nodeId.trim(); // "*" sentinel: one rule for every mesh peer; the id check is skipped while checked
     if (!id) {
       setErr("pick or paste the peer's node id");
       return;
@@ -209,10 +218,16 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
     <Modal onClose={onClose}>
       <h2>Add access rule</h2>
       <div className="field">
-        <label>
+        <label htmlFor="ar-all-nodes">
+          <input id="ar-all-nodes" type="checkbox" checked={allNodes} onChange={(e) => setAllNodes(e.target.checked)} />{" "}
+          all nodes — one rule for every mesh peer (a specific-node rule still outranks it)
+        </label>
+      </div>
+      <div className="field">
+        <label htmlFor="ar-node">
           peer node id <span className="dim">(pick a connected device or paste its full hex id)</span>
         </label>
-        <input id="ar-node" list="ar-peers" placeholder={peers[0]?.nodeId || ""} spellCheck="false" value={nodeId} onChange={(e) => setNodeId(e.target.value)} />
+        <input id="ar-node" list="ar-peers" placeholder={peers[0]?.nodeId || ""} spellCheck="false" disabled={allNodes} value={nodeId} onChange={(e) => setNodeId(e.target.value)} />
         <datalist id="ar-peers">
           {peers.map((p) => (
             <option key={p.nodeId} value={p.nodeId}>
@@ -234,7 +249,7 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
         </label>
         <input id="ar-ports" placeholder="all" value={ports} onChange={(e) => setPorts(e.target.value)} />
       </div>
-      <p className="dim hint">Applies to direct traffic from this machine to that peer only — full-tunnel exit routing is unaffected.</p>
+      <p className="dim hint">Applies to direct traffic from this machine to that peer{allNodes ? " — i.e. every mesh peer, now and later" : ""} only; full-tunnel exit routing is unaffected.</p>
       <div className="btns">
         <button id="ar-save" className="primary" onClick={() => void save()}>
           add

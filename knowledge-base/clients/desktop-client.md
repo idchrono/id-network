@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI, service mode, full-tunnel connections with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-08T19:22:18Z }
+generated: { by: agent/qwen3.8, at: 2026-10-14T09:36:27Z }
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -133,7 +133,9 @@ by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
 query parameter, which the UI consumes on load. The page splits into five views behind a nav bar — **Connection** (the connection
 card with profiles, the machine-wide DNS egress card, and the Exit Node panel while connected), **Routing** (local subnets —
-the LAN bypass list), **Firewall** (mesh devices + per-peer access rules), **Statistics** (live speed/traffic counters, the drop
+the LAN bypass list), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
+checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md)),
+**Statistics** (live speed/traffic counters, the drop
 history, plus a "clear" button that resets the persistent journal) and **Logs**; Connection is the default on load and after
 every token entry. All views share one SSE stream, so log lines, stats and peer updates keep flowing while another page is
 shown; every page stays mounted and is only class-hidden, so form drafts survive navigation.
