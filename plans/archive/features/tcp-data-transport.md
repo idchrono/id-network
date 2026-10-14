@@ -1,12 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-15
 updated: 2026-10-15
 ---
 
 # TCP data-plane transport (data-link to the server)
 
+## Status: Completed (2026-10-15 — 7451970)
 
 ## Summary
 

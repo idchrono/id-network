@@ -11,9 +11,7 @@
 
 ## Features
 
-| Feature | Description | Blockers |
-|---------|-------------|----------|
-| [TCP data-plane transport](features/tcp-data-transport.md) | Manual machine-wide `udp \| tcp` transport: in tcp mode a node carries all data-plane frames over a dedicated TCP data-link to the server (same port, token from `Registered.DataToken`), relayed like UDP; silent UDP fallback on old servers; admin UI shows each client's transport. Desktop, Android, exit nodes. | Implemented 2026-10-15 (uncommitted) — manual checks remain: Android build + device test, live tcp clients on Linux/macOS/Windows (escape route), tcp exit node, admin badge + Connection selector in a browser |
+_None open._
 
 ## Tasks
 
@@ -30,6 +28,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [TCP data-plane transport](archive/features/tcp-data-transport.md) | feature | 2026-10-15 (7451970; Android build + device test, live tcp clients on Linux/macOS/Windows (escape route), tcp exit node, admin badge + Connection selector in a browser remain as deployment-time verification) |
 | [Client Web UI Improvements](archive/tasks/client-web-ui-improvements.md) | task | 2026-10-15 (70cd157; Web/static/index.html regeneration via scripts/ui-build.sh plus live-browser checks — Profiler, 480 px, light-theme contrast, beforeunload, live reconnect, self-update overlay — remain as deployment-time verification) |
 | [Mesh-only connection mode ("Full tunnel" checkbox)](archive/features/mesh-only-mode.md) | feature | 2026-10-14 (f27bec5; per-platform manual mesh-only host verification remains as deployment-time verification) |
 | [Access rules: "All nodes" wildcard rule](archive/features/access-rules-all-nodes.md) | feature | 2026-10-14 (8c578d3; live browser check of the modal/ALL NODES row and effective-toggle end-to-end on a two-device mesh remain as deployment-time verification) |
