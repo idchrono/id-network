@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Feature | Description | Blockers |
+|---------|-------------|----------|
+| [Access rules: "All nodes" wildcard rule](features/access-rules-all-nodes.md) | Let a Firewall-tab access rule target every peer via `"*"` node id (default-deny with exceptions): matcher gains an all-nodes scope below exact-node precedence, web UI modal/table/toggle support it; desktop-only creation. | None |
 
 ## Tasks
 
