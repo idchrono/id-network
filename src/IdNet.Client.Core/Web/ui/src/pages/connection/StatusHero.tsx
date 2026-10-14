@@ -1,0 +1,71 @@
+// The top of the Connection page: the session state at a glance — a coloured dot + the large #status text, the #summary
+// line (server · mode · overlay subnet), the overlay IP with a copy button, the exit-node line (the Exit Node panel's
+// gatewayStatusLine words) and the live ↓/↑ rates + sparkline. The hero itself never reads stats: the rates and the
+// sparkline are their own tiny subscribers, so a 1 Hz frame re-renders only them.
+import Sparkline from "../../components/Sparkline";
+import { useClient } from "../../client";
+import { shallowEqual, useStore } from "../../store";
+import { connStateKind, fmtRate, gatewayStatusLine } from "../../utils";
+
+function HeroRates() {
+  const r = useStore((x) => (x.stats?.session ? { rx: x.stats.rxBps, tx: x.stats.txBps } : null), shallowEqual);
+  if (!r) return null; // no live session — nothing moving
+  return (
+    <span id="hero-rates" className="hero-rates mono">
+      <span className="dim">↓</span> {fmtRate(r.rx)} <span className="dim">↑</span> {fmtRate(r.tx)}
+    </span>
+  );
+}
+
+export default function StatusHero() {
+  const { copyText } = useClient();
+  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId }), shallowEqual);
+
+  const st = s.st;
+  const up = st.state === "connected";
+  const kind = connStateKind(st);
+  const p = s.profiles.find((x) => x.id === s.activeId) || s.profiles[0]; // app.js's selectedProfile()
+
+  const summary = p
+    ? `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
+      (st.exitNode ? " · EXIT NODE" : "") +
+      // plan mesh-only-mode: keys off the LIVE session's mode (st.meshOnly), NOT the checkbox — a mid-session flip
+      // must not change what a connected session displays until reconnect
+      (up ? (st.meshOnly ? " · mesh only" : " · full tunnel") : "") +
+      (st.overlayIp ? ` · ${st.overlayIp}/${(st.subnet || "").split("/")[1] || 16}` : "")
+    : "";
+  const statusText = st.status || (up ? "connected" : "idle");
+  const statusCls = "status hero-state " + (up ? "ok" : kind === "error" ? "err" : "");
+  // the live session's exit: a mesh-only session has none; otherwise the Exit Node panel's own line
+  const exitLine = up ? (st.meshOnly ? "none — mesh only" : gatewayStatusLine(st)) : "";
+
+  return (
+    <section className="card-block status-hero" id="status-hero">
+      <div className="hero-head">
+        <span className={"hero-dot " + kind} title={kind} aria-hidden="true"></span>
+        <p id="status" className={statusCls}>
+          {statusText}
+        </p>
+        <span className="spacer"></span>
+        <HeroRates />
+      </div>
+      <p id="summary" className="dim mono">
+        {summary}
+      </p>
+      {up && st.overlayIp && (
+        <p className="hero-line">
+          <span className="dim">overlay IP</span> <b id="hero-ip" className="mono">{st.overlayIp}</b>{" "}
+          <button id="hero-ip-copy" className="ghost small" title="copy overlay IP" onClick={() => void copyText(st.overlayIp!)}>
+            copy
+          </button>
+        </p>
+      )}
+      {exitLine && (
+        <p id="hero-exit" className="hero-line dim mono">
+          exit: {exitLine}
+        </p>
+      )}
+      <Sparkline id="hero-spark" className="hero-spark" />
+    </section>
+  );
+}

@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { viteSingleFile } from "vite-plugin-singlefile";
@@ -11,5 +12,10 @@ export default defineConfig({
   build: {
     outDir: "../static",
     emptyOutDir: true,
+  },
+  // `npm test` only — vite build ignores this block. jsdom because initStore reads location/localStorage.
+  test: {
+    environment: "jsdom",
+    include: ["src/__tests__/**/*.test.ts?(x)"],
   },
 });

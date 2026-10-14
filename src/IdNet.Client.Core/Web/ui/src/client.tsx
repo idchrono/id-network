@@ -1,15 +1,17 @@
-// The single context every page/modal reads from: the store snapshot, its dispatch, the token-aware api wrapper, toasts,
-// and the shared thunks — the async fetch+dispatch sequences ported 1:1 from app.js's top-level functions. The thunks live
-// in App.tsx because they must read the LATEST store at every await point (vanilla read its global `state` the same way);
-// components get them pre-bound here.
+// The single context every page/modal reads its ACTIONS from: the store's dispatch + getState, the token-aware api
+// wrapper, toasts, and the shared thunks — the async fetch+dispatch sequences ported 1:1 from app.js's top-level
+// functions. The thunks live in App.tsx because they must read the LATEST store at every await point (getState(), the
+// way vanilla read its global `state`); components get them pre-bound here. Every member is stable, so the value never
+// changes after mount — store DATA is read with useStore(selector) instead, which re-renders only on the selected slice.
 import { createContext, useContext, type Dispatch } from "react";
 import type { ApiFn } from "./api";
 import type { Action, Store } from "./store";
 import type { Profile } from "./types";
 
 export interface ClientCtx {
-  s: Store;
   d: Dispatch<Action>;
+  /** The latest store snapshot, read at call time (event handlers / thunks) — never subscribes, never re-renders. */
+  getState: () => Store;
   api: ApiFn;
   toast: (msg: string, isErr?: boolean) => void;
   /** GET /api/profiles + the activeId fallback chain from app.js's refreshProfiles/renderProfiles. */
@@ -24,6 +26,8 @@ export interface ClientCtx {
   pushSelection: (profileId: string | null) => void;
   /** POST /api/connect with the active profile (toasts on failure). */
   doConnect: () => Promise<void>;
+  /** The reconnect banner: POST /api/disconnect → wait until no longer connected → doConnect, ~20 s overall. true = connect issued. */
+  reconnect: () => Promise<boolean>;
   /** POST /api/gateway/select — accepts the "local" sentinel without a gateway check (plan local-exit-node). */
   selectGateway: (nodeIdHex: string | null) => Promise<void>;
   /** The ONE save path for the rules table (PUT /api/routing + re-fetch for minted ids). true = saved. */
@@ -32,8 +36,9 @@ export interface ClientCtx {
   addSelectedToRules: (target: { groupName: string; gateway: string }) => Promise<void>;
   /** The per-peer quick block/unblock toggle (keeps exactly one all-ports rule per node). */
   togglePeerAccess: (nodeId: string) => Promise<void>;
-  /** Clipboard write with the execCommand fallback + toast, ported verbatim. */
-  copyText: (text: string) => Promise<void>;
+  /** Clipboard write with the execCommand fallback + toast, ported verbatim. `what` names a bulky payload in the toast
+   *  ("copied: 400 log line(s)") instead of echoing the text itself. */
+  copyText: (text: string, what?: string) => Promise<void>;
 }
 
 export const ClientContext = createContext<ClientCtx | null>(null);

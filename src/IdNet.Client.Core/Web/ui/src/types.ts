@@ -157,12 +157,18 @@ export interface AccessRule {
   ports?: PortRange[] | null; // empty/absent = all ports (wildcard)
 }
 
-// Working-set rows of the exit-rules editor. Nothing is persisted until save — new rows carry id "" and get their ids minted server-side.
-export interface ExitRule {
+// One exit rule as the server stores it (GET/PUT /api/routing). New rows carry id "" and get their ids minted server-side.
+export interface WireExitRule {
   id: string;
   pattern: string;
   gateway: string; // node id hex, or the "local" sentinel (plan local-exit-node)
   group?: string | null; // group NAME ref (matched case-insensitively by the store); canonical layout = each group's block then ungrouped last
+}
+
+// Working-set rows of the exit-rules editor. Nothing is persisted until save. uid is client-side only (like ExitGroup's):
+// the stable React key + reducer address of a row, minted with nextUid() wherever a row is created, never sent on save.
+export interface ExitRule extends WireExitRule {
+  uid: string;
 }
 
 // A named rule group: one label + ONE gateway for a set of patterns (plan exit-node-rule-groups). uid is client-side only.
@@ -185,6 +191,6 @@ export interface RoutingResponse {
   exitNodes?: {
     default?: string | null;
     groups?: { name: string; gateway: string }[] | null; // [] on pre-groups files
-    rules?: ExitRule[] | null;
+    rules?: WireExitRule[] | null;
   } | null;
 }

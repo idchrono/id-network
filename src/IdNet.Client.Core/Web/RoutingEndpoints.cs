@@ -18,6 +18,10 @@ internal static class RoutingEndpoints
     /// <summary>A named rule group (plan exit-node-rule-groups): one label + ONE gateway for every member pattern.</summary>
     private sealed record ExitGroupDto(string? Name, string? Gateway);
 
+    /// <summary>The dry-run body of <c>POST /api/routing/check</c>: an unsaved working set of rules, an optional default
+    /// gateway and an optional test domain. Nothing in it is persisted.</summary>
+    private sealed record CheckDto(List<ExitRuleDto?>? Rules, string? Default, string? Domain);
+
     /// <summary>The PUT body's slots are all "present sets, absent keeps" — but for the exit block that tri-state is PER KEY: its
     /// <c>default</c>/rules/<c>groups</c> keys each keep their stored value when absent (a client that predates rule-groups must not wipe
     /// groups on a plain rules save), and replace/clear it when present. Key PRESENCE only survives in the raw JSON tree — POCO binding
@@ -132,6 +136,66 @@ internal static class RoutingEndpoints
             catch (Exception e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
 
             return ApiResults.Ok(ctx, new { ok = true });
+        });
+
+        // Dry-run check for the rules editor: per-index pattern errors (the SAME validation the save path runs) plus, when a
+        // test domain is given, which rule would win it and the resulting gateway candidates. Nothing is persisted.
+        app.MapPost("/api/routing/check", async (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            CheckDto body;
+            try { body = await ctx.Request.ReadFromJsonAsync<CheckDto>(ApiResults.Json) ?? throw new JsonException("body is required"); }
+            catch (Exception e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); } // garbage JSON / wrong types — same 400 contract as every other endpoint
+
+            var rules = body.Rules ?? [];
+            var errors = new List<object>();
+            var valid = new List<(int Index, ExitNodeRule Rule)>(); // the rules WITHOUT errors, keeping their request index for reporting
+            for (var i = 0; i < rules.Count; i++)
+            {
+                var pattern = rules[i]?.Pattern ?? "";
+                if (RoutingSettings.ValidatePattern(pattern) is { } err)
+                {
+                    errors.Add(new { index = i, message = err });
+                }
+                else
+                {
+                    valid.Add((i, new ExitNodeRule("", pattern.Trim(), (rules[i]?.Gateway ?? "").Trim())));
+                }
+            }
+
+            var domain = (body.Domain ?? "").Trim();
+            if (domain.Length == 0)
+            {
+                return ApiResults.Ok(ctx, new { errors });
+            }
+
+            var def = (body.Default ?? "").Trim();
+            var policy = new ExitRoutingPolicy(def.Length > 0 ? def : null, valid.Select(v => v.Rule));
+            string[] domains = [domain];
+            int? ruleIndex = null;
+            string? gateway = null;
+            foreach (var (index, rule) in valid) // FirstRuleMatch only yields the gateway — a one-rule policy per rule gives the index with the exact same match semantics
+            {
+                if (new ExitRoutingPolicy(null, [rule]).FirstRuleMatch(domains) is not null)
+                {
+                    ruleIndex = index;
+                    gateway = rule.Gateway.Length > 0 ? rule.Gateway : null;
+                    break;
+                }
+            }
+
+            // A JsonObject keeps explicit nulls (the POCO contract would omit them) — ruleIndex/gateway are documented as int|null / string|null.
+            var match = new JsonObject
+            {
+                ["ruleIndex"] = ruleIndex,
+                ["gateway"] = gateway,
+                ["candidates"] = new JsonArray([.. policy.Candidates(domains).Select(c => (JsonNode?)JsonValue.Create(c))]),
+            };
+            return ApiResults.Ok(ctx, new { errors, match });
         });
     }
 }

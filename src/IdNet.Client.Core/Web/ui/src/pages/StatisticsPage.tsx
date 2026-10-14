@@ -1,12 +1,17 @@
 // The Statistics page (old #page-statistics): live 6-second-average speed, the session's traffic, the on-disk lifetime
 // totals, and the control-link drop history (reason + how long it was up before / down after). Pure derived rendering
-// from the 1 Hz SSE stats frame — app.js's renderStats, minus the DOM poking.
+// from the 1 Hz SSE stats frame — app.js's renderStats, minus the DOM poking — plus the last minute's sparkline.
 import { useClient } from "../client";
+import { useConfirm } from "../components/Confirm";
+import Sparkline from "../components/Sparkline";
+import TableWrap from "../components/TableWrap";
+import { useStore } from "../store";
 import { fmtBytes, fmtDur, fmtRate, fmtTime } from "../utils";
 
 export default function StatisticsPage({ hidden }: { hidden: boolean }) {
-  const { s, api, toast } = useClient();
-  const st = s.stats;
+  const { api, toast } = useClient();
+  const ask = useConfirm();
+  const st = useStore((x) => x.stats);
   const sess = st?.session || null;
   const c = st?.cumulative || {};
   const drops = st?.drops || [];
@@ -24,7 +29,7 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
     : "";
 
   const clearStats = async () => {
-    if (!confirm("reset all-time statistics?")) return;
+    if (!(await ask({ title: "Clear statistics", message: "reset all-time statistics?", confirmLabel: "reset", danger: true }))) return;
     try {
       // zeroes cumulative + drop history in memory AND on disk — the SSE frame from Clear() re-renders without waiting for the next tick
       await api("/api/stats/clear", { method: "POST" });
@@ -56,6 +61,7 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
             {st ? (sess ? "up " + fmtDur(sess.uptimeSec) : "tunnel down") : ""}
           </span>
         </div>
+        <Sparkline id="st-spark" />
         <div className="stats-grid">
           <div className="stat">
             <span className="dim">session ↓</span>
@@ -77,37 +83,41 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
         <p id="cum-line" className="dim mono">
           {cumLine}
         </p>
-        <table id="drops" className={drops.length ? undefined : "hidden"}>
-          <thead>
-            <tr>
-              <th>time</th>
-              <th>reason</th>
-              <th>was up</th>
-              <th>down for</th>
-              <th>attempt</th>
-            </tr>
-          </thead>
-          <tbody>
-            {drops
-              .slice(-50)
-              .reverse()
-              .map((x, i) => (
-                <tr key={i}>
-                  <td className="mono">{fmtTime(x.atUtc)}</td>
-                  <td>
-                    {x.reason}
-                    {x.detail ? <span className="dim"> ({x.detail})</span> : null}
-                  </td>
-                  <td className="mono">{fmtDur(x.linkUptimeSec)}</td>
-                  <td className="mono">{x.downtimeSec != null ? fmtDur(x.downtimeSec) : "…"}</td>
-                  <td className="mono dim">#{x.reconnectAttempt}</td>
-                </tr>
-              ))}
-          </tbody>
-        </table>
-        <p id="drops-empty" className="dim" style={drops.length ? { display: "none" } : undefined}>
-          no connection drops recorded.
-        </p>
+        <TableWrap>
+          <table id="drops" className={drops.length ? undefined : "hidden"}>
+            <thead>
+              <tr>
+                <th>time</th>
+                <th>reason</th>
+                <th>was up</th>
+                <th>down for</th>
+                <th>attempt</th>
+              </tr>
+            </thead>
+            <tbody>
+              {drops
+                .slice(-50)
+                .reverse()
+                .map((x, i) => (
+                  <tr key={i}>
+                    <td className="mono">{fmtTime(x.atUtc)}</td>
+                    <td>
+                      {x.reason}
+                      {x.detail ? <span className="dim"> ({x.detail})</span> : null}
+                    </td>
+                    <td className="mono">{fmtDur(x.linkUptimeSec)}</td>
+                    <td className="mono">{x.downtimeSec != null ? fmtDur(x.downtimeSec) : "…"}</td>
+                    <td className="mono dim">#{x.reconnectAttempt}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </TableWrap>
+        {drops.length === 0 && (
+          <p id="drops-empty" className="dim">
+            no connection drops recorded.
+          </p>
+        )}
         <p className="dim hint">
           speed = 6-second average · sent/received = IP traffic at the tunnel (wire overhead shown in the log) · drop
           counters are locally observed only (no route / no exit / queue overflow / decrypt errors / blocked by access

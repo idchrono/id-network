@@ -1,0 +1,273 @@
+// Characterization tests for the store reducer — they pin CURRENT behavior so later refactors have a safety net.
+import { beforeEach, describe, expect, it } from "vitest";
+import { initStore, LOG_CAP, reducer, type Store } from "../store";
+import type { ExitGroup, ExitRule } from "../types";
+import { canonicalizeExitRules, isExitDirty, wireExitNodes } from "../utils";
+
+// uid defaults to one derived from the pattern, so expectations can name a row's uid without knowing the minted value
+const rule = (pattern: string, gateway: string, group: string | null = null, id = "", uid = "u-" + pattern): ExitRule => ({ uid, id, pattern, gateway, group });
+const minted = (r: ExitRule) => ({ ...r, uid: expect.any(String) }); // a row the reducer created — its uid is freshly minted
+const grp = (uid: string, name: string, gateway: string): ExitGroup => ({ uid, name, gateway });
+
+function store(patch: Partial<Store> = {}): Store {
+  return { ...initStore(), ...patch };
+}
+
+beforeEach(() => localStorage.clear()); // initStore reads the saved token
+
+describe("auth / shell", () => {
+  it("auth-ok opens the shell on the CURRENT page and resets liveness + gate error", () => {
+    const s = reducer(store({ gateError: "boom", page: "logs", connLive: "down" }), { type: "auth-ok" });
+    expect(s).toMatchObject({ authed: true, gateError: "", page: "logs", connLive: "init" }); // a re-entry after a 401 keeps the tab
+  });
+
+  it("logout forgets the token but keeps the gate error text", () => {
+    const s = reducer(store({ token: "t", authed: true, gateError: "old", connLive: "live" }), { type: "logout" });
+    expect(s).toMatchObject({ token: null, authed: false, connLive: "init", gateError: "old" });
+  });
+
+  it("gate returns to the gate with a message and keeps the token", () => {
+    const s = reducer(store({ token: "t", authed: true }), { type: "gate", message: "token rejected" });
+    expect(s).toMatchObject({ token: "t", authed: false, gateError: "token rejected" });
+  });
+});
+
+describe("log-line", () => {
+  it("appends under the cap", () => {
+    const s = reducer(store({ logLines: ["a"] }), { type: "log-line", line: "b" });
+    expect(s.logLines).toEqual(["a", "b"]);
+  });
+
+  it("keeps only the last LOG_CAP lines", () => {
+    const full = Array.from({ length: LOG_CAP }, (_, i) => String(i));
+    const s = reducer(store({ logLines: full }), { type: "log-line", line: "new" });
+    expect(s.logLines).toHaveLength(LOG_CAP);
+    expect(s.logLines[0]).toBe("1");
+    expect(s.logLines[LOG_CAP - 1]).toBe("new");
+  });
+});
+
+describe("exit-rules editor", () => {
+  it("add-exit-rule prefills the active gateway", () => {
+    const base = store({ st: { state: "connected", activeGateway: "gwA", gateways: [{ nodeId: "gwB" }] } });
+    const s = reducer(base, { type: "add-exit-rule" });
+    expect(s.exitRules).toEqual([minted(rule("", "gwA"))]);
+  });
+
+  it("add-exit-rule falls back to the local sentinel where supported", () => {
+    const base = store({ st: { state: "idle", platform: { localExit: true }, gateways: [{ nodeId: "gwB" }] } });
+    expect(reducer(base, { type: "add-exit-rule" }).exitRules).toEqual([minted(rule("", "local"))]);
+  });
+
+  it("add-exit-rule falls back to the first mesh gateway, else empty", () => {
+    const withGw = store({ st: { state: "idle", platform: { localExit: false }, gateways: [{ nodeId: "gwB" }, { nodeId: "gwC" }] } });
+    expect(reducer(withGw, { type: "add-exit-rule" }).exitRules).toEqual([minted(rule("", "gwB"))]);
+    expect(reducer(store(), { type: "add-exit-rule" }).exitRules).toEqual([minted(rule("", ""))]);
+  });
+
+  it("add-exit-rule appends to the ungrouped tail", () => {
+    const base = store({
+      st: { state: "connected", activeGateway: "gwA" },
+      exitGroups: [grp("g1", "A", "gw1")],
+      exitRules: [rule("a.com", "gw1", "A"), rule("u.com", "gwX")],
+    });
+    expect(reducer(base, { type: "add-exit-rule" }).exitRules.map((r) => r.pattern)).toEqual(["a.com", "u.com", ""]);
+  });
+
+  it("add-exit-rule mints a fresh uid per row", () => {
+    const s = reducer(reducer(store(), { type: "add-exit-rule" }), { type: "add-exit-rule" });
+    expect(s.exitRules[0].uid).toBeTruthy();
+    expect(s.exitRules[0].uid).not.toBe(s.exitRules[1].uid);
+  });
+
+  it("update-exit-rule patches only the addressed row", () => {
+    const base = store({ exitRules: [rule("a.com", "gw1"), rule("b.com", "gw2")] });
+    const s = reducer(base, { type: "update-exit-rule", uid: "u-b.com", patch: { pattern: "c.com" } });
+    expect(s.exitRules).toEqual([rule("a.com", "gw1"), rule("c.com", "gw2", null, "", "u-b.com")]);
+    expect(base.exitRules[1].pattern).toBe("b.com"); // input untouched
+  });
+
+  it("delete-exit-rule removes the addressed row", () => {
+    const base = store({ exitRules: [rule("a.com", "gw1"), rule("b.com", "gw2"), rule("c.com", "gw3")] });
+    expect(reducer(base, { type: "delete-exit-rule", uid: "u-b.com" }).exitRules.map((r) => r.pattern)).toEqual(["a.com", "c.com"]);
+  });
+
+  it("deleting a middle row leaves the other rows' uids and values intact", () => {
+    const base = store({
+      exitRules: [rule("a.com", "gw1", null, "id-a", "ua"), rule("b.com", "gw2", null, "", "ub"), rule("c.com", "gw3", null, "id-c", "uc")],
+    });
+    const s = reducer(base, { type: "delete-exit-rule", uid: "ub" });
+    expect(s.exitRules).toEqual([rule("a.com", "gw1", null, "id-a", "ua"), rule("c.com", "gw3", null, "id-c", "uc")]);
+    // the survivors still answer to their own uid: an edit after the delete lands on the row it was meant for
+    const edited = reducer(s, { type: "update-exit-rule", uid: "uc", patch: { pattern: "c2.com" } });
+    expect(edited.exitRules.map((r) => r.pattern)).toEqual(["a.com", "c2.com"]);
+  });
+
+  it("add-group appends an empty group", () => {
+    const s = reducer(store({ exitGroups: [grp("g1", "A", "gw1")] }), { type: "add-group", uid: "g2", name: "B", gateway: "gw2" });
+    expect(s.exitGroups).toEqual([grp("g1", "A", "gw1"), grp("g2", "B", "gw2")]);
+    expect(s.exitRules).toEqual([]);
+  });
+
+  it("rename-group renames and carries members along, matched case-insensitively", () => {
+    const base = store({
+      exitGroups: [grp("g1", "Video", "gw1"), grp("g2", "Other", "gw2")],
+      exitRules: [rule("a.com", "gw1", "video"), rule("b.com", "gw1", "VIDEO"), rule("c.com", "gw2", "Other"), rule("d.com", "gw3")],
+    });
+    const s = reducer(base, { type: "rename-group", uid: "g1", to: "Streams" });
+    expect(s.exitGroups.map((g) => g.name)).toEqual(["Streams", "Other"]);
+    expect(s.exitRules.map((r) => r.group)).toEqual(["Streams", "Streams", "Other", null]);
+  });
+
+  it("rename-group of an unknown uid is a no-op", () => {
+    const base = store({ exitGroups: [grp("g1", "A", "gw1")] });
+    expect(reducer(base, { type: "rename-group", uid: "nope", to: "B" })).toBe(base);
+  });
+
+  it("set-group-gateway changes only that group's gateway", () => {
+    const base = store({ exitGroups: [grp("g1", "A", "gw1"), grp("g2", "B", "gw2")] });
+    const s = reducer(base, { type: "set-group-gateway", uid: "g2", gateway: "gw9" });
+    expect(s.exitGroups).toEqual([grp("g1", "A", "gw1"), grp("g2", "B", "gw9")]);
+  });
+
+  it("delete-group demotes members keeping the group's gateway and moves them to the ungrouped section", () => {
+    const base = store({
+      exitGroups: [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")],
+      exitRules: [rule("a1.com", "", "A"), rule("a2.com", "", "A"), rule("b1.com", "", "B"), rule("u1.com", "gwU")],
+    });
+    const s = reducer(base, { type: "delete-group", uid: "g1" });
+    expect(s.exitGroups).toEqual([grp("g2", "B", "gwB")]);
+    // stable sort: the demoted rules keep their relative order and sit ahead of the old ungrouped rows; rule() derives the
+    // uid from the pattern, so toEqual also proves every demoted row kept its uid
+    expect(s.exitRules).toEqual([rule("b1.com", "", "B"), rule("a1.com", "gwA"), rule("a2.com", "gwA"), rule("u1.com", "gwU")]);
+  });
+
+  it("delete-group of an unknown uid is a no-op", () => {
+    const base = store({ exitGroups: [grp("g1", "A", "gw1")] });
+    expect(reducer(base, { type: "delete-group", uid: "nope" })).toBe(base);
+  });
+
+  it("add-rules inserts each rule at the end of its group's block", () => {
+    const base = store({
+      exitGroups: [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")],
+      exitRules: [rule("a1.com", "gwA", "A"), rule("b1.com", "gwB", "B"), rule("u1.com", "gwU")],
+    });
+    const s = reducer(base, { type: "add-rules", rules: [rule("a2.com", "gwA", "a"), rule("u2.com", "gwU")] });
+    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "a2.com", "b1.com", "u1.com", "u2.com"]);
+  });
+});
+
+describe("exit-rules reorder", () => {
+  const groups = [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")];
+  const rules = [rule("a1", "", "A"), rule("a2", "", "A"), rule("b1", "", "B"), rule("u1", "gwU"), rule("u2", "gwU")];
+  const base = () => store({ exitGroups: groups, exitRules: rules, exitSaved: { groups, rules } });
+  const order = (s: Store) => s.exitRules.map((r) => r.pattern);
+
+  it("move-exit-rule swaps with its neighbour inside a group block", () => {
+    const s = reducer(base(), { type: "move-exit-rule", uid: "u-a2", dir: -1 });
+    expect(order(s)).toEqual(["a2", "a1", "b1", "u1", "u2"]);
+    expect(s.exitRules[0]).toBe(rules[1]); // rows move, they are not rebuilt — uid and every field travel along
+    expect(isExitDirty(s)).toBe(true); // a move is an unsaved edit
+  });
+
+  it("move-exit-rule swaps inside the ungrouped tail", () => {
+    expect(order(reducer(base(), { type: "move-exit-rule", uid: "u-u1", dir: 1 }))).toEqual(["a1", "a2", "b1", "u2", "u1"]);
+  });
+
+  it("move-exit-rule is a no-op at a block edge and at the ends of the list", () => {
+    const b = base();
+    expect(reducer(b, { type: "move-exit-rule", uid: "u-a2", dir: 1 })).toBe(b); // last of A — B's block is not its neighbour
+    expect(reducer(b, { type: "move-exit-rule", uid: "u-b1", dir: -1 })).toBe(b); // first of B
+    expect(reducer(b, { type: "move-exit-rule", uid: "u-b1", dir: 1 })).toBe(b); // last of B — never into the ungrouped tail
+    expect(reducer(b, { type: "move-exit-rule", uid: "u-u1", dir: -1 })).toBe(b); // first ungrouped
+    expect(reducer(b, { type: "move-exit-rule", uid: "u-a1", dir: -1 })).toBe(b); // the very top
+    expect(reducer(b, { type: "move-exit-rule", uid: "u-u2", dir: 1 })).toBe(b); // the very bottom
+    expect(reducer(b, { type: "move-exit-rule", uid: "nope", dir: 1 })).toBe(b);
+  });
+
+  it("move-group moves the whole member block and keeps the layout canonical", () => {
+    const s = reducer(base(), { type: "move-group", uid: "g2", dir: -1 });
+    expect(s.exitGroups.map((g) => g.name)).toEqual(["B", "A"]);
+    expect(s.exitGroups.map((g) => g.uid)).toEqual(["g2", "g1"]);
+    expect(order(s)).toEqual(["b1", "a1", "a2", "u1", "u2"]); // members contiguous after their header, ungrouped last
+    expect(canonicalizeExitRules(s.exitRules, s.exitGroups).rules.map((r) => r.pattern)).toEqual(order(s)); // already canonical
+    expect(s.exitRules.map((r) => r.uid)).toEqual(["u-b1", "u-a1", "u-a2", "u-u1", "u-u2"]);
+    expect(isExitDirty(s)).toBe(true);
+    // …and back again restores the saved order (not dirty)
+    expect(isExitDirty(reducer(s, { type: "move-group", uid: "g2", dir: 1 }))).toBe(false);
+  });
+
+  it("move-group is a no-op at the edges", () => {
+    const b = base();
+    expect(reducer(b, { type: "move-group", uid: "g1", dir: -1 })).toBe(b);
+    expect(reducer(b, { type: "move-group", uid: "g2", dir: 1 })).toBe(b);
+    expect(reducer(b, { type: "move-group", uid: "nope", dir: 1 })).toBe(b);
+  });
+
+  it("saving after moves sends the rules in displayed order", () => {
+    let s = reducer(base(), { type: "move-group", uid: "g2", dir: -1 });
+    s = reducer(s, { type: "move-exit-rule", uid: "u-a2", dir: -1 });
+    s = reducer(s, { type: "move-exit-rule", uid: "u-u2", dir: -1 });
+    // the save PUT body is built by wireExitNodes over the store order — the same order the table renders top to bottom
+    const wire = wireExitNodes(s.exitRules, s.exitGroups);
+    expect(wire.groups).toEqual([{ name: "B", gateway: "gwB" }, { name: "A", gateway: "gwA" }]);
+    expect(wire.rules.map((r) => [r.pattern, r.gateway, r.group])).toEqual([
+      ["b1", "gwB", "B"],
+      ["a2", "gwA", "A"],
+      ["a1", "gwA", "A"],
+      ["u2", "gwU", null],
+      ["u1", "gwU", null],
+    ]);
+  });
+});
+
+describe("captured-domain selection", () => {
+  it("capture-toggle checks and unchecks a family key", () => {
+    const on = reducer(store(), { type: "capture-toggle", familyKey: "example.com", on: true });
+    expect(on.captureGroupSelected).toEqual({ "example.com": true });
+    expect(on.captureSelected).toEqual({});
+    const off = reducer(on, { type: "capture-toggle", familyKey: "example.com", on: false });
+    expect(off.captureGroupSelected).toEqual({});
+  });
+
+  it("capture-toggle checks and unchecks a member domain", () => {
+    const on = reducer(store(), { type: "capture-toggle", domain: "a.example.com", on: true });
+    expect(on.captureSelected).toEqual({ "a.example.com": true });
+    expect(on.captureGroupSelected).toEqual({});
+    const off = reducer(on, { type: "capture-toggle", domain: "a.example.com", on: false });
+    expect(off.captureSelected).toEqual({});
+  });
+
+  it("capture-toggle with neither domain nor family key changes nothing", () => {
+    const base = store({ captureSelected: { "x.com": true } });
+    expect(reducer(base, { type: "capture-toggle", on: true }).captureSelected).toEqual({ "x.com": true });
+  });
+
+  it("capture-set-families sets or clears the given keys only", () => {
+    const base = store({ captureGroupSelected: { "keep.com": true } });
+    const on = reducer(base, { type: "capture-set-families", keys: ["a.com", "b.com"], on: true });
+    expect(on.captureGroupSelected).toEqual({ "keep.com": true, "a.com": true, "b.com": true });
+    const off = reducer(on, { type: "capture-set-families", keys: ["a.com"], on: false });
+    expect(off.captureGroupSelected).toEqual({ "keep.com": true, "b.com": true });
+  });
+
+  it("capture-uncheck removes the given members and families", () => {
+    const base = store({
+      captureSelected: { "a.x.com": true, "b.x.com": true },
+      captureGroupSelected: { "x.com": true, "y.com": true },
+    });
+    const s = reducer(base, { type: "capture-uncheck", domains: ["a.x.com"], familyKeys: ["y.com"] });
+    expect(s.captureSelected).toEqual({ "b.x.com": true });
+    expect(s.captureGroupSelected).toEqual({ "x.com": true });
+  });
+
+  it("capture-clear empties the registry and both selections", () => {
+    const base = store({
+      capturedDomains: [{ domain: "a.x.com", count: 1, firstSeenUtc: "", lastSeenUtc: "", suggestedPattern: "a.x.com", domainGroup: "x.com", groupSuggestedPattern: "x.com" }],
+      captureSelected: { "a.x.com": true },
+      captureGroupSelected: { "x.com": true },
+    });
+    const s = reducer(base, { type: "capture-clear" });
+    expect(s).toMatchObject({ capturedDomains: [], captureSelected: {}, captureGroupSelected: {} });
+  });
+});

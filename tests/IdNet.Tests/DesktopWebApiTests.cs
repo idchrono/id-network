@@ -4,6 +4,7 @@ using System.Text.Json;
 using IdNet.Core;
 using IdNet.Client;
 using IdNet.Client.App;
+using IdNet.Client.Storage;
 using IdNet.Client.Web;
 using Xunit;
 
@@ -697,6 +698,92 @@ public class DesktopWebApiTests : IAsyncLifetime
         var orphan = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, orphan.StatusCode);
         Assert.Contains("unknown group 'YT'", await orphan.Content.ReadAsStringAsync());
+    }
+
+    // ---- /api/routing/check: dry-run pattern validation + test domain (plan client-web-ui-improvements) ----------
+
+    private async Task<JsonElement> CheckAsync(string rawBody)
+    {
+        var res = await SendAsync(HttpMethod.Post, "/api/routing/check", rawBody: rawBody);
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        return doc.RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task Routing_Check_Valid_Set_Has_No_Errors_And_No_Match_Without_A_Domain()
+    {
+        var root = await CheckAsync("""{"rules":[{"pattern":"(?:^|[.])youtube[.]com$","gateway":"gw-ru"},{"pattern":"mail[.]","gateway":"gw-x"}]}""");
+        Assert.Equal(0, root.GetProperty("errors").GetArrayLength());
+        Assert.False(root.TryGetProperty("match", out _)); // match only when a domain is given
+    }
+
+    [Fact]
+    public async Task Routing_Check_Reports_A_Bad_Pattern_At_Its_Index_With_The_Store_Message()
+    {
+        var root = await CheckAsync("""{"rules":[{"pattern":"ok[.]","gateway":"gw-1"},{"pattern":"(","gateway":"gw-2"},{"pattern":"   ","gateway":"gw-3"}]}""");
+        var errors = root.GetProperty("errors").EnumerateArray().ToList();
+        Assert.Equal(2, errors.Count);
+        Assert.Equal(1, errors[0].GetProperty("index").GetInt32());
+        Assert.Equal(RoutingSettings.ValidatePattern("("), errors[0].GetProperty("message").GetString()); // the shared validator, verbatim
+        Assert.StartsWith("bad regex '('", errors[0].GetProperty("message").GetString());
+        Assert.Equal(2, errors[1].GetProperty("index").GetInt32()); // whitespace-only is rejected like the save path does
+        Assert.Equal("the pattern must not be empty", errors[1].GetProperty("message").GetString());
+
+        // …and the save path reports the same text, prefixed with the 1-based rule number
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"ok[.]","gateway":"gw-1"},{"pattern":"(","gateway":"gw-2"}]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, put.StatusCode);
+        Assert.Contains("rule #2: " + RoutingSettings.ValidatePattern("("), await put.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Routing_Check_Accepts_Dotnet_Only_Constructs()
+    {
+        var root = await CheckAsync("""{"rules":[{"pattern":"(?>abc)","gateway":"gw-1"}]}""");
+        Assert.Equal(0, root.GetProperty("errors").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Routing_Check_Domain_Reports_The_Winning_Rule_Index_And_Candidates()
+    {
+        // rule #0 is invalid (skipped), rule #1 matches first, rule #2 matches too; the default goes last
+        var root = await CheckAsync("""{"rules":[{"pattern":"(","gateway":"gw-bad"},{"pattern":"youtube[.]com$","gateway":"gw-ru"},{"pattern":"YOUTUBE","gateway":"gw-2"},{"pattern":"mail[.]","gateway":"gw-x"}],"default":"gw-def","domain":"www.youtube.com"}""");
+        Assert.Equal(1, root.GetProperty("errors").GetArrayLength());
+        var match = root.GetProperty("match");
+        Assert.Equal(1, match.GetProperty("ruleIndex").GetInt32());
+        Assert.Equal("gw-ru", match.GetProperty("gateway").GetString());
+        Assert.Equal(new string?[] { "gw-ru", "gw-2", "gw-def" }, match.GetProperty("candidates").EnumerateArray().Select(c => c.GetString()).ToArray());
+
+        // nothing was persisted
+        using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
+        Assert.Equal(0, doc.RootElement.GetProperty("exitNodes").GetProperty("rules").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Routing_Check_Domain_Without_A_Match_Yields_Null_Index_And_The_Default()
+    {
+        var root = await CheckAsync("""{"rules":[{"pattern":"youtube[.]com$","gateway":"gw-ru"}],"default":"gw-def","domain":"example.org"}""");
+        var match = root.GetProperty("match");
+        Assert.Equal(JsonValueKind.Null, match.GetProperty("ruleIndex").ValueKind);
+        Assert.Equal(JsonValueKind.Null, match.GetProperty("gateway").ValueKind);
+        Assert.Equal(new string?[] { "gw-def" }, match.GetProperty("candidates").EnumerateArray().Select(c => c.GetString()).ToArray());
+    }
+
+    [Fact]
+    public async Task Routing_Check_Requires_The_Token_And_Valid_Json()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Post, "/api/routing/check")).StatusCode);
+        var wrong = new HttpRequestMessage(HttpMethod.Post, "/api/routing/check")
+        {
+            Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "nope") },
+            Content = new StringContent("""{"rules":[]}""", Encoding.UTF8, "application/json"),
+        };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(wrong)).StatusCode);
+
+        var bad = await SendAsync(HttpMethod.Post, "/api/routing/check", rawBody: "{not json");
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        using var doc = JsonDocument.Parse(await bad.Content.ReadAsStringAsync());
+        Assert.False(string.IsNullOrEmpty(doc.RootElement.GetProperty("error").GetString()));
     }
 
     // ---- /api/routing: machine-wide DNS egress (plan client-dns-modes) ---------------------------

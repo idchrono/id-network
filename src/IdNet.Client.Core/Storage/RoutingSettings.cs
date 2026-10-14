@@ -588,19 +588,11 @@ public sealed class RoutingSettings : IDisposable
         for (var i = 0; i < rules.Count; i++)
         {
             var r = rules[i];
-            var pattern = r?.Pattern.Trim() ?? "";
-            if (pattern.Length == 0)
+            if (ValidatePattern(r?.Pattern ?? "") is { } perr)
             {
-                return $"rule #{i + 1}: the pattern must not be empty";
+                return $"rule #{i + 1}: {perr}";
             }
 
-            if (pattern.Length > MaxPatternLength)
-            {
-                return $"rule #{i + 1}: the pattern is longer than {MaxPatternLength} characters";
-            }
-
-            try { new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
-            catch (ArgumentException ex) { return $"rule #{i + 1}: bad regex '{pattern}': {ex.Message}"; }
             if ((r?.Gateway.Trim() ?? "").Length == 0)
             {
                 return $"rule #{i + 1}: the gateway must be a non-empty node id";
@@ -612,6 +604,27 @@ public sealed class RoutingSettings : IDisposable
                 return $"rule #{i + 1}: unknown group '{group}'";
             }
         }
+        return null;
+    }
+
+    /// <summary>One rule pattern's shape check, shared by the save-time <see cref="Validate"/> and the web API's dry-run
+    /// <c>POST /api/routing/check</c>: the trimmed pattern must be non-empty, within the length cap and compile with the
+    /// policy's options. Returns null when valid, otherwise the error message (without the "rule #N:" prefix).</summary>
+    internal static string? ValidatePattern(string pattern)
+    {
+        pattern = (pattern ?? "").Trim();
+        if (pattern.Length == 0)
+        {
+            return "the pattern must not be empty";
+        }
+
+        if (pattern.Length > MaxPatternLength)
+        {
+            return $"the pattern is longer than {MaxPatternLength} characters";
+        }
+
+        try { new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
+        catch (ArgumentException ex) { return $"bad regex '{pattern}': {ex.Message}"; }
         return null;
     }
 

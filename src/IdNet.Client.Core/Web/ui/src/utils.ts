@@ -1,5 +1,6 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
-import type { AccessRule, CapturedDomain, ExitGroup, ExitRule, PeerInfo } from "./types";
+import type { AccessRule, CapturedDomain, ExitGroup, ExitRule, PeerInfo, StateFrame, WireExitRule } from "./types";
+import type { ReconnectReason, Store } from "./store";
 
 export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not an advertised node
 
@@ -45,8 +46,36 @@ export function firstEnabledGw(
   return localExitSupported(platform) ? LOCAL_EXIT : (gateways?.[0]?.nodeId ?? "");
 }
 
-// Client-side identity for rule groups (they have no server id — {name,gateway} only). A plain counter, NOT
-// crypto.randomUUID: the UI can be opened over plain http on a LAN IP, which is not a secure context.
+// The Exit Node panel's status line (moved here verbatim so the Connection page's status hero shows the same words): the
+// active pick — "this device", a mesh gateway, or an id that is not in the live list — else the auto-pick count, else "".
+export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gateways" | "platform">): string {
+  const gateways = st.gateways || [];
+  const active = st.activeGateway || null;
+  if (active === LOCAL_EXIT) {
+    // A stale pick from another OS / an older build cannot take effect here, so say so instead of pretending.
+    return localExitSupported(st.platform)
+      ? "routing via this device's own internet — only domains sent to a mesh node enter the tunnel"
+      : `“this device” exit is not available on ${st.platform?.name || "this OS"} (${(st.platform?.localExitReason || "").trim()}) — traffic follows the mesh default`;
+  }
+  if (active) {
+    const gw = gateways.find((g) => g.nodeId === active);
+    return `routing via ${gw ? (gw.name || String(gw.nodeId).slice(0, 8)) : active} (${gw?.overlayIp || "?"})`;
+  }
+  if (gateways.length > 0) return `auto-selecting from ${gateways.length} exit-node(s)`;
+  return "";
+}
+
+// The status hero's state: connected / connecting from the frame, an "error…" status while idle, else idle.
+export type ConnStateKind = "connected" | "connecting" | "error" | "idle";
+export function connStateKind(st: Pick<StateFrame, "state" | "status">): ConnStateKind {
+  if (st.state === "connected") return "connected";
+  if (st.state === "connecting") return "connecting";
+  return String(st.status || "").startsWith("error") ? "error" : "idle";
+}
+
+// Client-side identity for rule groups (they have no server id — {name,gateway} only) and exit-rule rows (a new row has
+// no id until saved, and ids are not unique among unsaved rows). A plain counter, NOT crypto.randomUUID: the UI can be
+// opened over plain http on a LAN IP, which is not a secure context.
 let uidSeq = 0;
 export function nextUid(): string {
   return "g" + Date.now().toString(36) + "-" + ++uidSeq;
@@ -106,6 +135,102 @@ export function appendRulesToGroups(existing: ExitRule[], groups: ExitGroup[], t
   return out;
 }
 
+// The rules as the server sees them, in table order (== match priority, see canonicalizeExitRules): patterns trimmed,
+// grouped members carrying their group's gateway (first header wins for a duplicate name — the store rejects those with
+// a message anyway), the client uid never sent. The ONE mapping behind both the save PUT and the dry-run check.
+export function wireExitNodes(rules: ExitRule[], groups: ExitGroup[]): { groups: { name: string; gateway: string }[]; rules: WireExitRule[] } {
+  const wireGroups = groups.map((g) => ({ name: g.name.trim(), gateway: g.gateway }));
+  const nameToGw = new Map<string, { name: string; gateway: string }>();
+  for (const g of wireGroups) if (!nameToGw.has(g.name.toLowerCase())) nameToGw.set(g.name.toLowerCase(), g);
+  const wireRules = rules.map((r): WireExitRule => {
+    const ref = nameToGw.get(String(r.group || "").toLowerCase());
+    return {
+      id: r.id || "", // new rows carry no id — the store mints one on save
+      pattern: r.pattern.trim(),
+      gateway: ref ? ref.gateway : (r.gateway ?? ""), // grouped members inherit the group's pick; ungrouped rows keep their own
+      group: ref ? ref.name : null,
+    };
+  });
+  return { groups: wireGroups, rules: wireRules };
+}
+
+// ---- dry-run check (POST /api/routing/check) -------------------------------------------------
+export interface RoutingCheckBody {
+  rules: { pattern: string; gateway: string }[];
+  default?: string;
+  domain?: string;
+}
+
+export interface RoutingCheckMatch {
+  ruleIndex: number | null; // index into the request's rules; null = no rule matched
+  gateway: string | null;
+  candidates: string[];
+}
+
+export interface RoutingCheckResponse {
+  errors?: { index: number; message: string }[] | null;
+  match?: RoutingCheckMatch | null;
+}
+
+// The check body for the editor's working set: the effective {pattern, gateway} list in table order (the save mapping),
+// the default the save would store (the live Connection-page pick first), and the test domain when there is one.
+export function routingCheckBody(
+  s: Pick<Store, "exitRules" | "exitGroups" | "exitDefault"> & { activeGateway?: string | null },
+  domain = "",
+): RoutingCheckBody {
+  const body: RoutingCheckBody = { rules: wireExitNodes(s.exitRules, s.exitGroups).rules.map((r) => ({ pattern: r.pattern, gateway: r.gateway })) };
+  const def = s.activeGateway || s.exitDefault;
+  if (def) body.default = def;
+  if (domain.trim()) body.domain = domain.trim();
+  return body;
+}
+
+// The "test domain" result line: which rule (1-based, like the server's "rule #N" messages) wins and where it sends the
+// name, or the fallback — the default when one is set, else the engine's auto-pick. `rules` is the snapshot that was sent.
+export function checkResultLine(
+  match: RoutingCheckMatch,
+  rules: Pick<ExitRule, "group">[],
+  def: string,
+  gateways: { nodeId: string; name?: string | null }[] | null | undefined,
+): string {
+  if (match.ruleIndex != null) {
+    const group = rules[match.ruleIndex]?.group;
+    return `rule #${match.ruleIndex + 1}${group ? ` (group ${group})` : ""} → ${match.gateway ? gatewayLabel(match.gateway, gateways) : "?"}`;
+  }
+  return def ? `no rule → default ${gatewayLabel(def, gateways)}` : "no rule → auto-pick";
+}
+
+// ---- apply semantics -------------------------------------------------------------------------
+
+// Is the exit-rules working set different from the last saved snapshot? Client uids never count (a discard or a re-fetch
+// mints fresh ones); groups compare by name + gateway + order, rules by id + pattern + gateway + group + order. Memoized
+// on the three array references, so the 1 Hz stats frame (which leaves them alone) costs one comparison of pointers.
+type ExitDirtyInput = Pick<Store, "exitGroups" | "exitRules" | "exitSaved">;
+let dirtyMemo: { groups: ExitGroup[]; rules: ExitRule[]; saved: Store["exitSaved"]; v: boolean } | null = null;
+
+export function isExitDirty(s: ExitDirtyInput): boolean {
+  const m = dirtyMemo;
+  if (m && m.groups === s.exitGroups && m.rules === s.exitRules && m.saved === s.exitSaved) return m.v;
+  const sameGroups = (a: ExitGroup[], b: ExitGroup[]) => a.length === b.length && a.every((g, i) => g.name === b[i].name && g.gateway === b[i].gateway);
+  const sameRules = (a: ExitRule[], b: ExitRule[]) =>
+    a.length === b.length &&
+    a.every((r, i) => r.id === b[i].id && r.pattern === b[i].pattern && r.gateway === b[i].gateway && (r.group ?? null) === (b[i].group ?? null));
+  const v = !sameGroups(s.exitGroups, s.exitSaved.groups) || !sameRules(s.exitRules, s.exitSaved.rules);
+  dirtyMemo = { groups: s.exitGroups, rules: s.exitRules, saved: s.exitSaved, v };
+  return v;
+}
+
+export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", mode: "tunnel mode" };
+
+// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / local subnets saved mid-session) plus
+// "mode" while the live session's mode disagrees with the "Full tunnel" box (plan mesh-only-mode) — derived, so flipping
+// the box back clears it. Empty unless connected: an idle client applies everything at its next connect anyway.
+export function reconnectReasons(s: Pick<Store, "st" | "fullTunnel" | "pendingReconnect">): ReconnectReason[] {
+  if (s.st.state !== "connected") return [];
+  const modePending = !!s.st.meshOnly !== !s.fullTunnel;
+  return (["dns", "subnets", "mode"] as const).filter((r) => (r === "mode" ? modePending : s.pendingReconnect.includes(r)));
+}
+
 // ---- access rules ---------------------------------------------------------------------------
 export const ALL_NODES = "*"; // sentinel nodeId meaning "every mesh peer" (plan access-rules-all-nodes) — public-key hex ids are [0-9a-f], so "*" can never collide
 
@@ -148,10 +273,52 @@ export function parsePortSpecs(raw: string): PortRangeLike[] | null {
   return raw.split(",").map((s) => s.trim()).filter(Boolean).map((part) => {
     const m = part.match(/^(\d+)(?:-(\d+))?$/);
     if (!m) throw new Error("bad port spec: " + part);
-    let a = parseInt(m[1], 10), b = m[2] ? parseInt(m[2], 10) : a;
+    const a = parseInt(m[1], 10), b =m[2] ? parseInt(m[2], 10) : a;
     if (a > 65535 || b > 65535) throw new Error("port out of range: " + part);
     return { start: Math.min(a, b), end: Math.max(a, b) };
   });
+}
+
+// ---- firewall peer list (search / chips / sort, persisted client-side only) -------------------
+export type PeerChip = "all" | "online" | "blocked";
+export interface PeerView {
+  query: string; // case-insensitive substring over name, overlay IP and dns name
+  chip: PeerChip; // blocked = the peer's default (all-ports) action is block — the same verdict the row's toggle shows
+  onlineFirst: boolean; // off = the server's order
+}
+export const PEER_VIEW_KEY = "idnet.client.peerView";
+export const DEFAULT_PEER_VIEW: PeerView = { query: "", chip: "all", onlineFirst: false };
+
+// A stored view, tolerant of a missing/garbled value (falls back field by field to the defaults).
+export function parsePeerView(raw: string | null): PeerView {
+  let v: Partial<PeerView> = {};
+  try {
+    v = (raw && JSON.parse(raw)) || {};
+  } catch {
+    /* garbled — defaults */
+  }
+  return {
+    query: typeof v.query === "string" ? v.query : "",
+    chip: v.chip === "online" || v.chip === "blocked" ? v.chip : "all",
+    onlineFirst: v.onlineFirst === true,
+  };
+}
+
+export function filterPeers(peers: PeerInfo[], accessRules: AccessRule[], view: Pick<PeerView, "query" | "chip">): PeerInfo[] {
+  const q = view.query.trim().toLowerCase();
+  return peers.filter((p) => {
+    if (view.chip === "online" && !p.online) return false;
+    if (view.chip === "blocked" && peerDefaultAction(accessRules, p.nodeId) !== "block") return false;
+    return !q || [p.name, p.overlayIp, p.dnsName].some((f) => String(f || "").toLowerCase().includes(q));
+  });
+}
+
+const peerSortName = (p: PeerInfo): string => (p.name || p.nodeId || "").toLowerCase();
+
+// Online first, then by name (the row's displayed name, node id when unnamed); off returns the list untouched.
+export function sortPeers(peers: PeerInfo[], onlineFirst: boolean): PeerInfo[] {
+  if (!onlineFirst) return peers;
+  return [...peers].sort((a, b) => Number(!!b.online) - Number(!!a.online) || peerSortName(a).localeCompare(peerSortName(b)));
 }
 
 // ---- advertised-LAN overlap warning (plan exit-node-lan-access) ------------------------------
@@ -219,6 +386,44 @@ export function visibleFamilies(domains: CapturedDomain[], filter: string): { fa
     .filter(({ shown }) => shown.length > 0);
 }
 
+// "ruled": an exact pattern match against the working set — exactly what the capture flow writes (fam.pattern /
+// suggestedPattern), so it is cheap and needs no regex evaluation in JS. A hand-written regex that happens to cover the
+// name does not count (regex-equivalent coverage is out of scope).
+export function rulePatternSet(rules: Pick<ExitRule, "pattern">[]): Set<string> {
+  return new Set(rules.map((r) => r.pattern.trim()).filter(Boolean));
+}
+
+export const isRuled = (pattern: string, ruled: Set<string>): boolean => !!pattern && ruled.has(pattern);
+
+// The capture table's sort (persisted client-side only): newest first (the server's order) or busiest first.
+export type CaptureSort = "last" | "count";
+export const CAPTURE_SORT_KEY = "idnet.client.captureSort";
+
+const seenMs = (iso: string): number => Date.parse(iso) || 0;
+
+export const famLastSeen = (fam: CapturedFamily): string =>
+  fam.members.reduce((m, d) => (seenMs(d.lastSeenUtc) > seenMs(m) ? d.lastSeenUtc : m), fam.members[0]?.lastSeenUtc ?? "");
+export const famCount = (fam: CapturedFamily): number => fam.members.reduce((n, d) => n + d.count, 0);
+
+// Descending comparators; Array.prototype.sort is stable, so ties keep the server's last-seen order.
+export function compareMembers(sort: CaptureSort): (a: CapturedDomain, b: CapturedDomain) => number {
+  return sort === "count" ? (a, b) => b.count - a.count : (a, b) => seenMs(b.lastSeenUtc) - seenMs(a.lastSeenUtc);
+}
+
+export function compareFamilies(sort: CaptureSort): (a: CapturedFamily, b: CapturedFamily) => number {
+  return sort === "count" ? (a, b) => famCount(b) - famCount(a) : (a, b) => seenMs(famLastSeen(b)) - seenMs(famLastSeen(a));
+}
+
+// Applied to visibleFamilies' result: families by max last-seen / summed count, and the shown members within each.
+export function sortVisibleFamilies(
+  list: { fam: CapturedFamily; shown: CapturedDomain[] }[],
+  sort: CaptureSort,
+): { fam: CapturedFamily; shown: CapturedDomain[] }[] {
+  const byMember = compareMembers(sort);
+  const byFamily = compareFamilies(sort);
+  return list.map(({ fam, shown }) => ({ fam, shown: [...shown].sort(byMember) })).sort((a, b) => byFamily(a.fam, b.fam));
+}
+
 // ---- DNS-observation views (plan exit-node-domain-rules / client-dns-modes) -------------------
 export interface DnsObsView {
   color: string; // css var() — the dot's background, as in app.js
@@ -283,4 +488,45 @@ export function dnsModeLineView(d: { dnsMode?: string | null; dohProvider?: stri
   }
   const warn = !!(d.doH && (d.doH.errorCount || 0) > 0 && d.doH.lastErrorAtUtc && Date.now() - new Date(d.doH.lastErrorAtUtc).getTime() < 60000);
   return { text, warn };
+}
+
+// ---- logs page ------------------------------------------------------------------------------
+// AppLog lines are "HH:mm:ss.fff <message>" with no level token, so the level is a keyword guess: an error/failure
+// beats a warning, case-insensitively ("initial connect failed: …" → err, "warning: …" → warn).
+export type LogLevel = "err" | "warn" | "";
+
+export function logLevel(line: string): LogLevel {
+  if (/error|fail/i.test(line)) return "err";
+  if (/warn/i.test(line)) return "warn";
+  return "";
+}
+
+// The substring filter (case-insensitive; blank = everything).
+export function filterLogLines(lines: string[], filter: string): string[] {
+  const q = filter.trim().toLowerCase();
+  return q ? lines.filter((l) => l.toLowerCase().includes(q)) : lines;
+}
+
+export const LOG_FOLLOW_SLACK = 8; // px — "at the bottom" tolerates sub-pixel/rounding gaps
+
+// Follow (auto-scroll) stays on only while the box is scrolled to (within LOG_FOLLOW_SLACK of) its bottom.
+export function isAtBottom(el: { scrollTop: number; scrollHeight: number; clientHeight: number }): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= LOG_FOLLOW_SLACK;
+}
+
+// ---- rate history (the sparkline) -----------------------------------------------------------
+export const RATE_HISTORY_CAP = 60; // one sample per 1 Hz stats frame — the last minute
+
+export type RateSample = { rx: number; tx: number };
+
+// Appends one sample, keeping only the newest RATE_HISTORY_CAP. Returns a NEW array (the store dispatches it).
+export function pushRateSample(hist: RateSample[], sample: RateSample): RateSample[] {
+  const out = [...hist, sample];
+  return out.length > RATE_HISTORY_CAP ? out.slice(-RATE_HISTORY_CAP) : out;
+}
+
+// SVG polyline points for `values` in a w×h box scaled to `max` (oldest left, newest at the right edge; y grows down).
+export function sparkPoints(values: number[], max: number, w: number, h: number): string {
+  const step = values.length > 1 ? w / (values.length - 1) : 0;
+  return values.map((v, i) => `${+(i * step).toFixed(1)},${+(h - (max > 0 ? (v / max) * h : 0)).toFixed(1)}`).join(" ");
 }

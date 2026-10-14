@@ -15,7 +15,9 @@ _None open._
 
 ## Tasks
 
-_None open._
+| Task | Description | Blockers |
+|------|-------------|----------|
+| [Client Web UI Improvements](tasks/client-web-ui-improvements.md) | Follow-up to the React port in 6 phases: selector-based store (no whole-app re-render per stats frame) + page split; quick UX fixes (logs follow/filter, sticky error toasts, accessible modal + useConfirm, tab in URL hash, responsive tables); apply-semantics badges + reconnect banner + unsaved-rules guard; exit-rules editor (reorder, server-side `POST /api/routing/check` for .NET regex errors + "test domain"); page polish (status hero, sparkline, peer search, light theme); Vitest/ESLint + stale-bundle check. | Implemented 2026-10-14 (uncommitted) — manual browser checks remain (Profiler on a live client, 480 px, light-theme contrast, beforeunload, live reconnect, self-update overlay) and `Web/static/index.html` must be regenerated via `scripts/ui-build.sh` |
 
 
 ## Bugs

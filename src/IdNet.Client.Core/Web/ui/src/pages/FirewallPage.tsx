@@ -1,18 +1,47 @@
 // The Firewall page (old #page-firewall): the peer table with its per-peer block toggle + copy helpers, the
-// overlapping-advertised-LAN warning (plan exit-node-lan-access) and the access-rule table with its add modal.
+// overlapping-advertised-LAN warning (plan exit-node-lan-access) and the access-rule table with its add modal. The peer
+// list has a search box, all/online/blocked chips and an "online first" sort — client-only choices kept in localStorage.
 import { useState } from "react";
+import { useConfirm } from "../components/Confirm";
+import Hint from "../components/Hint";
 import Modal from "../components/Modal";
+import TableWrap from "../components/TableWrap";
 import { useClient } from "../client";
+import { shallowEqual, useStore } from "../store";
 import type { AccessRule, PeerInfo, PortRange } from "../types";
-import { ALL_NODES, allNodesLabel, fmtPorts, lanCollisionWarning, parsePortSpecs, peerDefaultAction } from "../utils";
+import {
+  ALL_NODES,
+  PEER_VIEW_KEY,
+  type PeerChip,
+  type PeerView,
+  allNodesLabel,
+  filterPeers,
+  fmtPorts,
+  lanCollisionWarning,
+  parsePeerView,
+  parsePortSpecs,
+  peerDefaultAction,
+  sortPeers,
+} from "../utils";
+
+const PEER_CHIPS: PeerChip[] = ["all", "online", "blocked"];
 
 const isAllNodesRule = (nodeId: string): boolean => String(nodeId || "").trim() === ALL_NODES; // trim-tolerant, as the matcher is for hand-edited files
 
 export default function FirewallPage({ hidden }: { hidden: boolean }) {
-  const { s, api, toast, refreshAccessRules, togglePeerAccess, copyText } = useClient();
+  const { api, toast, refreshAccessRules, togglePeerAccess, copyText } = useClient();
+  const ask = useConfirm();
+  const s = useStore((x) => ({ peers: x.st.peers, accessRules: x.accessRules }), shallowEqual); // not stats, not logs
   const [showAddRule, setShowAddRule] = useState(false);
+  const [view, setView] = useState<PeerView>(() => parsePeerView(localStorage.getItem(PEER_VIEW_KEY)));
+  const patchView = (patch: Partial<PeerView>) => {
+    const next = { ...view, ...patch };
+    setView(next);
+    localStorage.setItem(PEER_VIEW_KEY, JSON.stringify(next)); // client-only preference — never sent to the server
+  };
 
-  const peers = s.st.peers || [];
+  const peers = s.peers || [];
+  const shownPeers = sortPeers(filterPeers(peers, s.accessRules, view), view.onlineFirst);
   const warn = lanCollisionWarning(peers); // two gateways claiming overlapping prefixes — surface the collision instead of letting it silently pick one
 
   const peerNameFor = (nodeId: string): string | null => {
@@ -21,7 +50,7 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
   };
 
   const onDeleteRule = async (r: AccessRule) => {
-    if (!confirm("delete this access rule?")) return;
+    if (!(await ask({ title: "Delete access rule", message: "delete this access rule?", confirmLabel: "delete", danger: true }))) return;
     try {
       await api("/api/access-rules/" + encodeURIComponent(r.id), { method: "DELETE" });
       toast("rule deleted");
@@ -35,32 +64,69 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
     <div id="page-firewall" className={"single page" + (hidden ? " hidden" : "")}>
       <section className="card-block">
         <h2>Devices</h2>
-        <table id="peers">
-          <thead>
-            <tr>
-              <th>name</th>
-              <th>overlay ip</th>
-              <th>dns name</th>
-              <th>lan subnets</th>
-              <th>status</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {peers.map((p) => (
-              <PeerRow key={p.nodeId} p={p} onToggle={() => void togglePeerAccess(p.nodeId)} onCopy={copyText} eff={peerDefaultAction(s.accessRules, p.nodeId)} />
+        <div className="peer-bar">
+          <input
+            id="peer-search"
+            type="search"
+            aria-label="search devices by name, overlay IP or dns name"
+            placeholder="search name / ip / dns…"
+            spellCheck="false"
+            value={view.query}
+            onChange={(e) => patchView({ query: e.target.value })}
+          />
+          <span className="chips" role="group" aria-label="show">
+            {PEER_CHIPS.map((c) => (
+              <button key={c} data-chip={c} className={"chip" + (view.chip === c ? " active" : "")} aria-pressed={view.chip === c} onClick={() => patchView({ chip: c })}>
+                {c}
+              </button>
             ))}
-          </tbody>
-        </table>
-        <p id="peers-empty" className="dim" style={peers.length ? { display: "none" } : undefined}>
-          no other devices connected yet.
-        </p>
-        <p id="peers-lan-warn" className={warn ? undefined : "hidden"} style={{ color: "var(--warn)" }}>
-          {/* the established inline-warning color — no dedicated class in this stylesheet yet */}
-          {warn || ""}
-        </p>
+          </span>
+          <button
+            id="peer-sort"
+            className={"chip" + (view.onlineFirst ? " active" : "")}
+            aria-pressed={view.onlineFirst}
+            title="sort: online first, then by name (off = the server's order)"
+            onClick={() => patchView({ onlineFirst: !view.onlineFirst })}
+          >
+            online first
+          </button>
+        </div>
+        <TableWrap>
+          <table id="peers">
+            <thead>
+              <tr>
+                <th>name</th>
+                <th>overlay ip</th>
+                <th>dns name</th>
+                <th>lan subnets</th>
+                <th>status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {shownPeers.map((p) => (
+                <PeerRow key={p.nodeId} p={p} onToggle={() => void togglePeerAccess(p.nodeId)} onCopy={copyText} eff={peerDefaultAction(s.accessRules, p.nodeId)} />
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+        {peers.length === 0 && (
+          <p id="peers-empty" className="dim">
+            no other devices connected yet.
+          </p>
+        )}
+        {peers.length > 0 && shownPeers.length === 0 && (
+          <p id="peers-none-shown" className="dim">
+            no devices match the search / filter.
+          </p>
+        )}
+        {warn && (
+          <p id="peers-lan-warn" className="warn-text">
+            {warn}
+          </p>
+        )}
 
-        <h3 style={{ margin: "16px 0 8px" }}>Access rules</h3>
+        <h3>Access rules</h3>
         <div className="net-head">
           <span className="dim">Per-peer or all-nodes allow/block for direct mesh traffic (default: allow all; a specific-node rule always outranks an all-nodes one)</span>
           <span className="spacer"></span>
@@ -68,50 +134,54 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
             + add rule
           </button>
         </div>
-        <table id="access-rules">
-          <thead>
-            <tr>
-              <th>node</th>
-              <th>action</th>
-              <th>ports</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {s.accessRules.map((r) => (
-              <tr key={r.id}>
-                <td className="mono" title={isAllNodesRule(r.nodeId) ? "this rule applies to every mesh peer — " + allNodesLabel() : undefined}>
-                  {isAllNodesRule(r.nodeId) ? (
-                    <span className="badge key">{allNodesLabel()}</span>
-                  ) : (
-                    <>
-                      {peerNameFor(r.nodeId) || r.nodeId.slice(0, 12) + "…"}
-                      <span className="dim"> {r.nodeId.slice(0, 8)}</span>
-                    </>
-                  )}
-                </td>
-                <td>
-                  <span className={"badge " + (r.action === "block" ? "err-badge" : "key")}>{r.action}</span>
-                </td>
-                <td className="mono dim">{fmtPorts(r.ports)}</td>
-                <td className="row-actions">
-                  <button className="danger" onClick={() => void onDeleteRule(r)}>
-                    delete
-                  </button>
-                </td>
+        <TableWrap>
+          <table id="access-rules">
+            <thead>
+              <tr>
+                <th>node</th>
+                <th>action</th>
+                <th>ports</th>
+                <th></th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-        <p id="access-rules-empty" className="dim" style={s.accessRules.length ? { display: "none" } : undefined}>
-          no access rules — all peers are allowed.
-        </p>
-        <p className="dim hint">
+            </thead>
+            <tbody>
+              {s.accessRules.map((r) => (
+                <tr key={r.id}>
+                  <td className="mono" title={isAllNodesRule(r.nodeId) ? "this rule applies to every mesh peer — " + allNodesLabel() : undefined}>
+                    {isAllNodesRule(r.nodeId) ? (
+                      <span className="badge key">{allNodesLabel()}</span>
+                    ) : (
+                      <>
+                        {peerNameFor(r.nodeId) || r.nodeId.slice(0, 12) + "…"}
+                        <span className="dim"> {r.nodeId.slice(0, 8)}</span>
+                      </>
+                    )}
+                  </td>
+                  <td>
+                    <span className={"badge " + (r.action === "block" ? "err-badge" : "key")}>{r.action}</span>
+                  </td>
+                  <td className="mono dim">{fmtPorts(r.ports)}</td>
+                  <td className="row-actions">
+                    <button className="danger" onClick={() => void onDeleteRule(r)}>
+                      delete
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+        {s.accessRules.length === 0 && (
+          <p id="access-rules-empty" className="dim">
+            no access rules — all peers are allowed.
+          </p>
+        )}
+        <Hint>
           Rules apply to direct peer-to-peer traffic only (full-tunnel exit routing is unaffected). Blocked packets are
           dropped silently and counted in Statistics as lost. Rules live on this machine (
           <code>~/.config/idnet/access-rules.json</code>) — the CLI's <code>access-rules</code> command edits the same
           file.
-        </p>
+        </Hint>
       </section>
 
       {showAddRule && <AccessRuleModal peers={peers} onClose={() => setShowAddRule(false)} />}
@@ -139,7 +209,7 @@ function PeerRow({
         {p.gateway ? ' ' : null}
         {p.gateway ? <span className="badge key">exit</span> : null}
         {p.version ? (
-          <span className="dim mono" style={{ fontWeight: 400 }}>
+          <span className="dim mono ver">
             {" "}
             v{p.version}
           </span>
@@ -215,8 +285,7 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
   };
 
   return (
-    <Modal onClose={onClose}>
-      <h2>Add access rule</h2>
+    <Modal title="Add access rule" onClose={onClose}>
       <div className="field">
         <label htmlFor="ar-all-nodes">
           <input id="ar-all-nodes" type="checkbox" checked={allNodes} onChange={(e) => setAllNodes(e.target.checked)} />{" "}
@@ -227,7 +296,7 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
         <label htmlFor="ar-node">
           peer node id <span className="dim">(pick a connected device or paste its full hex id)</span>
         </label>
-        <input id="ar-node" list="ar-peers" placeholder={peers[0]?.nodeId || ""} spellCheck="false" disabled={allNodes} value={nodeId} onChange={(e) => setNodeId(e.target.value)} />
+        <input id="ar-node" data-autofocus list="ar-peers" placeholder={peers[0]?.nodeId || ""} spellCheck="false" disabled={allNodes} value={nodeId} onChange={(e) => setNodeId(e.target.value)} />
         <datalist id="ar-peers">
           {peers.map((p) => (
             <option key={p.nodeId} value={p.nodeId}>
@@ -237,14 +306,14 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
         </datalist>
       </div>
       <div className="field">
-        <label>action</label>
+        <label htmlFor="ar-action">action</label>
         <select id="ar-action" value={action} onChange={(e) => setAction(e.target.value as "block" | "allow")}>
           <option value="block">block</option>
           <option value="allow">allow</option>
         </select>
       </div>
       <div className="field">
-        <label>
+        <label htmlFor="ar-ports">
           ports <span className="dim">(optional — comma-separated ports and ranges, e.g. 22, 80-90; empty = all)</span>
         </label>
         <input id="ar-ports" placeholder="all" value={ports} onChange={(e) => setPorts(e.target.value)} />

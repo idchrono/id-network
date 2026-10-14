@@ -1,0 +1,264 @@
+// Characterization tests for the pure helpers — they pin CURRENT behavior so later refactors have a safety net.
+import { describe, expect, it } from "vitest";
+import type { AccessRule, CapturedDomain, ExitGroup, ExitRule } from "../types";
+import {
+  ALL_NODES,
+  appendRulesToGroups,
+  canonicalizeExitRules,
+  capturedFamilies,
+  fmtBytes,
+  fmtDur,
+  parsePortSpecs,
+  peerDefaultAction,
+  visibleFamilies,
+  checkResultLine,
+  compareFamilies,
+  compareMembers,
+  isRuled,
+  routingCheckBody,
+  rulePatternSet,
+  sortVisibleFamilies,
+  wireExitNodes,
+} from "../utils";
+
+const rule = (pattern: string, group: string | null = null): ExitRule => ({ uid: "u-" + pattern, id: "", pattern, gateway: "gw", group });
+const grp = (name: string): ExitGroup => ({ uid: "u-" + name, name, gateway: "gw-" + name });
+const acc = (nodeId: string, action: "allow" | "block", ports?: { start: number; end: number }[]): AccessRule => ({ id: nodeId + action, nodeId, action, ports });
+const cd = (domain: string, domainGroup: string): CapturedDomain => ({
+  domain, count: 1, firstSeenUtc: "", lastSeenUtc: "", suggestedPattern: domain, domainGroup, groupSuggestedPattern: "*." + domainGroup,
+});
+
+describe("canonicalizeExitRules", () => {
+  it("orders group blocks by group order, ungrouped last, and nulls dangling refs", () => {
+    const groups = [grp("A"), grp("B")];
+    const rules = [rule("b1", "B"), rule("a1", "A"), rule("u1"), rule("a2", "a"), rule("z1", "Z"), { uid: "u-u2", id: "", pattern: "u2", gateway: "gw" }];
+    const out = canonicalizeExitRules(rules, groups);
+    expect(out.rules.map((r) => r.pattern)).toEqual(["a1", "a2", "b1", "u1", "z1", "u2"]);
+    expect(out.rules.map((r) => r.group)).toEqual(["A", "a", "B", null, null, null]);
+    expect(out.groups).toEqual(groups);
+    expect(out.groups[0]).not.toBe(groups[0]); // copies
+    expect(rules[4].group).toBe("Z"); // input untouched
+  });
+});
+
+describe("appendRulesToGroups", () => {
+  const groups = [grp("A"), grp("B")];
+
+  it("inserts at the end of the target group's block (case-insensitive)", () => {
+    const out = appendRulesToGroups([rule("a1", "A"), rule("b1", "B"), rule("u1")], groups, [rule("a2", "a")]);
+    expect(out.map((r) => r.pattern)).toEqual(["a1", "a2", "b1", "u1"]);
+  });
+
+  it("inserts into a memberless group before the ungrouped section", () => {
+    const out = appendRulesToGroups([rule("a1", "A"), rule("u1")], groups, [rule("b1", "B")]);
+    expect(out.map((r) => r.pattern)).toEqual(["a1", "b1", "u1"]);
+  });
+
+  it("appends ungrouped and unknown-group rules at the very end", () => {
+    const existing = [rule("a1", "A"), rule("u1")];
+    const out = appendRulesToGroups(existing, groups, [rule("u2"), rule("x1", "X")]);
+    expect(out.map((r) => r.pattern)).toEqual(["a1", "u1", "u2", "x1"]);
+    expect(existing).toHaveLength(2); // returns a new array
+  });
+});
+
+describe("peerDefaultAction", () => {
+  it("allows when no rule applies", () => {
+    expect(peerDefaultAction([], "n1")).toBe("allow");
+    expect(peerDefaultAction([acc("n2", "block")], "n1")).toBe("allow");
+  });
+
+  it("blocks on an exact-node block rule, matched case-insensitively", () => {
+    expect(peerDefaultAction([acc("ABC", "block")], "abc")).toBe("block");
+  });
+
+  it("applies the all-nodes rule to every peer, trim-tolerant", () => {
+    expect(peerDefaultAction([acc(ALL_NODES, "block")], "n1")).toBe("block");
+    expect(peerDefaultAction([acc(" * ", "block")], "n1")).toBe("block");
+  });
+
+  it("lets an exact-node rule outrank the all-nodes rule regardless of action", () => {
+    expect(peerDefaultAction([acc("*", "block"), acc("n1", "allow")], "n1")).toBe("allow");
+    expect(peerDefaultAction([acc("n1", "allow"), acc("*", "block")], "n1")).toBe("allow");
+    expect(peerDefaultAction([acc("*", "allow"), acc("n1", "block")], "n1")).toBe("block");
+    expect(peerDefaultAction([acc("*", "block"), acc("n1", "allow")], "n2")).toBe("block");
+  });
+
+  it("lets block win ties at equal scope", () => {
+    expect(peerDefaultAction([acc("n1", "allow"), acc("n1", "block")], "n1")).toBe("block");
+    expect(peerDefaultAction([acc("n1", "block"), acc("n1", "allow")], "n1")).toBe("block");
+    expect(peerDefaultAction([acc("*", "allow"), acc("*", "block")], "n1")).toBe("block");
+  });
+
+  it("ignores port-range rules", () => {
+    expect(peerDefaultAction([acc("n1", "block", [{ start: 22, end: 22 }])], "n1")).toBe("allow");
+    expect(peerDefaultAction([acc("*", "block", [{ start: 22, end: 22 }])], "n1")).toBe("allow");
+    expect(peerDefaultAction([acc("n1", "block", [])], "n1")).toBe("block"); // empty list = all ports
+  });
+});
+
+describe("parsePortSpecs", () => {
+  it("returns null for empty input (all ports)", () => {
+    expect(parsePortSpecs("")).toBeNull();
+  });
+
+  it("parses ports and ranges, normalizing reversed ranges and skipping empty parts", () => {
+    expect(parsePortSpecs("22, 80-90")).toEqual([{ start: 22, end: 22 }, { start: 80, end: 90 }]);
+    expect(parsePortSpecs("90-80")).toEqual([{ start: 80, end: 90 }]);
+    expect(parsePortSpecs("22,,443 ,")).toEqual([{ start: 22, end: 22 }, { start: 443, end: 443 }]);
+    expect(parsePortSpecs("65535")).toEqual([{ start: 65535, end: 65535 }]);
+  });
+
+  it("returns an empty list for separator-only input", () => {
+    expect(parsePortSpecs(" , ")).toEqual([]);
+  });
+
+  it("throws on malformed specs", () => {
+    expect(() => parsePortSpecs("ssh")).toThrow("bad port spec: ssh");
+    expect(() => parsePortSpecs("22-")).toThrow("bad port spec: 22-");
+    expect(() => parsePortSpecs("-5")).toThrow("bad port spec: -5");
+    expect(() => parsePortSpecs("1 - 2")).toThrow("bad port spec: 1 - 2");
+  });
+
+  it("throws on out-of-range ports", () => {
+    expect(() => parsePortSpecs("65536")).toThrow("port out of range: 65536");
+    expect(() => parsePortSpecs("1-70000")).toThrow("port out of range: 1-70000");
+  });
+});
+
+describe("capturedFamilies / visibleFamilies", () => {
+  const domains = [cd("a.x.com", "x.com"), cd("b.y.org", "y.org"), cd("c.x.com", "x.com")];
+
+  it("buckets by registrable domain in first-appearance order, members in server order", () => {
+    const fams = capturedFamilies(domains);
+    expect(fams.map((f) => f.key)).toEqual(["x.com", "y.org"]);
+    expect(fams[0].members.map((d) => d.domain)).toEqual(["a.x.com", "c.x.com"]);
+    expect(fams[0].pattern).toBe("*.x.com");
+    expect(capturedFamilies([])).toEqual([]);
+  });
+
+  it("shows every family when the filter is empty", () => {
+    const v = visibleFamilies(domains, "");
+    expect(v.map((x) => [x.fam.key, x.shown.length])).toEqual([["x.com", 2], ["y.org", 1]]);
+  });
+
+  it("keeps a whole family when the filter matches its key", () => {
+    const v = visibleFamilies(domains, "X.COM");
+    expect(v.map((x) => x.fam.key)).toEqual(["x.com"]);
+    expect(v[0].shown.map((d) => d.domain)).toEqual(["a.x.com", "c.x.com"]);
+  });
+
+  it("keeps only matching members otherwise, with the full family alongside", () => {
+    const v = visibleFamilies(domains, "c.x");
+    expect(v).toHaveLength(1);
+    expect(v[0].shown.map((d) => d.domain)).toEqual(["c.x.com"]);
+    expect(v[0].fam.members).toHaveLength(2);
+    expect(visibleFamilies(domains, "nomatch")).toEqual([]);
+  });
+});
+
+describe("fmtBytes / fmtDur", () => {
+  it("formats byte counts", () => {
+    expect(fmtBytes(null)).toBe("—");
+    expect(fmtBytes(undefined)).toBe("—");
+    expect(fmtBytes(0)).toBe("0 B");
+    expect(fmtBytes(1023)).toBe("1023 B");
+    expect(fmtBytes(1024)).toBe("1.0 KB");
+    expect(fmtBytes(1536)).toBe("1.5 KB");
+    expect(fmtBytes(100 * 1024)).toBe("100 KB");
+    expect(fmtBytes(5 * 1024 ** 3)).toBe("5.0 GB");
+    expect(fmtBytes(2048 * 1024 ** 4)).toBe("2048 TB");
+  });
+
+  it("formats durations", () => {
+    expect(fmtDur(null)).toBe("—");
+    expect(fmtDur(0)).toBe("0s");
+    expect(fmtDur(-5)).toBe("0s");
+    expect(fmtDur(59.6)).toBe("1m 0s");
+    expect(fmtDur(125)).toBe("2m 5s");
+    expect(fmtDur(3661)).toBe("1h 1m");
+  });
+});
+
+describe("routing check (POST /api/routing/check)", () => {
+  const groups: ExitGroup[] = [{ uid: "g1", name: " Video ", gateway: "gwV" }];
+  const rules: ExitRule[] = [
+    { uid: "r1", id: "x1", pattern: " yt\\.com ", gateway: "stale", group: "video" }, // grouped: the group's gateway wins, the ref is case-insensitive
+    { uid: "r2", id: "", pattern: "a\\.com", gateway: "gwA", group: null },
+    { uid: "r3", id: "", pattern: "b", gateway: "gwB", group: "Gone" }, // dangling ref: keeps its own gateway
+  ];
+
+  it("wireExitNodes is the save mapping: trimmed, group gateway for members, no uid", () => {
+    const w = wireExitNodes(rules, groups);
+    expect(w.groups).toEqual([{ name: "Video", gateway: "gwV" }]);
+    expect(w.rules).toEqual([
+      { id: "x1", pattern: "yt\\.com", gateway: "gwV", group: "Video" },
+      { id: "", pattern: "a\\.com", gateway: "gwA", group: null },
+      { id: "", pattern: "b", gateway: "gwB", group: null },
+    ]);
+  });
+
+  it("routingCheckBody sends the effective {pattern, gateway} list in table order, the default and the domain", () => {
+    expect(routingCheckBody({ exitRules: rules, exitGroups: groups, exitDefault: "gwD", activeGateway: "gwLive" }, " www.yt.com ")).toEqual({
+      rules: [
+        { pattern: "yt\\.com", gateway: "gwV" },
+        { pattern: "a\\.com", gateway: "gwA" },
+        { pattern: "b", gateway: "gwB" },
+      ],
+      default: "gwLive", // the live pick first, like the save
+      domain: "www.yt.com",
+    });
+    // no pick → the stored default; blank domain and no default → the keys are left out
+    expect(routingCheckBody({ exitRules: [], exitGroups: [], exitDefault: "gwD" }).default).toBe("gwD");
+    expect(routingCheckBody({ exitRules: [], exitGroups: [], exitDefault: "" }, "  ")).toEqual({ rules: [] });
+  });
+
+  it("checkResultLine formats the verdict with gateway labels", () => {
+    const gws = [{ nodeId: "gwV", name: "video-node" }, { nodeId: "gwD", name: "home" }];
+    const wire = wireExitNodes(rules, groups).rules;
+    expect(checkResultLine({ ruleIndex: 0, gateway: "gwV", candidates: [] }, wire, "", gws)).toBe("rule #1 (group Video) → video-node");
+    expect(checkResultLine({ ruleIndex: 1, gateway: "local", candidates: [] }, wire, "", gws)).toBe("rule #2 → this device (own internet)");
+    expect(checkResultLine({ ruleIndex: null, gateway: null, candidates: ["gwD"] }, wire, "gwD", gws)).toBe("no rule → default home");
+    expect(checkResultLine({ ruleIndex: null, gateway: null, candidates: [] }, wire, "", gws)).toBe("no rule → auto-pick");
+  });
+});
+
+describe("captured domains: ruled badge + sort", () => {
+  const dom = (domain: string, domainGroup: string, count: number, lastSeenUtc: string): CapturedDomain => ({
+    domain, count, firstSeenUtc: "", lastSeenUtc, suggestedPattern: "p:" + domain, domainGroup, groupSuggestedPattern: "g:" + domainGroup,
+  });
+
+  it("ruled = exact equality with a working-set pattern (trimmed), empty never ruled", () => {
+    const set = rulePatternSet([{ pattern: " g:x.com " }, { pattern: "p:a.y.com" }, { pattern: "" }]);
+    expect(isRuled("g:x.com", set)).toBe(true);
+    expect(isRuled("p:a.y.com", set)).toBe(true);
+    expect(isRuled("p:b.y.com", set)).toBe(false);
+    expect(isRuled("G:X.COM", set)).toBe(false); // exact — no case folding, no regex evaluation
+    expect(isRuled("", set)).toBe(false);
+  });
+
+  it("the comparators sort descending by count or by last seen", () => {
+    const a = dom("a.x.com", "x.com", 5, "2026-01-01T00:00:10Z");
+    const b = dom("b.x.com", "x.com", 9, "2026-01-01T00:00:05Z");
+    expect([a, b].sort(compareMembers("count")).map((d) => d.domain)).toEqual(["b.x.com", "a.x.com"]);
+    expect([b, a].sort(compareMembers("last")).map((d) => d.domain)).toEqual(["a.x.com", "b.x.com"]);
+    const famX = { key: "x.com", pattern: "", members: [a, b] }; // count 14, last :10
+    const famY = { key: "y.com", pattern: "", members: [dom("y.com", "y.com", 20, "2026-01-01T00:00:01Z")] }; // count 20, last :01
+    expect([famX, famY].sort(compareFamilies("count")).map((f) => f.key)).toEqual(["y.com", "x.com"]);
+    expect([famY, famX].sort(compareFamilies("last")).map((f) => f.key)).toEqual(["x.com", "y.com"]);
+  });
+
+  it("sortVisibleFamilies orders families by summed count / max last seen and members within each", () => {
+    const domains = [
+      dom("a.x.com", "x.com", 1, "2026-01-01T00:00:09Z"),
+      dom("y.com", "y.com", 50, "2026-01-01T00:00:08Z"),
+      dom("b.x.com", "x.com", 7, "2026-01-01T00:00:02Z"),
+    ];
+    const byCount = sortVisibleFamilies(visibleFamilies(domains, ""), "count");
+    expect(byCount.map(({ fam }) => fam.key)).toEqual(["y.com", "x.com"]);
+    expect(byCount[1].shown.map((d) => d.domain)).toEqual(["b.x.com", "a.x.com"]);
+    const byLast = sortVisibleFamilies(visibleFamilies(domains, ""), "last");
+    expect(byLast.map(({ fam }) => fam.key)).toEqual(["x.com", "y.com"]);
+    expect(byLast[0].shown.map((d) => d.domain)).toEqual(["a.x.com", "b.x.com"]);
+  });
+});

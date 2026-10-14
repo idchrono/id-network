@@ -1,6 +1,8 @@
 // The typed store: mirrors the old app.js global `state` object (its fields kept 1:1) plus the pieces that lived in the
 // DOM there (which page shows, SSE liveness, the log buffer, the gate error). One reducer, no extra libraries — SSE-driven
-// updates dispatch here and every page re-renders from it, replacing the imperative render*() calls.
+// updates dispatch here and each component re-renders only when the slice it selects (useStore) changes, replacing the
+// imperative render*() calls without re-rendering every page on every 1 Hz stats frame or log line.
+import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import type {
   AccessRule,
   CapturedDomain,
@@ -12,7 +14,11 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { appendRulesToGroups, canonicalizeExitRules, firstEnabledGw } from "./utils";
+import { appendRulesToGroups, canonicalizeExitRules, firstEnabledGw, nextUid, pushRateSample, type RateSample } from "./utils";
+
+// Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the "Full tunnel"
+// mode (the last one is derived from the live session vs the checkbox, see reconnectReasons in utils.ts).
+export type ReconnectReason = "dns" | "subnets" | "mode";
 
 export const TOKEN_KEY = "idnet.client.token"; // localStorage key — unchanged from app.js, a token saved by the old UI still works
 
@@ -27,6 +33,7 @@ export interface Store {
   activeId: string | null;
   st: StateFrame;
   stats: StatsFrame | null;
+  rateHistory: RateSample[]; // the sparkline's ring: one {rx,tx} per stats frame of a live session, RATE_HISTORY_CAP newest; [] when no session
   logLines: string[]; // SSE tail, capped at LOG_CAP (vanilla's appendLog cap)
 
   // routing settings (routing.json, machine-wide) — these double as the working set of the Routing page's editor:
@@ -39,30 +46,49 @@ export interface Store {
   fullTunnel: boolean; // the Connection page's "Full tunnel" checkbox (plan mesh-only-mode) — off = mesh only; a pre-feature file reads as on
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
   exitGroups: ExitGroup[]; // {uid,name,gateway} in file order — one label + ONE gateway per group
-  exitRules: ExitRule[]; // {id,pattern,gateway,group?} — canonical layout: each group's block then ungrouped last
+  exitRules: ExitRule[]; // {uid,id,pattern,gateway,group?} — canonical layout: each group's block then ungrouped last
   routingRev: number; // bumped when the routing fields were re-fetched from the server (refresh / profile ops, exactly the
   // moments app.js called renderLocalSubnets+renderDnsSettings+renderAdvertisedSubnets) — page drafts re-sync on it
+  exitSaved: { groups: ExitGroup[]; rules: ExitRule[] }; // the last server truth of the exit-rules editor — isExitDirty compares against it, discard restores it
+  pendingReconnect: ReconnectReason[]; // next-connect settings saved during the live session; cleared when a session connects
 
   capturedDomains: CapturedDomain[]; // live session's capture registry, newest first
   captureSelected: Record<string, true>; // domain → checked; survives the ~2 s poll re-render
   captureGroupSelected: Record<string, true>; // registrable-domain family → checked, kept apart from member keys
 
   accessRules: AccessRule[];
+
+  // The self-update restart (POST /api/update/run succeeded): the version being restarted into while the shell shows its
+  // overlay, and whether the SSE link has dropped since — the overlay ends when it comes back live after that drop.
+  restarting: string | null;
+  restartSawDown: boolean;
 }
 
 export const LOG_CAP = 400; // app.js kept the last 400 lines
+
+export const PAGES: readonly PageName[] = ["connection", "routing", "firewall", "statistics", "logs"];
+
+// The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it). Anything else — no hash, a
+// typo, an old bookmark — is null and the caller falls back to the connection page.
+export function pageFromHash(hash: string): PageName | null {
+  const m = /^#\/([a-z]+)$/.exec(hash);
+  return m && (PAGES as readonly string[]).includes(m[1]) ? (m[1] as PageName) : null;
+}
+
+export const pageHash = (page: PageName): string => "#/" + page;
 
 export function initStore(): Store {
   return {
     token: new URLSearchParams(location.search).get("token") || localStorage.getItem(TOKEN_KEY) || null,
     authed: false,
     gateError: "",
-    page: "connection",
+    page: pageFromHash(location.hash) ?? "connection", // a reload of "#/routing" reopens Routing
     connLive: "init",
     profiles: [],
     activeId: null,
     st: { state: "idle", status: "idle", peers: [] },
     stats: null,
+    rateHistory: [],
     logLines: [],
     localSubnets: [],
     advertisedSubnets: [],
@@ -75,10 +101,14 @@ export function initStore(): Store {
     exitGroups: [],
     exitRules: [],
     routingRev: 0,
+    exitSaved: { groups: [], rules: [] },
+    pendingReconnect: [],
     capturedDomains: [],
     captureSelected: {},
     captureGroupSelected: {},
     accessRules: [],
+    restarting: null,
+    restartSawDown: false,
   };
 }
 
@@ -106,13 +136,18 @@ export type Action =
   | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel">> }
   // exit-rules editor (working set — nothing persists until save)
   | { type: "add-exit-rule" } // "+ add rule": ungrouped row prefilled with the active pick
-  | { type: "update-exit-rule"; i: number; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> }
-  | { type: "delete-exit-rule"; i: number }
+  | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position
+  | { type: "delete-exit-rule"; uid: string }
   | { type: "add-group"; uid: string; name: string; gateway: string }
   | { type: "rename-group"; uid: string; to: string } // members follow the rename (refs are names, matched case-insensitively)
   | { type: "set-group-gateway"; uid: string; gateway: string }
   | { type: "delete-group"; uid: string } // demotes members to ungrouped rules keeping their effective gateway
-  | { type: "add-rules"; rules: ExitRule[] } // group-header "+ pattern" and the capture section's "add selected to rules"
+  | { type: "add-rules"; rules: ExitRule[] } // group-header "+ pattern" and the capture section's "add selected to rules" (callers mint each uid)
+  | { type: "move-exit-rule"; uid: string; dir: -1 | 1 } // swap with the neighbour in the SAME block only; a no-op at block edges
+  | { type: "move-group"; uid: string; dir: -1 | 1 } // the group moves together with its whole member block
+  | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved) — the other routing drafts are untouched
+  // apply semantics
+  | { type: "reconnect-pending"; reason: ReconnectReason } // a next-connect setting was saved — counts only while connected
   // captured domains
   | { type: "captured-domains"; domains: CapturedDomain[] }
   | { type: "capture-toggle"; domain?: string; familyKey?: string; on: boolean }
@@ -120,33 +155,42 @@ export type Action =
   | { type: "capture-uncheck"; domains: string[]; familyKeys: string[] }
   | { type: "capture-clear" }
   // access rules
-  | { type: "access-rules"; rules: AccessRule[] };
+  | { type: "access-rules"; rules: AccessRule[] }
+  // self-update restart overlay
+  | { type: "restart-begin"; version: string }
+  | { type: "restart-dismiss" };
 
 export function reducer(s: Store, a: Action): Store {
   switch (a.type) {
     case "set-token":
       return { ...s, token: a.token };
     case "auth-ok":
-      return { ...s, authed: true, gateError: "", page: "connection", connLive: "init" }; // every (re)entry lands on the connection page
+      return { ...s, authed: true, gateError: "", connLive: "init" }; // (re)entry keeps the current tab — a 401 re-entry or a reload of "#/routing" stays put
     case "auth-fail":
       return { ...s, token: null, authed: false, gateError: a.message };
     case "gate":
       return { ...s, authed: false, gateError: a.message };
     case "logout":
-      return { ...s, token: null, authed: false, connLive: "init" }; // timers + SSE die in their effects; the gate error text is kept, exactly like vanilla's showGate() without an arg
+      return { ...s, token: null, authed: false, connLive: "init", restarting: null, restartSawDown: false }; // timers + SSE die in their effects; the gate error text is kept, exactly like vanilla's showGate() without an arg
     case "clear-gate-error":
       return { ...s, gateError: "" };
     case "page":
-      return { ...s, page: a.page };
+      return a.page === s.page ? s : { ...s, page: a.page }; // same tab (e.g. the hashchange echo of our own write) is silent
     case "conn-live":
+      if (s.restarting && !a.live) return { ...s, connLive: "down", restartSawDown: true }; // the old process went away…
+      if (s.restarting && s.restartSawDown && a.live) return { ...s, connLive: "live", restarting: null, restartSawDown: false }; // …and the new one answers
       return { ...s, connLive: a.live ? "live" : "down" };
 
     case "state-frame":
+      // a session that (re)connects picked up every next-connect setting — the reconnect banner's reasons are spent
+      if (a.st.state === "connected" && s.st.state !== "connected" && s.pendingReconnect.length) return { ...s, st: a.st, pendingReconnect: [] };
       return { ...s, st: a.st };
     case "peers":
       return { ...s, st: { ...s.st, peers: a.peers } };
     case "stats":
-      return { ...s, stats: a.stats };
+      // the sparkline samples only a live session; a frame without one (idle / just disconnected) clears the ring
+      if (!a.stats.session) return { ...s, stats: a.stats, rateHistory: s.rateHistory.length ? [] : s.rateHistory };
+      return { ...s, stats: a.stats, rateHistory: pushRateSample(s.rateHistory, { rx: a.stats.rxBps || 0, tx: a.stats.txBps || 0 }) };
     case "logs-set":
       return { ...s, logLines: a.text ? a.text.split("\n") : [] };
     case "log-line": {
@@ -160,7 +204,7 @@ export function reducer(s: Store, a: Action): Store {
       return { ...s, activeId: a.id };
 
     case "routing-settings":
-      return { ...s, ...a.settings, routingRev: s.routingRev + 1 };
+      return { ...s, ...a.settings, exitSaved: { groups: a.settings.exitGroups, rules: a.settings.exitRules }, routingRev: s.routingRev + 1 };
     case "routing-patch":
       return { ...s, ...a.patch };
 
@@ -168,14 +212,14 @@ export function reducer(s: Store, a: Action): Store {
       // Prefill with the active pick when there is one; else the default the old DOM select auto-showed for a fresh row
       // (first ENABLED option: the local sentinel where supported, otherwise the first mesh gateway) — see firstEnabledGw.
       const gw = s.st.activeGateway || firstEnabledGw(s.st.platform, s.st.gateways);
-      return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, [{ id: "", pattern: "", gateway: gw, group: null }]) };
+      return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, [{ uid: nextUid(), id: "", pattern: "", gateway: gw, group: null }]) };
     }
     case "update-exit-rule": {
-      const exitRules = s.exitRules.map((r, i) => (i === a.i ? { ...r, ...a.patch } : r));
+      const exitRules = s.exitRules.map((r) => (r.uid === a.uid ? { ...r, ...a.patch } : r));
       return { ...s, exitRules };
     }
     case "delete-exit-rule":
-      return { ...s, exitRules: s.exitRules.filter((_, i) => i !== a.i) }; // unsaved edit — no confirm, nothing persisted yet
+      return { ...s, exitRules: s.exitRules.filter((r) => r.uid !== a.uid) }; // unsaved edit — no confirm, nothing persisted yet
 
     case "add-group":
       // empty for now — its block renders with no rows until patterns land in it
@@ -202,6 +246,37 @@ export function reducer(s: Store, a: Action): Store {
     }
     case "add-rules":
       return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, a.rules) };
+    case "move-exit-rule": {
+      // the layout is canonical, so a block is a contiguous run of equal group refs — the neighbour must share it
+      const i = s.exitRules.findIndex((r) => r.uid === a.uid);
+      const j = i + a.dir;
+      if (i < 0 || j < 0 || j >= s.exitRules.length) return s;
+      const block = (r: ExitRule) => String(r.group || "").toLowerCase();
+      if (block(s.exitRules[i]) !== block(s.exitRules[j])) return s; // the block edge: never hop into another group or the ungrouped tail
+      const exitRules = [...s.exitRules];
+      [exitRules[i], exitRules[j]] = [exitRules[j], exitRules[i]];
+      return { ...s, exitRules };
+    }
+    case "move-group": {
+      const i = s.exitGroups.findIndex((g) => g.uid === a.uid);
+      const j = i + a.dir;
+      if (i < 0 || j < 0 || j >= s.exitGroups.length) return s;
+      const groups = [...s.exitGroups];
+      [groups[i], groups[j]] = [groups[j], groups[i]];
+      const canon = canonicalizeExitRules(s.exitRules, groups); // members follow their header — display order == match priority == saved order
+      return { ...s, exitGroups: canon.groups, exitRules: canon.rules };
+    }
+    case "discard-exit-edits":
+      // fresh uids so no row of the dropped working set keeps its DOM; routingRev stays — the other cards' drafts are not reset
+      return {
+        ...s,
+        exitGroups: s.exitSaved.groups.map((g) => ({ ...g, uid: nextUid() })),
+        exitRules: s.exitSaved.rules.map((r) => ({ ...r, uid: nextUid() })),
+      };
+
+    case "reconnect-pending":
+      if (s.st.state !== "connected" || s.pendingReconnect.includes(a.reason)) return s; // idle: the next connect applies it anyway
+      return { ...s, pendingReconnect: [...s.pendingReconnect, a.reason] };
 
     case "captured-domains":
       return { ...s, capturedDomains: a.domains };
@@ -232,5 +307,78 @@ export function reducer(s: Store, a: Action): Store {
 
     case "access-rules":
       return { ...s, accessRules: a.rules };
+
+    case "restart-begin":
+      return { ...s, restarting: a.version, restartSawDown: false };
+    case "restart-dismiss":
+      return s.restarting ? { ...s, restarting: null, restartSawDown: false } : s;
   }
+}
+
+// ---- subscribable store + selector hook ----------------------------------------------------------
+
+export interface StoreApi<S, A> {
+  getState: () => S;
+  dispatch: (a: A) => void; // synchronous: getState() reflects the action as soon as dispatch returns
+  subscribe: (listener: () => void) => () => void;
+}
+
+// A minimal external store (no new dependency): the reducer runs synchronously and listeners fire only when the
+// state reference actually changed — a reducer that returns `s` untouched (e.g. rename of a missing group) is silent.
+export function createStore<S, A>(reduce: (s: S, a: A) => S, init: S): StoreApi<S, A> {
+  let state = init;
+  const listeners = new Set<() => void>();
+  return {
+    getState: () => state,
+    dispatch: (a) => {
+      const next = reduce(state, a);
+      if (next === state) return;
+      state = next;
+      for (const l of [...listeners]) l();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+export type ClientStore = StoreApi<Store, Action>;
+
+export const StoreContext = createContext<ClientStore | null>(null);
+
+// One level deep: same keys with Object.is-equal values (objects) or Object.is-equal items (arrays). Selectors that
+// build a fresh object/array per call pass this so an unrelated dispatch doesn't look like a change.
+export function shallowEqual<T>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a) as (keyof T)[];
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && Object.is(a[k], b[k]));
+}
+
+// Subscribe to exactly the slice a component renders. The selection is memoized per (state, selector) and kept by
+// reference while `isEqual` says it didn't change — useSyncExternalStore then skips the re-render.
+export function useStore<T>(selector: (s: Store) => T, isEqual: (a: T, b: T) => boolean = Object.is): T {
+  const store = useContext(StoreContext);
+  if (!store) throw new Error("useStore outside <StoreContext.Provider>");
+  return useStoreOf(store, selector, isEqual);
+}
+
+// The same hook against an explicit store — for the component that owns the store (App renders the provider itself).
+export function useStoreOf<T>(store: ClientStore, selector: (s: Store) => T, isEqual: (a: T, b: T) => boolean = Object.is): T {
+  const memo = useRef<{ s: Store; sel: (s: Store) => T; v: T } | null>(null);
+  const getSnapshot = (): T => {
+    const s = store.getState();
+    const m = memo.current;
+    if (m && m.s === s && m.sel === selector) return m.v;
+    const v = selector(s);
+    const keep = m !== null && isEqual(m.v, v);
+    memo.current = { s, sel: selector, v: keep ? m.v : v };
+    return keep ? m.v : v;
+  };
+  return useSyncExternalStore(store.subscribe, getSnapshot);
 }

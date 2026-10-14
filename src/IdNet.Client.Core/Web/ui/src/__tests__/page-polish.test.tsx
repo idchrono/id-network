@@ -1,0 +1,236 @@
+// Page polish: the sparkline's rateHistory ring, the firewall peer search/chips/sort helpers (and their persistence), the
+// gateway-status helper moved out of the Exit Node panel, the self-update restart overlay's transitions (reducer, the
+// 60 s fallback, the real App flow) and profile-row selection by keyboard and mouse.
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { createElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ClientContext, type ClientCtx } from "../client";
+import RestartOverlay, { RESTART_FALLBACK_MS } from "../components/RestartOverlay";
+import { StoreContext, createStore, initStore, reducer, type Store } from "../store";
+import type { AccessRule, PeerInfo, StatsFrame } from "../types";
+import { DEFAULT_PEER_VIEW, PEER_VIEW_KEY, RATE_HISTORY_CAP, filterPeers, gatewayStatusLine, parsePeerView, sortPeers, sparkPoints } from "../utils";
+import { renderAuthed, settle, stubServer } from "./fakeServer";
+
+const store = (patch: Partial<Store> = {}): Store => ({ ...initStore(), ...patch });
+const live = (rx: number, tx: number): StatsFrame => ({ rxBps: rx, txBps: tx, session: { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 } });
+
+beforeEach(() => localStorage.clear());
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("rateHistory ring", () => {
+  it("appends one {rx,tx} per live stats frame, capped at the newest 60", () => {
+    let s = store();
+    for (let i = 1; i <= RATE_HISTORY_CAP + 10; i++) s = reducer(s, { type: "stats", stats: live(i, i * 2) });
+    expect(RATE_HISTORY_CAP).toBe(60);
+    expect(s.rateHistory).toHaveLength(60);
+    expect(s.rateHistory[0]).toEqual({ rx: 11, tx: 22 }); // the 10 oldest fell off
+    expect(s.rateHistory[59]).toEqual({ rx: 70, tx: 140 });
+  });
+
+  it("does not sample without a session and clears when the session ends", () => {
+    let s = reducer(store(), { type: "stats", stats: { rxBps: 5, txBps: 5 } });
+    expect(s.rateHistory).toEqual([]);
+    s = reducer(s, { type: "stats", stats: live(1, 2) });
+    s = reducer(s, { type: "stats", stats: { ...live(0, 0), rxBps: null } }); // a missing rate counts as 0
+    expect(s.rateHistory).toEqual([{ rx: 1, tx: 2 }, { rx: 0, tx: 0 }]);
+    s = reducer(s, { type: "stats", stats: { rxBps: 0, txBps: 0, session: null } });
+    expect(s.rateHistory).toEqual([]);
+    const idle = reducer(s, { type: "stats", stats: { rxBps: 0 } });
+    expect(idle.rateHistory).toBe(s.rateHistory); // an empty ring stays the same reference — the sparkline doesn't re-render
+  });
+
+  it("sparkPoints spreads the samples over the width, scaled to the peak", () => {
+    expect(sparkPoints([0, 5, 10], 10, 100, 20)).toBe("0,20 50,10 100,0");
+    expect(sparkPoints([0, 0], 0, 10, 4)).toBe("0,4 10,4"); // all-zero history: a flat line at the bottom
+  });
+});
+
+describe("firewall peer helpers", () => {
+  const peers: PeerInfo[] = [
+    { nodeId: "cc33", name: "zeta", overlayIp: "10.0.0.3", online: true },
+    { nodeId: "aa11", name: "Alpha", overlayIp: "10.0.0.1", dnsName: "alpha.idnet", online: false },
+    { nodeId: "bb22", name: "beta", overlayIp: "10.0.0.2", dnsName: "box.idnet", online: true },
+    { nodeId: "dd44", overlayIp: "10.0.0.4", online: false },
+  ];
+  const rules: AccessRule[] = [{ id: "r1", nodeId: "aa11", action: "block" }];
+
+  it("searches name, overlay IP and dns name case-insensitively", () => {
+    const ids = (q: string) => filterPeers(peers, rules, { query: q, chip: "all" }).map((p) => p.nodeId);
+    expect(ids("ALPHA")).toEqual(["aa11"]);
+    expect(ids("10.0.0.2")).toEqual(["bb22"]);
+    expect(ids("BOX.id")).toEqual(["bb22"]);
+    expect(ids("  ")).toEqual(["cc33", "aa11", "bb22", "dd44"]);
+    expect(ids("nomatch")).toEqual([]);
+  });
+
+  it("chips: online, and blocked = peerDefaultAction says block (an all-nodes rule counts too)", () => {
+    const ids = (chip: "all" | "online" | "blocked", r = rules) => filterPeers(peers, r, { query: "", chip }).map((p) => p.nodeId);
+    expect(ids("online")).toEqual(["cc33", "bb22"]);
+    expect(ids("blocked")).toEqual(["aa11"]);
+    const star: AccessRule[] = [{ id: "s", nodeId: "*", action: "block" }, { id: "x", nodeId: "bb22", action: "allow" }];
+    expect(ids("blocked", star)).toEqual(["cc33", "aa11", "dd44"]); // the exact-node allow outranks the "*" block
+    expect(filterPeers(peers, rules, { query: "a", chip: "online" }).map((p) => p.nodeId)).toEqual(["cc33", "bb22"]); // search AND chip
+  });
+
+  it("sort: online first, then by name (node id when unnamed); off keeps the server order", () => {
+    expect(sortPeers(peers, true).map((p) => p.nodeId)).toEqual(["bb22", "cc33", "aa11", "dd44"]);
+    expect(sortPeers(peers, false)).toBe(peers);
+  });
+
+  it("parsePeerView tolerates missing / garbled storage", () => {
+    expect(parsePeerView(null)).toEqual(DEFAULT_PEER_VIEW);
+    expect(parsePeerView("{oops")).toEqual(DEFAULT_PEER_VIEW);
+    expect(parsePeerView(JSON.stringify({ query: "x", chip: "blocked", onlineFirst: true }))).toEqual({ query: "x", chip: "blocked", onlineFirst: true });
+    expect(parsePeerView(JSON.stringify({ chip: "nope", onlineFirst: "yes" }))).toEqual(DEFAULT_PEER_VIEW);
+  });
+
+  it("the Firewall page filters with the chips and persists the choices", async () => {
+    stubServer({
+      "/api/state": { state: "connected", status: "connected", peers, appVersion: "1.0" },
+      "/api/access-rules": { rules },
+    });
+    const { view } = await renderAuthed();
+    const root = view.container;
+    const rows = () => [...root.querySelectorAll("#peers tbody td.name")].map((td) => td.textContent);
+    expect(rows()).toHaveLength(4);
+    act(() => (root.querySelector('[data-chip="blocked"]') as HTMLButtonElement).click());
+    expect(rows()).toEqual(["Alpha"]);
+    act(() => (root.querySelector("#peer-sort") as HTMLButtonElement).click());
+    fireEvent.change(root.querySelector("#peer-search")!, { target: { value: "zzz" } });
+    expect(root.querySelector("#peers-none-shown")).not.toBeNull();
+    expect(JSON.parse(localStorage.getItem(PEER_VIEW_KEY)!)).toEqual({ query: "zzz", chip: "blocked", onlineFirst: true });
+  });
+});
+
+describe("gatewayStatusLine", () => {
+  const gateways = [{ nodeId: "gw1aaaaaaaa", name: "berlin", overlayIp: "10.0.0.9" }, { nodeId: "gw2bbbbbbbb", overlayIp: null }];
+
+  it("keeps the Exit Node panel's exact strings", () => {
+    expect(gatewayStatusLine({ activeGateway: "local", platform: { localExit: true } })).toBe(
+      "routing via this device's own internet — only domains sent to a mesh node enter the tunnel",
+    );
+    expect(gatewayStatusLine({ activeGateway: "local", platform: { name: "Windows", localExit: false, localExitReason: " no WFP " } })).toBe(
+      "“this device” exit is not available on Windows (no WFP) — traffic follows the mesh default",
+    );
+    expect(gatewayStatusLine({ activeGateway: "local", platform: null })).toBe("“this device” exit is not available on this OS () — traffic follows the mesh default");
+    expect(gatewayStatusLine({ activeGateway: "gw1aaaaaaaa", gateways })).toBe("routing via berlin (10.0.0.9)");
+    expect(gatewayStatusLine({ activeGateway: "gw2bbbbbbbb", gateways })).toBe("routing via gw2bbbbb (?)"); // unnamed: short id
+    expect(gatewayStatusLine({ activeGateway: "gone", gateways })).toBe("routing via gone (?)"); // not in the live list
+    expect(gatewayStatusLine({ activeGateway: null, gateways })).toBe("auto-selecting from 2 exit-node(s)");
+    expect(gatewayStatusLine({ activeGateway: null, gateways: [] })).toBe("");
+  });
+
+  it("the Connection page shows it in the Exit Node panel and the status hero", async () => {
+    stubServer({ "/api/state": { state: "connected", status: "connected", peers: [], gateways, activeGateway: "gw1aaaaaaaa", overlayIp: "10.0.0.5", appVersion: "1.0" } });
+    const { view } = await renderAuthed();
+    const root = view.container;
+    expect(root.querySelector("#gateway-status")?.textContent).toBe("routing via berlin (10.0.0.9)");
+    expect(root.querySelector("#hero-exit")?.textContent).toBe("exit: routing via berlin (10.0.0.9)");
+    expect(root.querySelector("#status-hero #status")?.textContent).toBe("connected"); // the ids moved into the hero
+    expect(root.querySelector("#status-hero #summary")?.textContent).toContain("h:1 · udp 2 · full tunnel · 10.0.0.5/16");
+    expect(root.querySelector("#hero-ip")?.textContent).toBe("10.0.0.5");
+  });
+});
+
+describe("restart overlay", () => {
+  it("reducer: begin → link down → link live ends it; live without a drop does not", () => {
+    let s = reducer(store({ connLive: "live" }), { type: "restart-begin", version: "2.0" });
+    expect(s).toMatchObject({ restarting: "2.0", restartSawDown: false });
+    s = reducer(s, { type: "conn-live", live: true }); // a stray (re)open before the old process went away
+    expect(s.restarting).toBe("2.0");
+    s = reducer(s, { type: "conn-live", live: false });
+    expect(s).toMatchObject({ restarting: "2.0", restartSawDown: true, connLive: "down" });
+    s = reducer(s, { type: "conn-live", live: true });
+    expect(s).toMatchObject({ restarting: null, restartSawDown: false, connLive: "live" });
+  });
+
+  it("reducer: dismiss and logout clear it; dismiss with nothing pending is silent", () => {
+    const s = reducer(store(), { type: "restart-begin", version: "2.0" });
+    expect(reducer(s, { type: "restart-dismiss" }).restarting).toBeNull();
+    expect(reducer(s, { type: "logout" }).restarting).toBeNull();
+    const idle = store();
+    expect(reducer(idle, { type: "restart-dismiss" })).toBe(idle);
+  });
+
+  it("falls back after 60 s to a reload hint with a dismiss button", () => {
+    vi.useFakeTimers();
+    const st = createStore(reducer, store());
+    const ctx = { d: st.dispatch, getState: st.getState } as unknown as ClientCtx;
+    const view = render(
+      createElement(StoreContext.Provider, { value: st }, createElement(ClientContext.Provider, { value: ctx }, createElement(RestartOverlay))),
+    );
+    expect(view.container.querySelector("#restart-overlay")).toBeNull();
+    act(() => st.dispatch({ type: "restart-begin", version: "2.0" }));
+    expect(view.container.querySelector("#restart-overlay")?.textContent).toBe("restarting into v2.0…");
+    act(() => void vi.advanceTimersByTime(RESTART_FALLBACK_MS - 1));
+    expect(view.container.querySelector("#restart-overlay")?.textContent).toBe("restarting into v2.0…");
+    act(() => void vi.advanceTimersByTime(1));
+    expect(view.container.querySelector("#restart-overlay")?.textContent).toContain("still restarting — reload the page if this persists");
+    act(() => (view.container.querySelector("#restart-dismiss") as HTMLButtonElement).click());
+    expect(view.container.querySelector("#restart-overlay")).toBeNull();
+    expect(st.getState().restarting).toBeNull();
+  });
+
+  it("App: a successful update run shows the overlay until the SSE link drops and comes back", async () => {
+    stubServer({ "/api/update": { state: "update-available", version: "2.0", currentVersion: "1.0", autoUpdate: false } });
+    const { view, es } = await renderAuthed();
+    const root = view.container;
+    act(() => (root.querySelector("#run-update") as HTMLButtonElement).click());
+    await settle();
+    expect(root.querySelector("#restart-overlay")?.textContent).toBe("restarting into v2.0…");
+    act(() => es.onerror!()); // the old process exits
+    expect(root.querySelector("#restart-overlay")).not.toBeNull();
+    act(() => es.onopen!()); // the new build answers
+    expect(root.querySelector("#restart-overlay")).toBeNull();
+  });
+});
+
+describe("profile rows", () => {
+  const selections = (fetchMock: ReturnType<typeof stubServer>) =>
+    fetchMock.mock.calls.filter(([p]) => p === "/api/selection").map(([, init]) => JSON.parse(String(init?.body)).profileId);
+
+  it("Enter / Space / click select a row like the select does; the row's buttons never select it", async () => {
+    const fetchMock = stubServer({
+      "/api/profiles": { profiles: [{ id: "p1", name: "home", host: "h", tcpPort: 1, udpPort: 2 }, { id: "p2", name: "work", host: "w", tcpPort: 3, udpPort: 4 }], activeId: "p1" },
+    });
+    const { view } = await renderAuthed();
+    const root = view.container;
+    const rows = () => [...root.querySelectorAll<HTMLTableRowElement>("#profiles tbody tr")];
+    const select = () => (root.querySelector("#profile-select") as HTMLSelectElement).value;
+    expect(rows().map((r) => [r.getAttribute("role"), r.tabIndex])).toEqual([["button", 0], ["button", 0]]);
+
+    rows()[1].focus();
+    fireEvent.keyDown(rows()[1], { key: "Enter" });
+    expect(select()).toBe("p2");
+    expect(rows()[1].classList.contains("active-prof")).toBe(true);
+    expect(selections(fetchMock)).toEqual(["p2"]);
+
+    const space = fireEvent.keyDown(rows()[0], { key: " " });
+    expect(space).toBe(false); // preventDefault — Space doesn't scroll the page
+    expect(select()).toBe("p1");
+
+    fireEvent.keyDown(rows()[0], { key: "Enter" }); // already active: a no-op, like re-picking the same option
+    fireEvent.keyDown(rows()[0], { key: "x" });
+    expect(selections(fetchMock)).toEqual(["p2", "p1"]);
+
+    const editBtn = rows()[1].querySelector("button")!;
+    fireEvent.keyDown(editBtn, { key: "Enter" }); // bubbles to the row — but belongs to the button
+    act(() => editBtn.click()); // opens the edit modal, does not select
+    expect(select()).toBe("p1");
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
+
+    act(() => (rows()[1].querySelector("button.danger") as HTMLButtonElement).click()); // delete → confirm, not select
+    expect(select()).toBe("p1");
+    act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
+
+    act(() => (rows()[1].querySelector("td.name") as HTMLElement).click());
+    expect(select()).toBe("p2");
+    expect(selections(fetchMock)).toEqual(["p2", "p1", "p2"]);
+  });
+});

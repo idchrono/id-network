@@ -29,6 +29,7 @@ export default function Gate({ error, onSubmit }: { error: string; onSubmit: (to
         <p className="dim">Enter the token printed at startup.</p>
         <input
           id="token-input"
+          aria-label="token"
           type="password"
           placeholder="token"
           autoComplete="off"

@@ -1,0 +1,142 @@
+// The accessible Modal (Escape, autofocus, focus trap, focus restore, dialog ARIA) and the promise-based useConfirm —
+// standalone, then through the real App (delete profile) — plus a source scan: no native confirm dialog call is left.
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConfirmProvider, useConfirm } from "../components/Confirm";
+import Modal from "../components/Modal";
+import { renderAuthed, settle, stubServer } from "./fakeServer";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function Harness({ onClose = () => {}, autofocusSecond = false }: { onClose?: () => void; autofocusSecond?: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button id="opener" onClick={() => setOpen(true)}>
+        open
+      </button>
+      {open && (
+        <Modal
+          title="Test dialog"
+          onClose={() => {
+            onClose();
+            setOpen(false);
+          }}
+        >
+          <input id="m-first" aria-label="first" />
+          <input id="m-second" aria-label="second" data-autofocus={autofocusSecond || undefined} />
+          <button id="m-last">last</button>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+const $ = (id: string) => document.getElementById(id) as HTMLElement;
+
+function openHarness(props: Parameters<typeof Harness>[0] = {}) {
+  render(<Harness {...props} />);
+  $("opener").focus();
+  act(() => $("opener").click());
+}
+
+describe("Modal", () => {
+  it("is a labelled modal dialog that autofocuses the first control", () => {
+    openHarness();
+    const dlg = document.querySelector('[role="dialog"]')!;
+    expect(dlg.getAttribute("aria-modal")).toBe("true");
+    expect(document.getElementById(dlg.getAttribute("aria-labelledby")!)?.textContent).toBe("Test dialog");
+    expect(document.activeElement).toBe($("m-first"));
+  });
+
+  it("prefers [data-autofocus]", () => {
+    openHarness({ autofocusSecond: true });
+    expect(document.activeElement).toBe($("m-second"));
+  });
+
+  it("traps Tab and Shift+Tab inside the card", () => {
+    openHarness();
+    $("m-last").focus();
+    fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+    expect(document.activeElement).toBe($("m-first"));
+    fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe($("m-last"));
+  });
+
+  it("closes on Escape and returns focus to the opener", () => {
+    const onClose = vi.fn();
+    openHarness({ onClose });
+    expect(document.activeElement).not.toBe($("opener"));
+    act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe($("opener"));
+  });
+});
+
+describe("useConfirm", () => {
+  function AskButton({ onAnswer }: { onAnswer: (ok: boolean) => void }) {
+    const ask = useConfirm();
+    return (
+      <button id="ask" onClick={() => void ask({ title: "Sure?", message: "really do it?", confirmLabel: "do it", danger: true }).then(onAnswer)}>
+        ask
+      </button>
+    );
+  }
+
+  async function askAndAnswer(answer: () => void) {
+    const onAnswer = vi.fn();
+    render(
+      <ConfirmProvider>
+        <AskButton onAnswer={onAnswer} />
+      </ConfirmProvider>,
+    );
+    act(() => $("ask").click());
+    expect($("confirm-message").textContent).toBe("really do it?");
+    expect($("confirm-ok").textContent).toBe("do it");
+    expect(document.activeElement).toBe($("confirm-cancel")); // a destructive confirm starts on cancel
+    await act(async () => answer());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    return onAnswer;
+  }
+
+  it("resolves true on confirm", async () => {
+    expect(await askAndAnswer(() => $("confirm-ok").click())).toHaveBeenCalledWith(true);
+  });
+
+  it("resolves false on cancel and on Escape", async () => {
+    expect(await askAndAnswer(() => $("confirm-cancel").click())).toHaveBeenCalledWith(false);
+    cleanup();
+    expect(await askAndAnswer(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }))).toHaveBeenCalledWith(false);
+  });
+
+  it("guards delete profile in the real app: cancel sends nothing, confirm sends the DELETE", async () => {
+    const fetchMock = stubServer();
+    const { view } = await renderAuthed();
+    const deletes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE");
+    const del = () => view.container.querySelector("#profiles .row-actions button.danger") as HTMLButtonElement;
+
+    act(() => del().click());
+    await act(async () => $("confirm-cancel").click());
+    await settle();
+    expect(deletes()).toHaveLength(0);
+
+    act(() => del().click());
+    await act(async () => $("confirm-ok").click());
+    await settle();
+    expect(deletes().map(([path]) => path)).toEqual(["/api/profiles/p1"]);
+  });
+});
+
+describe("no native confirm dialog", () => {
+  it("leaves no window/global confirm call in the sources", () => {
+    const sources = import.meta.glob(["../**/*.{ts,tsx}", "!../__tests__/**"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+    expect(Object.keys(sources).length).toBeGreaterThan(20); // sanity: the glob did pick the sources up
+    const hits = Object.entries(sources).filter(([, src]) => /\bconfirm\(/.test(src)).map(([path]) => path);
+    expect(hits).toEqual([]);
+  });
+});

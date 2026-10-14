@@ -2,8 +2,11 @@
 // connection (connectSse ported onto an effect — EventSource's native reconnect is the "reconnecting…" logic), the two
 // polls (access rules every 10 s; captured domains every ~2 s while the Routing page is visible), and the shared thunks
 // every page calls through the ClientContext. All pages stay mounted and switch via the .hidden class, exactly like the
-// old DOM — so page-local drafts and the log buffer survive navigation.
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+// old DOM — so page-local drafts and the log buffer survive navigation. The store lives OUTSIDE React state (createStore):
+// the context carries only stable members, and each page subscribes to its own slices via useStore — so a 1 Hz stats
+// frame or a log line re-renders only the components that render it, not the whole shell. The open tab is mirrored into
+// location.hash ("#/routing"), so a reload, a re-entry after a 401 and Back/Forward all keep or switch the tab.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi } from "./api";
 import { ClientContext, type ClientCtx } from "./client";
 import Gate from "./pages/Gate";
@@ -12,8 +15,13 @@ import RoutingPage from "./pages/RoutingPage";
 import FirewallPage from "./pages/FirewallPage";
 import StatisticsPage from "./pages/StatisticsPage";
 import LogsPage from "./pages/LogsPage";
-import Toasts, { type ToastItem } from "./components/Toasts";
-import { TOKEN_KEY, initStore, reducer } from "./store";
+import Toasts, { useToasts } from "./components/Toasts";
+import { ConfirmProvider } from "./components/Confirm";
+import ReconnectBanner from "./components/ReconnectBanner";
+import RestartOverlay from "./components/RestartOverlay";
+import UnsavedDot from "./components/UnsavedDot";
+import { runReconnect } from "./reconnect";
+import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, shallowEqual, useStoreOf } from "./store";
 import type {
   AccessRule,
   CapturedDomain,
@@ -25,9 +33,7 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { ALL_NODES, LOCAL_EXIT, appendRulesToGroups, canonicalizeExitRules, capturedFamilies, firstEnabledGw, nextUid, peerDefaultAction } from "./utils";
-
-let toastId = 0;
+import { ALL_NODES, LOCAL_EXIT, canonicalizeExitRules, capturedFamilies, firstEnabledGw, nextUid, peerDefaultAction, wireExitNodes } from "./utils";
 
 const NAV: { page: PageName; label: string }[] = [
   { page: "connection", label: "Connection" },
@@ -38,27 +44,27 @@ const NAV: { page: PageName; label: string }[] = [
 ];
 
 export default function App() {
-  const [s, d] = useReducer(reducer, undefined, initStore);
-  const sRef = useRef(s);
-  sRef.current = s; // thunks read the LATEST store at every await point, like vanilla read its global `state`
-  const tokenRef = useRef<string | null>(s.token); // synchronous twin of s.token for api()'s Authorization header (dispatches are async)
+  const [store] = useState(() => createStore(reducer, initStore())); // created once — its identity never changes
+  const { dispatch: d, getState } = store; // thunks read the LATEST store via getState() at every await point, like vanilla read its global `state`
+  // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
+  const s = useStoreOf(
+    store,
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion }),
+    shallowEqual,
+  );
+  const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments
 
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const toast = useCallback((msg: string, isErr?: boolean) => {
-    const id = ++toastId;
-    setToasts((t) => [...t, { id, msg, isErr: !!isErr }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
-  }, []);
+  const { toasts, toast, dismiss: dismissToast } = useToasts(); // toast is stable — sticky errors + dedup live in the hook
 
   const api = useMemo(
     () =>
       createApi(
         () => tokenRef.current,
         (message) => {
-          if (sRef.current.authed) d({ type: "gate", message }); // 401 mid-session → back to the gate (enter() failures report via auth-fail)
+          if (getState().authed) d({ type: "gate", message }); // 401 mid-session → back to the gate (enter() failures report via auth-fail)
         },
       ),
-    [],
+    [getState, d],
   );
 
   // ---- thunks (app.js's async top-level functions, ported 1:1) --------------------------------
@@ -66,20 +72,21 @@ export default function App() {
   const refreshProfiles = useCallback(async () => {
     const data = await api<ProfileListResponse>("/api/profiles");
     const profiles = data.profiles || [];
-    const cur = sRef.current.activeId;
+    const cur = getState().activeId;
     const valid = cur && profiles.some((p) => p.id === cur);
     // app.js: keep the current pick when it still exists, else the server's persisted selection, else the first profile
     let activeId = valid ? cur : ((data.activeId as string | null | undefined) ?? null);
     if (!activeId && profiles.length) activeId = profiles[0].id;
     d({ type: "profiles", profiles, activeId });
     return { profiles, activeId };
-  }, [api]);
+  }, [api, getState, d]);
 
   const refreshRoutingSettings = useCallback(async () => {
     try {
       const data = await api<RoutingResponse>("/api/routing");
       const groups = ((data.exitNodes && data.exitNodes.groups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway })); // [] on pre-groups files — the store omits an empty key
-      const canon = canonicalizeExitRules((data.exitNodes && data.exitNodes.rules) || [], groups); // display order == match priority; dangling refs from a hand edit become ungrouped rows
+      const rules = ((data.exitNodes && data.exitNodes.rules) || []).map((r) => ({ ...r, uid: nextUid() })); // a client-only row key — stripped again on save
+      const canon = canonicalizeExitRules(rules, groups); // display order == match priority; dangling refs from a hand edit become ungrouped rows
       d({
         type: "routing-settings",
         settings: {
@@ -98,7 +105,7 @@ export default function App() {
     } catch {
       /* idle / unreachable: keep what we have */
     }
-  }, [api]);
+  }, [api, d]);
 
   const refreshAccessRules = useCallback(async () => {
     try {
@@ -107,7 +114,7 @@ export default function App() {
     } catch {
       /* silent — the poll must never toast */
     }
-  }, [api]);
+  }, [api, d]);
 
   const refreshCapturedDomains = useCallback(async () => {
     try {
@@ -116,7 +123,7 @@ export default function App() {
     } catch {
       /* idle / unreachable: keep what we have (empty when no session) */
     }
-  }, [api]);
+  }, [api, d]);
 
   // Persist the selection so a reopened window restores it. Fire-and-forget: a failure just means the client couldn't
   // persist it (it toasts), the local state stays what the user picked.
@@ -130,14 +137,17 @@ export default function App() {
   );
 
   const doConnect = useCallback(async () => {
-    const active = sRef.current.activeId;
+    const active = getState().activeId;
     if (!active) return;
     try {
       await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active }) });
     } catch (e) {
       toast((e as Error).message, true);
     }
-  }, [api, toast]);
+  }, [api, toast, getState]);
+
+  // The reconnect banner's button: disconnect → wait for the drop → connect, ~20 s overall (see reconnect.ts).
+  const reconnect = useCallback(() => runReconnect({ store, api, doConnect, toast }), [store, api, doConnect, toast]);
 
   const selectGateway = useCallback(
     async (nodeIdHex: string | null) => {
@@ -160,24 +170,11 @@ export default function App() {
 
   // The ONE save path for the rules table (PUT /api/routing, hot-applied without reconnect). "add selected to rules"
   // (the capture section) appends rows into the same editor and calls this, so there is no second save endpoint.
-  // `extraRules` covers the capture flow: rows dispatched in the same tick are not in sRef yet, so the caller passes
-  // the rules it just appended (the reducer computes the identical array via the same pure helper).
+  // dispatch is synchronous, so rows the caller just appended are already in getState() — no hand-off needed.
   const saveExitNodes = useCallback(
-    async (extraRules?: ExitRule[]): Promise<boolean> => {
-      const st = sRef.current;
-      const exitRules = extraRules ? appendRulesToGroups(st.exitRules, st.exitGroups, extraRules) : st.exitRules;
-      const groups = st.exitGroups.map((g) => ({ name: g.name.trim(), gateway: g.gateway }));
-      const nameToGw = new Map<string, { name: string; gateway: string }>(); // first header wins for resolution — duplicate names are rejected by the store with a message anyway
-      for (const g of groups) if (!nameToGw.has(g.name.toLowerCase())) nameToGw.set(g.name.toLowerCase(), g);
-      const rules = exitRules.map((r) => {
-        const ref = nameToGw.get(String(r.group || "").toLowerCase());
-        return {
-          id: r.id || "", // new rows carry no id — the store mints one on save
-          pattern: r.pattern.trim(),
-          gateway: ref ? ref.gateway : (r.gateway ?? ""), // grouped members inherit the group's pick; ungrouped rows keep their own
-          group: ref ? ref.name : null,
-        };
-      });
+    async (): Promise<boolean> => {
+      const st = getState();
+      const { groups, rules } = wireExitNodes(st.exitRules, st.exitGroups); // an explicit wire shape in table order — the client-only uid is never sent
       try {
         // the default is stored from the Connection page's pick — not editable on the Routing page
         await api("/api/routing", {
@@ -192,12 +189,12 @@ export default function App() {
         return false;
       }
     },
-    [api, toast, refreshRoutingSettings],
+    [api, toast, refreshRoutingSettings, getState],
   );
 
   const addSelectedToRules = useCallback(
     async (target: { groupName: string; gateway: string }) => {
-      const st0 = sRef.current;
+      const st0 = getState();
       const targetGroup = st0.exitGroups.find((g) => g.name === target.groupName); // "" = ungrouped rules for the picked gateway, exactly like before groups
       const gateway = targetGroup ? targetGroup.gateway : target.gateway || firstEnabledGw(st0.st.platform, st0.st.gateways);
       if (!gateway) {
@@ -222,7 +219,7 @@ export default function App() {
           skipped++; // already ruled: re-clicking is idempotent, like add-from-capture on the CLI
           return;
         }
-        toAdd.push({ id: "", pattern, gateway, group: targetGroup ? target.groupName : null }); // end of its block — table order stays == match priority
+        toAdd.push({ uid: nextUid(), id: "", pattern, gateway, group: targetGroup ? target.groupName : null }); // end of its block — table order stays == match priority
         existing.add(pattern);
         added++;
       };
@@ -234,7 +231,7 @@ export default function App() {
       }
 
       d({ type: "add-rules", rules: toAdd }); // the rows are now in the EXISTING editor…
-      const ok = await saveExitNodes(toAdd); // …and saved through its ONE path (hot-applied without reconnect)
+      const ok = await saveExitNodes(); // …and saved through its ONE path (hot-applied without reconnect)
       if (!ok) return; // keep the selection for a retry — nothing was persisted
 
       // they are rules now: uncheck on the next render — the family AND every member it covers
@@ -248,7 +245,7 @@ export default function App() {
       d({ type: "capture-uncheck", domains: doms, familyKeys: famKeys });
       toast(`added ${added} rule(s)${skipped ? `, skipped ${skipped} already covered` : ""}`);
     },
-    [d, saveExitNodes, toast],
+    [d, getState, saveExitNodes, toast],
   );
 
   // The per-peer quick toggle keeps exactly one all-ports rule for the node: flip it in place, or normalize a
@@ -256,7 +253,7 @@ export default function App() {
   // all-nodes "*" rule the peer owns no wildcard — unblocking must materialize a per-peer allow exception instead.
   const togglePeerAccess = useCallback(
     async (nodeId: string) => {
-      const st0 = sRef.current;
+      const st0 = getState();
       const eff = peerDefaultAction(st0.accessRules, nodeId);
       const want = eff === "block" ? "allow" : "block";
       try {
@@ -276,14 +273,14 @@ export default function App() {
         toast((e as Error).message, true);
       }
     },
-    [api, toast, refreshAccessRules],
+    [api, toast, refreshAccessRules, getState],
   );
 
   const copyText = useCallback(
-    async (text: string) => {
+    async (text: string, what?: string) => {
       try {
         await navigator.clipboard.writeText(text);
-        toast("copied: " + text);
+        toast("copied: " + (what ?? text));
       } catch {
         const ta = document.createElement("textarea");
         ta.value = text;
@@ -296,7 +293,7 @@ export default function App() {
           /* older browsers */
         }
         ta.remove();
-        toast(ok ? "copied: " + text : "cannot copy to clipboard", !ok);
+        toast(ok ? "copied: " + (what ?? text) : "cannot copy to clipboard", !ok);
       }
     },
     [toast],
@@ -309,12 +306,12 @@ export default function App() {
       localStorage.setItem(TOKEN_KEY, token);
       tokenRef.current = token;
       d({ type: "set-token", token });
-      history.replaceState(null, "", location.pathname); // the ?token= query param is single-use — don't leave it in the URL bar
+      history.replaceState(null, "", location.pathname + location.hash); // the ?token= query param is single-use — don't leave it in the URL bar (the #/tab stays)
       try {
         const st = await api<StateFrame>("/api/state");
         d({ type: "state-frame", st });
         await refreshProfiles();
-        d({ type: "auth-ok" }); // every (re)entry lands on the connection page
+        d({ type: "auth-ok" }); // (re)entry keeps the current tab
         void api<{ lines?: string }>("/api/logs")
           .then((dd) => d({ type: "logs-set", text: dd.lines || "" }))
           .catch(() => {});
@@ -330,21 +327,21 @@ export default function App() {
         d({ type: "auth-fail", message: (e as Error)?.message || "cannot reach the client" });
       }
     },
-    [api, refreshProfiles, refreshRoutingSettings, refreshAccessRules],
+    [api, d, refreshProfiles, refreshRoutingSettings, refreshAccessRules],
   );
 
   const logout = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY);
     tokenRef.current = null;
     d({ type: "logout" }); // SSE + polls die in their effect cleanups
-  }, []);
+  }, [d]);
 
   const onGateSubmit = useCallback(
     (token: string) => {
       d({ type: "clear-gate-error" });
       void enter(token);
     },
-    [enter],
+    [d, enter],
   );
 
   // A token from the ?token= param or localStorage signs in on load, like app.js's last two lines.
@@ -352,6 +349,23 @@ export default function App() {
     if (tokenRef.current) void enter(tokenRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // ---- tab <-> location.hash ---------------------------------------------------------------------
+  // A tab switch writes "#/<page>" (a new history entry, so Back returns to the previous tab); the very first write
+  // replaces instead, so a bare URL doesn't leave a hash-less entry behind.
+  useEffect(() => {
+    const h = pageHash(s.page);
+    if (location.hash === h) return;
+    if (pageFromHash(location.hash)) location.hash = h;
+    else history.replaceState(null, "", location.pathname + location.search + h);
+  }, [s.page]);
+
+  // Back/Forward (or a hand-edited hash) switches the tab; an unknown hash falls back to connection.
+  useEffect(() => {
+    const onHash = () => d({ type: "page", page: pageFromHash(location.hash) ?? "connection" });
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [d]);
 
   // ---- SSE (app.js's connectSse; EventSource's native auto-reconnect IS the retry logic) --------
   useEffect(() => {
@@ -379,7 +393,7 @@ export default function App() {
     es.onopen = () => d({ type: "conn-live", live: true });
     es.onerror = () => d({ type: "conn-live", live: false });
     return () => es.close();
-  }, [s.authed, api]);
+  }, [s.authed, api, d]);
 
   // Access rules can change out-of-band (the CLI edits the same file) — keep the view fresh (app.js's 10 s poll).
   useEffect(() => {
@@ -396,10 +410,12 @@ export default function App() {
     return () => clearInterval(t);
   }, [s.authed, s.page, refreshCapturedDomains]);
 
+  // Built only from stable members (the store's methods, the api/toast singletons, thunks whose deps are all stable) — the
+  // value never changes after mount, so no context consumer re-renders through it.
   const ctx = useMemo<ClientCtx>(
     () => ({
-      s,
       d,
+      getState,
       api,
       toast,
       refreshProfiles,
@@ -408,14 +424,16 @@ export default function App() {
       refreshCapturedDomains,
       pushSelection,
       doConnect,
+      reconnect,
       selectGateway,
-      saveExitNodes: () => saveExitNodes(),
+      saveExitNodes,
       addSelectedToRules,
       togglePeerAccess,
       copyText,
     }),
     [
-      s,
+      d,
+      getState,
       api,
       toast,
       refreshProfiles,
@@ -424,6 +442,7 @@ export default function App() {
       refreshCapturedDomains,
       pushSelection,
       doConnect,
+      reconnect,
       selectGateway,
       saveExitNodes,
       addSelectedToRules,
@@ -433,49 +452,58 @@ export default function App() {
   );
 
   return (
-    <ClientContext.Provider value={ctx}>
-      {!s.authed && <Gate error={s.gateError} onSubmit={onGateSubmit} />}
-      {s.authed && (
-        <div id="app">
-          <header>
-            <h1>
-              idnet <span className="dim">client</span>
-            </h1>
-            <div className="header-right">
-              <span id="conn" className={"conn" + (s.connLive === "live" ? " ok" : s.connLive === "down" ? " bad" : "")}>
-                {s.connLive === "live" ? "live" : s.connLive === "down" ? "reconnecting…" : ""}
-              </span>
-              <span id="ver" className="dim">
-                {"v" + (s.st.appVersion || "?") + (s.st.serverVersion ? " · server v" + s.st.serverVersion : "")}
-              </span>
-              <button id="logout" className="ghost" title="forget the token and sign in again" onClick={logout}>
-                change token
-              </button>
+    <StoreContext.Provider value={store}>
+      <ClientContext.Provider value={ctx}>
+        <ConfirmProvider>
+          {!s.authed && <Gate error={s.gateError} onSubmit={onGateSubmit} />}
+          {s.authed && (
+            <div id="app">
+              <header>
+                <h1>
+                  idnet <span className="dim">client</span>
+                </h1>
+                <div className="header-right">
+                  <span id="conn" className={"conn" + (s.connLive === "live" ? " ok" : s.connLive === "down" ? " bad" : "")}>
+                    {s.connLive === "live" ? "live" : s.connLive === "down" ? "reconnecting…" : ""}
+                  </span>
+                  <span id="ver" className="dim">
+                    {"v" + (s.appVersion || "?") + (s.serverVersion ? " · server v" + s.serverVersion : "")}
+                  </span>
+                  <button id="logout" className="ghost" title="forget the token and sign in again" onClick={logout}>
+                    change token
+                  </button>
+                </div>
+              </header>
+
+              <nav id="navbar">
+                {NAV.map((n) => (
+                  <button
+                    key={n.page}
+                    data-page={n.page}
+                    className={s.page === n.page ? "active" : undefined}
+                    aria-current={s.page === n.page ? "page" : undefined}
+                    onClick={() => d({ type: "page", page: n.page })}
+                  >
+                    {n.label}
+                    {n.page === "routing" && <UnsavedDot />}
+                  </button>
+                ))}
+              </nav>
+
+              <ReconnectBanner />
+
+              <ConnectionPage hidden={s.page !== "connection"} />
+              <RoutingPage hidden={s.page !== "routing"} />
+              <FirewallPage hidden={s.page !== "firewall"} />
+              <StatisticsPage hidden={s.page !== "statistics"} />
+              <LogsPage hidden={s.page !== "logs"} />
+
+              <Toasts toasts={toasts} onDismiss={dismissToast} />
+              <RestartOverlay />
             </div>
-          </header>
-
-          <nav id="navbar">
-            {NAV.map((n) => (
-              <button
-                key={n.page}
-                data-page={n.page}
-                className={s.page === n.page ? "active" : undefined}
-                onClick={() => d({ type: "page", page: n.page })}
-              >
-                {n.label}
-              </button>
-            ))}
-          </nav>
-
-          <ConnectionPage hidden={s.page !== "connection"} />
-          <RoutingPage hidden={s.page !== "routing"} />
-          <FirewallPage hidden={s.page !== "firewall"} />
-          <StatisticsPage hidden={s.page !== "statistics"} />
-          <LogsPage hidden={s.page !== "logs"} />
-
-          <Toasts toasts={toasts} />
-        </div>
-      )}
-    </ClientContext.Provider>
+          )}
+        </ConfirmProvider>
+      </ClientContext.Provider>
+    </StoreContext.Provider>
   );
 }

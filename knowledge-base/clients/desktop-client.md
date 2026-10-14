@@ -1,10 +1,26 @@
 ---
 type: Component
 title: Linux desktop client (idnet-client-linux)
-description: Linux desktop client with profiles, embedded web UI, service mode, full-tunnel (or machine-wide mesh-only) connections with runtime exit-node selection, and a local DNS resolver.
+description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-14T18:00:00Z }
+sources:
+  - id: web-ui-store
+    resource: src/IdNet.Client.Core/Web/ui/src/store.ts
+    title: selector store (createStore / useStore / shallowEqual), URL-hash tabs, reconnect + dirty-snapshot state
+  - id: web-ui-shell
+    resource: src/IdNet.Client.Core/Web/ui/src/App.tsx
+    title: app shell, stable ClientCtx thunks, SSE wiring, reconnect banner / unsaved dot / restart overlay
+  - id: web-ui-cards
+    resource: src/IdNet.Client.Core/Web/ui/src/pages
+    title: thin pages composed of self-subscribing cards (pages/connection/*, pages/routing/*)
+  - id: web-ui-package
+    resource: src/IdNet.Client.Core/Web/ui/package.json
+    title: npm scripts (build / test / lint / dev)
+  - id: routing-check
+    resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
+    title: POST /api/routing/check dry-run endpoint
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -129,6 +145,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
  | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
  | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `dnsMode`/`dohProvider`, the `exitNodes` block); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` shapes the NEXT connect only). Persisted to `routing.json` |
+| `POST /api/routing/check` | dry run for the exit-rules editor, **nothing persisted**: body `{rules:[{pattern,gateway,…}], default?, domain?}` (the unsaved working set) → 200 `{errors:[{index,message}]}` — per-index pattern errors from the SAME `RoutingSettings.ValidatePattern` the save path runs (the PUT 400 is that message prefixed `rule #N: `); with a non-blank `domain` also `match: {ruleIndex, gateway, candidates[]}` — the first valid rule that matches the domain (request index, explicit `null` when none), its gateway, and the policy's gateway candidates (the `default` alone when nothing matches). 400 on bad JSON |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
 
 The SPA is a **single generated file** — `Web/static/index.html`, a React 19 + TypeScript + Vite bundle (JS + CSS inlined
@@ -141,15 +158,67 @@ applied at the next connect — the machine-wide DNS egress card, and the Exit N
 the last two hide with a dim hint and the Routing page's exit-rules/observation controls disable, stored values kept), **Routing** (local subnets —
 the LAN bypass list), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
 checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md)),
-**Statistics** (live speed/traffic counters, the drop
-history, plus a "clear" button that resets the persistent journal) and **Logs**; Connection is the default on load and after
-every token entry. All views share one SSE stream, so log lines, stats and peer updates keep flowing while another page is
-shown; every page stays mounted and is only class-hidden, so form drafts survive navigation.
+**Statistics** (live speed/traffic counters with an rx/tx sparkline, the drop
+history, plus a "clear" button that resets the persistent journal) and **Logs** (follow/pause on scroll, substring filter,
+warn/err line colouring, copy-all and a `.log` download). All views share one SSE stream, so log lines, stats and peer
+updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
+navigation.
 
-**Rebuilding the UI**: run `scripts/ui-build.sh` (needs Node.js 20+; `npm ci` + `npm run build`) and commit the regenerated
-`Web/static/index.html` together with the `Web/ui` change — dotnet builds never invoke Node and embed whatever is committed,
-so a forgotten regeneration ships the old UI. The build is deterministic (unchanged sources → byte-identical dist);
-`Web/ui/node_modules/` is git-ignored.
+### SPA architecture (`Web/ui/src`)
+
+- **Selector store, no whole-app re-render.** The state lives OUTSIDE React state: `store.ts` `createStore(reducer, init)`
+  (synchronous `dispatch`, subscribers notified only when the reducer returns a new state object) and
+  `useStore(selector, isEqual = Object.is)` on `useSyncExternalStore` — each component subscribes to exactly the slices it
+  renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the sparklines, the rate counters and the
+  DNS-observation panel, not the exit-rules editor, the capture table or the profiles table; a log line re-renders only Logs.
+  `__tests__/render-isolation.test.tsx` pins this. The shell (`App.tsx`) subscribes only to auth/page/connection-liveness/version.
+- **Stable context.** `ClientCtx` (`client.tsx`) carries only identity-stable members — `api`, `d` (dispatch), `getState()`, `toast` and
+  the thunks (`refreshRoutingSettings`, `saveExitNodes`, `doConnect`, `reconnect`, `copyText`, …) — so providing it never
+  re-renders consumers; thunks read the current state through `getState()` at call time instead of closing over it.
+- **Page / card layout.** Each page file under `pages/` is a thin composition of self-subscribing cards:
+  `pages/connection/` (`StatusHero` — state dot, `#status`/`#summary`, overlay IP + copy, exit line, rates + sparkline;
+  `ConnectionCard` + `ProfilesTable` — rows clickable/keyboard-selectable through `hooks/useSelectProfile.ts`;
+  `ExitNodePanel`, `DnsCard`, `UpdatesCard`, `ProfileModal`, `ImportModal`) and `pages/routing/` (`LocalSubnetsCard`,
+  `AdvertisedLansCard`, `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`, `DnsObservationPanel`, `CaptureTable`).
+  Shared pieces: `hooks/useRoutingPut.ts` (PUT `/api/routing` → patch → toast), `hooks/useOptimisticRoutingFlag.ts`
+  (optimistic checkbox flips reverted on failure), `components/` (`Modal` — `role="dialog"`, focus trap, Escape, focus
+  restore; `useConfirm()` from `Confirm.tsx` instead of `window.confirm`; deduped `Toasts` where errors stay until
+  dismissed; `TableWrap`; collapsible `Hint`; `RestartOverlay` after `POST /api/update/run`). Exit-rule rows carry a
+  client-only `uid` (React key, never sent — `utils.ts` `wireExitNodes` builds the wire body). The Firewall peer list has
+  search, all/online/blocked chips and an "online first" sort (kept in `localStorage`); a `prefers-color-scheme: light`
+  theme overrides the CSS variables.
+- **Apply semantics.** Every setting shows WHEN it takes effect with a `components/ApplyBadge.tsx` badge: `live` (exit-rules
+  master switch, DNS observation, auto-update), `next connect` (Full tunnel, DNS card, local subnets), `on save · live` (the
+  exit-rules working set) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
+  records a reconnect reason; `components/ReconnectBanner.tsx` then shows "settings changed — reconnect to apply (…)" listing
+  the reasons (`DNS`, `local subnets`, `tunnel mode`) under the nav with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →
+  connect, ~20 s deadline). The `tunnel mode` reason is derived (live `meshOnly` vs the checkbox), so flipping it back
+  clears it; the banner renders only while connected and clears when the next session connects.
+- **Unsaved exit rules.** `isExitDirty` compares the working set with the last loaded/saved snapshot (uid-blind: order,
+  patterns, gateways, groups); while dirty the Save button is highlighted, a **discard** button (confirmed) restores the
+  snapshot, `components/UnsavedDot.tsx` puts a `•` on the Routing nav button and a `beforeunload` guard warns before
+  leaving the page.
+- **Rules editor.** ↑/↓ buttons reorder rules inside their block and whole groups (the table stays canonical, so top to
+  bottom is still match priority); `hooks/useRoutingCheck.ts` posts the working set to `POST /api/routing/check` 300 ms after
+  the last edit and outlines rows with a server-side pattern error inline (save stays enabled — the PUT remains the
+  authority); the "test domain" field (`#exit-test-domain`) shows which rule and gateway would win plus the candidate list.
+  The capture table badges families/members already covered by a rule ("ruled") and sorts by last-seen or count.
+- **URL-hash tabs.** The open page is mirrored into `location.hash` as `#/<page>` (`connection`, `routing`, `firewall`,
+  `statistics`, `logs` — `store.ts` `PAGES`/`pageFromHash`/`pageHash`): a reload reopens the same tab, Back/Forward switch
+  tabs (`hashchange`), an unknown hash falls back to Connection, and the `?token=` strip and a re-entry after a 401 keep the
+  tab. The active nav button carries `aria-current="page"`.
+
+**Developer workflow** (in `src/IdNet.Client.Core/Web/ui`, Node.js 20+, `npm ci` once): `npm test` runs the Vitest suite
+(jsdom; `src/__tests__/*.test.ts(x)` — reducer/utils units plus component tests against a fake fetch/EventSource in
+`__tests__/fakeServer.ts`), `npm run lint` runs ESLint (`eslint.config.js`: `@eslint/js` + typescript-eslint + react-hooks
+recommended, unused disable directives are errors), `npm run build` type-checks (`tsc`) and bundles; `npm run dev` serves
+the sources with Vite. To check a build without touching the tracked bundle, pass a scratch dir:
+`npm run build -- --outDir "$TMP/idnet-ui-build" --emptyOutDir`.
+
+**The bundle** `Web/static/index.html` is generated from these sources by `scripts/ui-build.sh` (`npm ci` if needed +
+`npm run build`, for both the client and the server UI) as a **separate step** — source changes under `Web/ui` do not touch
+it. dotnet builds never invoke Node and embed whatever bundle is in the tree, so binaries ship the UI as of the last
+regeneration. The build is deterministic (unchanged sources → byte-identical dist); `Web/ui/node_modules/` is git-ignored.
 
 ## DNS (plan server-controlled-dns)
 
