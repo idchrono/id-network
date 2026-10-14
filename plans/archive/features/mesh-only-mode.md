@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-14
 updated: 2026-10-14
 ---
 
 # Mesh-only connection mode ("Full tunnel" checkbox)
+
+## Status: Completed (2026-10-14 — f27bec5)
 
 ## Summary
 

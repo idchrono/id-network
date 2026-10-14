@@ -14,7 +14,6 @@
 | Feature | Description | Blockers |
 |---------|-------------|----------|
 | [Access rules: "All nodes" wildcard rule](features/access-rules-all-nodes.md) | Let a Firewall-tab access rule target every peer via `"*"` node id (default-deny with exceptions): matcher gains an all-nodes scope below exact-node precedence, web UI modal/table/toggle support it; desktop-only creation. | None |
-| [Mesh-only connection mode ("Full tunnel" checkbox)](features/mesh-only-mode.md) | Desktop machine-wide mesh-only mode via a Droid-parity "Full tunnel" checkbox: connect touches neither default route nor system DNS, peers reachable by overlay IP only; Exit Node panel, DNS card and exit rules blocked/ignored while off. | Implemented 2026-10-14 (uncommitted) — per-platform manual mesh-only host verification remains (routing/DNS before-after diff, peer ping by overlay IP, WAN capture) |
 
 ## Tasks
 
@@ -31,6 +30,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|----------|
+| [Mesh-only connection mode ("Full tunnel" checkbox)](archive/features/mesh-only-mode.md) | feature | 2026-10-14 (f27bec5; per-platform manual mesh-only host verification remains as deployment-time verification) |
 | [DNS codec rejects responses with chained compression pointers](archive/bugs/dns-pointer-chain-parse-failure.md) | bug | 2026-10-14 (38562a3; live client-restart dig check remains as deployment-time verification) |
 | [Stale endpoint after peer restart deadlocks the handshake](archive/bugs/stale-endpoint-handshake-deadlock.md) | bug | 2026-10-13 (c47b411; live incident-pair curl remains as deployment-time verification) |
 | [Server Web UI → React](archive/tasks/server-web-ui-react.md) | task | 2026-10-12 (3512f3d; loopback parity + join/downloads browser checks remain as deployment-time verification) |
