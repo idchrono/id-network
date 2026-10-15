@@ -6,6 +6,7 @@ import { TOKEN_KEY, useAdmin } from "./store";
 import NetworksSidebar from "./components/NetworksSidebar";
 import NetHead from "./components/NetHead";
 import ClientsTable from "./components/ClientsTable";
+import MeshAccessCard from "./components/MeshAccessCard";
 import Toasts from "./components/Toasts";
 import ModalHost from "./components/ModalHost";
 
@@ -90,6 +91,8 @@ export default function App() {
                     <section>
                         <NetHead />
                         <ClientsTable />
+                        {/* plan server-mesh-web-ui task 04 — where the panel answers inside the mesh (compact, below the table) */}
+                        <MeshAccessCard />
                     </section>
                 </main>
 
