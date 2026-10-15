@@ -916,7 +916,7 @@ public sealed class Engine
                 // The redirecting kinds bind the chain's pick; zone-only never redirects and keeps plain loopback.
                 var dnsBind = kind == ResolverKind.ZoneOnly ? IPAddress.Loopback : s.DnsBindAddress ?? IPAddress.Loopback;
                 // plan resolver-self-name-nxdomain: the zone also answers THIS node's own name (the peer list never contains self) — read LIVE from the session, so an overlay-IP reassignment is reflected without a rebuild and there is no answer to lie about before registration. The lambda captures only s.
-                var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), s.Params.NetworkId, () => (name: s.Node.RegisteredName, ip: s.Node.OverlayIp));
+                var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), () => (name: s.Node.RegisteredName, ip: s.Node.OverlayIp));
                 DnsServer dns;
                 DohClient? doh = null;
                 if (kind == ResolverKind.Doh)
@@ -1207,7 +1207,7 @@ public sealed class Engine
                         // CLI --doh-url (preset name or URL) overrides the machine-local file; both resolve through one place.
                         var provider = GatewayDnsSettings.Resolve(s.Params.MeshDohUrl) ?? GwConfig.ProviderUrl;
                         // plan resolver-self-name-nxdomain: same live self-provider as the local resolver above — read from s at query time, never captured values (gw.Start(ip)/rebind already follow IP changes).
-                        var gw = new GatewayDns(provider, () => s.Node.GetPeers(), s.Params.NetworkId!, m => AppLog.Add(m), self: () => (name: s.Node.RegisteredName, ip: s.Node.OverlayIp));
+                        var gw = new GatewayDns(provider, () => s.Node.GetPeers(), m => AppLog.Add(m), self: () => (name: s.Node.RegisteredName, ip: s.Node.OverlayIp));
                         gw.Start(ip);
                         s.GwDns = gw;
                         AppLog.Add($"gateway dns ON: serving mesh DNS at {ip}:53 — *.idnet from the directory, foreign names via DoH to {gw.ProviderUrl}");

@@ -21,7 +21,6 @@ public class DownloadsWebApiTests : IAsyncLifetime
     private const string NewVersion = "2026.10.09.090000";
 
     private readonly InMemoryNetworkRegistry _registry = new();
-    private readonly StubAdmin _admin = new();
     private readonly StubClientAdmin _clients = new();
     private string _dlDir = null!;
     private readonly DownloadsManifest _manifest = new() { Latest = NewVersion }; // written to disk at the end of InitializeAsync
@@ -39,8 +38,7 @@ public class DownloadsWebApiTests : IAsyncLifetime
         newest.Artifacts.Add(new DownloadArtifact { Platform = "android", File = "idnet-android.apk", Sha256 = new string('0', 64), Size = 1 });
         File.WriteAllText(Path.Combine(_dlDir, "manifest.json"), _manifest.ToJson());
 
-        _registry.AddNetwork(new NetworkInfo(NetworkInfo.DefaultNetworkId, "Default", "100.64.0.0/16"));
-        _web = new WebServer(new WebOptions(0, Token, _registry, _admin, _clients, DownloadsEnabled: true, DownloadsDir: _dlDir, Downloads: DownloadsCatalog.Load(_dlDir)));
+        _web = new WebServer(new WebOptions(0, Token, _registry, _clients, DownloadsEnabled: true, DownloadsDir: _dlDir, Downloads: DownloadsCatalog.Load(_dlDir)));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
         return Task.CompletedTask;
@@ -153,7 +151,7 @@ public class DownloadsWebApiTests : IAsyncLifetime
         Directory.CreateDirectory(emptyDir); // no manifest, no version dirs — nothing published yet
         try
         {
-            var web = new WebServer(new WebOptions(0, Token, _registry, _admin, _clients, DownloadsEnabled: true, DownloadsDir: emptyDir, Downloads: DownloadsCatalog.Load(emptyDir)));
+            var web = new WebServer(new WebOptions(0, Token, _registry, _clients, DownloadsEnabled: true, DownloadsDir: emptyDir, Downloads: DownloadsCatalog.Load(emptyDir)));
             web.Start();
             using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
             try
@@ -168,7 +166,7 @@ public class DownloadsWebApiTests : IAsyncLifetime
                 // and a server with downloads off still answers (the card's "off" state) — nulls stay safe:
                 // enabled=false, versions empty. Program.cs always resolves the dir even when off; here it is passed
                 // explicitly to pin that contract.
-                var bare = new WebServer(new WebOptions(0, Token, _registry, _admin, _clients, DownloadsEnabled: false, DownloadsDir: "/var/lib/idnet-downloads"));
+                var bare = new WebServer(new WebOptions(0, Token, _registry, _clients, DownloadsEnabled: false, DownloadsDir: "/var/lib/idnet-downloads"));
                 bare.Start();
                 using var http2 = new HttpClient { BaseAddress = new Uri(bare.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
                 try
@@ -181,7 +179,7 @@ public class DownloadsWebApiTests : IAsyncLifetime
                     Assert.Empty(dOff.GetProperty("versions").EnumerateArray());
 
                     // and with nothing wired at all (no dir either) the shape still holds — dir degrades to ""
-                    var unwired = new WebServer(new WebOptions(0, Token, _registry, _admin, _clients));
+                    var unwired = new WebServer(new WebOptions(0, Token, _registry, _clients));
                     unwired.Start();
                     using var http3 = new HttpClient { BaseAddress = new Uri(unwired.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
                     try
@@ -212,17 +210,10 @@ public class DownloadsWebApiTests : IAsyncLifetime
         };
 
     // Stubs: the downloads tests only need the registry for auth plumbing; the admin surfaces are never hit.
-    private sealed class StubAdmin : INetworkAdmin
-    {
-        public NetworkInfo Create(string name) => throw new NotSupportedException();
-        public NetworkInfo Rename(string networkId, string newName) => throw new NotSupportedException();
-        public bool Delete(string networkId) => throw new NotSupportedException();
-    }
-
     private sealed class StubClientAdmin : IClientAdmin
     {
-        public ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost) => throw new NotSupportedException();
-        public IReadOnlyList<ClientRecord> GetClients(string networkId) => [];
-        public bool RevokeClient(string networkId, string clientId) => false;
+        public ClientConfig CreateClient(string name, bool stealth, string serverHost) => throw new NotSupportedException();
+        public IReadOnlyList<ClientRecord> GetClients() => [];
+        public bool RevokeClient(string clientId) => false;
     }
 }

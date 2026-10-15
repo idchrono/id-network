@@ -105,17 +105,17 @@ function ExitTrafficCell({ c }: { c: ClientRow }) {
     return <td className="mono dim">{parts.join("; ")}</td>;
 }
 
-// app.js confirmRevoke (:447-458) — the action card whose OK issues DELETE /api/networks/{id}/clients/{clientId};
-// runAction's undefined result closes it, exactly like vanilla (toast + refetch of that network first).
+// app.js confirmRevoke (:447-458) — the action card whose OK issues DELETE /api/clients/{clientId};
+// runAction's undefined result closes it, exactly like vanilla (toast + refetch first).
 function RevokeClientCard({ c }: { c: ClientRow }) {
     const { api, toast, loadClients } = useAdmin();
     return (
         <ActionCard
             title={"revoke " + c.name}
             onOk={async () => {
-                await api(`/api/networks/${encodeURIComponent(c.networkId)}/clients/${encodeURIComponent(c.clientId)}`, { method: "DELETE" }); // app.js:453 — same request, same path encoding
+                await api(`/api/clients/${encodeURIComponent(c.clientId)}`, { method: "DELETE" }); // app.js:453 — same request, same path encoding
                 toast("revoke " + c.name); // :454-455 verbatim order (toast before the refetch; both unawaited there, chained here)
-                void loadClients(c.networkId);
+                void loadClients();
             }}
         >
             <p>{`The device '${c.name}' (${c.overlayIp || "offline"}) stops working immediately — its live session is dropped and its key no longer opens new traffic. This cannot be undone (the name frees up for a new device).`}</p>

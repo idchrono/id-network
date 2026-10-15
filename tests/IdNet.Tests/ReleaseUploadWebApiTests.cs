@@ -25,7 +25,6 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     private const string NewVersion = "2026.10.09.090000";
 
     private readonly InMemoryNetworkRegistry _registry = new();
-    private readonly StubAdmin _admin = new();
     private readonly StubClientAdmin _clients = new();
     private string _dlDir = null!;
     private DownloadsState _state = null!;
@@ -416,7 +415,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     /// reads the CURRENT catalog, so publishing through the wired publisher hot-swaps the card without a re-Load.
     /// Tests that pass no state keep the pre-holder static-catalog shape; the publisher may be null for the 503 case.</summary>
     private WebServer Wire(string dir, ReleasePublisher? publisher, DownloadsState? state = null) =>
-        new(new WebOptions(0, Token, _registry, _admin, _clients, DownloadsEnabled: true, DownloadsDir: dir,
+        new(new WebOptions(0, Token, _registry, _clients, DownloadsEnabled: true, DownloadsDir: dir,
             Downloads: state?.Current ?? DownloadsCatalog.Load(dir), DownloadsPublisher: publisher, DownloadsState: state));
 
     private static HttpClient Client(WebServer web) =>
@@ -513,17 +512,10 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     }
 
     // Stubs: the write routes never hit the admin surfaces — plumbing for WebOptions only.
-    private sealed class StubAdmin : INetworkAdmin
-    {
-        public NetworkInfo Create(string name) => throw new NotSupportedException();
-        public NetworkInfo Rename(string networkId, string newName) => throw new NotSupportedException();
-        public bool Delete(string networkId) => throw new NotSupportedException();
-    }
-
     private sealed class StubClientAdmin : IClientAdmin
     {
-        public ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost) => throw new NotSupportedException();
-        public IReadOnlyList<ClientRecord> GetClients(string networkId) => [];
-        public bool RevokeClient(string networkId, string clientId) => false;
+        public ClientConfig CreateClient(string name, bool stealth, string serverHost) => throw new NotSupportedException();
+        public IReadOnlyList<ClientRecord> GetClients() => [];
+        public bool RevokeClient(string clientId) => false;
     }
 }

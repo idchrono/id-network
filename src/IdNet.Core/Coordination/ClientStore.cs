@@ -12,7 +12,6 @@ namespace IdNet.Core.Coordination;
 public sealed record ClientEntry(
     string ClientId,
     string Name,
-    string NetworkId,
     string NodeIdHex,
     string PubKeyHex,
     DateTime CreatedAtUtc,
@@ -21,14 +20,16 @@ public sealed record ClientEntry(
 
 /// <summary>Raised after a client was revoked and persisted: the server-side wiring uses it to evict the live session
 /// (NodeIdHex names the live member). Fired outside the store's lock.</summary>
-public sealed record ClientRevokedEvent(string NetworkId, string ClientId, string NodeIdHex);
+public sealed record ClientRevokedEvent(string ClientId, string NodeIdHex);
 
 /// <summary>Persisted registry of configured clients (the clients.json file) and the <see cref="IClientAdmin"/>
 /// write path: "Add device" mints a node keypair (the per-client identity) and returns the one-time ClientConfig —
 /// whose <c>pskHex</c> is the NETWORK's PSK (shared, for the registration MAC + stealth) and whose <c>nodeKeyHex</c>
 /// is the client's private key. Revoke disables a record. Mirrors <see cref="NetworkStore"/>: one lock, atomic
-/// tmp+move rewrites when a path was given (null path = in-memory only, for tests). The server reads records through
-/// <see cref="FindByNodeId"/> (registration) — server-only, NOT part of IClientAdmin.</summary>
+/// tmp+move rewrites when a path was given (null path = in-memory only, for tests). Rows are keyed by clientId alone —
+/// an old file's rows (which still carry a network field) load fine, the extra JSON field is tolerated and dropped on
+/// the next rewrite. The server reads records through <see cref="FindByNodeId"/> (registration) — server-only, NOT
+/// part of IClientAdmin.</summary>
 public sealed class ClientStore : IClientAdmin
 {
     // Mutable internal row: Revoke flips Revoked in place, and the JSON (de)serializer needs plain setters.
@@ -36,7 +37,6 @@ public sealed class ClientStore : IClientAdmin
     {
         public string ClientId { get; set; } = "";
         public string Name { get; set; } = "";
-        public string Network { get; set; } = "";
         public string NodeIdHex { get; set; } = "";
         public string PubKeyHex { get; set; } = "";
         public DateTime CreatedAtUtc { get; set; }
@@ -44,30 +44,27 @@ public sealed class ClientStore : IClientAdmin
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? AssignedIp { get; set; }
         // In-memory convenience view; never persisted as an object — the file stores the flat row.
-        [JsonIgnore] public ClientEntry Entry => new(ClientId, Name, Network, NodeIdHex, PubKeyHex, CreatedAtUtc, Revoked, AssignedIp);
+        [JsonIgnore] public ClientEntry Entry => new(ClientId, Name, NodeIdHex, PubKeyHex, CreatedAtUtc, Revoked, AssignedIp);
     }
 
     private readonly object _gate = new();
     private readonly List<Row> _rows = new();
     private readonly string? _path;
     private readonly int _tcpPort, _udpPort;
+    private readonly byte[] _psk; // the network's shared secret for MAC + stealth, stamped into every generated config
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
     public event Action<ClientRevokedEvent>? ClientRevoked;
 
-    private readonly Func<string, byte[]> _networkPsk; // networkId -> that network's PSK (shared secret for MAC + stealth)
-
     /// <param name="path">Where to persist (clients.json); null keeps everything in memory (tests).</param>
+    /// <param name="psk">The network's shared PSK — stamped into every generated config as <c>pskHex</c>, since the
+    /// client proves itself to and shares stealth with the network, not with a per-client key.</param>
     /// <param name="tcpPort">Address the generated configs tell clients to dial (the server's published ports).</param>
     /// <param name="udpPort">Same for the data port.</param>
-    /// <param name="networkPsk">Resolves a network id to its (shared) PSK — stamped into every generated config as
-    /// <c>pskHex</c>, since the client proves itself to and shares stealth with its network, not with a per-client key.
-    /// Must throw <see cref="KeyNotFoundException"/> for an unknown network so CreateClient maps it to a 404.</param>
-    public ClientStore(string? path, int tcpPort = 7443, int udpPort = 7443, Func<string, byte[]>? networkPsk = null)
+    public ClientStore(string? path, byte[] psk, int tcpPort = 7443, int udpPort = 7443)
     {
-        _path = path; _tcpPort = tcpPort; _udpPort = udpPort;
-        _networkPsk = networkPsk ?? throw new ArgumentException("a networkPsk resolver is required", nameof(networkPsk));
+        _path = path; _tcpPort = tcpPort; _udpPort = udpPort; _psk = psk;
         lock (_gate)
         {
             if (path is not null && File.Exists(path))
@@ -81,7 +78,7 @@ public sealed class ClientStore : IClientAdmin
 
     // ---- IClientAdmin --------------------------------------------------------------------
 
-    public ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost)
+    public ClientConfig CreateClient(string name, bool stealth, string serverHost)
     {
         if (string.IsNullOrWhiteSpace(serverHost))
         {
@@ -93,15 +90,13 @@ public sealed class ClientStore : IClientAdmin
             throw new ArgumentException($"client name '{name}' is not a safe DNS label (want a-z, 0-9 and '-', 1..32 chars)");
         }
 
-        byte[] networkPsk = _networkPsk(networkId); // throws KeyNotFoundException for an unknown network -> 404 upstream
-
         string nodeKeyHex;
         ClientEntry entry;
         lock (_gate)
         {
-            if (_rows.Any(r => !r.Revoked && r.Network == networkId && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
+            if (_rows.Any(r => !r.Revoked && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
             {
-                throw new ArgumentException($"a client named '{name}' already exists in network '{networkId}' (revoke it first)");
+                throw new ArgumentException($"a client named '{name}' already exists (revoke it first)");
             }
 
             var kp = KeyPair.Generate();
@@ -110,7 +105,6 @@ public sealed class ClientStore : IClientAdmin
             {
                 ClientId = NewClientIdLocked(),
                 Name = name,
-                Network = networkId,
                 NodeIdHex = Identity.Display(kp.Id),
                 PubKeyHex = kp.Public.ToHex(),
                 CreatedAtUtc = DateTime.UtcNow,
@@ -125,31 +119,29 @@ public sealed class ClientStore : IClientAdmin
             Server = serverHost.Trim(),
             TcpPort = _tcpPort,
             UdpPort = _udpPort,
-            PskHex = networkPsk.ToHex(),
+            PskHex = _psk.ToHex(), // the NETWORK's PSK: the MAC + stealth key (shared)
             Stealth = stealth,
-            Name = name, // the NETWORK's PSK: the MAC + stealth key (shared per network)
-            Network = networkId,
+            Name = name,
+            Network = NetworkInfo.DefaultNetworkId,
             ClientId = entry.ClientId,
             NodeKeyHex = nodeKeyHex,
         };
     }
 
-    public IReadOnlyList<ClientRecord> GetClients(string networkId)
+    public IReadOnlyList<ClientRecord> GetClients()
     {
         lock (_gate)
         {
-            return _rows.Where(r => r.Network == networkId)
-                .Select(r => new ClientRecord(r.ClientId, r.Name, r.Network, r.NodeIdHex, r.CreatedAtUtc, r.Revoked))
-                .ToArray();
+            return _rows.Select(r => new ClientRecord(r.ClientId, r.Name, r.NodeIdHex, r.CreatedAtUtc, r.Revoked)).ToArray();
         }
     }
 
-    public bool RevokeClient(string networkId, string clientId)
+    public bool RevokeClient(string clientId)
     {
         string? nodeId = null;
         lock (_gate)
         {
-            var row = _rows.FirstOrDefault(r => r.Network == networkId && r.ClientId == clientId);
+            var row = _rows.FirstOrDefault(r => r.ClientId == clientId);
             if (row is null)
             {
                 return false;
@@ -165,7 +157,7 @@ public sealed class ClientStore : IClientAdmin
         }
         if (nodeId is not null)
         {
-            ClientRevoked?.Invoke(new ClientRevokedEvent(networkId, clientId, nodeId)); // outside the lock: the server evicts the live session
+            ClientRevoked?.Invoke(new ClientRevokedEvent(clientId, nodeId)); // outside the lock: the server evicts the live session
         }
 
         return true;
@@ -173,13 +165,11 @@ public sealed class ClientStore : IClientAdmin
 
     /// <summary>Registers an EXISTING keypair as a client record — one not minted through CreateClient (e.g. a device
     /// whose identity was generated elsewhere) — idempotently across restarts, like any per-client device. Matched by
-    /// node id within the network: an existing row is returned as-is (a revoked one stays revoked — its registration
-    /// is then refused as usual), otherwise a new row is created under <paramref name="name"/>. Throws on an unknown
-    /// network (KeyNotFoundException), a bad node id, an unsafe name, or a name already taken by another active
-    /// client of the network.</summary>
-    public ClientEntry EnsureClient(string networkId, string name, string nodeIdHex, string pubKeyHex)
+    /// node id: an existing row is returned as-is (a revoked one stays revoked — its registration is then refused as
+    /// usual), otherwise a new row is created under <paramref name="name"/>. Throws on a bad node id, an unsafe name,
+    /// or a name already taken by another active client.</summary>
+    public ClientEntry EnsureClient(string name, string nodeIdHex, string pubKeyHex)
     {
-        _networkPsk(networkId); // throws KeyNotFoundException for an unknown network
         if (Identity.FromDisplay(nodeIdHex).Length != 16)
         {
             throw new ArgumentException("bad node id: want a 16-byte hex fingerprint");
@@ -192,22 +182,21 @@ public sealed class ClientStore : IClientAdmin
 
         lock (_gate)
         {
-            var existing = _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex);
+            var existing = _rows.FirstOrDefault(r => r.NodeIdHex == nodeIdHex);
             if (existing is not null)
             {
                 return existing.Entry;
             }
 
-            if (_rows.Any(r => !r.Revoked && r.Network == networkId && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
+            if (_rows.Any(r => !r.Revoked && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
             {
-                throw new ArgumentException($"a client named '{name}' already exists in network '{networkId}'");
+                throw new ArgumentException($"a client named '{name}' already exists");
             }
 
             var row = new Row
             {
                 ClientId = NewClientIdLocked(),
                 Name = name,
-                Network = networkId,
                 NodeIdHex = nodeIdHex,
                 PubKeyHex = pubKeyHex,
                 CreatedAtUtc = DateTime.UtcNow,
@@ -220,23 +209,23 @@ public sealed class ClientStore : IClientAdmin
 
     // ---- server-only read (not part of IClientAdmin) ----------------------------------------
 
-    /// <summary>The record that claims a given node id within a network, or null (unknown client) — the registration
-    /// path checks the record is not revoked, the pubkey matches, and the MAC verifies against the NETWORK's PSK.</summary>
-    public ClientEntry? FindByNodeId(string networkId, string nodeIdHex)
+    /// <summary>The record that claims a given node id, or null (unknown client) — the registration path checks the
+    /// record is not revoked, the pubkey matches, and the MAC verifies against the NETWORK's PSK.</summary>
+    public ClientEntry? FindByNodeId(string nodeIdHex)
     {
         lock (_gate)
         {
-            return _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex)?.Entry;
+            return _rows.FirstOrDefault(r => r.NodeIdHex == nodeIdHex)?.Entry;
         }
     }
 
     /// <summary>Persists an assigned overlay IP for a client so it survives server restarts. The coordination server
     /// calls this after allocating (or reusing) an IP at registration time.</summary>
-    public void SetAssignedIp(string networkId, string nodeIdHex, string ip)
+    public void SetAssignedIp(string nodeIdHex, string ip)
     {
         lock (_gate)
         {
-            var row = _rows.FirstOrDefault(r => r.Network == networkId && r.NodeIdHex == nodeIdHex);
+            var row = _rows.FirstOrDefault(r => r.NodeIdHex == nodeIdHex);
             if (row is null || row.Revoked)
             {
                 return;
@@ -247,13 +236,13 @@ public sealed class ClientStore : IClientAdmin
         }
     }
 
-    /// <summary>Returns all non-revoked clients in a network that have a persisted IP assignment. Used at startup to
-    /// initialize the sequential allocator past any existing assignments so new clients never collide.</summary>
-    public IReadOnlyList<(string NodeIdHex, string Ip)> GetAssignedIps(string networkId)
+    /// <summary>Returns all non-revoked clients that have a persisted IP assignment. Used at startup to initialize the
+    /// sequential allocator past any existing assignments so new clients never collide.</summary>
+    public IReadOnlyList<(string NodeIdHex, string Ip)> GetAssignedIps()
     {
         lock (_gate)
         {
-            return _rows.Where(r => r.Network == networkId && !r.Revoked && r.AssignedIp is not null)
+            return _rows.Where(r => !r.Revoked && r.AssignedIp is not null)
                 .Select(r => (r.NodeIdHex, r.AssignedIp!))
                 .ToArray();
         }
@@ -284,11 +273,6 @@ public sealed class ClientStore : IClientAdmin
             if (!seenIds.Add(r.ClientId))
             {
                 throw new InvalidDataException($"clients file: duplicate client id '{r.ClientId}'");
-            }
-
-            if (!NetworkInfo.IsSafeLabel(r.Network))
-            {
-                throw new InvalidDataException($"clients file: network '{r.Network}' is not a safe label");
             }
 
             if (!NetworkInfo.IsSafeLabel(r.Name))

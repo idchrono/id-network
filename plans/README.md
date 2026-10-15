@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Feature | Description | Blockers |
+|---------|-------------|----------|
+| [Server Embedded Exit Node](features/server-embedded-exit-node.md) | The coordination server itself becomes the mesh's internet exit, always on: a second embedded `MeshNode` (`exit-node`, own keypair + TUN) advertises the gateway role and serves mesh DNS; the server collapses to a single `default` network (multi-network support removed, wire-compatible refusal for other network ids). External exit nodes keep working in parallel. | Manual checks: live VPS deploy (TUN/NAT, egress IP, browser UI, live mesh DNS, reboot persistence, revocation recovery) |
 
 ## Tasks
 

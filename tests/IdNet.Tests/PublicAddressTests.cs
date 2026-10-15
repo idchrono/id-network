@@ -146,7 +146,7 @@ public class PublicAddressTests
         var seen = new List<IPEndPoint>();
         var first = new SemaphoreSlim(0);
         var server = new CoordinationServer(networks.Snapshot(), tcpPort: 0, udpPort: 0,
-            clientLookup: (_, _) => null,
+            clientLookup: _ => null,
             endpointObserved: ep => { lock (seen) { seen.Add(ep); } first.Release(); });
         try
         {

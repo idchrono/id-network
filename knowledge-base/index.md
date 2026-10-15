@@ -17,8 +17,8 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Server (`server/`)
 
-* [Coordination server](server/server.md) — VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (also served on the mesh via an always-on embedded self-node), embedded DNS, data-dir backups
-* [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes for the server web UI, client CRUD (incl. per-client `transport`), join links, DNS-by-name
+* [Coordination server](server/server.md) — VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (also served on the mesh via an always-on embedded self-node), an always-on embedded exit node (the mesh's internet exit + mesh DNS), single `default` network, data-dir backups
+* [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes for the server web UI, flat client CRUD (single network; networks area removed), join links, backups, the embedded exit node's `exit` status fields
 
 ## Clients (`clients/`)
 
@@ -51,5 +51,5 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Guides — deployment & usage (`guides/`)
 
-* [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH), the target's root-or-passwordless-sudo pre-flight (the Fedora `NOPASSWD` fix), client join, verification, revocation, UDP vs TCP data-plane transport, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)
+* [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH; the server IS the mesh's internet exit out of the box — embedded exit node, `ip_forward` persisted, VPS sizing), the target's root-or-passwordless-sudo pre-flight (the Fedora `NOPASSWD` fix), client join, verification, revocation, UDP vs TCP data-plane transport, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)
 * [Accessing mesh peers & per-peer access rules](guides/mesh-access.md) — SSH/RDP between members: DNS names vs overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior, allow/block rule semantics + storage/hot-reload per platform, troubleshooting

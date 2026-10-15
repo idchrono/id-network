@@ -160,7 +160,7 @@ public class MeshStatsTests
         Assert.NotNull(a.OverlayIp); // registered — the link is up
 
         // The server closes our control connection (clean EOF); the supervisor must notice and reconnect.
-        Assert.True(fx.Server.EvictMember(NetworkInfo.DefaultNetworkId, a.NodeIdHex));
+        Assert.True(fx.Server.EvictMember(a.NodeIdHex));
         await WaitUntilAsync(() => { lock (gate) { return lost.Count >= 1 && restored.Count >= 1; } }, 20_000);
 
         lock (gate)

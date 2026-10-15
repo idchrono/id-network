@@ -100,8 +100,7 @@ public class DnsDohForwardTests
     private static InMemoryNetworkRegistry Registry()
     {
         var reg = new InMemoryNetworkRegistry();
-        reg.AddNetwork(new NetworkInfo("work", "Work", "100.65.1.0/24"));
-        reg.UpsertDevice("work", new DeviceStatus("aa11", "alice", "100.65.1.10", true, DateTime.UtcNow, null));
+        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow, null));
         return reg;
     }
 
@@ -175,7 +174,7 @@ public class DnsDohForwardTests
         var (rcode, answers) = ControlClient.DnsQuery(dns, "alice.work.idnet");
 
         Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Equal(IPAddress.Parse("100.65.1.10"), Assert.Single(answers).A);
+        Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(answers).A);
         Assert.Empty(handler.Requests); // the zone is local — the provider is never consulted for it
     }
 

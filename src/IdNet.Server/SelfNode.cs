@@ -70,13 +70,13 @@ public sealed record SelfIdentity(string NodeKeyHex, string ClientId, string Nam
         ClientConfig cfg;
         try
         {
-            cfg = clients.CreateClient(BaseNetworkId, name, stealth: false, serverHost: LoopbackHost);
+            cfg = clients.CreateClient(name, stealth: false, serverHost: LoopbackHost);
         }
         catch (ArgumentException) when (IsActiveDeviceNamed(clients, name)) // the one recoverable CreateClient failure — retry once with a suffix
         {
             diag?.Invoke($"[self-node] an active device already holds the name '{name}' — registering under a suffixed self-name instead");
             name = $"{BaseName}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}"; // 21 chars, DNS-safe; persisted below so restarts keep it
-            cfg = clients.CreateClient(BaseNetworkId, name, stealth: false, serverHost: LoopbackHost);
+            cfg = clients.CreateClient(name, stealth: false, serverHost: LoopbackHost);
         }
 
         var identity = new SelfIdentity(cfg.NodeKeyHex, cfg.ClientId, name);
@@ -133,7 +133,7 @@ public sealed record SelfIdentity(string NodeKeyHex, string ClientId, string Nam
     }
 
     private static bool IsActiveDeviceNamed(ClientStore clients, string name) =>
-        clients.GetClients(BaseNetworkId).Any(r => !r.Revoked && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase));
+        clients.GetClients().Any(r => !r.Revoked && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>A 32-byte X25519 secret key in lowercase-or-uppercase hex (what CreateClient mints and what we persist).</summary>
     private static bool IsNodeKeyHex(string? hex)
@@ -255,10 +255,10 @@ public sealed class SelfMeshNode : IAsyncDisposable
                 return;
             }
 
-            var psk = networks.Snapshot().FirstOrDefault(n => n.Id == SelfIdentity.BaseNetworkId)?.Psk; // same source ClientStore resolves for every config (Program.cs)
-            if (psk is null || psk.Length == 0)
+            var psk = networks.Snapshot().Psk; // the one hosted network's PSK — same source ClientStore stamps into every config (Program.cs)
+            if (psk.Length == 0)
             {
-                Disable($"network '{SelfIdentity.BaseNetworkId}' not found in the networks store");
+                Disable("the networks store holds no PSK");
                 return;
             }
 

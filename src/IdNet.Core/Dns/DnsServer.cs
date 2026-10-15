@@ -587,18 +587,17 @@ public sealed class DnsServer : IAsyncDisposable
         }
         else
         {
-            // "<name…>.<network>.idnet" — the last label before the zone is the network id, everything before it
-            // is the (possibly dotted) device name. Both are case-insensitive per DNS.
+            // "<name…>.<network>.idnet" — the last label before the zone is the (single) network id, everything
+            // before it is the (possibly dotted) device name. Both are case-insensitive per DNS.
             var rest = name[..^Zone.Length].TrimEnd('.').ToLowerInvariant(); // the slice leaves the separator dot behind
             var dot = rest.LastIndexOf('.');
-            var networkId = dot >= 0 ? rest[(dot + 1)..] : rest;
             var namePart = dot > 0 ? rest[..dot] : "";
             var norm = NormalizeName(namePart);
 
             IPAddress? ip = null;
             if (norm.Length > 0)
             {
-                TryResolveIt(networkId, norm, out ip);
+                TryResolveIt(norm, out ip);
             }
 
             Interlocked.Increment(ref _answeredLocal); // a zone answer either way — the operator wants to see the zone is being used
@@ -733,12 +732,12 @@ public sealed class DnsServer : IAsyncDisposable
         return null;
     }
 
-    private bool TryResolveIt(string networkId, string normalizedDeviceName, out IPAddress? ip)
+    private bool TryResolveIt(string normalizedDeviceName, out IPAddress? ip)
     {
         ip = null;
         try
         {
-            if (_directory.TryResolve(networkId, normalizedDeviceName, out var s) && s is not null
+            if (_directory.TryResolve(normalizedDeviceName, out var s) && s is not null
                 && IPAddress.TryParse(s, out var parsed))
             {
                 ip = parsed;

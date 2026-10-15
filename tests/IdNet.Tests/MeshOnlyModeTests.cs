@@ -94,7 +94,7 @@ public sealed class MeshOnlyModeTests
             Assert.Equal(0, handler.Requests);
 
             // *.idnet still answers from the directory through the (unredirected) loopback resolver…
-            Assert.True(fx.Server.TryResolve(NetworkInfo.DefaultNetworkId, deviceName, out var ownIp), "the registered member must resolve on the server authority");
+            Assert.True(fx.Server.TryResolve(deviceName, out var ownIp), "the registered member must resolve on the server authority");
             var (rcode, answers) = await QueryAsync(st.Port, $"{deviceName}.{NetworkInfo.DefaultNetworkId}.idnet");
             Assert.Equal(DnsWire.RcodeNoError, rcode);
             Assert.Equal(Ip(ownIp!), Assert.Single(answers).A);

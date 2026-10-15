@@ -4,11 +4,11 @@
 // re-rendering its global serverAddressEl. QR renders via npm `qrcode` (the old vendored generator is gone).
 import { useEffect, useRef, useState } from "react";
 import { toCanvas } from "qrcode";
-import type { AddClientResponse, NetworkInfo, ServerAddress } from "../types";
+import type { AddClientResponse, ServerAddress } from "../types";
 import { useAdmin } from "../store";
 import ActionCard, { Field } from "./ActionCard";
 
-export function AddDeviceCard({ net }: { net: NetworkInfo }) {
+export function AddDeviceCard() {
     const { api, loadClients, openModal, store } = useAdmin();
     const [name, setName] = useState(""); // vanilla read the bare input's .value on submit (app.js:377)
     const [addr, setAddr] = useState<ServerAddress | null>(null); // serverAddressEl content — "…" until a GET lands
@@ -30,19 +30,19 @@ export function AddDeviceCard({ net }: { net: NetworkInfo }) {
 
     return (
         <ActionCard
-            title={"add device to " + net.name}
+            title="add device"
             onOk={async () => {
                 const deviceName = name.trim(); // app.js:378 — the quirk is ported verbatim: only throws when BOTH tests fail
                 if (!/^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(deviceName) && deviceName.length < 2) {
                     throw new Error("device name must look like a DNS label (a-z, 0-9, '-')");
                 }
                 const body = { name: deviceName, stealth: true }; // app.js:380 — stealth is always on for web-created devices
-                const data = await api<AddClientResponse>(`/api/networks/${encodeURIComponent(net.networkId)}/clients`, {
+                const data = await api<AddClientResponse>("/api/clients", {
                     method: "POST",
                     body: JSON.stringify(body),
                 });
                 openModal("device-added", <DeviceAddedCard resp={data} />); // showLink(data): the modal now shows the one-time link
-                void loadClients(net.networkId); // app.js:386 — the new row appears behind the link dialog (unawaited)
+                void loadClients(); // app.js:386 — the new row appears behind the link dialog (unawaited)
                 return () => {}; // keep the modal open — runAction closes on undefined otherwise (app.js:387)
             }}
         >

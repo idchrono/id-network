@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using IdNet.Client.Tunnel;
+using IdNet.Core.Dns;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 

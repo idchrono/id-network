@@ -11,9 +11,9 @@ generated: { by: agent/opencode-qwen3.8-flash-next, at: 2026-10-15T16:33:07Z }
 
 ## The capability in one paragraph
 
-Every member of a network gets an overlay IP (`100.64.x.y` / `100.65.x.y`) and answers under the DNS name
-**`<name>.<network>.idnet`**, where `<name>` is its sanitized device label (the "Add device" name on the server) and
-`<network>` is the network id, lowercased. From any connected member you can therefore `ssh user@office-pc.work.idnet`,
+Every member of the network gets an overlay IP (`100.64.x.y`) and answers under the DNS name
+**`<name>.default.idnet`**, where `<name>` is its sanitized device label (the "Add device" name on the server) —
+the single hosted network is `default`. From any connected member you can therefore `ssh user@office-pc.default.idnet`,
 run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — direct P2P with relay fallback underneath (see
 [node-agent.md](../core/node-agent.md)). No port forwarding, no firewall holes: the encrypted mesh session carries it.
 
@@ -22,7 +22,7 @@ run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — direct P2P with re
 Since plan `server-mesh-web-ui` (phase 1) the **server is itself a member** of its base network — an always-on embedded
 self-node with device record `idnet-server`, no flag to disable it. It holds an overlay IP and serves the **full admin
 UI there**: any connected member can open `http://<server-overlay-ip>:8787` (the same web port as on loopback), and when
-mesh DNS is served — i.e. a gateway is registered, see below — also under the name **`idnet-server.<network>.idnet`**.
+mesh DNS is served — i.e. a gateway is registered, see below — also under the name **`idnet-server.default.idnet`**.
 The token gate is identical to loopback: being inside the network buys reachability, not authorization; every request
 still needs the admin code ([server.md](../server/server.md)). Revoking that device in the UI removes this access path
 (the self-node can no longer register) while the server's own loopback UI keeps working either way.
@@ -35,7 +35,7 @@ shape Android's split mode has. The choice below applies to the Android client, 
 
 | Mode | What reaches peers directly | Notes |
 | --- | --- | --- |
-| **Split** (default on Android) | Traffic to `100.64/16` + `100.65/16` overlay ranges only | Everything else goes out the normal network interface. SSH/RDP apps must be in the VPN's allowed-apps list, or they bypass the tunnel entirely (see below). |
+| **Split** (default on Android) | Traffic to `100.64/16` (the overlay range) only | Everything else goes out the normal network interface. SSH/RDP apps must be in the VPN's allowed-apps list, or they bypass the tunnel entirely (see below). |
 | **Full tunnel** | All traffic; non-mesh destinations ride an exit gateway | Peer-to-peer traffic behaves identically to split mode — it is still addressed straight at the peer. Only *internet* egress changes. This is every desktop connection's default. |
 
 DNS works in both modes: the client points its resolver at the mesh's served endpoint (Linux desktop via a local
@@ -117,7 +117,7 @@ edits the JSON file directly, which is why it works even when you want a rule ap
    one wildcard rule blocks every peer at once); on Android, Peers… shows the toggle state. Remember portless traffic
    (ping) is dropped by a wildcard *block* even when some ports are allowed — test with an in-range TCP service first
    (`nc -vz peer 22`).
-4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.65.x.y`
+4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.64.x.y`
    works but the name doesn't, check that a gateway is registered (mesh DNS only exists while one is), that your
    client's resolver redirect is active (`iptables -t nat -nL IDNETDNS` on Linux, `cat /etc/resolver/idnet` on macOS),
    and that the client is not in [mesh-only mode](../features/exit-routing/mesh-only-mode.md) — there names never

@@ -1,12 +1,11 @@
-using System.Net;
-using System.Net.Sockets;
 using IdNet.Core.Coordination;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>NetworkStore (plan T2): networks.json persistence, id/subnet/PSK allocation, and the INetworkAdmin
-/// write path the web UI drives. File-backed cases use a temp file; the store is the single writer of it.</summary>
+/// <summary>NetworkStore (single-network): the networks.json persistence need that remains — the default row's PSK
+/// plus the fixed subnet — and the tolerance for old files carrying created-network rows. File-backed cases use a
+/// temp file; the store is the single writer of it.</summary>
 public class NetworkStoreTests
 {
     private static readonly byte[] DefaultPsk = Convert.FromHexString("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
@@ -18,44 +17,12 @@ public class NetworkStoreTests
     }
 
     [Fact]
-    public void Create_Allocates_SlugId_RandomPsk_And_UniqueSubnet()
+    public void Snapshot_Yields_The_Default_Network_With_The_Given_Psk()
     {
         var store = new NetworkStore(null, DefaultPsk);
-        var first = store.Create("Home net");
-        Assert.Equal(("home-net", "100.65.1.0/24"), (first.NetworkId, first.Subnet));
-
-        var second = store.Create("work");
-        Assert.Equal(("work", "100.65.2.0/24"), (second.NetworkId, second.Subnet)); // different name -> different id -> next subnet
-
-        // The default network is always present and carries the default PSK/subnet.
-        var def = Assert.Single(store.Snapshot(), n => n.Id == NetworkInfo.DefaultNetworkId);
-        Assert.Equal(NetworkStore.DefaultSubnet, def.Subnet);
+        var def = store.Snapshot();
+        Assert.Equal((NetworkInfo.DefaultNetworkId, NetworkStore.DefaultSubnet), (def.Id, def.Subnet));
         Assert.Equal(DefaultPsk, def.Psk);
-    }
-
-    [Fact]
-    public void Create_Rejects_Duplicate_Name_But_Allows_Distinct_Slugs()
-    {
-        var store = new NetworkStore(null, DefaultPsk);
-        store.Create("Home net");
-        Assert.Throws<ArgumentException>(() => store.Create("home net")); // same normalized name -> 409 upstream
-        var other = store.Create("home-net-2026"); // different name, its own slug
-        Assert.Equal("home-net-2026", other.NetworkId);
-    }
-
-    [Theory]
-    [InlineData("  Home -- Net!! ", "home-net")]
-    [InlineData("work", "work")]
-    [InlineData("!!!", "net")] // no usable characters -> fallback id
-    public void Slugify_Maps_Display_Names_To_Safe_Labels(string name, string expected) =>
-        Assert.Equal(expected, NetworkStore.Slugify(name));
-
-    [Fact]
-    public void Slugify_Truncates_To_A_Safe_Label_Length()
-    {
-        var longName = "a" + new string('x', 60);
-        var slug = NetworkStore.Slugify(longName);
-        Assert.True(NetworkInfo.IsSafeLabel(slug) && slug.Length <= 32 && slug.StartsWith("axx"), $"got '{slug}'");
     }
 
     [Fact]
@@ -64,19 +31,13 @@ public class NetworkStoreTests
         var path = TempPath();
         try
         {
-            NetworkInfo created = default!;
-            byte[] createdPsk = default!;
             var first = new NetworkStore(path, DefaultPsk);
-            created = first.Create("office");
-            createdPsk = first.Snapshot().First(n => n.Id == created.NetworkId).Psk;
             Assert.True(File.Exists(path));
 
-            // Reload with a DIFFERENT default PSK: the file's persisted "default" row wins over the argument,
-            // and the created network (id/psk/subnet) comes back intact.
+            // Reload with a DIFFERENT default PSK: the file's persisted "default" row wins over the argument.
             var second = new NetworkStore(path, new byte[32]);
-            var loaded = second.Snapshot().First(n => n.Id == created.NetworkId);
-            Assert.Equal((created.Name, created.Subnet), (loaded.Name, loaded.Subnet));
-            Assert.Equal(createdPsk, loaded.Psk);
+            var loaded = second.Snapshot();
+            Assert.Equal(DefaultPsk, loaded.Psk);
         }
         finally { File.Delete(path); }
     }
@@ -93,7 +54,7 @@ public class NetworkStoreTests
             Assert.True(File.Exists(path), "networks.json must appear at first boot when the ctor minted the default row");
 
             var reloaded = new NetworkStore(path, new byte[32]); // a different PSK argument — the file's row wins
-            var def = reloaded.Snapshot().Single(n => n.Id == NetworkInfo.DefaultNetworkId);
+            var def = reloaded.Snapshot();
             Assert.Equal(DefaultPsk, def.Psk);
             Assert.Equal(NetworkStore.DefaultSubnet, def.Subnet);
         }
@@ -110,7 +71,7 @@ public class NetworkStoreTests
             File.WriteAllText(path,
                 """{"networks":[{"id":"default","name":"Default","pskHex":"ff11","subnet":"100.64.0.0/16"}]}""");
             var store = new NetworkStore(path, DefaultPsk);
-            var def = store.Snapshot().Single(n => n.Id == NetworkInfo.DefaultNetworkId);
+            var def = store.Snapshot();
             Assert.Equal(Convert.FromHexString("ff11"), def.Psk); // the file's row wins
             // the ctor rewrote nothing: the on-disk bytes are exactly what was there
             var text = File.ReadAllText(path);
@@ -121,7 +82,37 @@ public class NetworkStoreTests
     }
 
     [Fact]
-    public void Ctor_Rejects_Corrupt_Or_Garbage_Files()
+    public void Old_File_With_Created_Networks_Loads_Dropping_Them_With_A_Warning()
+    {
+        // An old networks.json (or a restored old backup) carries created-network rows: they are IGNORED — the
+        // default row's PSK is used, nothing crashes, and the warning says how many were dropped.
+        var path = TempPath();
+        var warnings = new List<string>();
+        try
+        {
+            File.WriteAllText(path,
+                """{"networks":[{"id":"default","name":"Default","pskHex":"ff11","subnet":"100.64.0.0/16"},{"id":"office","name":"Office","pskHex":"aa22","subnet":"100.65.1.0/24"},{"id":"lab","name":"Lab","pskHex":"bb33","subnet":"100.65.2.0/24"}]}""");
+            var store = new NetworkStore(path, DefaultPsk, log: warnings.Add);
+
+            var def = Assert.Single(new[] { store.Snapshot() });
+            Assert.Equal(Convert.FromHexString("ff11"), def.Psk); // the default row's PSK is what the server uses
+            Assert.Equal(NetworkStore.DefaultSubnet, def.Subnet); // the subnet is fixed now
+
+            var warning = Assert.Single(warnings);
+            Assert.Contains("2", warning); // how many created rows were dropped
+            Assert.Contains("ignored", warning);
+
+            // The cleaned file persisted: a restart does not warn again and the created rows are really gone.
+            var reloaded = new NetworkStore(path, new byte[32], log: warnings.Add);
+            Assert.Empty(warnings.Skip(1));
+            Assert.Equal(Convert.FromHexString("ff11"), reloaded.Snapshot().Psk);
+            Assert.DoesNotContain("\"office\"", File.ReadAllText(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Ctor_Rejects_Corrupt_Files_And_Garbage_Default_Psk()
     {
         var path = TempPath();
         try
@@ -129,26 +120,9 @@ public class NetworkStoreTests
             File.WriteAllText(path, "{ not json");
             Assert.ThrowsAny<Exception>(() => new NetworkStore(path, DefaultPsk));
 
-            File.WriteAllText(path, """{"networks":[{"id":"ok","name":"x","pskHex":"00","subnet":"10.0.0.0/33"}]}""");
-            Assert.ThrowsAny<Exception>(() => new NetworkStore(path, DefaultPsk)); // /33 is not a valid overlay prefix
-
-            File.WriteAllText(path, """{"networks":[{"id":"a","name":"x","pskHex":"00","subnet":"100.65.1.0/24"},{"id":"a","name":"y","pskHex":"00","subnet":"100.65.2.0/24"}]}""");
-            Assert.ThrowsAny<Exception>(() => new NetworkStore(path, DefaultPsk)); // duplicate id
+            File.WriteAllText(path, """{"networks":[{"id":"default","name":"Default","pskHex":"zz","subnet":"100.64.0.0/16"}]}""");
+            Assert.ThrowsAny<Exception>(() => new NetworkStore(path, DefaultPsk)); // garbage default PSK hex fails loud
         }
         finally { File.Delete(path); }
-    }
-
-    [Fact]
-    public void Rename_Changes_Name_Only_Delete_Refuses_Default_And_Unknown()
-    {
-        var store = new NetworkStore(null, DefaultPsk);
-        var n = store.Create("lab");
-        var renamed = store.Rename(n.NetworkId, "Lab (renamed)");
-        Assert.Equal(("Lab (renamed)", n.Subnet), (renamed.Name, renamed.Subnet));
-
-        Assert.False(store.Delete(NetworkInfo.DefaultNetworkId)); // the default network is never deletable (the exit node lives there)
-        Assert.False(store.Delete("nope"));
-        Assert.True(store.Delete(n.NetworkId));
-        Assert.DoesNotContain(store.Snapshot(), x => x.Id == n.NetworkId);
     }
 }

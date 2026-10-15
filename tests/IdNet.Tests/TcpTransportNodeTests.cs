@@ -203,7 +203,7 @@ public class TcpTransportNodeTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var networks = new NetworkStore(null, Psk);
-        var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
+        var clients = new ClientStore(null, networks.Snapshot().Psk);
         var fx1 = MeshServerFixture.Create(networks, clients);
         int tcpPort = fx1.Server.TcpPort, udpPort = fx1.Server.UdpPort;
 

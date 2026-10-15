@@ -251,8 +251,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         var announce = ProviderFor(state, FakePublicIp, DlPort);
 
         var registry = new InMemoryNetworkRegistry();
-        registry.AddNetwork(new NetworkInfo(NetworkInfo.DefaultNetworkId, "Default", "100.64.0.0/16"));
-        var web = new WebServer(new WebOptions(0, "hot-reload-token", registry, new StubAdmin(), new StubClientAdmin(),
+        var web = new WebServer(new WebOptions(0, "hot-reload-token", registry, new StubClientAdmin(),
             DownloadsEnabled: true, DownloadsDir: DlDir, Downloads: state.Current, DownloadsPublisher: publisher, DownloadsState: state));
         web.Start();
         using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
@@ -344,17 +343,10 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
     }
 
     // Stubs: the agreement test only needs the registry for the WebServer plumbing — no admin surface is ever hit.
-    private sealed class StubAdmin : INetworkAdmin
-    {
-        public NetworkInfo Create(string name) => throw new NotSupportedException();
-        public NetworkInfo Rename(string networkId, string newName) => throw new NotSupportedException();
-        public bool Delete(string networkId) => throw new NotSupportedException();
-    }
-
     private sealed class StubClientAdmin : IClientAdmin
     {
-        public ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost) => throw new NotSupportedException();
-        public IReadOnlyList<ClientRecord> GetClients(string networkId) => [];
-        public bool RevokeClient(string networkId, string clientId) => false;
+        public ClientConfig CreateClient(string name, bool stealth, string serverHost) => throw new NotSupportedException();
+        public IReadOnlyList<ClientRecord> GetClients() => [];
+        public bool RevokeClient(string clientId) => false;
     }
 }

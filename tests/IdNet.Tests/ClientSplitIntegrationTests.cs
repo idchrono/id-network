@@ -25,21 +25,16 @@ public class ClientSplitIntegrationTests
         var server = new CoordinationServer(networks.Snapshot(), tcpPort: 0, udpPort: 0,
             clientLookup: clients.FindByNodeId);
         server.Start();
-        clients.ClientRevoked += e => server.EvictMember(e.NetworkId, e.NodeIdHex); // R7: drop the live session
+        clients.ClientRevoked += e => server.EvictMember(e.NodeIdHex); // R7: drop the live session
         return server;
     }
 
-    private static NetworkStore TwoNetworks()
-    {
-        var networks = new NetworkStore(null, SharedPsk);
-        networks.Create("work");
-        return networks;
-    }
+    private static NetworkStore Networks() => new(null, SharedPsk);
 
-    /// <summary>An in-memory (or file-backed) ClientStore resolving each network to its shared PSK, exactly as the
+    /// <summary>An in-memory (or file-backed) ClientStore holding the network's shared PSK, exactly as the
     /// production wiring does — the value stamped into every generated config's pskHex.</summary>
     private static ClientStore MakeStore(NetworkStore networks, string? path) =>
-        new(path, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
+        new(path, networks.Snapshot().Psk);
 
     /// <summary>Build a MeshNode from a server-generated config, dialing the server's real ephemeral ports (the
     /// config's published ports are placeholders in-test; the agent dials what we point it at).</summary>
@@ -82,12 +77,12 @@ public class ClientSplitIntegrationTests
     public async Task Two_Per_Client_Configs_Join_And_Ping_Over_Mesh()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        var networks = TwoNetworks();
+        var networks = Networks();
         var clients = MakeStore(networks, null); // in-memory
         await using var server = MakeServer(networks, clients);
 
-        var cfgA = clients.CreateClient("default", "alice", stealth: true, serverHost: "vps");
-        var cfgB = clients.CreateClient("default", "bob", stealth: true, serverHost: "vps");
+        var cfgA = clients.CreateClient("alice", stealth: true, serverHost: "vps");
+        var cfgB = clients.CreateClient("bob", stealth: true, serverHost: "vps");
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -105,7 +100,7 @@ public class ClientSplitIntegrationTests
             && a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 12_000);
 
         // The server lists both as live members of the default network.
-        var devices = server.GetDevices("default");
+        var devices = server.GetDevices();
         Assert.Contains(devices, d => d.NodeIdHex == a.NodeIdHex && d.Online);
         Assert.Contains(devices, d => d.NodeIdHex == b.NodeIdHex && d.Online);
 
@@ -121,19 +116,19 @@ public class ClientSplitIntegrationTests
     public async Task Revoked_Client_Is_Dropped_And_Refused()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        var networks = TwoNetworks();
+        var networks = Networks();
         var clients = MakeStore(networks, null);
         await using var server = MakeServer(networks, clients);
 
-        var cfg = clients.CreateClient("default", "doomed", stealth: true, serverHost: "vps");
+        var cfg = clients.CreateClient("doomed", stealth: true, serverHost: "vps");
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = NodeFromConfig(server, cfg, tun);
         await node.StartAsync(cts.Token);
-        await WaitUntilAsync(() => server.GetDevices("default").Any(d => d.NodeIdHex == node.NodeIdHex && d.Online), 12_000);
+        await WaitUntilAsync(() => server.GetDevices().Any(d => d.NodeIdHex == node.NodeIdHex && d.Online), 12_000);
 
         // Revoke: the live session is evicted (R7); the next (re)register is refused as revoked.
-        Assert.True(clients.RevokeClient("default", cfg.ClientId!));
-        await WaitUntilAsync(() => !server.GetDevices("default").Any(d => d.NodeIdHex == node.NodeIdHex), 12_000);
+        Assert.True(clients.RevokeClient(cfg.ClientId!));
+        await WaitUntilAsync(() => !server.GetDevices().Any(d => d.NodeIdHex == node.NodeIdHex), 12_000);
 
         // A plain (re)register with the now-revoked record is refused with the explicit reason (a plain frame: a
         // revoked client's key is out of the sniffer's candidate list and a stealth channel would simply fail to open).
@@ -156,7 +151,7 @@ public class ClientSplitIntegrationTests
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var networks = TwoNetworks();
+            var networks = Networks();
             string path = Path.Combine(dir, "clients.json");
 
             // Boot 1: file-backed store, mint a client, connect it. The server is wired to THIS store (lookup + events),
@@ -166,17 +161,17 @@ public class ClientSplitIntegrationTests
             var store1 = MakeStore(networks, path);
             await using (var server = MakeServer(networks, store1))
             {
-                cfg = store1.CreateClient("default", "persistent", stealth: false, serverHost: "vps");
+                cfg = store1.CreateClient("persistent", stealth: false, serverHost: "vps");
                 nodeId = Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id);
                 var (tun, _) = LoopbackTun.CreatePair();
                 await using var node = NodeFromConfig(server, cfg, tun);
                 await node.StartAsync(cts.Token);
-                await WaitUntilAsync(() => server.GetDevices("default").Any(d => d.NodeIdHex == nodeId && d.Online), 12_000);
+                await WaitUntilAsync(() => server.GetDevices().Any(d => d.NodeIdHex == nodeId && d.Online), 12_000);
             } // server stopped; clients.json is on disk (the config's private key is NOT persisted — it lives on the client)
 
             // Restart: reload the store from the same file and wire a fresh server (same networks).
             var reloaded = MakeStore(networks, path);
-            var saved = reloaded.GetClients("default").Single();
+            var saved = reloaded.GetClients().Single();
             Assert.Equal(nodeId, saved.NodeIdHex); // the record survived the restart
             await using var server2 = MakeServer(networks, reloaded);
 
@@ -184,7 +179,7 @@ public class ClientSplitIntegrationTests
             var (tun2, _) = LoopbackTun.CreatePair();
             await using var node2 = NodeFromConfig(server2, cfg, tun2);
             await node2.StartAsync(cts.Token);
-            await WaitUntilAsync(() => server2.GetDevices("default").Any(d => d.NodeIdHex == nodeId && d.Online), 12_000);
+            await WaitUntilAsync(() => server2.GetDevices().Any(d => d.NodeIdHex == nodeId && d.Online), 12_000);
         }
         finally
         {

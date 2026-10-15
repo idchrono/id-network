@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using IdNet.Core;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
+using IdNet.Core.Dns;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
+using IdNet.Server;
 using System.Net;
 using System.Net.Sockets;
 using Xunit;
@@ -416,7 +418,7 @@ public class IntegrationTests
         // server must rebind identically (the node dials one address), so it reuses the exact ports learned from server1.
         // One store across both servers: the minted record survives the restart (the production clients.json case).
         var networks = new NetworkStore(null, Psk);
-        var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
+        var clients = new ClientStore(null, networks.Snapshot().Psk);
 
         var fx1 = MeshServerFixture.Create(networks, clients);
         var server1 = fx1.Server;
@@ -788,6 +790,157 @@ public class IntegrationTests
         obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "stealth-client-to-plain-exit"));
         var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal("stealth-client-to-plain-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
+
+    // ---- the embedded exit node (plan server-embedded-exit-node step 2.3) -------------------------------------
+
+    /// <summary>A scripted DoH provider for the embedded exit's mesh-DNS test seam: NOERROR/A for every query, with the
+    /// requests recorded (the forwarding evidence). No real provider is ever contacted — the GatewayDohDnsTests idiom.</summary>
+    private sealed class ScriptedDoh : HttpMessageHandler
+    {
+        private static readonly IPAddress ProviderAnswer = IPAddress.Parse("93.184.216.34");
+        public List<byte[]> Queries { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(ct);
+            lock (Queries)
+            {
+                Queries.Add(body);
+            }
+
+            if (DnsWire.TryParseQuery(body, out var id, out var name, out var qtype, out _))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 45, ProviderAnswer))
+                    { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/dns-message") } },
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+        }
+    }
+
+    /// <summary>An unused UDP port on loopback: bind-then-close (the GatewayDohDnsTests idiom — the component binds it moments later).</summary>
+    private static int TakeFreeUdpPort()
+    {
+        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)probe.Client.LocalEndPoint!)!.Port;
+    }
+
+    /// <summary>A raw DNS query against the embedded exit's test listener (the GatewayDnsComponentTests idiom): one A query, the parsed response.</summary>
+    private static async Task<(int Rcode, List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> Answers)> DnsQueryAsync(int port, string name)
+    {
+        using var udp = new UdpClient();
+        const ushort id = 0xBEEF;
+        await udp.SendAsync(DnsWire.BuildQuery(id, name, DnsWire.TypeA), new IPEndPoint(IPAddress.Loopback, port));
+        var recv = await udp.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(DnsWire.TryParseResponse(recv.Buffer, out _, out var rcode, out _, out var answers), $"unparseable DNS response for '{name}'");
+        return (rcode, answers);
+    }
+
+    /// <summary>The data dir + stores + server fixture the embedded exit node runs against — production shape (a real
+    /// clients.json inside the dir, so the exit's identity + IP lease persist), everything on ephemeral loopback ports.
+    /// The caller deletes the dir in its finally.</summary>
+    private static (MeshServerFixture Fx, NetworkStore Networks, ClientStore Clients, string DataDir) StartExitFixture()
+    {
+        var dataDir = Path.Combine(Path.GetTempPath(), $"idnet-int-exit-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dataDir);
+        var networks = new NetworkStore(null, ControlClient.PskDefault);
+        var clients = new ClientStore(Path.Combine(dataDir, "clients.json"), networks.Snapshot().Psk);
+        var fx = MeshServerFixture.Create(networks, clients);
+        return (fx, networks, clients, dataDir);
+    }
+
+    [Fact]
+    public async Task Full_Tunnel_Client_Egresses_Through_The_Embedded_Exit_Node_Over_The_Relay()
+    {
+        // Mirrors Full_Tunnel_Stealth_Client_Reach_Stealth_Gateway_Via_Relay with the EMBEDDED exit as the gateway
+        // (plan server-embedded-exit-node step 2.3): a full-tunnel client with no exit preference sends non-mesh
+        // traffic — client → server public socket → relay → loopback data-link → embedded node → (its TUN, where
+        // NAT/MASQUERADE would send it out the host's NIC in production). The launch is unconditional in Program.cs;
+        // the seams here only stand in for the host routing CI must never touch.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var (fx, networks, clients, dataDir) = StartExitFixture();
+        try
+        {
+            await using var _fx = fx;
+            var (tunEx, obsEx) = LoopbackTun.CreatePair();
+            await using var exit = EmbeddedExitNode.Launch(clients, dataDir, networks, fx.Server.TcpPort, fx.Server.UdpPort,
+                tunFactoryOverride: () => tunEx,
+                dnsFactoryOverride: peers => new GatewayDns("https://doh.test/dns-query", peers, TakeFreeUdpPort(), dohFactory: (url, diag) =>
+                    new DohClient(url, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag)),
+                dnsBindOverride: () => IPAddress.Loopback);
+            await exit.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+            Assert.True(exit.State.Status == ExitNodeStatus.Up, $"exit node did not come up (status {exit.State.Status}, reason '{exit.State.Reason}')");
+
+            var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = obsEx.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+
+            var (tunC, obsC) = LoopbackTun.CreatePair();
+            await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true, Stealth = true });
+            await client.StartAsync(cts.Token);
+            Assert.True(client.HasGateway); // the embedded exit's directory entry (the gateway role) reached the client
+
+            obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "embedded-exit-egress"));
+            var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
+            Assert.Equal("embedded-exit-egress", System.Text.Encoding.UTF8.GetString(arrived[20..])); // non-mesh egress left through the embedded exit
+        }
+        finally
+        {
+            try { Directory.Delete(dataDir, recursive: true); } catch (IOException) { /* temp dir is ours; best effort */ }
+        }
+    }
+
+    [Fact]
+    public async Task Embedded_Exit_Answers_The_Mesh_Zone_And_Forwards_Foreign_Names_Over_Scripted_Doh()
+    {
+        // The *.idnet zone is answered from the EMBEDDED node's own directory view — the runner hands its live
+        // node.GetPeers() to the GatewayDns test seam, so the client registered below resolves by name through the
+        // real directory wiring (no scripted peer list). A foreign name forwards to the scripted DoH provider.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var (fx, networks, clients, dataDir) = StartExitFixture();
+        try
+        {
+            await using var _fx = fx;
+
+            // The client registers FIRST: the zone query below proves the exit node's live view picked it up (via its
+            // registration snapshot — the exit joins second).
+            var (tunC, _) = LoopbackTun.CreatePair();
+            await using var client = fx.Node(tunC, name: "alice");
+            await client.StartAsync(cts.Token);
+            Assert.NotNull(client.OverlayIp);
+
+            var scripted = new ScriptedDoh();
+            var dnsPort = TakeFreeUdpPort();
+            var (tunEx, _) = LoopbackTun.CreatePair();
+            await using var exit = EmbeddedExitNode.Launch(clients, dataDir, networks, fx.Server.TcpPort, fx.Server.UdpPort,
+                tunFactoryOverride: () => tunEx,
+                dnsFactoryOverride: peers => new GatewayDns("https://doh.test/dns-query", peers, dnsPort, dohFactory: (url, diag) =>
+                    new DohClient(url, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag, scripted)),
+                dnsBindOverride: () => IPAddress.Loopback);
+            await exit.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+            Assert.True(exit.State.Status == ExitNodeStatus.Up, $"exit node did not come up (status {exit.State.Status}, reason '{exit.State.Reason}')");
+
+            // The zone: <device>.<network>.idnet answered from the embedded node's live directory view.
+            var (zoneRc, zoneAnswers) = await DnsQueryAsync(dnsPort, "alice.default.idnet");
+            Assert.Equal(DnsWire.RcodeNoError, zoneRc);
+            Assert.Equal(client.OverlayIp, Assert.Single(zoneAnswers).A);
+
+            // A foreign name rides the same listener out to the (scripted) provider — the full forwarding stack.
+            var (foreignRc, foreignAnswers) = await DnsQueryAsync(dnsPort, "www.example.com");
+            Assert.Equal(DnsWire.RcodeNoError, foreignRc);
+            Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(foreignAnswers).A);
+            lock (scripted.Queries)
+            {
+                Assert.Single(scripted.Queries); // exactly ONE provider round-trip — the zone answer never touched it
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dataDir, recursive: true); } catch (IOException) { /* temp dir is ours; best effort */ }
+        }
     }
 
     [Fact]

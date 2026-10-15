@@ -14,10 +14,8 @@ public class DnsServerTests
     private static (InMemoryNetworkRegistry Reg, DnsServer Dns) StartFixture()
     {
         var reg = new InMemoryNetworkRegistry();
-        reg.AddNetwork(new NetworkInfo("work", "Work", "100.65.1.0/24"));
-        reg.AddNetwork(new NetworkInfo("default", "Default", NetworkStore.DefaultSubnet));
-        reg.UpsertDevice("work", new DeviceStatus("aa11", "alice", "100.65.1.10", true, DateTime.UtcNow, null));
-        reg.UpsertDevice("default", new DeviceStatus("bb22", "legacy", "100.64.0.5", true, DateTime.UtcNow, null));
+        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow, null));
+        reg.UpsertDevice(new DeviceStatus("bb22", "legacy", "100.64.0.5", true, DateTime.UtcNow, null));
         var dns = new DnsServer(reg, 0);
         dns.Start();
         return (reg, dns);
@@ -35,7 +33,7 @@ public class DnsServerTests
         Assert.Equal(DnsWire.RcodeNoError, rcode);
         var a = Assert.Single(answers);
         Assert.Equal(DnsWire.TypeA, a.Type);
-        Assert.Equal(IPAddress.Parse("100.65.1.10"), a.A);
+        Assert.Equal(IPAddress.Parse("100.64.0.10"), a.A);
         Assert.Equal(DnsServer.TtlSeconds, a.Ttl);
     }
 
@@ -46,7 +44,7 @@ public class DnsServerTests
         await using var _dns = dns;
         var (rcode, answers) = Query(dns, "ALICE.WORK.IDNET.");
         Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Equal(IPAddress.Parse("100.65.1.10"), Assert.Single(answers).A);
+        Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(answers).A);
     }
 
     [Fact]
@@ -54,17 +52,17 @@ public class DnsServerTests
     {
         var (reg, dns) = StartFixture();
         await using var _dns = dns;
-        reg.UpsertDevice("work", new DeviceStatus("cc33", "alice-pc", "100.65.1.20", true, DateTime.UtcNow, null));
+        reg.UpsertDevice(new DeviceStatus("cc33", "alice-pc", "100.64.0.20", true, DateTime.UtcNow, null));
         // "alice.pc" normalizes to "alice-pc" — the same normalization the server applied at registration.
         var (rcode, answers) = Query(dns, "alice.pc.work.idnet");
         Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Equal(IPAddress.Parse("100.65.1.20"), Assert.Single(answers).A);
+        Assert.Equal(IPAddress.Parse("100.64.0.20"), Assert.Single(answers).A);
     }
 
     [Theory]
     [InlineData("ghost.work.idnet")]
-    [InlineData("alice.nosuchnet.idnet")]
-    [InlineData("work.idnet")]      // bare network label — no device name part
+    [InlineData("nosuchnet.idnet")] // bare unknown network label — no device name part
+    [InlineData("work.idnet")]     // bare network label — no device name part
     [InlineData("idnet")]           // the zone apex itself
     public async Task Unknown_Thing_In_Zone_Is_NxDomain(string name)
     {
@@ -101,7 +99,7 @@ public class DnsServerTests
         var (reg, dns) = StartFixture();
         await using var _dns = dns;
         Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode);
-        Assert.True(reg.RemoveDevice("work", "aa11"));
+        Assert.True(reg.RemoveDevice("aa11"));
         // Offline == NXDOMAIN by construction: the lease may already be handed to someone else.
         Assert.Equal(DnsWire.RcodeNxDomain, Query(dns, "alice.work.idnet").Rcode);
     }

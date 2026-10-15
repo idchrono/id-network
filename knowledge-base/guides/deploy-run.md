@@ -19,7 +19,9 @@ secret.
 > **TL;DR flow:** build → deploy the server (`deploy-server.sh vps`, or locally `install-service-linux.sh server`; no PSK
 > needed) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
 > "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
-> per-client record (the removed legacy shared-PSK/local-keypair form is refused by the server).
+> per-client record (the removed legacy shared-PSK/local-keypair form is refused by the server). The deployed server
+> IS the mesh's internet exit out of the box (embedded, always on) — one SSH trip gives you coordination, relay,
+> admin UI, mesh DNS and egress; no separate exit host is needed.
 
 ## 0. Build (any dev machine)
 
@@ -57,8 +59,19 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
 - **Client artifact publishing is OFF by default** (plan release-upload-web-ui): a plain `deploy-server.sh <host>` deploys the server binary only and the target keeps serving whatever is already in its downloads dir. Releases are published from the **admin web UI's Downloads card** (reach it via `ssh -L 8787:127.0.0.1:8787 <host>`): pick the release folder produced by `scripts/build.sh` or by `deploy-server.sh --publish-clients DIR`, upload its whitelisted artifacts, and the server writes `<dl-dir>/<version>/`, merges + prunes `manifest.json`, and hot-reloads the catalog — no restart. `--publish-clients DIR` is the local staging/publishing mode (all desktop builds under ONE release stamp, newest-3 retention, `jq` required locally; `CLIENT_RIDS` narrows the RID set). `--clients` re-enables the **legacy rsync path** during the transition (it drops in v2); `--no-clients` is the default (an accepted no-op). `--dl [PORT]` / `--dl-dir DIR` set the endpoint port/dir forwarded to the installer; the unit gets `IDNET_DL=1 IDNET_DL_PORT=<port> IDNET_DL_DIR=<dir>` and serves artifacts publicly at `http://<host>:8789/downloads/` — **open `<dl-port>/tcp` in your cloud provider's firewall too** (`--firewall` covers local ufw/firewalld only). The newest 3 version dirs are kept; rollback = delete a release from the card (or publish an older retained folder again) — clients never auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md), [client self-update](../features/client-updates/client-self-update.md).
 
 Or locally on the VPS: `sudo scripts/install-service-linux.sh server` (`-n/--dry-run` previews; re-running updates in
-place). The unit runs as a dedicated **`idnet`** system user (non-root, no PSK file — see above). Internet exit is a
-client duty — run an exit-role client on any host you trust (see [Exit gateway & full tunnel via services](#exit-gateway--full-tunnel-via-services) below).
+place, and rewriting `/etc/sysctl.d/90-idnet.conf` is idempotent). The unit runs as a dedicated **`idnet`** system user
+(non-root, no PSK file — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the two embedded nodes. Internet
+exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — it NATs members' internet traffic
+out this host and serves mesh DNS on its overlay IP:53. No exit flags exist; an external exit-role client on another
+host is optional ([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
+
+- **Exit boot persistence**: the installer writes `net.ipv4.ip_forward=1` to `/etc/sysctl.d/90-idnet.conf`, so a
+  reboot restores forwarding before the service starts; the NAT chains + host shape are re-applied at every server
+  start (install-only — never removed on shutdown).
+- **VPS sizing**: exit traffic transits the server TWICE (public in → relay → loopback data-link out) with an extra
+  encrypt/decrypt per frame versus a remote gateway. Public-NIC bandwidth is unchanged either way, but CPU per frame
+  roughly doubles — and the exit is always on. Size CPU (not just bandwidth) accordingly; `--verbose`'s per-minute
+  counters and `GET /api/server/mesh`'s `exit` object show whether the exit is up.
 
 - The **server address** stamped into new configs and join links is auto-detected (IP-echo, then the observed
   client UDP source); pin it with `IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work
@@ -90,7 +103,7 @@ the docker/podman engine itself is left to the operator (optional).
 
 ## 3. Add a client (in the web UI)
 
-In the browser: pick a network → **Add device** → enter a name → the server mints the
+In the browser: **Add device** → enter a name → the server mints the
 device's X25519 node key, stores the record, and shows a **one-time join link**
 (`http://<server>:<web-port>/join/<token>`) with a **QR code** and a live expiry countdown. The link is the credential
 (it hands over the device's private key): 128-bit random token, **single-use** (the first import burns it), **valid
@@ -138,38 +151,44 @@ In the web UI, **Revoke** on a client row: the server marks the record revoked, 
 device's next (re)registration (`client revoked`). Any **unspent join link** of the device dies with it (revocation is
 checked when the link is redeemed); the record stays for the audit trail (and its name can be re-minted).
 
-## Multi-network, web UI and DNS
+## One network, web UI and DNS
 
-### Multiple networks
+### The single `default` network
 
-The server hosts several independent meshes; networks are created/renamed/deleted in the web UI (persisted to
-`<data>/networks.json`):
+The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0/16`); there is no network management
+(create/rename/delete are gone from the API and the web UI) and no per-network anything. Every client joins
+`default`; its PSK is the supplied one (or a minted one), persisted in `<data>/networks.json`:
 
-- The implicit **`default`** network is `100.64.0.0/16`, undeletable; its PSK is the supplied one (or a minted one).
-- Each created network gets its own PSK, its own device list, and its own `/24` in `100.65.0.0/16` (first is
-  `100.65.1.0/24`).
-- A client joins the network named in its config. Isolation is enforced server-side (directory,
-  join/leave broadcasts, punch hints and relay are per-network; a keypair is rejected on its second network). See
-  [security-and-limitations.md](../core/security-and-limitations.md) for what is *not* partitioned.
+- Client configs carry `network: "default"` (the wire field stays); an old default-network client reconnects with no
+  re-import.
+- **Upgrading a deployment that created networks**: a created network's clients stop connecting — their MACs verify
+  against a PSK the single-network server no longer hosts. Re-import a config for each such device from the server
+  web UI (the refusal reason says so). The upgrade itself is lossless for the data dir: an old `networks.json` with
+  created rows loads fine — the `default` row's PSK is used and the created rows are ignored with a logged warning;
+  old `clients.json` rows (extra `network` field) deserialize-tolerated. See
+  [security-and-limitations.md](../core/security-and-limitations.md) for what the single network changes in the trust model.
 
-### DNS (exit-node served)
+### DNS (built-in exit node served)
 
-The **exit node** serves the mesh's DNS on its own overlay IP at port 53 while registered as a gateway:
+The **embedded exit node** (inside the server process) serves the mesh's DNS on its own overlay IP at port 53 while
+registered as a gateway:
 
-- The zone: `<name>.<network>.idnet` → member's overlay IP from the live directory (TTL 5 s; NXDOMAIN when offline).
-  **Foreign names are forwarded over DoH** — TLS to a provider, no plain-UDP leg. The exit node is a full resolver, not just a zone.
+- The zone: `<name>.default.idnet` → member's overlay IP from the live directory (TTL 5 s; NXDOMAIN when offline).
+  **Foreign names are forwarded over DoH** — TLS to a provider, no plain-UDP leg. The exit node is a full resolver,
+  not just a zone.
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
-  collision in one network resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
+  collision resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
   plain name is stable per device across restarts (re-claim, like IP leases).
-- **The capability is advertised only while it can actually listen**: `--exit-node` clients probe :53 before registering
-  and set `Register.Dns`; a later bind failure degrades the listener and re-registers without the bit. Full-tunnel members
+- **The capability is advertised only while it can actually listen**: the exit node registers with `Register.Dns`; a
+  later bind failure degrades it — it re-registers without the bit (exit egress keeps working) and the server's
+  network-wide DNS push resolves to null, so consumers fall back to local DoH. Full-tunnel members
   need no DNS settings — core routing steers their :53 at the selected Dns-capable exit node, so lookups ride inside the
   encrypted session end-to-end (Noise in the mesh + TLS to the provider). Without a capable gateway, :53 exits through
   the NAT as ordinary traffic.
-- Configuration lives **on the exit host**: `<config>/dns.json` (`enabled`, provider — Cloudflare / Google / AdGuard
-  presets or any https URL), overridable at start-up with `--no-dns` and `--doh-url PROVIDER`. DNS is on by default;
-  binding :53 needs root, which the exit role already requires. The old server-side listener (web UI "DNS" card,
-  `<data>/dns.json`, plain-UDP upstream fallback) is gone — the server only coordinates and relays now.
+- Configuration lives **on the server**: the DoH provider via `--doh-url PRESET|URL` / env `IDNET_DOH_URL`
+  (`cloudflare`, `google`, `adguard`, or any https URL; default cloudflare; invalid values fail fast at startup).
+  There is no DNS web-UI card and no client-side `<config>/dns.json` for this — the old server-side listener (its own
+  `:53` bind + dns.json) and the per-exit-host DNS files are gone; mesh DNS is a property of the embedded exit node.
 
 ## Legacy flow — REMOVED
 
@@ -284,13 +303,16 @@ docker/podman ExecStart, stops and removes it (+ container + `/etc/idnet/client.
 the binary client's state dir (`/root/.config/idnet`, only when that target is empty) and reuses
 `/etc/idnet/client.json` as `--config`. The profiles carry over, so the host keeps its mesh membership.
 
-### Exit gateway & full tunnel via services
+### External exit gateway & full tunnel via services
+
+The deployed server already IS the exit — these roles are for an **additional** external gateway (e.g. a different
+egress geography) and for consumers:
 
 ```bash
-# egress host (e.g. a spare VPS): a client that also advertises as the exit + enables forwarding/NAT automatically
+# egress host (e.g. a spare VPS): a client that also advertises as an additional exit + enables forwarding/NAT automatically
 sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/gw.json --exit-node
-# a consumer node — every connection routes all of its traffic through the mesh's advertised exit;
-# unit adds ExecStopPost=idnet-client-linux cleanup-routing
+# a consumer node — every connection routes all of its traffic through the mesh's advertised exit (the built-in
+# one by default); unit adds ExecStopPost=idnet-client-linux cleanup-routing
 sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/office.json
 ```
 

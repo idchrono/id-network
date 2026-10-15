@@ -18,7 +18,6 @@ public class BackupWebApiTests : IAsyncLifetime
     private const string Token = "backups-web-test-token";
 
     private readonly InMemoryNetworkRegistry _registry = new();
-    private readonly StubAdmin _admin = new();
     private readonly StubClientAdmin _clients = new();
     private string _dataDir = null!;
     private BackupService _svc = null!;
@@ -30,9 +29,8 @@ public class BackupWebApiTests : IAsyncLifetime
         _dataDir = Path.Combine(Path.GetTempPath(), $"idnet-backupweb-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_dataDir);
         File.WriteAllText(Path.Combine(_dataDir, "networks.json"), """{"networks":[]}""");
-        _registry.AddNetwork(new NetworkInfo(NetworkInfo.DefaultNetworkId, "Default", "100.64.0.0/16"));
         _svc = new BackupService(_dataDir);
-        _web = new WebServer(new WebOptions(0, Token, _registry, _admin, _clients, Backups: _svc));
+        _web = new WebServer(new WebOptions(0, Token, _registry, _clients, Backups: _svc));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
         return Task.CompletedTask;
@@ -73,7 +71,7 @@ public class BackupWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Routes_Are_503_When_The_Service_Is_Not_Wired()
     {
-        var bare = new WebServer(new WebOptions(0, Token, _registry, _admin, _clients));
+        var bare = new WebServer(new WebOptions(0, Token, _registry, _clients));
         bare.Start();
         using var http = new HttpClient { BaseAddress = new Uri(bare.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
         try
@@ -178,7 +176,7 @@ public class BackupWebApiTests : IAsyncLifetime
     public async Task Post_While_A_Run_Is_In_Flight_Is_409()
     {
         var gated = new GatedBackupService(_dataDir);
-        var web = new WebServer(new WebOptions(0, Token, _registry, _admin, _clients, Backups: gated));
+        var web = new WebServer(new WebOptions(0, Token, _registry, _clients, Backups: gated));
         web.Start();
         using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
         try
@@ -280,17 +278,10 @@ public class BackupWebApiTests : IAsyncLifetime
     }
 
     // Stubs: the backups tests only need the registry for auth plumbing; the admin surfaces are never hit.
-    private sealed class StubAdmin : INetworkAdmin
-    {
-        public NetworkInfo Create(string name) => throw new NotSupportedException();
-        public NetworkInfo Rename(string networkId, string newName) => throw new NotSupportedException();
-        public bool Delete(string networkId) => throw new NotSupportedException();
-    }
-
     private sealed class StubClientAdmin : IClientAdmin
     {
-        public ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost) => throw new NotSupportedException();
-        public IReadOnlyList<ClientRecord> GetClients(string networkId) => [];
-        public bool RevokeClient(string networkId, string clientId) => false;
+        public ClientConfig CreateClient(string name, bool stealth, string serverHost) => throw new NotSupportedException();
+        public IReadOnlyList<ClientRecord> GetClients() => [];
+        public bool RevokeClient(string clientId) => false;
     }
 }

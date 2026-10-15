@@ -11,21 +11,13 @@ namespace IdNet.Tests;
 public class ClientStoreTests
 {
     private static readonly byte[] PskDefault = Convert.FromHexString(new string('1', 64)); // 32 bytes
-    private static readonly byte[] PskWork = Convert.FromHexString(new string('2', 64)); // 32 bytes
 
     private static string TempPath() => Path.Combine(Path.GetTempPath(), $"idnet-clients-{Guid.NewGuid():N}.json");
 
-    // networkId -> the shared network PSK (the store stamps it into every generated config as pskHex).
-    private static ClientStore NewStore(string? path, int tcpPort = 7443, int udpPort = 7443) =>
-        new(path, tcpPort, udpPort, id => id switch
-        {
-            "default" => PskDefault,
-            "work" => PskWork,
-            _ => throw new KeyNotFoundException(id),
-        });
+    private static ClientStore NewStore(string? path, int tcpPort = 7443, int udpPort = 7443) => new(path, PskDefault, tcpPort, udpPort);
 
-    private static ClientConfig CreateIn(ClientStore store, string network = "default", string name = "phone") =>
-        store.CreateClient(network, name, stealth: false, serverHost: "vps.example.com");
+    private static ClientConfig CreateIn(ClientStore store, string name = "phone") =>
+        store.CreateClient(name, stealth: false, serverHost: "vps.example.com");
 
     [Fact]
     public void CreateClient_Generates_NodeKey_Stamped_With_Network_Psk_And_Parsable_Config()
@@ -33,7 +25,7 @@ public class ClientStoreTests
         var store = NewStore(null);
         var cfg = CreateIn(store);
 
-        Assert.Equal(("vps.example.com", "default", "phone"), (cfg.Server, cfg.Network, cfg.Name));
+        Assert.Equal(("vps.example.com", NetworkInfo.DefaultNetworkId, "phone"), (cfg.Server, cfg.Network, cfg.Name));
         Assert.Matches(new System.Text.RegularExpressions.Regex(@"^c-[0-9a-f]{6}$"), cfg.ClientId);
         Assert.NotNull(cfg.NodeKeyHex);
         var key = Convert.FromHexString(cfg.NodeKeyHex);
@@ -46,17 +38,10 @@ public class ClientStoreTests
         var reparsed = ClientConfig.Parse(cfg.ToJson());
         Assert.Equal(cfg.NodeKeyHex, reparsed.NodeKeyHex);
         var kp = KeyPair.FromPrivate(key);
-        var record = store.FindByNodeId("default", Identity.Display(kp.Id));
+        var record = store.FindByNodeId(Identity.Display(kp.Id));
         Assert.NotNull(record);
         Assert.Equal(kp.Public.ToHex(), record!.PubKeyHex);
         Assert.Equal(cfg.ClientId, record.ClientId);
-    }
-
-    [Fact]
-    public void CreateClient_Throws_KeyNotFound_For_Unknown_Network()
-    {
-        var store = NewStore(null);
-        Assert.Throws<KeyNotFoundException>(() => CreateIn(store, network: "nope"));
     }
 
     [Fact]
@@ -69,34 +54,31 @@ public class ClientStoreTests
         var nodeId = Identity.Display(kp.Id);
         var pub = kp.Public.ToHex();
 
-        var first = store.EnsureClient("default", "exit-node", nodeId, pub);
-        Assert.Equal(("exit-node", "default"), (first.Name, first.NetworkId));
-        Assert.Equal(nodeId, first.NodeIdHex);
-        Assert.Equal(pub, first.PubKeyHex);
+        var first = store.EnsureClient("exit-node", nodeId, pub);
+        Assert.Equal(("exit-node", nodeId, pub), (first.Name, first.NodeIdHex, first.PubKeyHex));
         Assert.False(first.Revoked);
         Assert.Matches(new System.Text.RegularExpressions.Regex(@"^c-[0-9a-f]{6}$"), first.ClientId);
 
         // Idempotent: the same node id returns the SAME record (a restart re-runs EnsureClient with the same key).
-        var again = store.EnsureClient("default", "exit-node", nodeId, pub);
+        var again = store.EnsureClient("exit-node", nodeId, pub);
         Assert.Equal(first.ClientId, again.ClientId);
-        Assert.Single(store.GetClients("default"));
+        Assert.Single(store.GetClients());
 
         // The record is usable for registration lookups exactly like a minted one.
-        var found = store.FindByNodeId("default", nodeId);
+        var found = store.FindByNodeId(nodeId);
         Assert.Equal(first.ClientId, found!.ClientId);
 
         // A different keypair under the same ACTIVE name is refused (name uniqueness, like CreateClient); under a
         // free name it creates a new record.
         var other = KeyPair.Generate();
-        Assert.Throws<ArgumentException>(() => store.EnsureClient("default", "exit-node", Identity.Display(other.Id), other.Public.ToHex()));
-        var otherRec = store.EnsureClient("default", "gw-2", Identity.Display(other.Id), other.Public.ToHex());
+        Assert.Throws<ArgumentException>(() => store.EnsureClient("exit-node", Identity.Display(other.Id), other.Public.ToHex()));
+        var otherRec = store.EnsureClient("gw-2", Identity.Display(other.Id), other.Public.ToHex());
         Assert.NotEqual(first.ClientId, otherRec.ClientId);
-        Assert.Equal(2, store.GetClients("default").Count);
+        Assert.Equal(2, store.GetClients().Count);
 
-        // Unknown network, bad node id, and unsafe names fail.
-        Assert.Throws<KeyNotFoundException>(() => store.EnsureClient("nope", "x", nodeId, pub));
-        Assert.ThrowsAny<Exception>(() => store.EnsureClient("default", "exit-node", "aa", pub)); // not 16 bytes
-        Assert.Throws<ArgumentException>(() => store.EnsureClient("default", "Bad Name", nodeId, pub));
+        // Bad node id and unsafe names fail.
+        Assert.ThrowsAny<Exception>(() => store.EnsureClient("x", "aa", pub)); // not 16 bytes
+        Assert.Throws<ArgumentException>(() => store.EnsureClient("Bad Name", nodeId, pub));
     }
 
     [Fact]
@@ -106,12 +88,12 @@ public class ClientStoreTests
         var original = CreateIn(store, name: "office-phone");
         Assert.Throws<ArgumentException>(() => CreateIn(store, name: "Office-Phone")); // case-insensitive duplicate
         Assert.Throws<ArgumentException>(() => CreateIn(store, name: "bad name")); // not a DNS-safe label
-        Assert.Throws<ArgumentException>(() => store.CreateClient("default", "ok", false, " ")); // serverHost required
+        Assert.Throws<ArgumentException>(() => store.CreateClient("ok", false, " ")); // serverHost required
 
-        Assert.True(store.RevokeClient("default", original.ClientId!));
+        Assert.True(store.RevokeClient(original.ClientId!));
         var cfg = CreateIn(store, name: "office-phone"); // a revoked holder's name may be reused
         Assert.NotEqual(original.ClientId, cfg.ClientId);
-        Assert.True(store.RevokeClient("default", cfg.ClientId!));
+        Assert.True(store.RevokeClient(cfg.ClientId!));
     }
 
     [Fact]
@@ -120,14 +102,12 @@ public class ClientStoreTests
         var store = NewStore(null);
         var first = CreateIn(store, name: "first");
         var second = CreateIn(store, name: "second");
-        store.CreateClient("work", "other-net", false, "h"); // different network — not in this list
 
-        var list = store.GetClients("default");
+        var list = store.GetClients();
         Assert.Equal(2, list.Count);
-        Assert.Equal((first.ClientId, "first", "default"), (list[0].ClientId, list[0].Name, list[0].NetworkId));
+        Assert.Equal((first.ClientId, "first"), (list[0].ClientId, list[0].Name));
         Assert.Equal(second.ClientId, list[1].ClientId);
         Assert.All(list, r => Assert.False(r.Revoked));
-        Assert.Empty(store.GetClients("nope")); // unknown network: empty, not throwing (the web maps 404 via FindNetwork)
     }
 
     [Fact]
@@ -138,16 +118,19 @@ public class ClientStoreTests
         var events = new List<ClientRevokedEvent>();
         store.ClientRevoked += e => events.Add(e);
 
-        Assert.True(store.RevokeClient("default", cfg.ClientId!));
-        Assert.True(store.RevokeClient("default", cfg.ClientId!)); // idempotent
-        Assert.False(store.RevokeClient("default", "c-deadbeef")); // unknown
-        Assert.False(store.RevokeClient("work", cfg.ClientId!)); // right client, wrong network
+        Assert.True(store.RevokeClient(cfg.ClientId!));
+        Assert.True(store.RevokeClient(cfg.ClientId!)); // idempotent
+        Assert.False(store.RevokeClient("c-deadbeef")); // unknown
 
         var e = Assert.Single(events);
-        Assert.Equal((cfg.ClientId, "default"), (e.ClientId, e.NetworkId));
+        Assert.Equal(cfg.ClientId, e.ClientId);
+        Assert.Equal(FindNodeId(store, cfg.ClientId!), e.NodeIdHex);
 
-        Assert.All(store.GetClients("default"), r => Assert.True(r.Revoked));
+        Assert.All(store.GetClients(), r => Assert.True(r.Revoked));
     }
+
+    private static string FindNodeId(ClientStore store, string clientId) =>
+        Assert.Single(store.GetClients(), r => r.ClientId == clientId).NodeIdHex;
 
     [Fact]
     public void Persistence_Survives_Reload()
@@ -155,19 +138,19 @@ public class ClientStoreTests
         var path = TempPath();
         try
         {
-            var cfg = NewStore(path, tcpPort: 7500, udpPort: 7501).CreateClient("default", "phone", stealth: true, "vps.example.com");
+            var cfg = NewStore(path, tcpPort: 7500, udpPort: 7501).CreateClient("phone", stealth: true, "vps.example.com");
             Assert.True(File.Exists(path));
 
             var reloaded = NewStore(path);
-            var record = Assert.Single(reloaded.GetClients("default"));
-            var entry = reloaded.FindByNodeId("default", record.NodeIdHex);
+            var record = Assert.Single(reloaded.GetClients());
+            var entry = reloaded.FindByNodeId(record.NodeIdHex);
             Assert.NotNull(entry);
             Assert.Equal(cfg.ClientId, entry!.ClientId); // the record survived the round trip — the client can still register
             Assert.Equal(PubKeyOf(cfg.NodeKeyHex), entry.PubKeyHex);
 
-            reloaded.RevokeClient("default", cfg.ClientId!);
+            reloaded.RevokeClient(cfg.ClientId!);
             var afterRevoke = NewStore(path);
-            Assert.All(afterRevoke.GetClients("default"), r => Assert.True(r.Revoked));
+            Assert.All(afterRevoke.GetClients(), r => Assert.True(r.Revoked));
         }
         finally { File.Delete(path); }
     }
@@ -180,14 +163,16 @@ public class ClientStoreTests
         var path = TempPath();
         try
         {
-            var cfg = NewStore(path).CreateClient("default", "phone", stealth: false, "vps.example.com");
+            var cfg = NewStore(path).CreateClient("phone", stealth: false, "vps.example.com");
             var raw = File.ReadAllText(path);
 
             // The file is the spec's flat shape: no computed/nested "entry" object, and NO per-client PSK (the
-            // network PSK is shared and lives in networks.json, so it is not repeated here).
+            // network PSK is shared and lives in networks.json, so it is not repeated here). Rows carry no network
+            // field anymore — the server hosts exactly one network.
             Assert.DoesNotContain("\"entry\"", raw);
             Assert.DoesNotContain("\"pskHex\"", raw);
-            foreach (var field in new[] { "\"clientId\"", "\"name\"", "\"network\"", "\"nodeIdHex\"", "\"pubKeyHex\"", "\"createdAtUtc\"", "\"revoked\"" })
+            Assert.DoesNotContain("\"network\"", raw);
+            foreach (var field in new[] { "\"clientId\"", "\"name\"", "\"nodeIdHex\"", "\"pubKeyHex\"", "\"createdAtUtc\"", "\"revoked\"" })
             {
                 Assert.Contains(field, raw);
             }
@@ -201,6 +186,33 @@ public class ClientStoreTests
     }
 
     [Fact]
+    public void Old_File_With_Network_Fields_Loads_And_Works()
+    {
+        // An old clients.json rows carry a "network" field — tolerated on load (the field is dropped on the next
+        // rewrite), never a crash.
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"clients":[{"clientId":"c-000001","name":"old","network":"default","nodeIdHex":"00000000000000000000000000000001","pubKeyHex":"0000000000000000000000000000000000000000000000000000000000000001","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false}]}""");
+            var store = NewStore(path);
+            var entry = store.FindByNodeId("00000000000000000000000000000001");
+            Assert.NotNull(entry);
+            Assert.Equal("old", entry!.Name);
+            Assert.Null(entry.AssignedIp);
+
+            // The store keeps working over the loaded rows: mint + revoke persist cleanly.
+            var cfg = store.CreateClient("new", stealth: false, "vps.example.com");
+            Assert.True(store.RevokeClient(cfg.ClientId!));
+            Assert.Equal(2, store.GetClients().Count);
+
+            var reloaded = NewStore(path);
+            Assert.Equal(2, reloaded.GetClients().Count);
+            Assert.DoesNotContain("\"network\"", File.ReadAllText(path)); // the next rewrite dropped the legacy field
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Ctor_Rejects_Corrupt_Or_Garbage_Files()
     {
         var path = TempPath();
@@ -209,13 +221,13 @@ public class ClientStoreTests
             File.WriteAllText(path, "{ not json");
             Assert.ThrowsAny<Exception>(() => NewStore(path));
 
-            File.WriteAllText(path, """{"clients":[{"clientId":"c-000000","name":"a","network":"default","nodeIdHex":"aa","pubKeyHex":"00","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false},{"clientId":"c-000000","name":"b","network":"default","nodeIdHex":"bb","pubKeyHex":"00","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false}]}""");
+            File.WriteAllText(path, """{"clients":[{"clientId":"c-000000","name":"a","nodeIdHex":"aa","pubKeyHex":"00","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false},{"clientId":"c-000000","name":"b","nodeIdHex":"bb","pubKeyHex":"00","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false}]}""");
             Assert.ThrowsAny<Exception>(() => NewStore(path)); // duplicate client id
 
-            File.WriteAllText(path, """{"clients":[{"clientId":"c-000000","name":"Bad Name","network":"default","nodeIdHex":"aa","pubKeyHex":"00","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false}]}""");
+            File.WriteAllText(path, """{"clients":[{"clientId":"c-000000","name":"Bad Name","nodeIdHex":"aa","pubKeyHex":"00","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false}]}""");
             Assert.ThrowsAny<Exception>(() => NewStore(path)); // unsafe label
 
-            File.WriteAllText(path, """{"clients":[{"clientId":"c-000000","name":"a","network":"default","nodeIdHex":"aa","pubKeyHex":"zz","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false}]}""");
+            File.WriteAllText(path, """{"clients":[{"clientId":"c-000000","name":"a","nodeIdHex":"aa","pubKeyHex":"zz","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false}]}""");
             Assert.ThrowsAny<Exception>(() => NewStore(path)); // garbage pubkey hex
         }
         finally { File.Delete(path); }
@@ -229,15 +241,15 @@ public class ClientStoreTests
         {
             var store = NewStore(path);
             var cfg = CreateIn(store);
-            var entry = store.FindByNodeId("default", Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id))!;
+            var entry = store.FindByNodeId(Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id))!;
             Assert.Null(entry.AssignedIp);
 
-            store.SetAssignedIp("default", entry.NodeIdHex, "100.64.0.5");
-            var updated = store.FindByNodeId("default", entry.NodeIdHex)!;
+            store.SetAssignedIp(entry.NodeIdHex, "100.64.0.5");
+            var updated = store.FindByNodeId(entry.NodeIdHex)!;
             Assert.Equal("100.64.0.5", updated.AssignedIp);
 
             var reloaded = NewStore(path);
-            var afterReload = reloaded.FindByNodeId("default", entry.NodeIdHex)!;
+            var afterReload = reloaded.FindByNodeId(entry.NodeIdHex)!;
             Assert.Equal("100.64.0.5", afterReload.AssignedIp);
         }
         finally { File.Delete(path); }
@@ -251,16 +263,16 @@ public class ClientStoreTests
         {
             var store = NewStore(path);
             var cfg = CreateIn(store);
-            var entry = store.FindByNodeId("default", Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id))!;
-            store.SetAssignedIp("default", entry.NodeIdHex, "100.64.0.10");
-            Assert.Equal("100.64.0.10", store.FindByNodeId("default", entry.NodeIdHex)!.AssignedIp);
+            var entry = store.FindByNodeId(Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id))!;
+            store.SetAssignedIp(entry.NodeIdHex, "100.64.0.10");
+            Assert.Equal("100.64.0.10", store.FindByNodeId(entry.NodeIdHex)!.AssignedIp);
 
-            store.RevokeClient("default", cfg.ClientId!);
-            var revoked = store.FindByNodeId("default", entry.NodeIdHex)!;
+            store.RevokeClient(cfg.ClientId!);
+            var revoked = store.FindByNodeId(entry.NodeIdHex)!;
             Assert.Null(revoked.AssignedIp);
 
             var reloaded = NewStore(path);
-            Assert.Null(reloaded.FindByNodeId("default", entry.NodeIdHex)!.AssignedIp);
+            Assert.Null(reloaded.FindByNodeId(entry.NodeIdHex)!.AssignedIp);
         }
         finally { File.Delete(path); }
     }
@@ -271,16 +283,16 @@ public class ClientStoreTests
         var store = NewStore(null);
         var c1 = CreateIn(store, name: "a");
         var c2 = CreateIn(store, name: "b");
-        var e1 = store.FindByNodeId("default", Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(c1.NodeKeyHex)).Id))!;
-        var e2 = store.FindByNodeId("default", Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(c2.NodeKeyHex)).Id))!;
-        store.SetAssignedIp("default", e1.NodeIdHex, "100.64.0.1");
-        store.SetAssignedIp("default", e2.NodeIdHex, "100.64.0.2");
+        var e1 = store.FindByNodeId(Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(c1.NodeKeyHex)).Id))!;
+        var e2 = store.FindByNodeId(Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(c2.NodeKeyHex)).Id))!;
+        store.SetAssignedIp(e1.NodeIdHex, "100.64.0.1");
+        store.SetAssignedIp(e2.NodeIdHex, "100.64.0.2");
 
-        var ips = store.GetAssignedIps("default");
+        var ips = store.GetAssignedIps();
         Assert.Equal(2, ips.Count);
 
-        store.RevokeClient("default", c1.ClientId!);
-        ips = store.GetAssignedIps("default");
+        store.RevokeClient(c1.ClientId!);
+        ips = store.GetAssignedIps();
         Assert.Single(ips);
         Assert.Equal(e2.NodeIdHex, ips[0].NodeIdHex);
     }
@@ -293,7 +305,7 @@ public class ClientStoreTests
         {
             File.WriteAllText(path, """{"clients":[{"clientId":"c-000001","name":"old","network":"default","nodeIdHex":"00000000000000000000000000000001","pubKeyHex":"0000000000000000000000000000000000000000000000000000000000000001","createdAtUtc":"2026-01-01T00:00:00Z","revoked":false}]}""");
             var store = NewStore(path);
-            var entry = store.FindByNodeId("default", "00000000000000000000000000000001");
+            var entry = store.FindByNodeId("00000000000000000000000000000001");
             Assert.NotNull(entry);
             Assert.Null(entry!.AssignedIp);
         }

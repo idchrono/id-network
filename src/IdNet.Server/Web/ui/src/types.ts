@@ -1,22 +1,15 @@
-// Wire shapes from knowledge-base/server/web-api-contract.md — exactly what app.js consumed today.
-
-export interface NetworkInfo {
-    networkId: string;
-    name: string;
-    subnet: string;
-}
+// Wire shapes from knowledge-base/server/web-api-contract.md — exactly what the admin SPA consumes today.
 
 export interface ExitTrafficStats {
     txBytes: number;
     rxBytes: number;
 }
 
-// GET /api/networks/{id}/clients row (secrets stripped, live presence merged by the server).
+// GET /api/clients row (secrets stripped, live presence merged by the server) — the single hosted network's devices.
 export interface ClientRow {
     clientId: string;
     name: string;
-    networkId: string;
-    nodeIdHex?: string | null; // present on rows with a live session — exit-traffic labels resolve through it (app.js renderExitTraffic)
+    nodeIdHex?: string | null; // present on rows with a live session — exit-traffic labels resolve through it
     online?: boolean | null;
     overlayIp?: string | null;
     lastSeenUtc?: string | null;
@@ -25,10 +18,10 @@ export interface ClientRow {
     clientVersion?: string | null;
     gateway?: boolean | null;
     transport?: "udp" | "tcp" | null; // data-plane path of the live session; absent (null-omitted) while offline
-    exitTraffic?: Record<string, ExitTrafficStats> | null; // keyed by exit nodeIdHex (app.js renderExitTraffic)
+    exitTraffic?: Record<string, ExitTrafficStats> | null; // keyed by exit nodeIdHex
 }
 
-// POST /api/networks/{id}/clients response — consumed by task 03's add-device flow.
+// POST /api/clients response — consumed by the add-device flow (DeviceAddedCard).
 export interface AddClientResponse {
     client: ClientRow;
     joinLink: string;
@@ -41,18 +34,26 @@ export interface ServerAddress {
     source: string;
 }
 
-// GET /api/server/mesh (plan server-mesh-web-ui task 03) — the self-node's mesh reachability for the admin card.
-// overlayIp/port are absent (null-omission) unless state is "up".
+// GET /api/server/mesh (plan server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3) — the self-node's mesh
+// reachability plus the embedded exit node's view, both for the admin card. overlayIp/port are absent (null-omission)
+// unless state is "up"; exit.reason only while the exit is disabled.
 export interface MeshStatus {
     state: "up" | "starting" | "disabled";
     overlayIp?: string | null;
     port?: number | null;
+    exit?: ExitStatus | null;
 }
 
-// SSE payloads on GET /api/events (the three data events app.js handles + the address change).
+// The embedded exit node's view ({ state, overlayIp?, reason? } — null-omitted like every other field).
+export interface ExitStatus {
+    state: "up" | "starting" | "disabled";
+    overlayIp?: string | null;
+    reason?: string | null;
+}
+
+// SSE payloads on GET /api/events (the three data events the admin SPA handles + the address change).
 export interface PresenceEvent {
     joined: boolean;
-    networkId: string;
     nodeIdHex?: string | null;
     name?: string | null;
     overlayIp?: string | null;

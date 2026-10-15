@@ -24,9 +24,9 @@ public class TcpTransportTests
         public void Dispose() => Conn.Dispose();
     }
 
-    private static async Task<Raw> RegisterAsync(MeshServerFixture fx, CancellationToken ct, string? network = null)
+    private static async Task<Raw> RegisterAsync(MeshServerFixture fx, CancellationToken ct)
     {
-        var (conn, reg, rej, kp) = await ControlClient.RegisterAsync(fx, network ?? NetworkInfo.DefaultNetworkId, "raw", ct);
+        var (conn, reg, rej, kp) = await ControlClient.RegisterAsync(fx, "raw", ct);
         Assert.Null(rej);
         Assert.NotNull(reg);
         return new Raw(conn, reg!, kp);
@@ -128,7 +128,7 @@ public class TcpTransportTests
         Assert.NotNull(link);
         await ControlClient.WaitUntilAsync(() => TransportOf(fx, a) == "tcp", cts.Token);
         // The management-plane projection (web API clients table) reports the same path.
-        Assert.Equal("tcp", fx.Server.GetNetworks().SelectMany(n => fx.Server.GetDevices(n.NetworkId)).Single(d => d.NodeIdHex == a.Id).Transport);
+        Assert.Equal("tcp", fx.Server.GetDevices().Single(d => d.NodeIdHex == a.Id).Transport);
 
         link!.Dispose(); // link gone, member stays registered over its control channel
         await ControlClient.WaitUntilAsync(() => TransportOf(fx, a) == "udp", cts.Token);
@@ -251,27 +251,6 @@ public class TcpTransportTests
 
         // The link is processed in order: had the spoof been relayed, it would arrive first.
         Assert.Equal("genuine", Body(await ReceiveUdpAsync(udpB, cts.Token)));
-    }
-
-    [Fact]
-    public async Task Cross_Network_Frame_On_A_Link_Is_Dropped()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]);
-        using var a = await RegisterAsync(fx, cts.Token);                  // default, tcp
-        using var d = await RegisterAsync(fx, cts.Token);                  // default, udp (ordering witness)
-        using var w = await RegisterAsync(fx, cts.Token, network: "work"); // other network, udp
-        using var udpD = await UdpMemberAsync(fx, d, cts.Token);
-        using var udpW = await UdpMemberAsync(fx, w, cts.Token);
-        using var link = await OpenLinkAsync(fx.Server, a.Id, a.Reg.DataToken!, cts.Token);
-
-        var s = link!.GetStream();
-        await DataLinkFraming.WriteAsync(s, Frame(a, w, "cross-network"), cts.Token);
-        await DataLinkFraming.WriteAsync(s, Frame(a, d, "same-network"), cts.Token);
-
-        Assert.Equal("same-network", Body(await ReceiveUdpAsync(udpD, cts.Token))); // the link loop got past the cross-network frame
-        await Task.Delay(200, cts.Token); // loopback slack: a relayed copy would have been sent BEFORE the witness frame
-        Assert.Equal(0, udpW.Available);
     }
 
     [Fact]

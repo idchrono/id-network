@@ -1,4 +1,5 @@
 using System.Text.Json;
+using IdNet.Core.Dns;
 
 namespace IdNet.Client.Storage;
 

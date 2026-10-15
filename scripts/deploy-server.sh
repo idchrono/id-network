@@ -11,6 +11,10 @@
 # or logs; an existing target PSK is never overwritten. sudo is used on the target only when the ssh
 # user is not root (the ssh user must then be a passwordless sudoer).
 #
+# Internet exit is BUILT IN: the deployed server always joins its own mesh as the `exit-node` device —
+# it NATs members' internet traffic out this host (ip_forward persisted in /etc/sysctl.d/90-idnet.conf)
+# and serves mesh DNS on its overlay IP:53. No exit flags exist; a separate exit host is optional.
+#
 # Migration: if the target runs the legacy container deploy (idnet-server.service whose ExecStart
 # drives docker/podman), it is replaced in place — unit + update timer stopped, container removed,
 # /var/lib/idnet kept and re-owned by the service user, the pinned web token from
@@ -53,6 +57,11 @@ No container involved: the standalone binary is built here, rsynced to the targe
 a systemd service via scripts/install-service-linux.sh (no .NET needed on the target; systemd required).
 A legacy container deploy of the server (idnet-server.service driving docker/podman) is replaced in
 place — state (/var/lib/idnet) and the pinned web token survive.
+
+The server IS the mesh's internet exit out of the box: an always-on embedded exit node joins its own
+mesh (device `exit-node`), NATs members' traffic out the host and serves mesh DNS — no exit flags, no
+separate exit host needed. An external `idnet-client-linux --exit-node` on another host still works
+alongside it as just another gateway.
 
 Artifact reuse: a re-run uploads what was already built instead of rebuilding — the staged client release
 in artifacts/release-<stamp>/ and the idnet-server binary are reused while HEAD matches their recorded
@@ -639,6 +648,7 @@ cat <<EOF
   logs   : ssh $TARGET '$SUDO journalctl -u $UNIT -f'
   update : re-run this script — binary and unit are replaced in place (data + PSK + token survive)
   remove : scripts/deploy-server.sh $TARGET --remove$([[ "$PURGE_DATA" == true ]] && echo ' --purge-data')
+  exit   : built in — the server is the mesh's internet exit (embedded exit-node device; NAT + mesh dns out of the box, forwarding persisted in /etc/sysctl.d/90-idnet.conf)
   clients: add them in the web UI on the target's loopback — tunnel in with
             ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   ($ADMIN_NOTE)
   ports  : open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)') — and in your CLOUD provider's firewall too; the web UI is loopback-only, never opened.

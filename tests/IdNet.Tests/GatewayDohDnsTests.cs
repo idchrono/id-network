@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using IdNet.Client.Storage;
-using IdNet.Client.Tunnel;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto; // Identity + ToHex (the minted keypairs' wire form)
 using IdNet.Core.Dns;
@@ -266,7 +265,7 @@ public class GatewayDnsComponentTests : IAsyncDisposable
     {
         var handler = new ScriptedHandler();
         // The internal ctor: ephemeral loopback bind + the scripted provider standing in for a real DoH endpoint.
-        var gw = new GatewayDns("https://doh.test/dns-query", () => [new MeshPeer("aa11", "alice", "100.65.1.10")], "work", port, dohFactory: (url, diag) =>
+        var gw = new GatewayDns("https://doh.test/dns-query", () => [new MeshPeer("aa11", "alice", "100.65.1.10")], port, dohFactory: (url, diag) =>
             new DohClient(url, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag, handler));
         return (gw, handler);
     }
@@ -331,7 +330,7 @@ public class GatewayDnsComponentTests : IAsyncDisposable
         const string selfName = "gw-self";
         Func<(string Name, IPAddress? OverlayIp)?> selfProvider = () => ownIp is { } ip ? (name: selfName, ip) : null; // live read of the CURRENT value at query time — a construction-time capture would go stale on reassignment
         var handler = new ScriptedHandler();
-        var gw = new GatewayDns("https://doh.test/dns-query", () => [new MeshPeer("aa11", "alice", "100.65.1.10")], "work", port, dohFactory: (url, diag) =>
+        var gw = new GatewayDns("https://doh.test/dns-query", () => [new MeshPeer("aa11", "alice", "100.65.1.10")], port, dohFactory: (url, diag) =>
             new DohClient(url, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag, handler), self: selfProvider); // the peer list deliberately does NOT contain gw-self
         await using var _gw = gw;
 

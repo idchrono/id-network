@@ -1,8 +1,7 @@
 using System.Net;
-using IdNet.Core.Dns;
 using IdNet.Core.Protocol; // MeshPeer (the directory view the zone is answered from) + DohStats
 
-namespace IdNet.Client.Tunnel;
+namespace IdNet.Core.Dns;
 
 /// <summary>The exit node's mesh DNS service (plan gateway-doh-dns): a resolver bound to the session's overlay IP on
 /// port 53, answering <c>*.idnet</c> from this node's live directory view and forwarding foreign names over DoH out its
@@ -14,7 +13,6 @@ public sealed class GatewayDns : IAsyncDisposable
 {
     private readonly string _providerUrl;
     private readonly Func<IReadOnlyList<MeshPeer>> _peers; // this node's live directory view (the zone source)
-    private readonly string _networkId;
     private readonly int _port;
     private readonly Action<string>? _diag;
 
@@ -30,15 +28,14 @@ public sealed class GatewayDns : IAsyncDisposable
 
     /// <param name="providerUrl">The DoH provider endpoint foreign names are forwarded to.</param>
     /// <param name="peers">This node's live peer directory — the zone (<c>&lt;device&gt;.&lt;network&gt;.idnet</c>) it answers from.</param>
-    /// <param name="networkId">The joined network (the zone suffix).</param>
     /// <param name="self">(plan resolver-self-name-nxdomain) The node's own registration identity, read live on every query so an overlay-IP reassignment is reflected without a rebuild; null = peers only.</param>
-    public GatewayDns(string providerUrl, Func<IReadOnlyList<MeshPeer>> peers, string networkId, Action<string>? diag = null,
+    public GatewayDns(string providerUrl, Func<IReadOnlyList<MeshPeer>> peers, Action<string>? diag = null,
         Func<(string Name, IPAddress? OverlayIp)?>? self = null)
-        : this(providerUrl, peers, networkId, port: 53, diag, dohFactory: null, self) { }
+        : this(providerUrl, peers, port: 53, diag, dohFactory: null, self) { }
 
     /// <summary>Test seam: an alternate bind port so the suite can exercise a real listener without root (port 53), and
     /// optionally a scripted DoH client factory instead of a live provider, plus the optional own-name self-provider.</summary>
-    internal GatewayDns(string providerUrl, Func<IReadOnlyList<MeshPeer>> peers, string networkId, int port, Action<string>? diag = null,
+    internal GatewayDns(string providerUrl, Func<IReadOnlyList<MeshPeer>> peers, int port, Action<string>? diag = null,
         Func<string, Action<string>?, DohClient>? dohFactory = null, Func<(string Name, IPAddress? OverlayIp)?>? self = null)
     {
         if (string.IsNullOrWhiteSpace(providerUrl))
@@ -48,7 +45,6 @@ public sealed class GatewayDns : IAsyncDisposable
 
         _providerUrl = providerUrl;
         _peers = peers ?? throw new ArgumentNullException(nameof(peers));
-        _networkId = networkId;
         _port = port;
         _diag = diag;
         _dohFactory = dohFactory;
@@ -111,7 +107,7 @@ public sealed class GatewayDns : IAsyncDisposable
             try
             {
                 // plan resolver-self-name-nxdomain: the zone also answers this node's OWN name (the peer list never contains self) — read live from _self, so an overlay-IP reassignment needs no rebuild; null before registration = NXDOMAIN, as today.
-                var server = new DnsServer(new MeshDeviceDirectory(_peers, _networkId, _self), port: _port, diag,
+                var server = new DnsServer(new MeshDeviceDirectory(_peers, _self), port: _port, diag,
                     forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: bind); // binds in the ctor — a failure throws here
                 server.Start();
 

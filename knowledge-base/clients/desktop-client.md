@@ -237,7 +237,7 @@ disappears with its presence). The client does two things with the policy:
 
 - **Local resolver** — every live session runs Core's `DnsServer` on **`127.0.0.1:15353`**
   (`Engine.LocalDnsPort`, loopback only, torn down **before** the node on stop; deliberately not 5353 — that port is commonly taken, e.g. by Chrome/mDNS on macOS):
-  - **`<device>.<network>.idnet`** answers from the **live mesh peer list** (Core's `MeshDeviceDirectory` — a client
+  - **`<device>.default.idnet`** answers from the **live mesh peer list** (Core's `MeshDeviceDirectory` — a client
     has no server registry to read, so only the peers we can actually reach resolve; names matched through
     `DnsServer.NormalizeName` on both sides, network-strict; a peer without an overlay IP doesn't resolve).
   - **foreign names** are forwarded as plain UDP **to the delivered endpoint**. The gateway's overlay IP is
@@ -399,7 +399,7 @@ the `tun` module load at boot. The UI token is printed to the journal:
 
 ## MVP limits
 
-- One tunnel at a time (one `Engine`); multiple networks = multiple profiles, not concurrent sessions.
+- One tunnel at a time (one `Engine`); membership of different servers = multiple profiles, not concurrent sessions.
 - No tray icon or native GUI — the embedded web UI (or CLI) is the whole interface. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
 - The `IDNETDNS` redirection (see above) needs root/CAP_NET_ADMIN like the rest of the client; without it the local
   resolver still answers on `127.0.0.1:15353` but the host has to point its resolver at it manually. Android's

@@ -26,8 +26,8 @@ public class SelfNodeTests : IDisposable
         try { Directory.Delete(_dataDir, recursive: true); } catch (IOException) { /* temp dir is ours; best effort */ }
     }
 
-    // The server's real store shape: clients.json inside the data dir, network PSKs resolved by id ("default" exists).
-    private ClientStore NewStore() => new(Path.Combine(_dataDir, "clients.json"), 7443, 7443, id => id == "default" ? PskDefault : throw new KeyNotFoundException(id));
+    // The server's real store shape: clients.json inside the data dir, the one network's PSK handed to the store.
+    private ClientStore NewStore() => new(Path.Combine(_dataDir, "clients.json"), PskDefault);
 
     [Fact]
     public void Fresh_Data_Dir_Creates_Device_Record_And_Writes_600_Key_File()
@@ -40,10 +40,10 @@ public class SelfNodeTests : IDisposable
         Assert.Matches(new System.Text.RegularExpressions.Regex(@"^c-[0-9a-f]{6}$"), identity.ClientId);
 
         // The device record exists in the clients store and matches what we returned (lookups, not file scraping).
-        var record = Assert.Single(store.GetClients("default"));
+        var record = Assert.Single(store.GetClients());
         Assert.Equal(identity.Name, record.Name);
         Assert.False(record.Revoked);
-        var entry = store.FindByNodeId("default", identity.NodeIdHex); // the registration lookup must find exactly this node id
+        var entry = store.FindByNodeId(identity.NodeIdHex); // the registration lookup must find exactly this node id
         Assert.NotNull(entry);
         Assert.Equal(identity.ClientId, entry!.ClientId);
 
@@ -73,7 +73,7 @@ public class SelfNodeTests : IDisposable
         var restarted = SelfIdentity.TryLoadOrCreate(NewStore(), _dataDir, diag: null);
         Assert.Equal((first.NodeKeyHex, first.ClientId, "idnet-server"), (restarted!.NodeKeyHex, restarted.ClientId, restarted.Name));
 
-        var record = Assert.Single(NewStore().GetClients("default")); // exactly one device total — the self-node never double-registers
+        var record = Assert.Single(NewStore().GetClients()); // exactly one device total — the self-node never double-registers
         Assert.Equal(first.ClientId, record.ClientId);
     }
 
@@ -81,23 +81,23 @@ public class SelfNodeTests : IDisposable
     public void Active_Name_Collision_Retries_Once_With_Suffix_And_Stays_Idempotent()
     {
         var store = NewStore();
-        var decoy = store.CreateClient("default", "idnet-server", stealth: false, serverHost: "vps.example.com"); // an ACTIVE client already holds the name
+        var decoy = store.CreateClient("idnet-server", stealth: false, serverHost: "vps.example.com"); // an ACTIVE client already holds the name
 
         var identity = SelfIdentity.TryLoadOrCreate(store, _dataDir, diag: null);
         Assert.NotNull(identity);
         Assert.Matches(new System.Text.RegularExpressions.Regex(@"^idnet-server-[0-9a-f]{8}$"), identity!.Name); // suffixed fallback won
         Assert.NotEqual(decoy.ClientId, identity.ClientId);
 
-        var records = store.GetClients("default");
+        var records = store.GetClients();
         Assert.Equal(2, records.Count); // the decoy + exactly one self-record (the suffix attempt did not leave a second row)
         Assert.Contains(records, r => r.Name == "idnet-server" && r.ClientId == decoy.ClientId);
 
         // The won name is persisted → restarts reuse it: still two records total, same identity.
         var again = SelfIdentity.TryLoadOrCreate(NewStore(), _dataDir, diag: null);
         Assert.Equal((identity.NodeKeyHex, identity.ClientId, identity.Name), (again!.NodeKeyHex, again.ClientId, again.Name));
-        Assert.Equal(2, NewStore().GetClients("default").Count); // one self-record total across restarts too
+        Assert.Equal(2, NewStore().GetClients().Count); // one self-record total across restarts too
 
-        var entry = store.FindByNodeId("default", identity.NodeIdHex);
+        var entry = store.FindByNodeId(identity.NodeIdHex);
         Assert.NotNull(entry);
         Assert.Equal(identity.ClientId, entry!.ClientId);
     }
@@ -108,7 +108,7 @@ public class SelfNodeTests : IDisposable
         // Capture diag across every flow: fresh create (with collision), reuse-after-restart. The private node key and the network
         // PSK must never appear in any line, raw or uppercased.
         var store = NewStore();
-        store.CreateClient("default", "idnet-server", stealth: false, serverHost: "vps.example.com");
+        store.CreateClient("idnet-server", stealth: false, serverHost: "vps.example.com");
 
         var lines = new List<string>();
         Action<string> diag = m => lines.Add(m);

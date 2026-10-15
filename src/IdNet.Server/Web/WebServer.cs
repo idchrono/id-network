@@ -13,7 +13,7 @@ namespace IdNet.Server.Web;
 /// public or mesh interface, so admin access from outside goes through ssh -L (the port is configurable; in tests
 /// pass 0 for an ephemeral one).
 /// <see cref="Clients"/> is the clients.json admin (plan SPLIT) — "Add device" / "Revoke" live here, not in the
-/// CLI; <see cref="Admin"/> is the networks.json admin; <see cref="JoinLinks"/> is the
+/// CLI; <see cref="JoinLinks"/> is the
 /// one-time join-link store (plan join-links) — the "Add device" response carries a link into it instead of the
 /// config, and the public <c>/join/…</c> endpoints redeem from it (null only in tests that don't wire it).
 /// <see cref="JoinLinkTtl"/> is null by default = the store's own default (10 minutes); <see cref="ServerAddress"/>
@@ -30,12 +30,14 @@ namespace IdNet.Server.Web;
 /// holder the trio shares once hot-reload is wired — when set the GET card reads its <c>Current</c> per request (a
 /// publish appears without a restart) and the SSE stream bridges its <c>Changed</c> to a <c>downloads</c> event;
 /// <see cref="Downloads"/> then only serves as the initial snapshot / pre-holder fallback (all null/false in tests
-/// that don't wire it).</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, INetworkAdmin Admin, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, SelfNodeState? Self = null);
+/// that don't wire it). <see cref="Self"/> is the embedded self-node's state holder (plan server-mesh-web-ui task 02)
+/// rendered by /api/server/mesh; <see cref="Exit"/> the embedded exit node's (plan server-embedded-exit-node step 2.3)
+/// — null in tests that don't wire them, which reports the respective node disabled.</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, SelfNodeState? Self = null, ExitNodeState? Exit = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
-/// each) coded exclusively against the management contracts (INetworkRegistry / INetworkAdmin / IClientAdmin), so
+/// each) coded exclusively against the management contracts (INetworkRegistry / IClientAdmin), so
 /// the live server and the data-dir stores can be swapped in without touching them; this class only owns Kestrel,
 /// the route table order, and disposal. Static files are embedded resources — the single-binary deploy stays
 /// intact. Wire shapes: knowledge-base/server/web-api-contract.md.</summary>
@@ -194,7 +196,6 @@ public sealed class WebServer : IAsyncDisposable
     private void MapRoutes(WebApplication app)
     {
         var o = _options;
-        NetworksEndpoints.Map(app, o);
         ServerAddressEndpoint.Map(app, o);
         ClientsEndpoints.Map(app, o, _ui);
         BackupsEndpoints.Map(app, o);

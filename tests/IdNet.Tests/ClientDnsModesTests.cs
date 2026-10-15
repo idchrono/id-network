@@ -342,7 +342,7 @@ public sealed class ClientDnsModesTests
             Assert.Null(Connect(engine, fx, ClientDnsMode.Gateway, deviceName)); // default Gateway mode → zone-only resolver on loopback at DnsBindPort
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
 
-            Assert.True(fx.Server.TryResolve(NetworkInfo.DefaultNetworkId, deviceName, out var ownIp), "the registered member must resolve on the server authority");
+            Assert.True(fx.Server.TryResolve(deviceName, out var ownIp), "the registered member must resolve on the server authority");
             Assert.NotNull(ownIp); // an overlay IP was assigned before Connected — nothing to lie about yet is not in play here
 
             var port = engine.DnsStatus!.Port;

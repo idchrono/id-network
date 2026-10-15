@@ -71,24 +71,16 @@ public class DnsPolicyTests
     // ---- Registered.Dns delivery ---------------------------------------------------------------
 
     [Fact]
-    public async Task Registered_Carries_The_Served_Endpoint_Default_Network_Only()
+    public async Task Registered_Carries_The_Served_Endpoint()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"],
-            dnsEndpoint: id => id == NetworkInfo.DefaultNetworkId ? Ep : null); // the built-in gateway joins the default network only
+        await using var fx = MeshServerFixture.Create(dnsEndpoint: () => Ep);
 
-        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, null, "default-pc", cts.Token);
+        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, "default-pc", cts.Token);
         using (connA)
         {
             Assert.Null(rejA);
             Assert.Equal(Ep, regA!.Dns);
-        }
-
-        var (connB, regB, rejB, _) = await ControlClient.RegisterAsync(fx, "work", "work-pc", cts.Token);
-        using (connB)
-        {
-            Assert.Null(rejB);
-            Assert.Null(regB!.Dns); // no DNS served on named networks (follow-up: gateway joins them)
         }
     }
 
@@ -97,7 +89,7 @@ public class DnsPolicyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = MeshServerFixture.Create(); // no dnsEndpoint wired (a DNS-off deployment)
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(fx, null, "pc", cts.Token);
+        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(fx, "pc", cts.Token);
         using (conn)
         {
             Assert.Null(rej);
@@ -136,22 +128,21 @@ public class DnsPolicyTests
         // (the endpoint function is only ever invoked during a registration, after the server is live).
         var holder = new ServerHolder();
         await using var fx = MeshServerFixture.Create(
-            dnsEndpoint: id => holder.Server is { } s && id == NetworkInfo.DefaultNetworkId
-                && s.GetDevices(id).Any(d => d.Gateway && d.Online) ? Ep : null);
+            dnsEndpoint: () => holder.Server is { } s
+                && s.GetDevices().Any(d => d.Gateway && d.Online) ? Ep : null);
         holder.Server = fx.Server;
         var server = fx.Server;
 
         // The production wiring (Program.cs): on every gateway presence change, push the current policy.
         // The core server only RAISES the event — the endpoint resolution lives in the server binary.
-        server.GatewayPresenceChanged += netId =>
+        server.GatewayPresenceChanged += () =>
         {
-            var ep = netId == NetworkInfo.DefaultNetworkId
-                && server.GetDevices(netId).Any(d => d.Gateway && d.Online) ? Ep : null;
-            server.SendToNetwork(netId, new DnsPolicy { Dns = ep });
+            var ep = server.GetDevices().Any(d => d.Gateway && d.Online) ? Ep : null;
+            server.SendToAll(new DnsPolicy { Dns = ep });
         };
 
         // The observer registers FIRST — before any gateway exists, so its registration carries no endpoint.
-        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, null, "observer", cts.Token);
+        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, "observer", cts.Token);
         using (connA)
         {
             Assert.Null(rejA);
@@ -186,26 +177,82 @@ public class DnsPolicyTests
     private sealed class ServerHolder { public CoordinationServer? Server; }
 
     [Fact]
-    public async Task SendToNetwork_Delivers_To_Everyone_In_That_Network_Only()
+    public async Task Network_Wide_Resolver_Through_GatewayEndpointFor_Stamps_And_Pushes()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"], dnsEndpoint: _ => Ep);
+        // Program.cs wiring shape (plan server-embedded-exit-node step 2.3): the network-wide resolver derives the
+        // served endpoint from the ONE GatewayEndpointFor(nodeId) derivation keyed on the embedded exit node's identity,
+        // and every gateway presence change pushes the resolved policy network-wide. The holder breaks the declaration
+        // cycle exactly like production — the resolver is only complete once the exit node's bootstrap has published
+        // its node id (here: a gateway minted like the runner's record, mid-test).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Func<DnsEndpoint?>? resolver = null; // Program.cs's holder: assigned before Start, complete after the launch
+        await using var fx = MeshServerFixture.Create(dnsEndpoint: () => resolver?.Invoke());
         var server = fx.Server;
 
-        var (connA, _, _, _) = await ControlClient.RegisterAsync(fx, null, "default-pc", cts.Token);
-        var (connB, _, _, _) = await ControlClient.RegisterAsync(fx, "work", "work-pc", cts.Token);
+        // The production wiring verbatim: on every gateway presence change, push the currently resolved endpoint.
+        server.GatewayPresenceChanged += () => server.SendDnsPolicy(resolver?.Invoke());
+
+        // The observer registers FIRST — before any gateway exists, so its registration carries no endpoint.
+        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, "observer", cts.Token);
+        using (connA)
+        {
+            Assert.Null(rejA);
+            Assert.Null(regA!.Dns);
+            var streamA = connA.GetStream();
+
+            // The gateway (the embedded exit stand-in) registers with the DNS capability: its OWN registration is
+            // stamped from the resolver (the GatewayEndpointFor derivation of its overlay IP:53)…
+            var (gwCfg, gwKp) = fx.Mint(name: "exit-node");
+            resolver = () => server.GatewayEndpointFor(Identity.Display(gwKp.Id));
+            var (connG, regG, rejG) = await ControlClient.RawRegisterAsync(
+                server, Identity.Display(gwKp.Id), gwKp.Public.ToHex(), ControlClient.PskDefault, gwCfg.Network, "exit-node", cts.Token, gateway: true, dns: true);
+            Assert.Null(rejG);
+            Assert.Equal(new DnsEndpoint(regG!.AssignedIp, 53), regG.Dns);
+            // …and the join pushes the same endpoint to the members already on the mesh.
+            Assert.Equal(new DnsEndpoint(regG.AssignedIp, 53), (await ReadDnsPolicyAsync(streamA, cts.Token)).Dns);
+
+            // The gateway leaves: the member is gone, the resolver resolves to null, a null policy goes out
+            // (consumers drop the mesh redirection).
+            connG.Dispose();
+            Assert.Null((await ReadDnsPolicyAsync(streamA, cts.Token)).Dns);
+
+            // The same identity re-registers (reconnect/rebind): the endpoint is stamped and pushed again.
+            var (connG2, regG2, rejG2) = await ControlClient.RawRegisterAsync(
+                server, Identity.Display(gwKp.Id), gwKp.Public.ToHex(), ControlClient.PskDefault, gwCfg.Network, "exit-node", cts.Token, gateway: true, dns: true);
+            Assert.Null(rejG2);
+            Assert.Equal(new DnsEndpoint(regG2!.AssignedIp, 53), regG2.Dns);
+            Assert.Equal(new DnsEndpoint(regG2.AssignedIp, 53), (await ReadDnsPolicyAsync(streamA, cts.Token)).Dns);
+
+            // The capability withdrawn while the session stays live (the DNS bind-failure degrade: SetServeDns(false) +
+            // a re-register with Dns=false): the derivation yields NO endpoint, so nothing dangles at an overlayIp:53
+            // that stopped answering — and the same-id re-register's push carries the null (no leave involved).
+            var (connG3, regG3, rejG3) = await ControlClient.RawRegisterAsync(
+                server, Identity.Display(gwKp.Id), gwKp.Public.ToHex(), ControlClient.PskDefault, gwCfg.Network, "exit-node", cts.Token, gateway: true);
+            using (connG3)
+            {
+                Assert.Null(rejG3);
+                Assert.Null(regG3!.Dns);
+                Assert.Null((await ReadDnsPolicyAsync(streamA, cts.Token)).Dns);
+            }
+
+            connG2.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task SendToAll_Delivers_To_Every_Member()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var fx = MeshServerFixture.Create(dnsEndpoint: () => Ep);
+        var server = fx.Server;
+
+        var (connA, _, _, _) = await ControlClient.RegisterAsync(fx, "alice", cts.Token);
+        var (connB, _, _, _) = await ControlClient.RegisterAsync(fx, "bob", cts.Token);
         using (connA) using (connB)
         {
-            server.SendToNetwork("default", new DnsPolicy { Dns = Ep2 }); // web-UI save shape: push to the served network
+            server.SendToAll(new DnsPolicy { Dns = Ep2 }); // web-UI save shape: push to the one served network
             Assert.Equal(Ep2, (await ReadDnsPolicyAsync(connA.GetStream(), cts.Token)).Dns);
-
-            // The "work" member got nothing (a 2 s quiet window — a same-network send would arrive instantly).
-            using var quiet = new CancellationTokenSource(TimeSpan.FromMilliseconds(2_000));
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, quiet.Token);
-            ControlMessage? late = null;
-            try { late = await ControlFraming.ReadAsync(connB.GetStream(), linked.Token); }
-            catch (OperationCanceledException) { }
-            Assert.Null(late);
+            Assert.Equal(Ep2, (await ReadDnsPolicyAsync(connB.GetStream(), cts.Token)).Dns);
         }
     }
 
@@ -215,7 +262,7 @@ public class DnsPolicyTests
     public async Task MeshNode_Sees_The_Endpoint_From_Registration_And_Hot_Pushes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(dnsEndpoint: _ => Ep);
+        await using var fx = MeshServerFixture.Create(dnsEndpoint: () => Ep);
         var server = fx.Server;
 
         var (tun, _) = LoopbackTun.CreatePair();
@@ -233,13 +280,13 @@ public class DnsPolicyTests
         }
 
         // A runtime push moves the policy; repeating the same value is not a change (no extra event).
-        server.SendToNetwork("default", new DnsPolicy { Dns = Ep2 });
+        server.SendToAll(new DnsPolicy { Dns = Ep2 });
         await ControlClient.WaitUntilAsync(() => node.Dns == Ep2, cts.Token);
-        server.SendToNetwork("default", new DnsPolicy { Dns = Ep2 });
+        server.SendToAll(new DnsPolicy { Dns = Ep2 });
         await Task.Delay(200, cts.Token);
 
         // And null drops it (DNS switched off / gateway gone).
-        server.SendToNetwork("default", new DnsPolicy());
+        server.SendToAll(new DnsPolicy());
         await ControlClient.WaitUntilAsync(() => node.Dns is null, cts.Token);
 
         lock (seen)

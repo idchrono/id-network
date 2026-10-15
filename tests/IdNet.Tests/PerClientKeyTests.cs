@@ -8,29 +8,26 @@ namespace IdNet.Tests;
 
 /// <summary>Per-client registration (plan SPLIT T2, revised): a node is admitted only when it holds a web-UI record —
 /// not revoked, pubkey matches, MAC verifies against the shared NETWORK PSK (the record's config carries exactly that
-/// PSK). A node without a record is refused on EVERY network, the default included (the removed legacy path). Raw
-/// control clients (no MeshNode) so the assertions are about the protocol. The server is wired to a real (in-memory)
-/// ClientStore via clientLookup.</summary>
+/// PSK). A node without a record is refused (the removed legacy path). Raw control clients (no MeshNode) so the
+/// assertions are about the protocol. The server is wired to a real (in-memory) ClientStore via clientLookup.</summary>
 public class PerClientKeyTests
 {
-    /// <summary>Two-network server (legacy default + a record-only "work") wired to an in-memory ClientStore.</summary>
+    /// <summary>Server wired to an in-memory ClientStore, exactly as production.</summary>
     private sealed class Fixture : IAsyncDisposable
     {
         public readonly CoordinationServer Server;
         public readonly ClientStore Clients;
-        public readonly NetworkStore Networks;
 
-        private Fixture(CoordinationServer server, ClientStore clients, NetworkStore networks)
-        { Server = server; Clients = clients; Networks = networks; }
+        private Fixture(CoordinationServer server, ClientStore clients)
+        { Server = server; Clients = clients; }
 
         public static Fixture Create()
         {
             var networks = new NetworkStore(null, ControlClient.PskDefault);
-            networks.Create("work"); // a record-only network (no shared-PSK joins accepted here)
-            var clients = new ClientStore(null, 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
+            var clients = new ClientStore(null, networks.Snapshot().Psk);
             var server = new CoordinationServer(networks.Snapshot(), tcpPort: 0, udpPort: 0, clientLookup: clients.FindByNodeId);
             server.Start();
-            return new Fixture(server, clients, networks);
+            return new Fixture(server, clients);
         }
 
         public ValueTask DisposeAsync() => Server.DisposeAsync();
@@ -48,7 +45,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("default", "office-phone", stealth: false, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("office-phone", stealth: false, serverHost: "vps");
         var (nodeId, pub, psk, network) = IdentOf(cfg); // psk here is the NETWORK's PSK (the config carries it)
 
         var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "office-phone", cts.Token);
@@ -61,19 +58,22 @@ public class PerClientKeyTests
     }
 
     [Fact]
-    public async Task Per_Client_On_Named_Network_Is_Admitted()
+    public async Task Register_For_A_Non_Default_Network_Is_Refused_With_A_Clear_Reason()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("work", "work-laptop", stealth: false, serverHost: "vps");
-        var (nodeId, pub, psk, network) = IdentOf(cfg);
+        var cfg = fx.Clients.CreateClient("work-laptop", stealth: false, serverHost: "vps");
+        var (nodeId, pub, psk, _) = IdentOf(cfg);
 
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "work-laptop", cts.Token);
+        // The wire field stays (old configs carry it) but the server hosts exactly one network: anything else is
+        // refused with the reason that tells the operator what to do — re-import from the web ui.
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, "work", "work-laptop", cts.Token);
         using (conn)
         {
-            Assert.Null(rej);
-            Assert.NotNull(reg);
-            Assert.StartsWith("100.65.", reg!.AssignedIp); // the work network's own subnet, not the legacy range
+            Assert.Null(reg);
+            Assert.NotNull(rej);
+            Assert.Contains("single-network server", rej!.Reason);
+            Assert.Contains("re-import a config from the server web ui", rej.Reason);
         }
     }
 
@@ -82,10 +82,10 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("default", "doomed", stealth: false, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("doomed", stealth: false, serverHost: "vps");
         var (nodeId, pub, psk, network) = IdentOf(cfg);
 
-        Assert.True(fx.Clients.RevokeClient("default", cfg.ClientId!));
+        Assert.True(fx.Clients.RevokeClient(cfg.ClientId!));
         var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "doomed", cts.Token);
         using (conn)
         {
@@ -101,7 +101,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("default", "phone", stealth: false, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("phone", stealth: false, serverHost: "vps");
         var (nodeId, _, psk, network) = IdentOf(cfg);
 
         // Claim the record's node id but present a DIFFERENT public key: the node id was minted for the record's key,
@@ -118,17 +118,17 @@ public class PerClientKeyTests
     }
 
     [Fact]
-    public async Task Record_With_Wrong_Network_Psk_Is_Refused()
+    public async Task Record_With_Wrong_Psk_Is_Refused()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("default", "phone", stealth: false, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("phone", stealth: false, serverHost: "vps");
         var (nodeId, pub, _, network) = IdentOf(cfg);
-        var workPsk = fx.Networks.Snapshot().First(n => n.Id == "work").Psk;
+        var wrongPsk = System.Text.Encoding.UTF8.GetBytes("wrong-psk-0123456789abcdefghij");
 
-        // Right keypair, but the OTHER network's PSK: the MAC won't verify against the default network's PSK, so a
-        // client that holds the wrong network's secret must not register onto this one.
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, workPsk, network, "phone", cts.Token);
+        // Right keypair, but the wrong PSK: the MAC won't verify against the network's PSK, so a client that holds
+        // the wrong secret must not register.
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, wrongPsk, network, "phone", cts.Token);
         using (conn)
         {
             Assert.Null(reg);
@@ -152,27 +152,27 @@ public class PerClientKeyTests
         {
             Assert.Null(reg);
             Assert.NotNull(rej);
-            Assert.Contains("unknown client for network 'default'", rej!.Reason);
+            Assert.Contains("unknown client", rej!.Reason);
         }
     }
 
     [Fact]
-    public async Task Unknown_Client_For_A_Named_Network_Is_Refused()
+    public async Task Register_For_An_Unknown_Network_Is_Refused_With_Its_Id()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var workPsk = fx.Networks.Snapshot().First(n => n.Id == "work").Psk;
 
-        // A valid MAC for the "work" network's shared PSK is NOT enough: named networks are per-client only now.
+        // A network id that is neither default nor known: refused before any record/MAC check, with the id quoted.
         var kp = KeyPair.Generate();
         var nodeId = Identity.Display(kp.Id);
         var pub = kp.Public.ToHex();
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, workPsk, "work", "ghost", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, ControlClient.PskDefault, "nope", "ghost", cts.Token);
         using (conn)
         {
             Assert.Null(reg);
             Assert.NotNull(rej);
-            Assert.Contains("unknown client for network 'work'", rej!.Reason);
+            Assert.Contains("single-network server", rej!.Reason);
+            Assert.Contains("'nope'", rej.Reason);
         }
     }
 }

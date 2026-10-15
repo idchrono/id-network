@@ -1,11 +1,10 @@
-// The app shell from index.html: token gate (#gate) always mounted next to the authed view (#app), toggled with
+// The app shell from index.html: the token gate (#gate) always mounted next to the authed view (#app), toggled with
 // .hidden exactly like vanilla's classList.add/remove — same ids/classes so style.css applies unchanged.
 import { useEffect, useRef } from "react";
 import type { FormEvent } from "react";
 import { TOKEN_KEY, useAdmin } from "./store";
-import NetworksSidebar from "./components/NetworksSidebar";
-import NetHead from "./components/NetHead";
 import ClientsTable from "./components/ClientsTable";
+import { AddDeviceCard } from "./components/AddDeviceFlow";
 import MeshAccessCard from "./components/MeshAccessCard";
 import Toasts from "./components/Toasts";
 import ModalHost from "./components/ModalHost";
@@ -20,13 +19,13 @@ export default function App() {
         if (!store.authed) setTimeout(() => tokenInputRef.current?.focus(), 0);
     }, [store.authed]);
 
-    // app.js:273-286 — submit validates non-empty, tries the token against /api/networks first; only a success persists it.
+    // app.js:273-286 — submit validates non-empty, tries the token against /api/clients first; only a success persists it.
     const onSubmit = (ev: FormEvent<HTMLFormElement>) => {
         ev.preventDefault();
         const t = tokenInputRef.current?.value.trim() || "";
         if (!t) return;
         a.setToken(t); // state.token = t before the call, so api() sends it — persistence only on success (app.js:279)
-        void a.api("/api/networks").then(
+        void a.api("/api/clients").then(
             () => {
                 localStorage.setItem(TOKEN_KEY, t);
                 a.showApp();
@@ -87,9 +86,20 @@ export default function App() {
                 </header>
 
                 <main>
-                    <NetworksSidebar />
                     <section>
-                        <NetHead />
+                        {/* the server hosts exactly one network — the per-network sidebar/head (vanilla's networks list,
+                            rename/delete) is gone; the devices area opens straight with its one action */}
+                        <div className="net-head">
+                            <h2>devices</h2>
+                            <span className="spacer"></span>
+                            <button
+                                id="add-device"
+                                className="primary"
+                                onClick={() => a.openModal("add-device", <AddDeviceCard />)}
+                            >
+                                + add device
+                            </button>
+                        </div>
                         <ClientsTable />
                         {/* plan server-mesh-web-ui task 04 — where the panel answers inside the mesh (compact, below the table) */}
                         <MeshAccessCard />

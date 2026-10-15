@@ -1,4 +1,4 @@
-namespace IdNet.Client.Storage;
+namespace IdNet.Core.Dns;
 
 /// <summary>The DoH provider preset table shared by both roles that speak DoH (plan client-dns-modes, scope 1): the exit
 /// node's mesh-DNS service (<see cref="GatewayDnsSettings"/>, dns.json / <c>--doh-url</c>) and a full-tunnel client's own

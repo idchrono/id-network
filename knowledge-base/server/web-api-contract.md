@@ -1,27 +1,28 @@
 ---
 type: Reference
 title: Web management API contract
-description: REST/SSE JSON shapes for the server web UI, client CRUD, join links, backups, release downloads, and DNS-by-name semantics.
+description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, and the embedded exit node's status fields.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/opencode-qwen3.8-flash-next, at: 2026-10-15T16:33:07Z }
+generated: { by: agent/opencode, at: 2026-10-16T10:00:00Z }
 ---
 
 # Web management API — contract (T0)
 
-**Status: implemented** (`serve --web`, tracks B/T3–T5) and **pinned**. This file is the wire shape of the web UI ↔
+**Status: implemented** (`--web`) and **pinned**. This file is the wire shape of the web UI ↔
 server interface; the C# side of the same contract lives in
-[`src/IdNet.Core/Coordination/Registry.cs`](../../src/IdNet.Core/Coordination/Registry.cs) (`INetworkRegistry`, `INetworkAdmin`,
-`IDeviceDirectory`). **Change both together or not at all** — parallel tracks build against these shapes and mock them
-with `InMemoryNetworkRegistry`.
+[`src/IdNet.Core/Coordination/Registry.cs`](../../src/IdNet.Core/Coordination/Registry.cs) (`INetworkRegistry`,
+`IClientAdmin`, `IDeviceDirectory`). **Change both together or not at all** — parallel tracks build against these
+shapes and mock them with `InMemoryNetworkRegistry`.
 
 Serialization: System.Text.Json, camelCase property names, null properties omitted. The records in Registry.cs are the
 DTOs — endpoints serialize them directly, no extra wrapper types.
 
 ## Auth & transport
 
-- Plain HTTP (no TLS), bound to **127.0.0.1** — and, with the exit node active, also to the gateway's **overlay IP**
-  (reachable by mesh members over the overlay). It is never bound to a public interface (the bind address is not
+- Plain HTTP (no TLS), bound to **127.0.0.1** — and, once the embedded self-node is registered, also to the
+  **self-node's overlay IP** (reachable by mesh members over the overlay; the embedded exit node's `:53` is a
+  different service — mesh DNS, not admin). It is never bound to a public interface (the bind address is not
   configurable); the token still guards it.
 - Every request must send `Authorization: Bearer <admin-token>` when a token is configured (serve flag/env — T3).
   Missing/bad token → `401`. **SSE exception:** `EventSource` cannot set headers, so `GET /api/events` also accepts
@@ -32,71 +33,27 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 
 ## Endpoints
 
-### GET /api/networks
+### The networks area — REMOVED (single-network server)
 
-Source: `INetworkRegistry.GetNetworks()` (configured networks, including empty ones).
+The server hosts exactly one network (`default`, `100.64.0.0/16`); there is nothing to manage. The former routes are
+gone and answer as follows: `GET/POST/PATCH/DELETE /api/networks*` → `404` (no route) or `405` (method not allowed on
+a colliding pattern), and `INetworkAdmin` no longer exists in [Registry.cs](../../src/IdNet.Core/Coordination/Registry.cs).
+Network naming survives only on the wire (`Register.Network`, `ClientConfig.Network`) — pinned to `default`; a
+registration naming any other network is refused with `single-network server — re-import a config from the server web ui`.
 
-```json
-{ "networks": [ { "networkId": "default", "name": "Default", "subnet": "100.64.0.0/16" } ] }
-```
-
-### POST /api/networks — create (INetworkAdmin.Create)
-
-Request `{ "name": "home-net" }`. Id, subnet and PSK are allocated server-side; the id is a slug of the name
-(`NetworkInfo.IsSafeLabel` rules: lowercase `a-z0-9-`, 1..32 chars). Duplicate/invalid → `400`/`409`.
-
-Response `201`: `{ "network": { "networkId": "home-net", "name": "home-net", "subnet": "100.64.1.0/24" } }`
-
-The PSK is **never** returned here — it leaves the server only inside an invite config (below).
-
-### PATCH /api/networks/{id} — rename (INetworkAdmin.Rename)
-
-Request `{ "name": "renamed" }`. Renaming does not change `networkId` (DNS labels for networks stay stable).
-Subnet is immutable while a network exists. Unknown id → `404`. Response: updated `NetworkInfo`.
-
-### DELETE /api/networks/{id} — delete config (INetworkAdmin.Delete)
-
-Unknown → `404`; the implicit `"default"` network refuses with `409`. Live members are disconnected by server-side
-wiring (T1). Response `204` empty.
-
-### GET /api/networks/{id}/devices
-
-Source: `INetworkRegistry.GetDevices(id)`. Unknown id → `404`. The implementation lists members with a live control
-registration (the presence-reaped view of "online"); a device's `name` is its **effective DNS name** — the sanitized
-registration name, suffixed with a short node id when two devices in the network share one — i.e. exactly the label
-that resolves as `<name>.<networkId>.idnet`.
-
-```json
-{ "devices": [ {
-    "nodeIdHex": "9f2b…",
-    "name": "alice-laptop",
-    "overlayIp": "100.64.1.2",
-    "online": true,
-    "lastSeenUtc": "2026-09-16T04:40:00Z",
-    "publicEndpoint": "203.0.113.7:51234",
-    "gateway": false,
-    "clientVersion": "2026.09.16.044000",
-    "transport": "udp"
-} ] }
-```
-
-`transport` (`DeviceStatus.Transport`, plan tcp-data-transport) is the member's effective data-plane transport: `"tcp"`
-while a TCP data-link is bound on the server, else `"udp"` (see [server.md](server.md#tcp-data-links)). A tcp member has
-no observed UDP endpoint, so its `publicEndpoint` is omitted.
-
-### POST /api/networks/{id}/clients — add device (IClientAdmin.CreateClient)
+### POST /api/clients — add device (IClientAdmin.CreateClient)
 
 Clients are created ONLY through the web UI (plan SPLIT T6) — the old `POST …/invite` endpoint and the CLI
 `gen-config` are removed.
 
 Request `{ "name": "office-phone", "stealth": false }` — `stealth` optional (default `false`,
 toggles anti-DPI obfuscation in the generated config). `name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the
-device's DNS label and is unique among ACTIVE clients of the network; invalid → `400`, duplicate → `409`, unknown
-network → `404`.
+device's DNS label and is unique among ACTIVE clients; invalid → `400`, duplicate → `409`.
 There is **no `serverHost` field** (plan auto-server-address): the address the device dials is the server's own
 auto-detected WAN address (`GET /api/server/address` below), with the request's `Host` header only as a last resort —
 old clients/UIs sending the field are ignored. (Plan server-controlled-dns: the old `dns` body field is gone — clients
-no longer carry resolver settings; a stray `dns` key in the request is ignored like any unknown property.)
+no longer carry resolver settings; a stray `dns` key in the request is ignored like any unknown property. There is no
+network field either — every client belongs to the single `default` network.)
 
 Response `201 application/json` — a **one-time join link**, not the config (the private key never reaches the admin
 UI or the clipboard anymore):
@@ -145,18 +102,23 @@ and `source` is `none` — the POST above then falls back to the request's `Host
 warning. Unauthenticated → `401`. Changes (detection completing, a new egress IP) are pushed live as an `address`
 event on `GET /api/events`.
 
-### GET /api/server/mesh — self-node status (admin)
+### GET /api/server/mesh — self-node + embedded exit status (admin)
 
-Source: the task-02 `SelfNodeState` holder + this host's live mesh bind (`WebServer.MeshPortSnapshot`). Whether the
-server's embedded self-node is on the mesh and where its admin UI answers (plan server-mesh-web-ui):
+Source: the task-02 `SelfNodeState` holder + this host's live mesh bind (`WebServer.MeshPortSnapshot`) for the
+self-node, and the task-04 `ExitNodeState` holder for the always-on embedded exit node (plan server-mesh-web-ui,
+server-embedded-exit-node step 2.3):
 
 ```json
-{ "state": "up", "overlayIp": "100.64.0.x", "port": 8787 }
+{ "state": "up", "overlayIp": "100.64.0.x", "port": 8787,
+  "exit": { "state": "up", "overlayIp": "100.64.0.y" } }
 ```
 
 `state` is `up` | `starting` | `disabled`; `overlayIp` and `port` are present **only while up** (null-omission
 convention) — a starting/disabled node has no serving address, and the mesh listener binds only after registration.
-The UI's "Mesh access" card renders this; same token gate as every other `/api` route (`401` without it).
+`exit.state` is `up` | `starting` | `disabled` for the embedded exit node; `exit.overlayIp` appears only while up,
+`exit.reason` only while disabled (why the exit is unavailable — no `/dev/net/tun`, refused join, NAT/iptables
+failure, …). Read-only — no control surface exists for the exit. The UI's "Mesh access" card renders both;
+same token gate as every other `/api` route (`401` without it).
 
 ### GET /join/{token} — join page (public)
 
@@ -180,19 +142,18 @@ Clients import via `ClientConfig.FetchAsync(url)` (Core): it normalizes a bare p
 the server web ui". A new client pointed at an old server gets the same `404` — the error reads as a hint to update
 the server or import a config file.
 
-### GET /api/networks/{id}/clients — configured clients (IClientAdmin.GetClients + live presence)
+### GET /api/clients — configured clients (IClientAdmin.GetClients + live presence)
 
-Source: `IClientAdmin.GetClients(id)` (clients.json, secrets stripped) merged with
-`INetworkRegistry.GetDevices(id)` (live presence, joined by `nodeIdHex`). Unknown id → `404`. Revoked clients stay
+Source: `IClientAdmin.GetClients()` (clients.json, secrets stripped) merged with
+`INetworkRegistry.GetDevices()` (live presence, joined by `nodeIdHex`). Revoked clients stay
 listed (audit) with `revoked: true` and no live fields.
 
 ```json
 { "clients": [ {
     "clientId": "c-9f2b7c",
     "name": "office-phone",
-    "networkId": "default",
     "online": true,
-    "overlayIp": "100.65.1.4",
+    "overlayIp": "100.64.0.9",
     "lastSeenUtc": "2026-09-16T04:40:00Z",
     "createdAtUtc": "2026-09-15T18:02:11Z",
     "revoked": false,
@@ -203,60 +164,32 @@ listed (audit) with `revoked: true` and no live fields.
 ```
 
 `online`/`overlayIp`/`lastSeenUtc`/`clientVersion`/`gateway`/`transport` come from the live session (false/""/omitted while
-offline); `createdAtUtc`/`revoked` come from the stored record. `gateway: true` marks an exit node. `transport`
+offline); `createdAtUtc`/`revoked` come from the stored record. `gateway: true` marks an exit node (the embedded
+`exit-node` row is always among them). `transport`
 (`ClientStatus.Transport`, plan tcp-data-transport) is `"udp"` or `"tcp"` for an ONLINE row — the effective data-plane
 transport, `"tcp"` while a TCP data-link is bound — and is null/omitted for offline rows. The admin SPA's clients table
 (`components/ClientsTable.tsx`) shows a small `tcp` badge next to the name of an online tcp row (udp rows show none). SSE
 `presence` events carry no transport — the UI refetches the clients list on each event.
 
-### DELETE /api/networks/{id}/clients/{clientId} — revoke (IClientAdmin.RevokeClient)
+### DELETE /api/clients/{clientId} — revoke (IClientAdmin.RevokeClient)
 
 Marks the record revoked and evicts the live session (the server closes the control connection and broadcasts
 `PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
 (re)registration is refused with `client revoked`.
 
-### GET /api/dns — DNS state (plan server-controlled-dns)
+### The /api/dns area — REMOVED
 
-The mesh's DNS is server-global and configured only here. `503` when the server was built without the DNS wiring
-(test-only). Response — nulls omitted as usual:
-
-```json
-{
-  "settings":  { "enabled": true, "port": 53, "useDoh": true, "dohUrl": "https://cloudflare-dns.com/dns-query" },
-  "endpoint":  { "ip": "100.64.0.1", "port": 53 },
-  "warnings":  [],
-  "counters":  { "queries": 1234, "answeredLocal": 42, "forwarded": 1190, "failed": 2 },
-  "doh":       { "errorCount": 0 },
-  "lastError": null
-}
-```
-
-- `settings` — the persisted `dns.json` values (`DnsSettings`; `plainUpstream?` appears when set).
-- `endpoint` — the value delivered to members: non-null only while the listener runs **and** a gateway is
-  registered in the default network (its overlay IP + the listen port); omitted otherwise.
-- `warnings` — human-readable advisories (e.g. "enabled but the listener is not running", "running but no endpoint
-  is served — no gateway is registered").
-- `counters` / `doh` / `lastError` — live listener stats; `doh` carries the upstream provider's error state
-  (`lastErrorAtUtc?`, `errorCount`, `lastErrorMessage?`), omitted while not running or DoH is off.
-
-### PUT /api/dns — save + apply at runtime
-
-Request body = the `settings` shape (full replace):
-
-```json
-{ "enabled": true, "port": 53, "useDoh": true, "dohUrl": "https://dns.google/dns-query", "plainUpstream": "1.1.1.1" }
-```
-
-Validation → `400`: `port` outside 1..65535; `useDoh: true` with a non-absolute/non-`https://` `dohUrl`;
-`plainUpstream` not an IPv4 `ip[:port]` (port defaults to 53; the message says what was wrong). The settings are
-**persisted first**, then the listener is (re)built; a bind failure (port in use, not root for 53) → `409` with the
-reason — the settings stay saved, the listener is down until the port is fixed. On success the new endpoint is
-pushed to the members as a `DnsPolicy` and the response is the updated state (GET shape).
+The mesh's DNS moved into the embedded exit node ([server.md](server.md#embedded-exit-node-embeddedexitnode)): its
+zone + DoH forwarding serve members on the exit node's overlay IP:53, the endpoint rides `Registered`/`DnsPolicy`,
+and the only configuration is the server's `--doh-url` / `IDNET_DOH_URL` provider override (a preset name or https
+URL; invalid values are refused at startup). The former listener-management endpoints (`GET/PUT /api/dns`,
+`<data>/dns.json`) are gone — `404`/`405` like the networks area; the mesh status (`GET /api/server/mesh`) and the
+exit node's `Dns` capability bit are where DNS health is read now.
 
 ### Backups — the in-server backup service (plan container-deploy)
 
-The server snapshots its own data directory (a `tar.gz` of the whole dir: `networks.json` with **every network's
-PSK**, `clients.json`, the gateway key, `dns.json`, `backups.json` — minus the backup
+The server snapshots its own data directory (a `tar.gz` of the whole dir: `networks.json` with the `default` network's
+PSK, `clients.json`, the embedded nodes' key files (`server-node.json`, `exit-node-key.json`), `backups.json` — minus the backup
 directory itself and stray `*.tmp`) on a schedule. These endpoints are the whole management surface; a backup is a
 **full credential dump**, so the download is Bearer-gated + `no-store`. All five answer `503` "backups are not
 wired on this server" when the service is not constructed (test-only — the shipped server always wires it).
@@ -375,7 +308,7 @@ release-upload-web-ui). Four event types, extensible later:
 
 ```
 event: presence
-data: {"joined":true,"networkId":"home-net","nodeIdHex":"9f2b…","name":"alice-laptop","overlayIp":"100.64.1.2"}
+data: {"joined":true,"nodeIdHex":"9f2b…","name":"alice-laptop","overlayIp":"100.64.1.2"}
 
 event: address
 data: {"host":"203.0.113.7","source":"http"}
@@ -396,7 +329,7 @@ with `status` `completed` | `failed` (`fileName` on success) and only fires whil
 
 The stream opens with a `: connected` comment line (flushed immediately so clients observe the stream as open before
 the first data), then a `: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle.
-Clients treat events as cache invalidation: on any `presence` event, refetch that network's devices; on a `backup`
+Clients treat events as cache invalidation: on any `presence` event, refetch the clients list; on a `backup`
 event, refetch `GET /api/backups`; on a `downloads` event, refetch `GET /api/downloads` (the payloads are enough for
 a toast meanwhile).
 
@@ -404,23 +337,22 @@ a toast meanwhile).
 
 | endpoint | method behind it |
 |---|---|
-| GET /api/networks, GET …/{id}, GET …/{id}/devices | `INetworkRegistry` |
-| POST/PATCH/DELETE /api/networks… | `INetworkAdmin` (T2 storage) |
-| POST /api/networks/{id}/clients, GET …/clients, DELETE …/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) + `JoinLinkStore` (mint/redeem) |
+| GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
+| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) + `JoinLinkStore` (mint/redeem) |
 | GET /join/{token}, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use) + revocation check via `IClientAdmin` |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
-| GET /api/server/mesh | `SelfNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — plan server-mesh-web-ui |
-| GET/PUT /api/dns | `DnsStore` (dns.json) + `DnsController` (live listener) + `INetworkRegistry` (endpoint = gateway presence); PUT pushes a `DnsPolicy` through the coordination server |
+| GET /api/server/mesh | `SelfNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`), plus `ExitNodeState.Current` for the `exit` object — plan server-mesh-web-ui + server-embedded-exit-node |
+| GET/PUT /api/dns | REMOVED — mesh DNS is the embedded exit node's `GatewayDns` (config = `--doh-url`/`IDNET_DOH_URL` only); the endpoint is derived per registration/push via `GatewayEndpointFor` |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} | `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |
 | GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `DownloadsState.Changed` |
 
-## DNS (track C, T6/T7 — rewritten by plan server-controlled-dns)
+## Mesh DNS (served by the embedded exit node — rewritten by plan server-embedded-exit-node)
 
-The listener is configured through `GET/PUT /api/dns` above (persisted `dns.json`, defaults: enabled, port 53, DoH
-on with Cloudflare) — the old `--dns` / `--dns-port` / `--dns-upstream` / `--dns-forward` serve flags are gone. It
-binds `0.0.0.0:<port>` and consumes `IDeviceDirectory.TryResolve(networkId, deviceName)` for the zone. Semantics:
+The zone + forwarding resolver is the embedded exit node's `GatewayDns` service ([server.md](server.md#embedded-exit-node-embeddedexitnode)):
+it binds the exit node's overlay IP:53 (traffic rides the tunnel — no new public ports) and consumes
+`IDeviceDirectory.TryResolve(deviceName)` for the zone. Semantics:
 
 - Case-insensitive on both the device name and the network label; the device-name part may be dotted
   (`alice.pc.work.idnet` finds the registered `alice-pc`) — both sides match through the same normalization
@@ -430,7 +362,9 @@ binds `0.0.0.0:<port>` and consumes `IDeviceDirectory.TryResolve(networkId, devi
 - **Collisions**: the server suffixes the later joiner's directory name with a short node id at registration
   (`dual`, `dual-a1b2c3`) — both stay resolvable, and the web UI shows the resolvable label.
 - **Offline = NXDOMAIN** (the lease may already be reused).
-- Names outside `*.idnet` are **forwarded to the upstream** (the DoH provider when `useDoh`, falling back to the
-  optional plain-UDP upstream, then SERVFAIL) — the server is a full resolver, not just a zone.
-- The **endpoint** (what members' resolvers are pointed at) is the *gateway's* overlay IP + the listen port, and it
-  exists only while a gateway is registered in the default network; the listener itself runs on the server host.
+- Names outside `*.idnet` are **forwarded over DoH** (default preset, overridable with `--doh-url`/`IDNET_DOH_URL`;
+  no plain-UDP upstream) — the exit node is a full resolver, not just a zone.
+- The **endpoint** (what members' resolvers are pointed at) is the exit node's overlay IP + 53, derived through
+  `GatewayEndpointFor` and delivered in `Registered.Dns` / network-wide `DnsPolicy` pushes (`GatewayPresenceChanged`);
+  it exists only while the exit node is registered with its DNS capability — a `:53` bind failure re-registers it
+  without the bit and the resolved endpoint becomes null (consumers fall back to local DoH).

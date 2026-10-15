@@ -28,8 +28,9 @@ generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
 
 ## Exit-node selection
 
-The phone **consumes** exit-nodes advertised by other mesh members (Linux clients running `--exit-node` — see
-[node-agent.md](../core/node-agent.md); the coordination server never joins the mesh); it cannot advertise one itself
+The phone **consumes** exit-nodes advertised by other mesh members (the server's always-on embedded exit node — see
+[server.md](../server/server.md#embedded-exit-node-embeddedexitnode) — plus Linux clients running `--exit-node`, see
+[node-agent.md](../core/node-agent.md)); it cannot advertise one itself
 (NAT from a phone is not supported). The chain-connection feature that preceded this was removed in its place: there are no more
 multi-hop profiles, and only split (apps allowlist) and full tunnel remain.
 

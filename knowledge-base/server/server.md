@@ -1,42 +1,44 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (also served on the mesh via an always-on embedded self-node), embedded DNS, and data-dir backups.
-tags: [server, coordination, registry, backups]
+description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (also served on the mesh via an always-on embedded self-node), an always-on embedded exit node (internet egress + mesh DNS), and data-dir backups.
+tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/opencode-qwen3.8-flash-next, at: 2026-10-15T16:33:07Z }
+generated: { by: agent/opencode, at: 2026-10-16T10:00:00Z }
 ---
 
 # Coordination server (`CoordinationServer`)
 
-Runs on the VPS. It is **not** a VPN concentrator — it never decrypts traffic. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI + embedded DNS. Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
+Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI. It also runs two **embedded mesh nodes**: the self-node (admin UI on the mesh) and the always-on **exit node** — the mesh's internet exit, which necessarily *decrypts the network's exit traffic* (and only that; see below). Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
-> **Multi-network + per-client (current):** the server hosts several independent networks — the implicit base network `default` (`100.64.0.0/16`, undeletable) plus created ones (own PSK, own `/24` in `100.65.0.0/16`), persisted via `NetworkStore` (`<data>/networks.json`). Every structure below is **per network** (`Net` holds its own `Members`, leases, and subnet cursor), and all of it — directory, broadcasts, punch hints, relay, whoami — is partitioned: a keypair joins one network per server, and cross-network relay is dropped.
->
-> **Clients** are managed through the web UI (`--web`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Registration admits a recorded node only if the record is not revoked, the pubkey matches, and the MAC verifies against the **network's PSK** (the config the UI generated carries that PSK). There is no per-client secret — the node key is the identity, the network PSK is the shared authorization + stealth key (stealth stays **per-network**: one `StealthBox` per network). **Every** network, `default` included, requires a record: an unrecorded keypair (or a register without a `Network` field — the removed legacy form) is refused everywhere. See [wire-protocol.md](../core/wire-protocol.md) and [web-api-contract.md](web-api-contract.md). The single-network walkthrough below describes the `default` network's shape — read it as "one `Net`".
+> **Single network (current):** the server hosts **exactly one** network — the implicit `default` (`100.64.0.0/16`, PSK persisted in `<data>/networks.json`). Network create/rename/delete are gone (`INetworkAdmin` deleted; `/api/networks*` answer 404/405), client routes are flat (`/api/clients`, [web-api-contract.md](web-api-contract.md)), and a `Register` naming anything but `default` is refused with `single-network server — re-import a config from the server web ui (network '…' is not hosted)`. An old `networks.json` with created rows still loads: the `default` row's PSK is used and the created rows are ignored with a logged warning (`networks file: ignored N created network row(s) …`) — restored old backups never crash the new build, but clients of a created network must re-import a config from the web UI (their PSK is no longer hosted). Everything below describes this one network's shape.
+
+> **Clients** are managed through the web UI (`--web`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Registration admits a recorded node only if the record is not revoked, the pubkey matches, and the MAC verifies against **the network's PSK** (the config the UI generated carries that PSK). There is no per-client secret — the node key is the identity, the network PSK is the shared authorization + stealth key (stealth stays a property of the shared PSK: one `StealthBox` per server). **Every** join requires a record: an unrecorded keypair (or a register without a `Network` field — the removed legacy form) is refused everywhere. See [wire-protocol.md](../core/wire-protocol.md) and [web-api-contract.md](web-api-contract.md).
 
 ## Lifecycle & ports
 
 ```csharp
 var store    = new NetworkStore(path /*null = in-memory*/, defaultPsk);
-var networks = store.Snapshot();
-var clients  = new ClientStore(clientsPath, tcpPort, udpPort,
-                               id => store.Snapshot().First(n => n.Id == id).Psk);
-var dns      = new DnsController(server, diag);           // the mesh's DNS listener (plan server-controlled-dns)
-var server   = new CoordinationServer(networks, tcpPort /*0=ephemeral*/, udpPort, clients.FindByNodeId,
-                                      dnsEndpoint: id => dns.EndpointFor(dnsStore.Current));
-server.GatewayPresenceChanged += netId =>
-    server.SendToNetwork(netId, new DnsPolicy { Dns = dns.EndpointFor(dnsStore.Current) }); // push on gateway join/leave
+var network  = store.Snapshot();                    // exactly one hosted network: 'default'
+var clients  = new ClientStore(clientsPath, network.Psk, tcpPort, udpPort);
+var server   = new CoordinationServer(network, tcpPort /*0=ephemeral*/, udpPort, clients.FindByNodeId,
+                                      dnsEndpoint: () => exitNode?.NodeIdHex is { } id ? server.GatewayEndpointFor(id) : null);
+server.GatewayPresenceChanged += () =>
+    server.SendDnsPolicy(dnsEndpoint?.Invoke());    // network-wide push on gateway join/leave (plain event, no network id)
 server.Start();                 // binds TCP listener + starts accept loop and UDP relay loop
-dns.Apply(dnsStore.Current);    // (re)start the listener from dns.json; a bind failure is reported, not fatal
+selfMesh = SelfMeshNode.Launch(...);   // always-on embedded self-node (admin UI on the mesh)
+exitNode = EmbeddedExitNode.Launch(...); // always-on embedded exit node — the mesh's internet exit + mesh DNS
 // ... server.TcpPort / server.UdpPort expose the actual bound ports ...
-await dns.DisposeAsync();
+await exitNode.DisposeAsync();  // the exit leaves the mesh first (clean PeerLeft), then the rest
 await server.DisposeAsync();    // cancels loops, stops listeners
 ```
 
 The `dnsEndpoint` resolver stamps `Registered.Dns` at (re)registration — the endpoint (gateway overlay IP + port)
-exists only while a gateway is registered in the `default` network; `GatewayPresenceChanged` fires when that state
-flips so the binary can push a `DnsPolicy`. Details: [web-api-contract.md](web-api-contract.md) (`/api/dns`) and
+is derived through **`GatewayEndpointFor`** keyed on the embedded exit node's id (the ONE derivation shared with
+`OnSelectGateway`'s per-client fallback) and exists only while that gateway is registered; `GatewayPresenceChanged`
+(a plain event now — there is no network dimension) fires when that state flips so the binary can push a
+`DnsPolicy` network-wide. A DNS bind-failure degrade on the exit node re-registers it without the capability, which
+resolves the endpoint to null the same way. Details: [web-api-contract.md](web-api-contract.md) and
 [deploy-run.md](../guides/deploy-run.md) (DNS section).
 
 **Per-client exit-node preference.** A client may send a `select-gateway` control message with its preferred
@@ -88,6 +90,55 @@ the same routes and token gate as on loopback ([mesh-access](../guides/mesh-acce
   `DeviceAllow=/dev/net/tun rw`). Anything missing (no tun, refused join, 15 s registration timeout) degrades gracefully:
   a `[mesh-ui] self-node unavailable — <reason>` journal line and coordination untouched.
 
+## Embedded exit node (`EmbeddedExitNode`)
+
+The server **always** joins its own mesh a second time, in the **exit role** (plan server-embedded-exit-node — there
+is no flag or toggle; the removal of the earlier flag-coupled built-in gateway in `f1a6e45` was deliberately reversed).
+A full [node-agent](../core/node-agent.md) (`MeshNode`) runs inside the `idnet-server` process beside the self-node,
+registers as device **`exit-node`** with `Register.Gateway=true`, and makes the server host the mesh's internet exit:
+full-tunnel members' non-mesh frames ride client → server public socket → relay → loopback data-link → embedded
+node → TUN → MASQUERADE → WAN; return traffic re-enters via conntrack.
+
+- **Identity.** `<data>/exit-node-key.json` (mode 0600 atomic write, the `SelfIdentity` pattern) holds the exit
+  node's X25519 private key — credential material, inside the data dir so backups carry it. The record is ensured
+  through `ClientStore.EnsureClient` (first run mints a device record named `exit-node`; an active name-holder
+  forces one suffixed retry like the self-node's, and the winning name is persisted). The loader never overwrites
+  a corrupt file; revocation recovery re-runs `EnsureClient` with the persisted keypair (same node id and IP).
+- **Transport.** Relay-only **tcp data-link over loopback** (`DataTransport.Tcp`, like the self-node) — its endpoint
+  must never be direct-targetable, and loopback candidates are already skipped by peers. No new ports: `:53` rides
+  the tunnel. TUN name pattern `idnetE%d` (distinct from a client's `idnet%d` and the self-node's `idnetS%d`).
+- **Host shape + NAT.** `GatewayIface` (`src/IdNet.Server/Net/GatewayIface.cs`) applies the exit variant's address +
+  overlay-subnet route only — never a default route or DNS — and `ExitNode.SetupNat()` (idempotent `IDNET`/`IDFWD`
+  iptables chains, MASQUERADE over `100.64.0.0/10`) runs after the overlay IP is up. An iptables failure is logged,
+  not fatal: exit egress is non-functional but the node stays registered (diagnosable). `ip_forward=1` is persisted
+  at install time in `/etc/sysctl.d/90-idnet.conf` (`scripts/install-service-linux.sh server`), so a reboot restores
+  forwarding; NAT re-applies at every startup.
+- **Mesh DNS.** The node serves `GatewayDns` on its overlay IP:53 — `*.idnet` from its directory view, foreign names
+  via DoH (default preset, overridable with `--doh-url`/`IDNET_DOH_URL`; a value that is neither is refused at
+  startup). A bind failure (port held, permission) **degrades**: the node re-registers without the DNS capability
+  (directory `Dns=false`) while keeping exit egress, and the network-wide `DnsPolicy` resolves to null so consumers
+  fall back to local DoH.
+- **Stealth.** The node holds the network PSK; under a stealth network the relay path opens/re-seals frames for the
+  plain-on-loopback gateway, so it receives members' frames either way (pinned by a test: a stealth client reaches
+  the embedded exit over the relay).
+- **IP reassignment.** The node watches `MeshNode.OverlayIp` (the client Engine's discipline): a (re)registration
+  that assigns a new address re-applies the host shape, re-binds `GatewayDns` and re-registers, so the directory
+  endpoint stays truthful. Restart re-registration gets the previous overlay IP back (lease persistence seeds the
+  allocator).
+- **Status.** Read-only via `GET /api/server/mesh`'s `exit` object (`state`: up/starting/disabled, `overlayIp` while
+  up, `reason` when disabled) — [web-api-contract.md](web-api-contract.md). No control surface exists.
+- **Never fatal.** Every failure path (no `/dev/net/tun`, refused join, registration timeout, NAT failure, `:53`
+  bind failure) logs an `[exit-node]` reason and leaves coordination and the self-node running.
+- **Revocation consequence.** Revoking the `exit-node` device record evicts the live session and the mesh loses its
+  exit until the record is re-added (recovery re-uses the persisted keypair — same node id and IP).
+- **Trust note.** Opening full-tunnel frames is the essence of the exit role: the server now decrypts the network's
+  **exit** traffic (and sees DNS queries). Peer-to-peer traffic stays end-to-end — the server holds no peer session
+  keys, only its own exit-node identity. [security-and-limitations.md](../core/security-and-limitations.md).
+
+External exit nodes keep working alongside the embedded one — `idnet-client-linux --exit-node` on any host is just
+another gateway in the directory (see [node-agent.md](../core/node-agent.md#multiple-exit-nodes--selection)); a
+deployment that wants a blind server simply doesn't use the embedded exit for full tunnel (the node still exists).
+
 ## Registry
 
 In-memory, guarded by `_gate`:
@@ -106,7 +157,7 @@ uint _nextIp;   // monotonic counter into 100.64.0.0/16
 Sequential from a counter, **seeded from persisted assignments** at startup:
 ```csharp
 // On construction: seed _nextIp past any existing lease so new clients never collide
-foreach (var (_, ip) in assignedIps?.Invoke(netId) ?? [])
+foreach (var (_, ip) in assignedIps?.Invoke() ?? [])
     if (TryParseOverlay(ip, out var n) && n > _nextIp) _nextIp = n;
 
 uint n = ++_nextIp;                       // first assignment → 100.64.0.1
@@ -116,15 +167,14 @@ A re-registering member (same `nodeIdHex`) keeps its previously assigned IP (`Ad
 
 ### Static IP lease persistence
 
-After allocating an IP at registration, the server calls `_persistAssignedIp(networkId, nodeIdHex, ip)` (wired to `ClientStore.SetAssignedIp`) so the assignment survives restarts and long disconnections. At startup, `assignedIps` (wired to `ClientStore.GetAssignedIps`) seeds each network's allocator past existing leases. The persistence lives in `<data>/clients.json` alongside the client records.
+After allocating an IP at registration, the server calls `_persistAssignedIp(nodeIdHex, ip)` (wired to `ClientStore.SetAssignedIp`) so the assignment survives restarts and long disconnections. At startup, `assignedIps` (wired to `ClientStore.GetAssignedIps`) seeds the allocator past existing leases. The persistence lives in `<data>/clients.json` alongside the client records.
 
 ## Registration flow
 
-1. Node sends `Register{NodeIdHex, PubKeyHex, Hostname, AuthMac, Network}` over TCP (the control stream may be plain or stealth-box sealed under some network's key — the server sniffs the first frame and follows the client's mode).
-2. `netId = Network` (REQUIRED — a register without it is refused: `registration without a network is not supported (legacy client) — import a fresh config from the server web ui`). The server resolves membership:
-   - **Unknown network**: reject `unknown network '…'`.
-   - **Recorded client** (a `clientLookup(netId, NodeIdHex)` record exists — wired from `ClientStore.FindByNodeId`): admit only if the record is **not revoked** (`client revoked (c-…)`), the **pubkey matches** (`key mismatch for client c-…`), and the MAC verifies against the **network's PSK** (`VerifyNetworkMac(net.Psk, …)`; the generated config carries exactly that PSK).
-   - **Unrecorded on ANY network** (the `default` network included): reject `unknown client for network '…' — add it via the web ui`. The legacy unrecorded shared-PSK path is removed.
+1. Node sends `Register{NodeIdHex, PubKeyHex, Hostname, AuthMac, Network}` over TCP (the control stream may be plain or stealth-box sealed under the network's key — the server sniffs the first frame and follows the client's mode).
+2. `netId = Network` (REQUIRED — a register without it is refused: `registration without a network is not supported (legacy client) — import a fresh config from the server web ui`). The server then pins the network: **anything other than `default`** is refused (`single-network server — re-import a config from the server web ui (network '…' is not hosted)`). Membership resolution:
+   - **Recorded client** (a `clientLookup(NodeIdHex)` record exists — wired from `ClientStore.FindByNodeId`): admit only if the record is **not revoked** (`client revoked (c-…)`), the **pubkey matches** (`key mismatch for client c-…`), and the MAC verifies against **the network's PSK** (`VerifyNetworkMac(net.Psk, …)`; the generated config carries exactly that PSK).
+   - **Unrecorded**: reject `unknown client for network 'default' — add it via the web ui`. The legacy unrecorded shared-PSK path is removed.
    Any failure ⇒ a `RegisterRejected{Reason}` is sent and the connection closed (never a silent hang).
 3. Create-or-reuse the `Member`, bind its live `ControlConn`.
 4. Reply `Registered{AssignedIp, Peers[], …, DataToken}` — a snapshot of everyone *except* the newcomer, plus a fresh 32-byte data-link token (hex) that replaces the previous registration's (omitted when data-links are disabled — see [TCP data-links](#tcp-data-links)).
@@ -135,8 +185,9 @@ On TCP disconnect (`HandleControlAsync` finally), the member is removed and `Pee
 ## Backups (data-dir snapshot, web-UI managed)
 
 `idnet-server` wires a **`BackupService`** (`src/IdNet.Server/Backup/BackupService.cs`) over the data dir. A backup is a
-single **tar.gz snapshot** of the whole credential-bearing data dir — `networks.json` (incl. every network's PSK),
-`clients.json`, `dns.json`, and the `backups.json` manifest —
+single **tar.gz snapshot** of the whole credential-bearing data dir — `networks.json` (incl. the `default` network's
+PSK), `clients.json`, the embedded nodes' key files (`server-node.json`, `exit-node-key.json`), and the `backups.json`
+manifest —
 **minus the backup directory itself** (so a snapshot never nests its predecessors). It is a **full credential
 dump**: restoring it is restoring the entire server's identity, so the download is Bearer-gated and served
 `no-store`. The tar is written by the dependency-free **`TarGz`** writer (`src/IdNet.Server/Backup/TarGz.cs`, ustar
@@ -176,17 +227,17 @@ switch (env.Type) {
 `RelayTo` looks up `FindByNodeId(dstId)` and hands the original datagram to `Deliver(target, datagram)`: the target's [data-link](#tcp-data-links) when one is bound (non-blocking enqueue), else `_udp.Send(datagram, target.ObservedUdp)`. If the destination has neither, the frame is dropped (it will be re-sent once endpoints propagate). Because relay also reveals the sender's address, `RecordObserved` runs on every relayed frame too.
 
 ### Endpoint propagation
-When a member's observed UDP endpoint becomes newly known or changes, `RecordObserved` **re-broadcasts** its directory entry as `PeerJoined`. That is how peers learn reachable addresses and can switch from relay to direct — no extra message type needed. When the endpoint changed from a previously KNOWN one (not a first observation), it additionally fans out exactly ONE `PunchHint{FromNodeIdHex, Endpoints=[observed]}` to same-network members with live control connections — never self-directed; the in-lock "changed" comparison is the dedupe, so steady-state WhoAmI probes stay silent. Clients append the hint's endpoints and opportunistically re-handshake, which un-sticks peers blackholing a stale candidate after a member restarts (plan stale-endpoint-handshake-deadlock).
+When a member's observed UDP endpoint becomes newly known or changes, `RecordObserved` **re-broadcasts** its directory entry as `PeerJoined`. That is how peers learn reachable addresses and can switch from relay to direct — no extra message type needed. When the endpoint changed from a previously KNOWN one (not a first observation), it additionally fans out exactly ONE `PunchHint{FromNodeIdHex, Endpoints=[observed]}` to the network's members with live control connections — never self-directed; the in-lock "changed" comparison is the dedupe, so steady-state WhoAmI probes stay silent. Clients append the hint's endpoints and opportunistically re-handshake, which un-sticks peers blackholing a stale candidate after a member restarts (plan stale-endpoint-handshake-deadlock).
 
-### Stealth (per-network)
-With anti-DPI stealth enabled, control TCP and UDP datagrams are sealed (see [PROTOCOL.md](../core/PROTOCOL.md)). The server does not know which key sealed an incoming datagram (a sealed envelope carries no network id), so `TryParseAnyNetwork` tries the plain magic first, then each **network's** `StealthBox` in turn — an AEAD open under the wrong key is cryptographically negligible. There is exactly one box per network (keyed from the shared network PSK), so the cost is O(networks) per datagram. This is why stealth is per-network, not per-client: every client of a network shares its PSK, so a peer can open another peer's sealed datagram.
+### Stealth (the shared PSK)
+With anti-DPI stealth enabled, control TCP and UDP datagrams are sealed (see [PROTOCOL.md](../core/PROTOCOL.md)). The server does not know which key sealed an incoming datagram (a sealed envelope carries no network id), so `TryParseAnyNetwork` tries the plain magic first, then the hosted network's `StealthBox` — an AEAD open under the wrong key is cryptographically negligible. There is exactly one box (keyed from the shared network PSK), so the cost is O(1) per datagram. This is why stealth is a property of the shared PSK, not of individual clients: every client of the network shares its PSK, so a peer can open another peer's sealed datagram.
 
 ## TCP data-links
 
 Plan tcp-data-transport: a node running the **tcp** transport carries all its data-plane frames over a second TCP connection to the control port instead of UDP; the server relays them exactly like UDP datagrams. Wire format and refusal rules: [PROTOCOL.md](../core/PROTOCOL.md#tcp-data-link-optional-data-plane-transport); client side: [node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link).
 
 - **Capability.** `OnRegister` mints `Member.DataToken` (32 random bytes) on every registration and sends it lowercase-hex in `Registered.DataToken`. The ctor's `enableDataLink` (default `true`) = `false` reproduces a pre-feature server: no token, every hello refused — clients then stay on UDP.
-- **Accept** (`AcceptDataLinkAsync`). A `DataLinkHello` is honoured only as the FIRST frame of a connection (after any other frame → close). The node is looked up across all networks and the token compared with `CryptographicOperations.FixedTimeEquals` against the current registration's; unknown node / mismatch / non-hex / disabled → diag `data-link: … refused — …` and close (no reply). Success → `DataLinkAccepted` written through the connection's mode-aware stream (sealed when the hello was), then the connection leaves the control loop.
+- **Accept** (`AcceptDataLinkAsync`). A `DataLinkHello` is honoured only as the FIRST frame of a connection (after any other frame → close). The node is looked up by its id in the (single) member store and the token compared with `CryptographicOperations.FixedTimeEquals` against the current registration's; unknown node / mismatch / non-hex / disabled → diag `data-link: … refused — …` and close (no reply). Success → `DataLinkAccepted` written through the connection's mode-aware stream (sealed when the hello was), then the connection leaves the control loop.
 - **Bind** (`DataLinkLoopAsync`). The link replaces (and closes) any previous link of that member and clears `ObservedUdp`; when an endpoint was known, `PeerJoined` is re-broadcast so peers drop the stale UDP address. The member's `DataLink` object owns a bounded `Channel` (1024 frames, `DropOldest`) and a single writer task (`DataLinkFraming.WriteAsync` on the raw socket) — enqueue never blocks, so a stalled consumer only loses its OWN oldest frames and never stalls relay to other members.
 - **Read loop.** Raw `DataLinkFraming.ReadAsync` frames; each refreshes `LastSeenUtc`; `TryParseAnyNetwork` (plain or any network's stealth box); a `srcId` other than the bound node → dropped (anti-spoof); `WhoAmI` ignored; everything else → `RelayTo` + `AccountExitTraffic`, i.e. the UDP default branch incl. the same-network check. EOF / protocol error / reset → unbind (only if still the current link).
 - **Teardown.** `RemoveMember` (leave, presence reap, revoke/eviction) and `DisposeAsync` close the member's link.
@@ -198,9 +249,9 @@ A node sends `PunchRequest{ToNodeIdHex}`; the server forwards a `PunchHint` (car
 
 ## Concurrency & robustness notes
 - Registry mutations take `_gate`; broadcasts (`SafeSendAsync`) swallow per-peer send failures (a vanished peer is cleaned up by its own read loop).
-- The server holds no session keys — relayed bytes are opaque ciphertext.
-- **Single instance; the member directory is in-memory**: networks (ids, subnets, **PSKs**) persist in
-  `networks.json` across restarts (and are covered by [backups](#backups-data-dir-snapshot-web-ui-managed)),
+- The server holds no peer session keys — relayed bytes between members are opaque ciphertext. Its embedded exit node holds its OWN identity and necessarily opens the network's exit traffic (see [security-and-limitations.md](../core/security-and-limitations.md)).
+- **Single instance; the member directory is in-memory**: the hosted network's PSK persists in
+  `networks.json` across restarts (and is covered by [backups](#backups-data-dir-snapshot-web-ui-managed)),
   but the live member directory, leases and punch hints do not — a restart forces all nodes to re-register and
   re-handshake.
 
@@ -210,5 +261,5 @@ The server raises `event Action<MeshPresence>` on genuine membership transitions
 
 ## Device naming & the initial roster
 
-A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`) — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.<network>.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster.
+A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`) — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.default.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster.
 

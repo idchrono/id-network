@@ -34,7 +34,7 @@ sources:
 
 # Purpose
 
-A mesh device behind an exit node can already reach the *mesh* and (via NAT through that gateway) the internet — but not the **physical LAN** sitting behind the gateway's WAN interface (the VM running `idnet-client-linux --exit-node`, a NAS, printers). This feature lets each gateway declare which CIDRs are its local LAN; every client then routes matching destinations to *that* gateway and, under the LOCAL-default base ([local exit node](local-exit-node.md)), pulls those subnets into the tunnel so they actually traverse it.
+A mesh device behind an exit node can already reach the *mesh* and (via NAT through that gateway) the internet — but not the **physical LAN** sitting behind the gateway's WAN interface (the VM running `idnet-client-linux --exit-node`, a NAS, printers). This feature lets each gateway declare which CIDRs are its local LAN; every client then routes matching destinations to *that* gateway and, under the LOCAL-default base ([local exit node](local-exit-node.md)), pulls those subnets into the tunnel so they actually traverse it. The server's embedded exit node is not a candidate here: it advertises no LAN subnets (there is no desktop routing surface on the server), so LAN access always needs an **external** gateway running the client's exit role.
 
 v1 scope: **Linux desktop full-tunnel clients** (the only platform with a working local-exit router). macOS/Windows refuse subnet installation by name and degrade cleanly; split-mode routes and other platforms are deferred to v2 ([plan](../../../plans/features/exit-node-lan-access.md)).
 

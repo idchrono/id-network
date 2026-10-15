@@ -32,7 +32,7 @@ public class SelfMeshWiringTests : IDisposable
 
     // The production store wiring minus the files that don't matter here: in-memory networks ("default" holds our PSK), clients.json inside the data dir.
     private NetworkStore Networks() => new(null, Psk);
-    private ClientStore Clients(NetworkStore networks) => new(Path.Combine(_dataDir, "clients.json"), 7443, 7443, id => networks.Snapshot().First(n => n.Id == id).Psk);
+    private ClientStore Clients(NetworkStore networks) => new(Path.Combine(_dataDir, "clients.json"), networks.Snapshot().Psk);
 
     /// <summary>A server wired like Program.cs (clientLookup), on ephemeral loopback ports — the fixture pattern of ClientSplitIntegrationTests.</summary>
     private static CoordinationServer MakeServer(NetworkStore networks, ClientStore clients)
@@ -64,7 +64,7 @@ public class SelfMeshWiringTests : IDisposable
         Assert.NotNull(ip); // Up always carries the assigned IP
 
         // The roster task 03 renders (INetworkRegistry.GetDevices): our device online in "default" with exactly that overlay IP. Fresh dir → no name collision, so it is the base name from task 01.
-        var self = server.GetDevices("default").FirstOrDefault(d => d.Name == "idnet-server");
+        var self = server.GetDevices().FirstOrDefault(d => d.Name == "idnet-server");
         Assert.NotNull(self); // registered under the identity's device name in network 'default'
         Assert.True(self.Online, "self-node member is not online on its own coordination server");
         Assert.Equal(ip!.ToString(), self.OverlayIp);
@@ -84,7 +84,7 @@ public class SelfMeshWiringTests : IDisposable
 
         // The admin surface on the same live registry/stores — "server keeps serving" is proven over real HTTP, not just an object still alive.
         const string token = "selfmesh-degraded-token";
-        await using var web = new WebServer(new WebOptions(0, token, server, networks, clients));
+        await using var web = new WebServer(new WebOptions(0, token, server, clients));
         web.Start();
 
         // Simulated missing /dev/net/tun: the factory throws exactly what LinuxTun would throw without root/CAP_NET_ADMIN.
@@ -97,12 +97,12 @@ public class SelfMeshWiringTests : IDisposable
 
         // The failure happened before any join: identity was persisted (bootstrap ran), but no member named idnet-server is online.
         Assert.True(File.Exists(Path.Combine(_dataDir, "server-node.json")));
-        Assert.DoesNotContain(server.GetDevices("default"), d => d.Name == "idnet-server" && d.Online);
+        Assert.DoesNotContain(server.GetDevices(), d => d.Name == "idnet-server" && d.Online);
 
         // … and the server + web API are unaffected: same route WebApiTests pins shapes on answers 200 with the token.
         using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        using var res = await http.GetAsync("/api/networks");
+        using var res = await http.GetAsync("/api/clients");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode); // coordination + admin surface keep serving despite the self-node failure (AC: never fatal)
     }
 

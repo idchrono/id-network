@@ -13,15 +13,15 @@ Honest assessment of what idnet currently protects and what it does **not**. Rea
 
 ## Trust model (as implemented)
 
-- **The per-network PSK** is the root authorization + stealth secret of its network. Anyone who knows it can MAC a join into that network; anyone without it cannot register (`Membership.VerifyMac` rejects them). Networks on one server don't share secrets.
+- **The network PSK** is the root authorization + stealth secret of the (single) hosted network. Anyone who knows it can MAC a join into that network; anyone without it cannot register (`Membership.VerifyMac` rejects them).
 - **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the server admits a join only if the record for `(network, nodeId)` exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](../server/server.md)). The removed legacy form — a locally generated keypair joining on the shared PSK alone — no longer exists.
 - **Nodes trust their long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](crypto-and-handshake.md)).
-- **The server is trusted for coordination but not for confidentiality** — it only ever handles ciphertext and metadata. It can, however, see *who talks to whom* and control directory/endpoint data (see below).
+- **The server is trusted for coordination, and — since the always-on embedded exit node — for the network's exit traffic.** It relays member-to-member frames as opaque ciphertext and holds no peer session keys; but it runs the mesh's default internet exit, and opening full-tunnel frames is the essence of the exit role: the server decrypts the network's **exit** traffic (and sees its DNS queries) — unconditionally, not behind a toggle. Peer-to-peer traffic stays end-to-end; the server gains its own node identity (the exit node's keys), not anyone else's. It can, however, always see *who talks to whom* and control directory/endpoint data (see below).
 
 ## What the data plane does protect
 
 Between two nodes that completed a handshake:
-- **Confidentiality & integrity of every packet**, end-to-end (ChaCha20-Poly1305; server relays opaque bytes).
+- **Confidentiality & integrity of every packet**, end-to-end (ChaCha20-Poly1305; the server relays opaque bytes — except frames addressed to the embedded exit gateway, which the exit role opens by definition: see the trust model).
 - **Peer authentication** on session completion — an attacker lacking the right static keys can't establish a working session.
 - **Forward secrecy per handshake** from ephemeral X25519 (`ee`, `es`).
 - **Replay protection**: counter bound into each frame's AEAD + 64-frame sliding window.
@@ -45,14 +45,14 @@ A node's public endpoint is whatever UDP source address the server observed (`Wh
 `PunchRequest`/`PunchHint` provide simultaneous-open signaling and relay covers failures, but there's no full ICE / port-prediction — symmetric-NAT pairs typically fall back to relay (slower, server sees traffic volume). `Ping`/`Pong` keepalive and direct-path confirmation are now dispatched in the agent: idle session-ready peers get an encrypted empty-`Data` probe (proves path *and* keys), a handshake-in-flight peer gets plaintext Pings; stale sessions (no authenticated reply for 3× the keepalive interval while sending) are torn down and re-handshaked.
 
 ### Server is a single point of failure & metadata sink
-- Network definitions (IDs, PSKs, subnets) persist in `networks.json` and client records (node key fingerprints, revocation) in `clients.json`; **live membership is still in-memory** — a restart forces every node to re-register and re-handshake, but recorded clients reconnect with the same config and are admitted from the persisted record.
-- The server (and anyone watching it) sees connection timing and which members exchange traffic — standard VPN-metadata caveat for any relay/coordination design.
+- Network definitions (the single `default` network's PSK) persist in `networks.json` and client records (node key fingerprints, revocation) in `clients.json`; **live membership is still in-memory** — a restart forces every node to re-register and re-handshake, but recorded clients reconnect with the same config and are admitted from the persisted record. The embedded exit node re-registers from its persisted keypair (`<data>/exit-node-key.json`) with its previous overlay IP.
+- The server (and anyone watching it) sees connection timing and which members exchange traffic — standard VPN-metadata caveat for any relay/coordination design. It also sees the plaintext of the network's exit traffic (the embedded exit role — see the trust model) and every member's DNS queries.
 
 ### Data-plane DoS surface
 Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate limiting or proof-of-work on `WhoAmI`/relay requests, so a spammer can burn server send bandwidth toward recorded endpoints (bounded amplification — frames aren't enlarged). Registration has no throttling either. The embedded DNS server has a small per-connection buffer bound but no rate limiting, and the web API has none at all (mitigation: don't expose it beyond localhost).
 
 ### Scope limits
-- **IPv4 only** (`ExtractDestination` reads an IPv4 header; overlays are `100.64.0.0/16` + `100.65.x.0/24` per network).
+- **IPv4 only** (`ExtractDestination` reads an IPv4 header; the overlay is `100.64.0.0/16`).
 - Advertised LAN subnets ([lan-subnet-access](../features/exit-routing/lan-subnet-access.md)) are **self-declared by the gateway and not covered by the membership MAC** — same trust level as the `Gateway` flag itself: a compromised or misconfigured gateway can advertise any CIDR, and clients will route matching traffic into its tunnel. The LanCidr policy bounds this to explicit /8-or-narrower non-overlay CIDRs; it is an operator-trust feature, not a verified one.
 - Linux and macOS nodes for the real TUN path (Windows not implemented); tests use in-memory loopback TUNs.
 
@@ -80,19 +80,19 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
   to the server, so the mitigations above apply unchanged. A running desktop instance only imports a handed-off link
   (no auto-connect), so a link tap can never yank a live session.
 
-### DNS (server-controlled)
+### DNS (served by the embedded exit node)
 
-- The zone answers from the **live directory**: anyone reaching the UDP port can enumerate *online* device names (hostnames — potentially identifying) and their overlay IPs, per network. Offline members are NXDOMAIN. This grants no join or talk (that still requires the network PSK), but treat the DNS port as "reveals who is online and under what name".
-- The server is now a **full resolver**: members' resolvers are pointed at it (the endpoint is delivered in
-  `Registered`/`DnsPolicy`), and foreign names are forwarded to the upstream (DoH by default). The VPS therefore
-  sees every member's queries in plaintext — the same trust level as the exit node seeing tunneled traffic; only
-  run the DNS-enabled server where you trust the host. Member→server queries ride the encrypted mesh (to the
-  gateway's overlay IP); the server→provider leg is DoH (TLS) by default.
+- The zone answers from the **live directory**: anyone reaching the :53 port can enumerate *online* device names (hostnames — potentially identifying) and their overlay IPs. Offline members are NXDOMAIN. This grants no join or talk (that still requires the network PSK), but treat the DNS port as "reveals who is online and under what name". In practice the port rides the tunnel only (the exit node binds its overlay IP, not a public interface).
+- The mesh's DNS **full resolver runs inside the server process now** (the embedded exit node, [server.md](../server/server.md#embedded-exit-node-embeddedexitnode)): members' resolvers are pointed at its overlay IP:53 (the endpoint is delivered in `Registered`/`DnsPolicy`), and foreign names are forwarded to the upstream (DoH by default, provider overridable via `--doh-url`/`IDNET_DOH_URL`). The server therefore sees every member's queries in plaintext — unconditionally now, the same trust level as the exit traffic itself. Member→server queries ride the encrypted mesh; the server→provider leg is DoH (TLS) by default.
 
-### Multi-network isolation
+### Exit-traffic trust (embedded exit node)
 
-- Server-side isolation (directory, join/leave broadcasts, punch hints, relay, `whoami`) is per-network and enforced: a node keypair can join **one** network per server, and the relay drops cross-network frames (src and dst must share a network).
-- The **data plane itself is not partitioned by network** — it authenticates by static key, not by membership. Two nodes from different networks could still complete a direct handshake if they learned each other's public keys and endpoints out of band (e.g. via a shared exit node or VPS). Multi-network is therefore *management and routing* isolation (who is listed, who may join, what the server forwards), not a cryptographic boundary between groups that distrust each other's endpoints. For that, run separate servers.
+- The server hosts the mesh's always-on exit: it decrypts full-tunnel frames (NAT egress out its public IP) and serves mesh DNS. There is no off switch — a deployment that needs a blind coordination server must run one that never carries exit duty, i.e. keep coordination off untrusted exit duty entirely or accept the exposure. The previous design ("internet exit is a client duty — run an exit-role client on any trusted egress host") remains available for exactly that case: an external `idnet-client-linux --exit-node` still works alongside the embedded one, and full-tunnel clients can prefer it — but the embedded exit is registered regardless.
+
+### Single network
+
+- The server hosts exactly one network (`default`, `100.64.0.0/16`): network creation/renaming/deletion are removed, so there is no per-network partitioning left to reason about — one directory, one relay set, one stealth box. What was "per-network isolation" is now simply "the server's boundary": a node keypair joins THE network or is refused.
+- The **data plane itself is not partitioned by anything** — it authenticates by static key, not by membership. Two nodes could still complete a direct handshake if they learned each other's public keys and endpoints out of band. Isolation between groups that distrust each other therefore requires separate servers (unchanged semantics, just no multi-network layer pretending otherwise).
 
 ## Roadmap to close these gaps
 Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and the unrecorded legacy join path is removed — the remaining gap is signed certs and member-to-member ACLs) · endpoint verification via control channel · bind handshake transcript into transport keys / first-frame AAD · full ICE hole-punching with port prediction · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · rate limiting on the server's UDP/DNS surface · web UI hardening (HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.

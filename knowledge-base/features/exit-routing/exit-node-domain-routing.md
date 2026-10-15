@@ -34,7 +34,7 @@ sources:
 
 # Purpose
 
-With several gateways in the mesh (e.g. an RU node and a EU node), let one full-tunnel client leave through different exit-nodes by destination domain — `*.ru` out the RU node, everything else out a persisted default. Settings are machine-local ([routing.json](routing-settings.md)), editable from web UI or CLI (`exit-rules …`), and hot-reloaded into live sessions without reconnect.
+With several gateways in the mesh (e.g. an RU node and a EU node), let one full-tunnel client leave through different exit-nodes by destination domain — `*.ru` out the RU node, everything else out a persisted default. The mesh always has at least one gateway (the server's embedded exit node), and external exit-role clients join as additional candidates — rules steer between the built-in exit and any external one like any other pair. Settings are machine-local ([routing.json](routing-settings.md)), editable from web UI or CLI (`exit-rules …`), and hot-reloaded into live sessions without reconnect.
 
 # Verification indicators
 

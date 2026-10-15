@@ -1,10 +1,10 @@
 // Typed store + context mirroring app.js's global `state` (app.js:7) plus what lived in the DOM there:
 // #gate/#app visibility, #gate-error text, #conn liveness, the #toasts stack and which modal card is open.
-// One reducer; async orchestration lives here as plain functions that read ref-backed mirrors of token/netId/
-// modalTag — exactly how vanilla's globals behaved under its imperative render*() calls.
+// One reducer; async orchestration lives here as plain functions that read ref-backed mirrors of token/modalTag —
+// exactly how vanilla's globals behaved under its imperative render*() calls.
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from "react";
 import type { ReactNode } from "react";
-import type { BackupEvent, BackupsResponse, ClientRow, DownloadsResponse, NetworkInfo, PresenceEvent } from "./types";
+import type { BackupEvent, BackupsResponse, ClientRow, DownloadsResponse, PresenceEvent } from "./types";
 import { createApi, type ApiFn } from "./api";
 // The backups/downloads cards are rendered here so the SSE refetch handlers keep vanilla's exact shape (the open*()
 // pair re-GETs and rebuilds the card node). store ↔ component import cycles resolve at render time — neither side
@@ -12,8 +12,7 @@ import { createApi, type ApiFn } from "./api";
 import BackupsCard from "./components/BackupsModal";
 import DownloadsCard from "./components/DownloadsModal";
 
-export const TOKEN_KEY = "idnet.token"; // localStorage keys unchanged — a token/network saved by the vanilla UI still works
-export const NETID_KEY = "idnet.netId";
+export const TOKEN_KEY = "idnet.token"; // localStorage keys unchanged — a token saved by the vanilla UI still works
 
 export interface ToastItem {
     id: number;
@@ -26,8 +25,6 @@ export type ConnLive = "init" | "live" | "down";
 
 export interface Store {
     token: string | null; // state.token (localStorage-backed) — `es` lives in a ref below, not here
-    networks: NetworkInfo[]; // state.networks
-    netId: string | null; // state.netId (localStorage-backed)
     clients: ClientRow[]; // state.clients
     authed: boolean; // #app visible / #gate hidden — showApp()/showGate()
     gateError: string; // #gate-error textContent
@@ -43,8 +40,6 @@ type Action =
     | { type: "gate-error"; message: string } // failed-submit error line without leaving the app state
     | { type: "gate"; message: string } // showGate(error): forget the token, hide #app, show the reason
     | { type: "show-app" } // showApp(): flip views (loadAll() runs in the caller)
-    | { type: "networks"; networks: NetworkInfo[]; netId: string | null } // loadAll()'s list + selection result
-    | { type: "net-id"; netId: string | null } // sidebar click / delete-current reset
     | { type: "clients"; clients: ClientRow[] } // renderClients() input (staleness guarded by the caller)
     | { type: "conn"; live: boolean | null } // setConn(ok); null → back to the empty init state
     | { type: "toast-add"; item: ToastItem }
@@ -62,11 +57,7 @@ function reducer(s: Store, a: Action): Store {
         case "gate":
             return { ...s, token: null, authed: false, gateError: a.message };
         case "show-app":
-            return { ...s, authed: true }; // vanilla leaves the stale networks/clients rendered until loadAll refreshes them
-        case "networks":
-            return { ...s, networks: a.networks, netId: a.netId };
-        case "net-id":
-            return { ...s, netId: a.netId };
+            return { ...s, authed: true }; // vanilla leaves the stale clients rendered until loadAll refreshes them
         case "clients":
             return { ...s, clients: a.clients };
         case "conn":
@@ -89,8 +80,6 @@ function reducer(s: Store, a: Action): Store {
 function initStore(): Store {
     return {
         token: localStorage.getItem(TOKEN_KEY) || null,
-        networks: [],
-        netId: localStorage.getItem(NETID_KEY) || null,
         clients: [],
         authed: false, // the bootstrap effect below runs app.js's `if (state.token) showApp(); else showGate();`
         gateError: "",
@@ -110,10 +99,8 @@ export interface Admin {
     showApp(): void; // app.js:61 — flip views + loadAll()
     setToken(token: string | null): void; // gate-form submit only (vanilla sets state.token before persisting)
     setGateError(message: string): void;
-    selectNetwork(netId: string): void; // sidebar li click: persist the pick, refetch its clients
-    clearNetSelection(): void; // app.js:337 — state.netId = null after deleting it (loadAll rewrites localStorage)
-    loadAll(): Promise<void>; // app.js:67 — networks + selection + clients + SSE
-    loadClients(netId: string): Promise<void>; // app.js:84 — guarded against a stale network switch
+    loadAll(): Promise<void>; // app.js:67 — clients + SSE (the networks list/selection step is gone: one network)
+    loadClients(): Promise<void>; // app.js:84 — the clients refetch behind SSE events and the add-device flow
     openModal(tag: string, node: ReactNode): void; // modal(card); the tag replaces vanilla's DOM identity probe
     closeModal(): void;
     openBackups(): void; // app.js:470 — GET /api/backups then (re)open its card; a failed fetch only toasts like vanilla
@@ -135,7 +122,6 @@ export function AdminProvider({ children }: { children: ReactNode }) {
 
     // Ref mirrors of the mutable globals so async callbacks read live values like vanilla did.
     const tokenRef = useRef<string | null>(store.token);
-    const netIdRef = useRef<string | null>(store.netId);
     const modalTagRef = useRef<string | null>(null);
     const esRef = useRef<EventSource | null>(null);
 
@@ -198,20 +184,17 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "conn", live: false });
     }, []);
 
-    const loadClients = useCallback(
-        async (netId: string): Promise<void> => {
-            // app.js:84 — events are cache invalidation; the guard ignores a response for a network we left.
-            try {
-                const api = apiRef.current;
-                const data = await api<{ clients: ClientRow[] }>(`/api/networks/${encodeURIComponent(netId)}/clients`);
-                if (netIdRef.current === netId) dispatch({ type: "clients", clients: data.clients }); // renderClients()
-            } catch (e) {
-                const m = String((e as Error).message);
-                if (!m.includes("unauthorized")) toast("load clients: " + m, true);
-            }
-        },
-        [toast],
-    );
+    const loadClients = useCallback(async (): Promise<void> => {
+        // app.js:84 — events are cache invalidation; the refetch runs against the single hosted network.
+        try {
+            const api = apiRef.current;
+            const data = await api<{ clients: ClientRow[] }>("/api/clients");
+            dispatch({ type: "clients", clients: data.clients }); // renderClients()
+        } catch (e) {
+            const m = String((e as Error).message);
+            if (!m.includes("unauthorized")) toast("load clients: " + m, true);
+        }
+    }, [toast]);
 
     const connectSse = useCallback((): void => {
         // app.js:199-225 verbatim — one EventSource with the token query fallback; onerror only flips #conn,
@@ -227,8 +210,8 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             } catch {
                 return;
             }
-            toast(`${d.joined ? "joined" : "left"}: ${d.name || d.nodeIdHex} (${d.networkId})`);
-            void loadClients(d.networkId); // contract: events are cache invalidation — refetch for truth
+            toast(`${d.joined ? "joined" : "left"}: ${d.name || d.nodeIdHex}`);
+            void loadClients(); // contract: events are cache invalidation — refetch for truth
         });
         es.addEventListener("address", () => refreshServerAddress()); // the auto-detected server ip changed — update the read-only line
         es.addEventListener("backup", (ev) => {
@@ -248,7 +231,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         });
         es.onopen = () => {
             dispatch({ type: "conn", live: true });
-            void loadClients(String(netIdRef.current)); // vanilla passed state.netId unguarded — a null pick hits /networks/null/clients like it did
+            void loadClients(); // the stream is live — refresh once so the table starts truthful
         };
         es.onerror = () => dispatch({ type: "conn", live: false }); // EventSource reconnects on its own
     }, [closeSse, toast, refreshServerAddress, openBackups, openDownloads, loadClients]);
@@ -265,25 +248,11 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     );
 
     const loadAll = useCallback(async (): Promise<void> => {
-        // app.js:67 — networks list, keep/repair the selected netId (default first), its clients, then SSE.
-        try {
-            const data = await apiRef.current<{ networks: NetworkInfo[] }>("/api/networks");
-            let netId = netIdRef.current;
-            if (!netId || !data.networks.some((n) => n.networkId === netId)) {
-                const def = data.networks.find((n) => n.networkId === "default");
-                netId = (def || data.networks[0])?.networkId || null;
-                localStorage.setItem(NETID_KEY, netId || "");
-            }
-            netIdRef.current = netId;
-            dispatch({ type: "networks", networks: data.networks, netId }); // renderNetworks() + renderNetHead()
-            if (netId) await loadClients(netId);
-            connectSse();
-        } catch (e) {
-            const m = String((e as Error).message);
-            if (m.includes("unauthorized")) return; // showGate already ran inside api()
-            showGate(m);
-        }
-    }, [loadClients, connectSse, showGate]);
+        // app.js:67 minus the networks list/selection — the server hosts one network, so only clients + SSE remain.
+        await loadClients();
+        if (!tokenRef.current) return; // a 401 inside loadClients already bounced to the gate (showGate clears the token)
+        connectSse();
+    }, [loadClients, connectSse]);
 
     const loadAllRef = useRef(loadAll);
     loadAllRef.current = loadAll;
@@ -325,19 +294,6 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             },
             setGateError(message) {
                 dispatch({ type: "gate-error", message });
-            },
-            selectNetwork(netId) {
-                // app.js:99 — the sidebar li click.
-                netIdRef.current = netId;
-                localStorage.setItem(NETID_KEY, netId);
-                dispatch({ type: "net-id", netId }); // renderNetworks() re-highlights from state
-                void loadClients(netId);
-            },
-            clearNetSelection() {
-                // app.js:337 — the delete-current-network path nulls state.netId without touching localStorage;
-                // the following loadAll() repairs and persists a valid pick.
-                netIdRef.current = null;
-                dispatch({ type: "net-id", netId: null });
             },
             loadAll,
             loadClients,

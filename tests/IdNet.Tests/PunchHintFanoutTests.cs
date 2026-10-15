@@ -55,14 +55,14 @@ public class PunchHintFanoutTests
         await using var fx = MeshServerFixture.Create();
 
         // Observer: a raw member of the default network whose control stream is pumped into a hint queue.
-        var (connObs, regObs, rejObs, _) = await ControlClient.RegisterAsync(fx, null, "observer", cts.Token);
+        var (connObs, regObs, rejObs, _) = await ControlClient.RegisterAsync(fx, "observer", cts.Token);
         using (connObs)
         {
             Assert.Null(rejObs);
             Assert.NotNull(regObs);
 
             // Target: another raw member of the SAME network; its observed endpoint is driven only by our probes.
-            var (connT, regT, rejT, kpT) = await ControlClient.RegisterAsync(fx, null, "restart-peer", cts.Token);
+            var (connT, regT, rejT, kpT) = await ControlClient.RegisterAsync(fx, "restart-peer", cts.Token);
             using (connT)
             {
                 Assert.Null(rejT);
@@ -107,38 +107,4 @@ public class PunchHintFanoutTests
         }
     }
 
-    [Fact]
-    public async Task PunchHints_Do_Not_Cross_Networks()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(extraNetworks: ["work"]); // mirror MultiNetworkTests isolation style
-
-        // Observer lives in "work"; the probed member is a default-network member. Two genuine endpoint changes for it —
-        // directory traffic never crosses partitions, so the work observer must see zero hints (the identical mechanics on
-        // the SAME network are proven by Endpoint_Change_Emits_Exactly_One_PunchHint_And_Unchanged_Repeats_None).
-        var (connObs, regObs, rejObs, _) = await ControlClient.RegisterAsync(fx, "work", "work-observer", cts.Token);
-        using (connObs)
-        {
-            Assert.Null(rejObs);
-            Assert.NotNull(regObs);
-
-            var (connT, regT, rejT, kpT) = await ControlClient.RegisterAsync(fx, null, "default-peer", cts.Token);
-            using (connT)
-            {
-                Assert.Null(rejT);
-                Assert.NotNull(regT);
-
-                var hints = new ConcurrentQueue<PunchHint>();
-                _ = PumpHintsAsync(connObs.GetStream(), hints, cts.Token);
-
-                using var udpA = new UdpClient();
-                await ProbeAsync(udpA, fx.Server.UdpPort, kpT.Id, cts.Token); // initial observation in the default net
-                using var udpB = new UdpClient();
-                await ProbeAsync(udpB, fx.Server.UdpPort, kpT.Id, cts.Token); // a change (new source port) — still default-net only
-
-                await Task.Delay(700, cts.Token); // generous: on loopback any leak would land within milliseconds
-                Assert.Empty(hints);
-            }
-        }
-    }
 }

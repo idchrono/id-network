@@ -10,7 +10,7 @@ namespace IdNet.Core.Coordination;
 /// lock, all state touched under it.</summary>
 public sealed class JoinLinkStore
 {
-    private sealed record Pending(ClientConfig Cfg, string NetworkId, string ClientId, DateTime ExpiresAtUtc);
+    private sealed record Pending(ClientConfig Cfg, string ClientId, DateTime ExpiresAtUtc);
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Pending> _pending = new();
@@ -50,7 +50,7 @@ public sealed class JoinLinkStore
 
             string token;
             do { token = NewToken(); } while (_pending.ContainsKey(token)); // 128-bit space: at most a couple of collisions ever
-            _pending[token] = new Pending(cfg, cfg.Network, cfg.ClientId, expiresAtUtc);
+            _pending[token] = new Pending(cfg, cfg.ClientId, expiresAtUtc);
             return (token, expiresAtUtc);
         }
     }
@@ -59,7 +59,7 @@ public sealed class JoinLinkStore
     /// expired or already-used link returns <c>(null, error)</c>; <paramref name="clientIsUsable"/> is consulted
     /// (outside the lock) after the link is burned — a revoked client's link is consumed too (revocation is final,
     /// and the token must not stay probe-able). The caller maps the error onto its 404; the message is admin-facing.</summary>
-    public (ClientConfig? Cfg, string? Error) Redeem(string token, Func<string, string, bool> clientIsUsable)
+    public (ClientConfig? Cfg, string? Error) Redeem(string token, Func<string, bool> clientIsUsable)
     {
         Pending? p = null;
         lock (_gate)
@@ -76,7 +76,7 @@ public sealed class JoinLinkStore
             }
             _pending.Remove(token); // burned: the usable check below decides the outcome
         }
-        if (!clientIsUsable(p.NetworkId, p.ClientId))
+        if (!clientIsUsable(p.ClientId))
         {
             return (null, "the device was revoked before its join link was used");
         }

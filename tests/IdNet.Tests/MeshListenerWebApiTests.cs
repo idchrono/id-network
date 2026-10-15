@@ -61,8 +61,8 @@ public class MeshListenerWebApiTests
         Assert.Contains("mesh control", meshPage); // real SPA shell bytes, not an error page
 
         // unauthenticated API answers EXACTLY like loopback (same 401 + {error} shape) on both hosts
-        var loopUnauth = await loop.GetAsync("/api/networks");
-        var meshUnauth = await mesh.GetAsync("/api/networks");
+        var loopUnauth = await loop.GetAsync("/api/clients");
+        var meshUnauth = await mesh.GetAsync("/api/clients");
         Assert.Equal(loopUnauth.StatusCode, meshUnauth.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, meshUnauth.StatusCode);
         using (var doc = JsonDocument.Parse(await meshUnauth.Content.ReadAsStringAsync()))
@@ -73,13 +73,13 @@ public class MeshListenerWebApiTests
         // wrong token rejected identically on both hosts
         using var loopBad = Client(web.BaseUrl, "nope");
         using var meshBad = Client(web.MeshUrl!, "nope");
-        Assert.Equal(HttpStatusCode.Unauthorized, (await loopBad.GetAsync("/api/networks")).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await meshBad.GetAsync("/api/networks")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await loopBad.GetAsync("/api/clients")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await meshBad.GetAsync("/api/clients")).StatusCode);
 
         // with the Bearer token: same routes, same bytes on both hosts
         using var loopAuth = Client(web.BaseUrl, Token);
         using var meshAuth = Client(web.MeshUrl!, Token);
-        Assert.Equal(await loopAuth.GetStringAsync("/api/networks"), await meshAuth.GetStringAsync("/api/networks"));
+        Assert.Equal(await loopAuth.GetStringAsync("/api/clients"), await meshAuth.GetStringAsync("/api/clients"));
 
     }
 
@@ -124,11 +124,50 @@ public class MeshListenerWebApiTests
     }
 
     [Fact]
+    public async Task Mesh_Status_Endpoint_Carries_The_Exit_Node_View()
+    {
+        // The embedded exit node's view (plan server-embedded-exit-node step 2.3): a sibling object under `exit` with
+        // the task-04 ExitNodeState's three fields — state always, overlayIp only while up, reason only while disabled
+        // (null-omission like every other field on this endpoint).
+        var exit = new ExitNodeState();
+        await using var web = Serve(exit: exit);
+        var url = web.BaseUrl;
+
+        exit.SetDisabled("no /dev/net/tun (need root/CAP_NET_ADMIN?)"); // the degrade shape — the reason IS the payload
+        using (var doc = JsonDocument.Parse(await Client(url, Token).GetStringAsync("/api/server/mesh")))
+        {
+            var ex = doc.RootElement.GetProperty("exit");
+            Assert.Equal("disabled", ex.GetProperty("state").GetString());
+            Assert.Equal("no /dev/net/tun (need root/CAP_NET_ADMIN?)", ex.GetProperty("reason").GetString());
+            Assert.False(ex.TryGetProperty("overlayIp", out _)); // no address while disabled — nothing to point at
+        }
+
+        exit.SetStarting(); // bootstrap in flight — reason omitted, no address yet
+        using (var doc = JsonDocument.Parse(await Client(url, Token).GetStringAsync("/api/server/mesh")))
+        {
+            var ex = doc.RootElement.GetProperty("exit");
+            Assert.Equal("starting", ex.GetProperty("state").GetString());
+            Assert.False(ex.TryGetProperty("overlayIp", out _));
+            Assert.False(ex.TryGetProperty("reason", out _));
+        }
+
+        exit.SetUp(IPAddress.Parse("100.64.0.7")); // registered — the overlay IP its :53 answers on
+        using (var doc = JsonDocument.Parse(await Client(url, Token).GetStringAsync("/api/server/mesh")))
+        {
+            var ex = doc.RootElement.GetProperty("exit");
+            Assert.Equal("up", ex.GetProperty("state").GetString());
+            Assert.Equal("100.64.0.7", ex.GetProperty("overlayIp").GetString());
+            Assert.False(ex.TryGetProperty("reason", out _));
+        }
+    }
+
+    [Fact]
     public async Task Mesh_Status_Endpoint_Without_A_Wired_State_Is_Disabled()
     {
-        await using var web = Serve(); // WebOptions.Self unwired — the shape still answers, honestly disabled
+        await using var web = Serve(); // WebOptions.Self/Exit unwired — the shape still answers, honestly disabled
         using var doc = JsonDocument.Parse(await Client(web.BaseUrl, Token).GetStringAsync("/api/server/mesh"));
         Assert.Equal("disabled", doc.RootElement.GetProperty("state").GetString());
+        Assert.Equal("disabled", doc.RootElement.GetProperty("exit").GetProperty("state").GetString()); // same for the exit node's view
     }
 
     // ---- rebind / stop semantics ------------------------------------------------------------------------
@@ -220,12 +259,12 @@ public class MeshListenerWebApiTests
 
     // ---- helpers ------------------------------------------------------------------------------------------
 
-    /// <summary>A WebServer on an ephemeral loopback port with the test token, already started; <paramref name="self"/> wires /api/server/mesh.</summary>
-    private static WebServer Serve(SelfNodeState? self = null)
+    /// <summary>A WebServer on an ephemeral loopback port with the test token, already started; <paramref name="self"/> and
+    /// <paramref name="exit"/> wire the /api/server/mesh holders.</summary>
+    private static WebServer Serve(SelfNodeState? self = null, ExitNodeState? exit = null)
     {
         var registry = new InMemoryNetworkRegistry(); // same stand-in as WebApiTests — one default network is enough for the parity reads
-        registry.AddNetwork(new NetworkInfo(NetworkInfo.DefaultNetworkId, "Default", "100.64.0.0/16"));
-        var web = new WebServer(new WebOptions(0, Token, registry, new StubAdmin(), new StubClientAdmin(), Self: self));
+        var web = new WebServer(new WebOptions(0, Token, registry, new StubClientAdmin(), Self: self, Exit: exit));
         web.Start(); // loopback listener up — the mesh host is what these tests add on top
         return web;
     }
@@ -321,19 +360,11 @@ public class MeshListenerWebApiTests
     /// <summary>IPv6 wildcard in /proc hex form: all 128 bits zero (pure-hex field, no colons).</summary>
     private static bool IsWildcardV6(string localHex) => localHex.Length == 32 && localHex.All(c => c is '0');
 
-    /// <summary>Minimal admins for the parity reads — only registry GETs are exercised here.</summary>
-    private sealed class StubAdmin : INetworkAdmin
-    {
-        public NetworkInfo Create(string name) => throw new NotSupportedException();
-        public NetworkInfo Rename(string networkId, string newName) => throw new NotSupportedException();
-        public bool Delete(string networkId) => throw new NotSupportedException();
-    }
-
     /// <summary>Minimal IClientAdmin — the mesh tests never add or revoke clients.</summary>
     private sealed class StubClientAdmin : IClientAdmin
     {
-        public ClientConfig CreateClient(string networkId, string name, bool stealth, string serverHost) => throw new NotSupportedException();
-        public IReadOnlyList<ClientRecord> GetClients(string networkId) => Array.Empty<ClientRecord>();
-        public bool RevokeClient(string networkId, string clientId) => false;
+        public ClientConfig CreateClient(string name, bool stealth, string serverHost) => throw new NotSupportedException();
+        public IReadOnlyList<ClientRecord> GetClients() => Array.Empty<ClientRecord>();
+        public bool RevokeClient(string clientId) => false;
     }
 }

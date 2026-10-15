@@ -19,7 +19,7 @@ public class JoinLinkTests
         NodeKeyHex = Key32,
     };
 
-    private static bool AlwaysUsable(string networkId, string clientId) => true;
+    private static bool AlwaysUsable(string clientId) => true;
 
     [Fact]
     public void Create_Redeems_Once_With_The_Stored_Config()
@@ -68,7 +68,7 @@ public class JoinLinkTests
         var store = new JoinLinkStore();
         var (token, _) = store.Create(Cfg(clientId: "c-doomed"));
 
-        var (cfg, error) = store.Redeem(token, (_, _) => false); // the device was revoked in the meantime
+        var (cfg, error) = store.Redeem(token, _ => false); // the device was revoked in the meantime
         Assert.Null(cfg);
         Assert.Equal("the device was revoked before its join link was used", error);
 

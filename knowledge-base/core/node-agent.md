@@ -134,7 +134,15 @@ Each `MeshPresence` carries the peer's device hostname as `Name`. The desktop cl
 
 The gateway advertises itself with `Register.Gateway=true`; the server stores it on the `Member`, carries it in every directory entry (`PeerEntry.Gateway`), and `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`).
 
-An exit node is **a mesh member running the client's exit role**: `idnet-client-linux --exit-node` advertises the gateway over the control channel like any other client (its config keypair + TUN, `AdvertiseGateway=true`). Remote members reach it by direct UDP or relay; at startup the host enables forwarding + MASQUERADE for the overlay space (`100.64.0.0/10`) using idempotent iptables chains. The coordination server itself never joins the mesh — internet exit is a client duty (run an exit-role client on any trusted egress host).
+An exit node is **a mesh member in the gateway role**. The mesh ALWAYS has one: the coordination server runs an
+always-on **embedded exit node** (device `exit-node`, `AdvertiseGateway=true` — plan server-embedded-exit-node;
+see [server.md](../server/server.md#embedded-exit-node-embeddedexitnode) — its TUN `idnetE%d`, host shape via
+`GatewayIface`, `ExitNode.SetupNat()`, mesh DNS on its overlay IP:53). External exit clients work alongside it as
+just another gateway: `idnet-client-linux --exit-node` advertises the gateway over the control channel like any
+other client (its config keypair + TUN). Remote members reach an external gateway by direct UDP or relay; at
+startup its host enables forwarding + MASQUERADE for the overlay space (`100.64.0.0/10`) using idempotent iptables
+chains. The embedded exit needs no host-side prep beyond the server unit's own grants — and because it rides a
+loopback relay-only data-link, it is immune to direct-path problems (FM4-class) by construction.
 
 A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **consumer** connection BY DEFAULT (the exit-node role and the machine-wide [mesh-only mode](../features/exit-routing/mesh-only-mode.md) are excluded — see below), or the Android client's "full tunnel" switch) differs from a split one in two ways:
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
@@ -142,20 +150,24 @@ A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **con
 
 Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext — and, since the server delivers the exit's
 overlay IP as the mesh's DNS endpoint (plan server-controlled-dns), members' DNS queries ride the tunnel to it too.
-Experimental — validated in-process, not against every NAT/firewall combination.
+With the embedded exit this decryption point IS the server process (see
+[security-and-limitations.md](security-and-limitations.md) for the accepted trust-model change); exit traffic also
+transits the server twice (public in → relay → loopback data-link out), so CPU per frame roughly doubles versus a
+remote gateway ([deploy-run.md](../guides/deploy-run.md) sizing note). Experimental — validated in-process, not
+against every NAT/firewall combination.
 
 ## Multiple exit nodes & selection
 
-A network may have SEVERAL exit nodes — each a device running with the gateway role. A second one is just another VPS:
+A mesh always has at least ONE exit node — the server's embedded one (device `exit-node`, above). Additional exits are external devices running the client's gateway role, each just another host:
 
 ```bash
-sudo idnet-client-linux --config gw-ru.json --exit-node        # on VPS "gw-ru"
+sudo idnet-client-linux --config gw-ru.json --exit-node        # on VPS "gw-ru" — an ADDITIONAL exit beside the server's built-in one
 sudo idnet-client-linux --config gw-eu.json --exit-node        # on VPS "gw-eu"
 ```
 
 `--exit-node` sets `Options.AdvertiseGateway=true` (the node announces `Register.Gateway=true`) and runs
 `ExitNode.SetupNat()` once the overlay IP is up: idempotent `IDNET`/`IDFWD` iptables chains + `ip_forward`,
-MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so multi-network clients are covered too).
+MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so any future re-addressing is covered too).
 
 An exit-node does **not** install full-tunnel policy routing for its own host: the Engine skips `SetupFullTunnel`
 for `ExitNode` sessions and passes `FullTunnel=false` to MeshNode (basic TUN addressing — overlay /16 in the main
