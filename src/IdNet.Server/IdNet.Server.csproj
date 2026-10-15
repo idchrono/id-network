@@ -11,6 +11,10 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Test access to the web/mesh internals (SelfNodeState transitions drive /api/server/mesh) — same convention as every sibling project. -->
+    <InternalsVisibleTo Include="IdNet.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\IdNet.Core\IdNet.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

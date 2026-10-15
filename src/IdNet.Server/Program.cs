@@ -128,6 +128,7 @@ int Serve(string[] a)
 
     IdNet.Server.Web.WebServer? web = null;
     IdNet.Server.Web.DownloadsServer? downloads = null; // the public /downloads endpoint (plan client-auto-update) — only when enabled
+    IdNet.Server.SelfMeshNode? selfMesh = null; // embedded own-mesh node (plan server-mesh-web-ui task 02): always on, launched after server.Start(), never fatal
 
     var verbose = HasFlag(args, "--verbose") || IsTruthyEnv("IDNET_VERBOSE"); // per-connection + UDP counter diagnostics for debugging reachability/NAT issues
     // The server's own WAN address (plan auto-server-address): pin (--public-ip / IDNET_PUBLIC_IP) > http echo >
@@ -230,6 +231,14 @@ int Serve(string[] a)
         Console.WriteLine($"psk in use : {server.PskHex}   (network 'default')");
         Console.WriteLine($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
 
+        // Embedded self-node (plan server-mesh-web-ui task 02): join our OWN mesh over loopback on the relay-only tcp data-link so every peer can reach
+        // the admin UI at http://<overlay-ip>:8787 once web is up. Always on — identity + PSK resolution and registration run in background; ANY failure logs
+        // "[mesh-ui] self-node unavailable" and coordination keeps running (graceful-degradation AC). The tun gets a distinct "idnetS%d" name so an idnet-client
+        // on this host never collides with it, and only the overlay-subnet address+route are applied — no default route, no DNS.
+        selfMesh = IdNet.Server.SelfMeshNode.Launch(clients, dataDir, store, server.TcpPort, server.UdpPort,
+            log: m => Console.WriteLine(m), // lifecycle lines always visible ([self-node] bootstrap + [mesh-ui] up/unavailable)
+            nodeDiag: verbose ? m => Console.WriteLine($"[diag] {m}") : null); // MeshNode's own event diag rides the same --verbose gate as every other sink
+
         // Backups (plan container-deploy): start the schedule loop under the main CTS and echo the persisted
         // settings — the web ui (when up) edits them; the loop re-reads the config every pass.
         _ = Task.Run(() => backups.RunAsync(cts.Token), cts.Token);
@@ -275,6 +284,39 @@ int Serve(string[] a)
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
                 Console.WriteLine("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
+
+                // Mesh listener (plan server-mesh-web-ui task 03): once the self-node registers and holds its overlay IP, bind the SAME
+                // admin surface there too. Waits on SelfMeshNode.Startup in background — registration may finish before OR after this point;
+                // a disabled/failed node never binds anything, transient reconnects keep the listener (the state stays Up), and a failed
+                // bind is logged without touching loopback. Task 02 exposes no post-registration permanent-failure transition yet, so there
+                // is nothing to react to on revoke today — WebServer.StopMeshListener() is that hook when one lands.
+                var meshWeb = web;
+                var meshNode = selfMesh!; // assigned above, before this block — the lambda's flow analysis cannot see it
+                _ = Task.Run(async () =>
+                {
+                    try { await meshNode.Startup.ConfigureAwait(false); } catch { /* SelfMeshNode never faults — belt against future changes */ }
+
+                    if (cts.IsCancellationRequested)
+                    {
+                        return; // shutting down: don't bind a listener nobody will close cleanly
+                    }
+
+                    var st = meshNode.State.Current;
+                    if (st.Status != IdNet.Server.SelfNodeStatus.Up || st.OverlayIp is not { } overlayIp)
+                    {
+                        return; // disabled/starting — no mesh URL to offer
+                    }
+
+                    try
+                    {
+                        meshWeb.StartMeshListener(overlayIp, wp);
+                        Console.WriteLine($"[web] mesh UI : http://{overlayIp}:{wp}   admin code: {token}");
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"--web: cannot bind the mesh listener on {overlayIp}:{wp}: {ex.Message} — loopback ui unaffected");
+                    }
+                }, cts.Token);
             }
             catch (Exception ex)
             {
@@ -318,6 +360,7 @@ int Serve(string[] a)
     }
     finally
     {
+        selfMesh?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // leave the mesh first (server still up → clean PeerLeft), then web/server down as today
         downloads?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();

@@ -99,6 +99,13 @@ tr.revoked td.name { text-decoration: line-through; }
 .row-actions button { font-size: 12px; }
 #clients-empty { font-size: 13px; padding: 18px; text-align: center; }
 
+/* ---- mesh access card (plan server-mesh-web-ui task 04) — compact panel under the clients table ---- */
+.mesh-card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-top: 16px; }
+.mesh-card h2 { font-size: 12px; margin: 0 0 6px; }
+.mesh-card p { margin: 4px 0 0; font-size: 13px; }
+.mesh-url-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mesh-url-row button { font-size: 12px; padding: 3px 10px; }
+
 .badge.gw { color: var(--accent); border-color: var(--accent-dim); margin-left: 8px; }
 .badge.tcp { margin-left: 8px; }
 .badge.latest { color: var(--accent); border-color: var(--accent-dim); margin-left: 6px; }

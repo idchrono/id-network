@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI, embedded DNS, and data-dir backups.
+description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (also served on the mesh via an always-on embedded self-node), embedded DNS, and data-dir backups.
 tags: [server, coordination, registry, backups]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+generated: { by: agent/opencode-qwen3.8-flash-next, at: 2026-10-15T16:33:07Z }
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -61,6 +61,32 @@ the join route serves its bytes verbatim after the dead-link 404 check (the page
 `location.pathname`), and the downloads index is a static shell that renders live `/downloads/manifest.json` in the
 browser. **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — dotnet builds never
 invoke Node, so commit the regenerated files together with any `Web/ui` change or binaries keep shipping the old UI.
+
+## Embedded self-node (`SelfMeshNode`)
+
+The server **always** joins its own mesh (plan `server-mesh-web-ui`, phase 1 — server-side only; there is no flag to
+turn it off). It runs a regular [node-agent](../core/node-agent.md) inside the `idnet-server` process against its own
+`CoordinationServer` over loopback, so every peer can reach the admin UI at **`http://<server-overlay-ip>:8787`** —
+the same routes and token gate as on loopback ([mesh-access](../guides/mesh-access.md)).
+
+- **Identity.** `<data>/server-node.json` (`SelfNode.cs`, mode 0600) holds the self-node's X25519 node key + client id:
+  credential material, its only home on disk. First run mints a device record named `idnet-server` in the **default**
+  network through the same `ClientStore.CreateClient` path as any UI-added device (an active name-holder forces one
+  retry as `idnet-server-<8hex>`; whichever name wins is persisted, so restarts keep it). The loader never overwrites a
+  corrupt file — remove it to re-register.
+- **Transport.** Relay-only **tcp data-link over loopback** (`DataTransport.Tcp`; no UDP plane, WhoAmI probing skipped)
+  — the self-node adds **no new ports and needs no firewall changes**. Host shape is address + overlay-subnet route only
+  (tun `idnetS%d`, distinct from a same-host client's `idnet%d`) — never a default route or DNS.
+- **Mesh listener.** Once registered, a second Kestrel host binds the admin surface to the assigned overlay IP
+  (`WebServer.StartMeshListener`); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--self-node-status-admin).
+- **Revocation consequence.** The `idnet-server` record behaves like any other device: revoking it locks mesh admin —
+  the self-node's registration is refused, so no overlay IP and no UI from inside the network. Loopback keeps working
+  throughout; recovery = re-add the device **and** delete `<data>/server-node.json`, then restart to mint a fresh
+  self-identity (the loader never overwrites credential material).
+- **Host requirement.** TUN creation needs `CAP_NET_ADMIN` + `/dev/net/tun`; the unit written by
+  `scripts/install-service-linux.sh server` grants both (`AmbientCapabilities=`/`CapabilityBoundingSet=CAP_NET_ADMIN`,
+  `DeviceAllow=/dev/net/tun rw`). Anything missing (no tun, refused join, 15 s registration timeout) degrades gracefully:
+  a `[mesh-ui] self-node unavailable — <reason>` journal line and coordination untouched.
 
 ## Registry
 

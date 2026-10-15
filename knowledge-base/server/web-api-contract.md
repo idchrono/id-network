@@ -4,7 +4,7 @@ title: Web management API contract
 description: REST/SSE JSON shapes for the server web UI, client CRUD, join links, backups, release downloads, and DNS-by-name semantics.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+generated: { by: agent/opencode-qwen3.8-flash-next, at: 2026-10-15T16:33:07Z }
 ---
 
 # Web management API — contract (T0)
@@ -144,6 +144,19 @@ auto-server-address), so the operator never types the server's public address. R
 and `source` is `none` — the POST above then falls back to the request's `Host` header and the UI shows a yellow
 warning. Unauthenticated → `401`. Changes (detection completing, a new egress IP) are pushed live as an `address`
 event on `GET /api/events`.
+
+### GET /api/server/mesh — self-node status (admin)
+
+Source: the task-02 `SelfNodeState` holder + this host's live mesh bind (`WebServer.MeshPortSnapshot`). Whether the
+server's embedded self-node is on the mesh and where its admin UI answers (plan server-mesh-web-ui):
+
+```json
+{ "state": "up", "overlayIp": "100.64.0.x", "port": 8787 }
+```
+
+`state` is `up` | `starting` | `disabled`; `overlayIp` and `port` are present **only while up** (null-omission
+convention) — a starting/disabled node has no serving address, and the mesh listener binds only after registration.
+The UI's "Mesh access" card renders this; same token gate as every other `/api` route (`401` without it).
 
 ### GET /join/{token} — join page (public)
 
@@ -396,6 +409,7 @@ a toast meanwhile).
 | POST /api/networks/{id}/clients, GET …/clients, DELETE …/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) + `JoinLinkStore` (mint/redeem) |
 | GET /join/{token}, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use) + revocation check via `IClientAdmin` |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
+| GET /api/server/mesh | `SelfNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — plan server-mesh-web-ui |
 | GET/PUT /api/dns | `DnsStore` (dns.json) + `DnsController` (live listener) + `INetworkRegistry` (endpoint = gateway presence); PUT pushes a `DnsPolicy` through the coordination server |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |

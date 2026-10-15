@@ -331,6 +331,11 @@ Group=$(id -gn "$RUN_AS" 2>/dev/null || echo nobody)
 NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=true
+# The embedded self-node (plan server-mesh-web-ui) joins the mesh over loopback and creates a TUN interface:
+# CAP_NET_ADMIN + /dev/net/tun. Without them it degrades gracefully ("[mesh-ui] self-node unavailable").
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+DeviceAllow=/dev/net/tun rw
 # The server handles Ctrl+C (SIGINT); ask systemd to send SIGINT so shutdown is graceful.
 KillSignal=SIGINT
 TimeoutStopSec=10

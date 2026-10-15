@@ -17,7 +17,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Server (`server/`)
 
-* [Coordination server](server/server.md) — VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI, embedded DNS, data-dir backups
+* [Coordination server](server/server.md) — VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (also served on the mesh via an always-on embedded self-node), embedded DNS, data-dir backups
 * [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes for the server web UI, client CRUD (incl. per-client `transport`), join links, DNS-by-name
 
 ## Clients (`clients/`)
@@ -52,4 +52,4 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 ## Guides — deployment & usage (`guides/`)
 
 * [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH), client join, verification, revocation, UDP vs TCP data-plane transport, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)
-* [Accessing mesh peers & per-peer access rules](guides/mesh-access.md) — SSH/RDP between members: DNS names vs overlay IPs, split vs full-tunnel behavior, allow/block rule semantics + storage/hot-reload per platform, troubleshooting
+* [Accessing mesh peers & per-peer access rules](guides/mesh-access.md) — SSH/RDP between members: DNS names vs overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior, allow/block rule semantics + storage/hot-reload per platform, troubleshooting

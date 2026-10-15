@@ -41,6 +41,14 @@ export interface ServerAddress {
     source: string;
 }
 
+// GET /api/server/mesh (plan server-mesh-web-ui task 03) — the self-node's mesh reachability for the admin card.
+// overlayIp/port are absent (null-omission) unless state is "up".
+export interface MeshStatus {
+    state: "up" | "starting" | "disabled";
+    overlayIp?: string | null;
+    port?: number | null;
+}
+
 // SSE payloads on GET /api/events (the three data events app.js handles + the address change).
 export interface PresenceEvent {
     joined: boolean;

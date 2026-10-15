@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Feature | Description | Blockers |
+|---------|-------------|----------|
+| [Server Web UI reachable from the mesh](features/server-mesh-web-ui.md) | idnet-server self-registers as a node in its own base network (auto key + device record, relay-only tcp data-link over loopback) and serves its admin web UI on that overlay IP — always on, full admin under the Bearer token; phase 1 is server-side only. | Implemented 2026-10-15 (uncommitted) — live mesh browser check + VPS capability/degradation checks remain as deployment-time verification |
 
 ## Tasks
 
