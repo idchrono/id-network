@@ -150,6 +150,8 @@ public sealed class DesktopApp
             stealth = e.Stealth,
             exitNode = e.ExitNode,
             meshOnly = e.MeshOnly, // plan mesh-only-mode: the LIVE session's mode — a mid-session checkbox flip does not change what a connected session displays (the setting applies at next connect)
+            transport = e.ActiveTransport,           // plan tcp-data-transport: the data plane IN USE ("udp" | "tcp", null while idle) — what the connection indicator shows
+            requestedTransport = e.RequestedTransport, // …and what this session asked for; a mismatch means TCP fell back to UDP (the server offers no data-link)
             overlayIp = e.OverlayIp?.ToString(),
             subnet = e.Subnet,
             serverVersion = e.ServerVersion,

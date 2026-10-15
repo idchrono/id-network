@@ -277,6 +277,14 @@ public sealed class Engine
     public bool ExitNode => _session?.Params.ExitNode ?? false;
     /// <summary>The LIVE session's effective mode (plan mesh-only-mode) — a settings flip applies at the next connect.</summary>
     public bool MeshOnly => _session?.Params.MeshOnly ?? false;
+
+    /// <summary>The data-plane transport actually in use by the live session ("udp" | "tcp", plan tcp-data-transport);
+    /// null while idle. Differs from <see cref="RequestedTransport"/> exactly when TCP fell back to UDP.</summary>
+    public string? ActiveTransport => _session is not null ? (_session.Node.ActiveTransport == DataTransport.Tcp ? "tcp" : "udp") : null;
+
+    /// <summary>The transport the live session was asked for ("udp" | "tcp", plan tcp-data-transport) — a settings flip
+    /// applies at the next connect, so this is the LIVE session's request, not RoutingSettings.Transport. Null while idle.</summary>
+    public string? RequestedTransport => _session is not null ? (_session.Params.Transport == DataTransport.Tcp ? "tcp" : "udp") : null;
     public IPAddress? OverlayIp => _session?.Node.OverlayIp;
     public string Subnet => _session?.Node.OverlaySubnet ?? "100.64.0.0/16";
     public string? ServerVersion => _session?.Node.ServerVersion;

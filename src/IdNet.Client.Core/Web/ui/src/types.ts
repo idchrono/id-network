@@ -52,6 +52,8 @@ export interface StateFrame {
   serverVersion?: string | null;
   exitNode?: boolean; // this device currently runs as an exit node (advertised-LANs card shows only then)
   meshOnly?: boolean | null; // plan mesh-only-mode: the LIVE session's mode (false while idle) — a mid-session checkbox flip does not change it until reconnect
+  transport?: "udp" | "tcp" | null; // plan tcp-data-transport: the data plane IN USE by the live session ("tcp" only when the server offered a data-link); null while idle / old backend
+  requestedTransport?: "udp" | "tcp" | null; // what this LIVE session asked for — with transport !== it means TCP fell back to UDP (server lacks data-link)
   platform?: PlatformInfo | null;
   gateways?: GatewayInfo[] | null;
   activeGateway?: string | null; // the Connection page's pick, incl. the "local" sentinel

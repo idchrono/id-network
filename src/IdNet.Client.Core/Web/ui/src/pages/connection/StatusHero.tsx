@@ -26,8 +26,20 @@ export default function StatusHero() {
   const kind = connStateKind(st);
   const p = s.profiles.find((x) => x.id === s.activeId) || s.profiles[0]; // app.js's selectedProfile()
 
+  // plan tcp-data-transport: the LIVE data plane, not what was asked for — a connected session may have silently fallen
+  // back to UDP when its server advertised no TCP data-link (st.requestedTransport === "tcp" && st.transport !== "tcp").
+  const transport = up ? st.transport ?? null : null;
+  const tcpFallback = !!transport && transport !== "tcp" && st.requestedTransport === "tcp";
+
   const summary = p
-    ? `${p.host}:${p.tcpPort} · udp ${p.udpPort}` +
+    ? `${p.host}:${p.tcpPort} · ` +
+      (up && transport
+        ? tcpFallback
+          ? "udp — TCP requested, server lacks data-link"
+          : transport === "tcp"
+            ? "tcp data-link"
+            : `udp ${p.udpPort}`
+        : `udp ${p.udpPort}`) +
       (st.exitNode ? " · EXIT NODE" : "") +
       // plan mesh-only-mode: keys off the LIVE session's mode (st.meshOnly), NOT the checkbox — a mid-session flip
       // must not change what a connected session displays until reconnect
@@ -46,6 +58,19 @@ export default function StatusHero() {
         <p id="status" className={statusCls}>
           {statusText}
         </p>
+        {up && transport && (
+          <span
+            id="hero-transport"
+            className={"badge " + (tcpFallback ? "transport-fallback" : transport === "tcp" ? "transport-tcp" : "")}
+            title={
+              tcpFallback
+                ? "TCP was requested but the server offers no data-link — this session runs on UDP"
+                : `live data plane: ${transport}`
+            }
+          >
+            {tcpFallback ? "UDP ← TCP asked" : transport.toUpperCase()}
+          </span>
+        )}
         <span className="spacer"></span>
         <HeroRates />
       </div>

@@ -276,6 +276,10 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 .badge.apply-live { color: var(--accent); border-color: var(--accent-dim); }
 .badge.apply-next-connect { color: var(--warn); border-color: var(--warn-dim); }
 .badge.apply-on-save { color: var(--text); }
+
+/* live data-plane transport (plan tcp-data-transport): the hero badge shows what is IN USE, not what was asked for */
+.badge.transport-tcp { color: var(--accent); border-color: var(--accent-dim); font-weight: 600; }
+.badge.transport-fallback { color: var(--warn); border-color: var(--warn-dim); font-weight: 600; }
 .reconnect-banner {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between;
   padding: 8px 18px; background: var(--panel-2); border-bottom: 1px solid var(--warn-dim); color: var(--warn); font-size: 13px;
