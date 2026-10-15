@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-16
 updated: 2026-10-16
 ---
 
 # Server Embedded Exit Node (+ single-network refactor)
+
+## Status: Completed (2026-10-16 — e962635)
 
 ## Summary
 

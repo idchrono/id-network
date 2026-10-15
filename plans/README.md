@@ -11,9 +11,7 @@
 
 ## Features
 
-| Feature | Description | Blockers |
-|---------|-------------|----------|
-| [Server Embedded Exit Node](features/server-embedded-exit-node.md) | The coordination server itself becomes the mesh's internet exit, always on: a second embedded `MeshNode` (`exit-node`, own keypair + TUN) advertises the gateway role and serves mesh DNS; the server collapses to a single `default` network (multi-network support removed, wire-compatible refusal for other network ids). External exit nodes keep working in parallel. | Manual checks: live VPS deploy (TUN/NAT, egress IP, browser UI, live mesh DNS, reboot persistence, revocation recovery) |
+_None open._
 
 ## Tasks
 
@@ -30,6 +28,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Server Embedded Exit Node (+ single-network refactor)](archive/features/server-embedded-exit-node.md) | feature | 2026-10-16 (e962635; live VPS deployment checks remain as deployment-time verification: TUN/NAT, egress IP, browser UI, live mesh DNS, reboot persistence, revocation recovery) |
 | [Server Web UI reachable from the mesh](archive/features/server-mesh-web-ui.md) | feature | 2026-10-15 (ea28db2; live peer browser check, VPS ss/capability and no-TUN degradation checks remain as deployment-time verification) |
 | [TCP data-plane transport](archive/features/tcp-data-transport.md) | feature | 2026-10-15 (7451970; Android build + device test, live tcp clients on Linux/macOS/Windows (escape route), tcp exit node, admin badge + Connection selector in a browser remain as deployment-time verification) |
 | [Client Web UI Improvements](archive/tasks/client-web-ui-improvements.md) | task | 2026-10-15 (70cd157; Web/static/index.html regeneration via scripts/ui-build.sh plus live-browser checks — Profiler, 480 px, light-theme contrast, beforeunload, live reconnect, self-update overlay — remain as deployment-time verification) |
