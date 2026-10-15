@@ -51,5 +51,5 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Guides — deployment & usage (`guides/`)
 
-* [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH), client join, verification, revocation, UDP vs TCP data-plane transport, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)
+* [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH), the target's root-or-passwordless-sudo pre-flight (the Fedora `NOPASSWD` fix), client join, verification, revocation, UDP vs TCP data-plane transport, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)
 * [Accessing mesh peers & per-peer access rules](guides/mesh-access.md) — SSH/RDP between members: DNS names vs overlay IPs, split vs full-tunnel behavior, allow/block rule semantics + storage/hot-reload per platform, troubleshooting

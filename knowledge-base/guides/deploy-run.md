@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Deploy and run
-description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, backups/restore, update/rollback, migrating the legacy container deploys in place.
-tags: [deployment, operations, guide, systemd]
+description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, backups/restore, update/rollback, migrating the legacy container deploys in place.
+tags: [deployment, operations, guide, systemd, sudo]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-15T13:30:00Z }
 ---
 
 # Deploy and run
@@ -189,6 +189,9 @@ install migrate in place — server via section 2's migration note; client by re
 
 ## Notes & troubleshooting
 
+- **`ssh user … is not root and has no passwordless sudo`** → the deploy script's pre-flight probe (section
+  "Remote host permissions"); fix the target's sudoers, or deploy as `root@<host>`. Typing the command with a stray
+  character glued to `--web-token '<code>'` (e.g. `…f1c0'Z`) silently changes the pinned token — drop it.
 - **Ports**: the VPS must accept inbound TCP *and* UDP on the control/data ports. Clients only make outbound
   connections. Behind a router/NAT, forward **both protocols** — forwarding only TCP is a classic trap: presence/join
   work (control plane is TCP) but no traffic ever flows (`ip -s link show <tun>` RX stays 0 on the gateway; overlay
@@ -224,6 +227,34 @@ the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`)
   `~/.config/idnet/routing.json`, `/root/.config/idnet/` for the service), or `--transport udp|tcp` for one run
   (works with `--exit-node`); Android — the **TCP transport** checkbox. Applies at the next connect. Confirm with the
   `mesh up: … · tcp` log line (desktop) / `transport=tcp` (Android) and the heartbeat's `transport=tcp`.
+
+## Remote host permissions (sudo requirement)
+
+Every one-SSH deploy script (`deploy-server.sh`, `deploy-desktop.sh`, `deploy-client-node.sh`,
+`deploy-client-exit.sh`) installs a **systemd system unit**, so before it copies anything it probes the target:
+
+1. `systemctl` exists and `/run/systemd/system` is present (else `no systemd on <target>` — container hosts fail here),
+2. the SSH user is **root**, or `sudo -n true` succeeds. Otherwise the script aborts with
+   `error: ssh user '<user>' on <host> is not root and has no passwordless sudo.` — this check runs *before* the
+   remote dir, the binary or the config are touched, so nothing is half-installed when it fires.
+
+The target user must therefore be a **passwordless** sudoer; an interactive password prompt cannot be answered over the
+script's non-tty SSH session, and `sudo -n` is exactly what distinguishes the two. On Fedora/RHEL the wheel group grants
+sudo *with* a password by default, so a fresh Fedora Server user needs an explicit NOPASSWD grant:
+
+```bash
+ssh <user>@<host>
+groups                                              # wheel present? else: su -c 'usermod -aG wheel <user>'
+echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/idnet-deploy
+sudo chmod 440 /etc/sudoers.d/idnet-deploy
+sudo visudo -c                                      # syntax check — a broken file locks out sudo
+sudo -n true && echo OK                             # must print OK; this is the script's own probe
+```
+
+Alternatives to granting NOPASSWD: deploy as `root@<host>` (then no sudo path is taken at all), or run the installer
+locally on the host instead of over SSH — `sudo scripts/install-service-linux.sh desktop|server` uses the interactive
+`sudo` you already have. Debian/Ubuntu cloud images ship `<user> ALL=(ALL) NOPASSWD:ALL` in
+`/etc/sudoers.d/90-cloud-init-users`, which is why the check normally passes there and surprises on Fedora.
 
 ## Run the client as a systemd service (Debian/Ubuntu)
 
