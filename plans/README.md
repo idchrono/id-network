@@ -11,9 +11,7 @@
 
 ## Features
 
-| Feature | Description | Blockers |
-|---------|-------------|----------|
-| [Server Web UI reachable from the mesh](features/server-mesh-web-ui.md) | idnet-server self-registers as a node in its own base network (auto key + device record, relay-only tcp data-link over loopback) and serves its admin web UI on that overlay IP — always on, full admin under the Bearer token; phase 1 is server-side only. | Implemented 2026-10-15 (uncommitted) — live mesh browser check + VPS capability/degradation checks remain as deployment-time verification |
+_None open._
 
 ## Tasks
 
@@ -30,6 +28,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Server Web UI reachable from the mesh](archive/features/server-mesh-web-ui.md) | feature | 2026-10-15 (ea28db2; live peer browser check, VPS ss/capability and no-TUN degradation checks remain as deployment-time verification) |
 | [TCP data-plane transport](archive/features/tcp-data-transport.md) | feature | 2026-10-15 (7451970; Android build + device test, live tcp clients on Linux/macOS/Windows (escape route), tcp exit node, admin badge + Connection selector in a browser remain as deployment-time verification) |
 | [Client Web UI Improvements](archive/tasks/client-web-ui-improvements.md) | task | 2026-10-15 (70cd157; Web/static/index.html regeneration via scripts/ui-build.sh plus live-browser checks — Profiler, 480 px, light-theme contrast, beforeunload, live reconnect, self-update overlay — remain as deployment-time verification) |
 | [Mesh-only connection mode ("Full tunnel" checkbox)](archive/features/mesh-only-mode.md) | feature | 2026-10-14 (f27bec5; per-platform manual mesh-only host verification remains as deployment-time verification) |

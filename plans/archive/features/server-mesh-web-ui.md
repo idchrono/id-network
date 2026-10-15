@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-15
 updated: 2026-10-15
 ---
 
 # Server Web UI reachable from the mesh (server self-registers as a node)
+
+## Status: Completed (2026-10-15 — ea28db2)
 
 ## Summary
 
