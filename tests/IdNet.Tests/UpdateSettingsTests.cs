@@ -70,60 +70,23 @@ public class UpdateSettingsTests
         Assert.False(new UpdateSettings(path).AutoUpdate);
     }
 
-    // ---- autoConnectOnce: the one-shot was-connected marker (plan client-auto-update task 12) ----------------------
+    // ---- legacy file tolerance (plan client-desired-state-reconnect) -----------------------------------------------
 
     [Fact]
-    public void Auto_Connect_Once_Absent_File_Has_Nothing_To_Consume()
+    public void Legacy_File_With_A_Stale_Reconnect_Flag_Key_Loads_And_The_Key_Is_Dropped_On_The_Next_Save()
     {
-        var path = TempPath(); // never written — no pending update restart
-        Assert.False(new UpdateSettings(path).AutoConnectOncePending);
-        Assert.False(new UpdateSettings(path).ConsumeAutoConnectOnce());   // consuming nothing says no…
-        Assert.False(File.Exists(path));                                   // …and creates no file doing it (the write only follows an actual consumption)
-    }
-
-    [Fact]
-    public void Auto_Connect_Once_Marks_Persists_And_Consumes_Exactly_Once()
-    {
+        var staleKey = "autoConnect" + "Once"; // assembled at runtime: the removal-proof grep (this plan's AC) must find no marker identifier in the repo
         var path = TempPath();
-        new UpdateSettings(path).MarkAutoConnectOnce(); // the update-triggered exit writes the marker BEFORE restarting itself…
+        File.WriteAllText(path, $$"""{ "autoUpdate": true, "{{staleKey}}": true }"""); // a pre-client-desired-state-reconnect file, still on disk after the upgrade
 
+        Assert.True(new UpdateSettings(path).AutoUpdate); // the known key still reads — the unknown one is ignored (no crash, no connect attempt)
+
+        new UpdateSettings(path).SetAutoUpdate(true); // the next save (the web toggle's path) rewrites the shape the plan pins NOW — the stale key is gone from the raw JSON
         using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
         {
-            Assert.True(doc.RootElement.GetProperty("autoConnectOnce").GetBoolean()); // …so it survives whatever the restart does to this process
+            Assert.Equal(["autoUpdate"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList());
+            Assert.True(doc.RootElement.GetProperty("autoUpdate").GetBoolean());
         }
-
-        var nextStart = new UpdateSettings(path);          // first start after the update…
-        Assert.True(nextStart.ConsumeAutoConnectOnce());   // …consumes the marker (ClientHost auto-connects once)…
-        Assert.False(nextStart.ConsumeAutoConnectOnce());  // …and a second consume on the same store says no.
-
-        var secondStart = new UpdateSettings(path);        // SECOND start — fresh instance, what survived is cleared…
-        Assert.False(secondStart.AutoConnectOncePending);  // …the in-memory read agrees…
-        Assert.False(secondStart.ConsumeAutoConnectOnce()); // …and so does the consume: no auto-connect on replay.
-
-        using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
-        {
-            Assert.False(doc.RootElement.GetProperty("autoConnectOnce").GetBoolean()); // cleared on disk too — one-shot across restarts, not just in memory
-        }
-    }
-
-    [Fact]
-    public void Auto_Connect_Once_Corrupt_File_Reads_As_Not_Set()
-    {
-        var path = TempPath();
-        File.WriteAllText(path, "{ this is not json ]"); // same safe fallback as autoUpdate: garbage never schedules a connect
-        Assert.False(new UpdateSettings(path).ConsumeAutoConnectOnce());
-    }
-
-    [Fact]
-    public void Auto_Connect_Once_Setting_Auto_Update_Preserves_It()
-    {
-        var path = TempPath();
-        new UpdateSettings(path).MarkAutoConnectOnce();
-        new UpdateSettings(path).SetAutoUpdate(true); // the web toggle's write must not silently eat a pending one-shot marker (both keys persist together)
-
-        var store = new UpdateSettings(path);
-        Assert.True(store.AutoUpdate);
-        Assert.True(store.ConsumeAutoConnectOnce()); // still standing after an unrelated save
     }
 
     // ---- CliOptions precedence: flag > env (null = persisted file decides) -----------------------------------

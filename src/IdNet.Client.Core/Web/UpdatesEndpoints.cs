@@ -81,7 +81,7 @@ internal static class UpdatesEndpoints
                     return ApiResults.Err(ctx, o.App.Updates.Error ?? "update download failed", StatusCodes.Status502BadGateway); // upstream fetch/verification failure
                 }
 
-                var installErr = await o.App.ApplyStagedUpdateAsync(staged); // marks the one-shot reconnect flag, then installs + restarts via the platform (service manager or re-exec) and discards the marker if the install fails — null = ok; non-null is actionable text surfaced verbatim
+                var installErr = await o.App.ApplyStagedUpdateAsync(staged); // installs + restarts via the platform (service manager or re-exec) — null = ok; non-null is actionable text surfaced verbatim (restart restoration is desired state's job, plan client-desired-state-reconnect)
                 return installErr is null ? ApiResults.Ok(ctx, new { ok = true }) : ApiResults.Err(ctx, installErr, StatusCodes.Status500InternalServerError);
             }
             finally

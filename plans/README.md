@@ -22,6 +22,7 @@ _None open._
 | Bug | Description | Blockers |
 |-----|-------------|----------|
 | [Windows: per-domain exit rules silently inert (DNS observation dead)](bugs/windows-exit-rules-dns-observation.md) | Windows rules never steer because the IP→domain map is never fed: resolver can't bind :53 (ICS holds it), upstream capture ignores DHCP-assigned DNS, ifindex→registry mapping depends on absent `InterfaceIdx` values, and only one adapter is overridden while dnscache queries all in parallel. Fix: robust adapter mapping, DHCP capture, all-adapter override, loopback-marker bind fallback, inert-state diagnostics. | Implemented 2026-10-13 (uncommitted) — live verification on incident host irbis remains: DHCP capture, multi-adapter override/restore, bind chain + no dnscache loop, marker cleanup, A/B/A egress check |
+| [Auto-restore the tunnel after any client restart (desired connection state)](bugs/client-desired-state-reconnect.md) | After a self-update restart the tunnel stays down (and crash/reboot/redeploy too): the one-shot `autoConnectOnce` marker only covers update-triggered exits. Fix: persist desired connection state (`connection-state.json`, connect marks / explicit disconnect clears) and auto-connect on every start; delete the marker entirely. | Implemented 2026-10-16 (uncommitted) — live Linux verification remains as deployment-time verification: update-restart reconnect, `kill -9` restart reconnect, disconnect→restart stays idle, `--config FILE` service path, one-time transition reconnect |
 
 ## Archive
 

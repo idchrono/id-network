@@ -1,0 +1,264 @@
+using System.Net;
+using System.Text.Json;
+using IdNet.Client.App;
+using IdNet.Client.Platform;
+using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
+using IdNet.Core.Tun;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>Plan client-desired-state-reconnect, the DesktopApp half: every successful connect request records
+/// "wanted connected with THIS profile" in connection-state.json, a request that fails validation never records anything,
+/// an explicit disconnect clears the desire, and deleting the desired profile clears it (deleting a different one keeps
+/// it). TryRestoreConnection — ClientHost's start-up decision, unit-tested here so ClientHost.RunAsync (which has no test
+/// seam) stays out of it — restores a standing desire (connect attempted, desire kept), clears one whose profile vanished,
+/// and is a no-op for idle starts, service mode and post-disconnect restarts. The connect is driven with the
+/// ClientDnsModesTests-style recording platform (loopback TUN, no real server): the tests assert the INTENT, not the session
+/// outcome — a connect may still fail during its later handshake while the desire it recorded stands (that is exactly the
+/// retry-on-next-restart semantics this plan pins).</summary>
+public sealed class DesiredConnectionStateTests
+{
+    // ---- fixture: one DesktopApp (recording platform, isolated files), no web server needed ----------------------
+
+    private sealed class Fixture : IDisposable
+    {
+        public readonly string Dir;
+        public readonly DesktopApp App;
+        public readonly string ConnectionStatePath;
+        public readonly RecordingPlatform Platform;
+
+        public Fixture()
+        {
+            Dir = Directory.CreateTempSubdirectory("idnet-desired-").FullName;
+            ConnectionStatePath = Path.Combine(Dir, "connection-state.json");
+            Platform = new RecordingPlatform(); // CreateTun records every call — the restore tests' observability of "a connect was really attempted"
+            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "routing.json"), Platform,
+                Path.Combine(Dir, "gateway-dns.json"), Path.Combine(Dir, "update-settings.json"), ConnectionStatePath);
+            // Keep every engine-side state file out of the real user config dir (same discipline as MeshOnlyModeTests):
+            App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
+            App.Engine.DohRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
+            App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
+            App.Engine.ProviderHostResolver = _ => []; // failed DoH pre-resolution → gateway-served DNS: no network, no local resolver in this test
+        }
+
+        /// <summary>A profile that passes every validation check, so Engine.Connect starts a (loopback-TUN) session whose
+        /// handshake may fail in the background — the recorded intent is what the test asserts.</summary>
+        public Profile AddProfile(string name, string host = "127.0.0.1") => App.UpsertProfile(new Profile
+        {
+            Name = name,
+            Host = host,
+            TcpPort = 1, // a deliberately dead control port: deterministic "never really connects" without a server fixture
+            UdpPort = 1,
+            PskHex = new string('a', 64),
+            NodeKeyHex = new string('b', 64),
+            Network = "default",
+        });
+
+        public void Dispose()
+        {
+            App.Engine.Shutdown(); // cancel any pump this test started and disarm its reconnect loop — nothing outlives the fixture
+            App.Dispose();         // stops the settings-file watchers
+            try { Directory.Delete(Dir, true); } catch { /* temp cleanup */ }
+        }
+    }
+
+    // ---- successful connect request marks the desire ----------------------------------------------------------------
+
+    [Fact]
+    public void Successful_RequestConnect_Marks_The_Desire_With_The_Profile_Id()
+    {
+        using var fx = new Fixture();
+        var p = fx.AddProfile("tunnel");
+
+        var err = fx.App.RequestConnect(p); // returns null once the request is VALIDATED and the session handed off — the handshake may still fail later, the intent must already be on disk
+
+        Assert.Null(err);
+        Assert.True(fx.App.ConnectionState.ConnectOnStart);
+        Assert.Equal(p.Id, fx.App.ConnectionState.ProfileId);
+
+        using (var doc = JsonDocument.Parse(File.ReadAllText(fx.ConnectionStatePath))) // the raw file, not just the peeks: { "connectOnStart": true, "profileId": <id> }
+        {
+            Assert.True(doc.RootElement.GetProperty("connectOnStart").GetBoolean());
+            Assert.Equal(p.Id, doc.RootElement.GetProperty("profileId").GetString());
+        }
+    }
+
+    [Fact]
+    public void Failed_Validation_Marks_Nothing()
+    {
+        using var fx = new Fixture();
+        var p = fx.AddProfile("broken", host: ""); // empty host → refused inside RequestConnect, before the engine is ever called
+
+        var err = fx.App.RequestConnect(p);
+
+        Assert.NotNull(err);
+        Assert.False(fx.App.ConnectionState.ConnectOnStart);
+        Assert.Null(fx.App.ConnectionState.ProfileId);
+        Assert.False(File.Exists(fx.ConnectionStatePath)); // no desire, no file — a fresh machine stays a fresh machine
+    }
+
+    // ---- explicit disconnect clears the desire ----------------------------------------------------------------------
+
+    [Fact]
+    public void RequestDisconnect_Clears_The_Desire()
+    {
+        using var fx = new Fixture();
+        var p = fx.AddProfile("tunnel");
+        Assert.Null(fx.App.RequestConnect(p)); // the desire stands after the connect…
+        Assert.True(fx.App.ConnectionState.ConnectOnStart);
+
+        fx.App.RequestDisconnect(); // the user's explicit "no longer wanted" …
+
+        Assert.False(fx.App.ConnectionState.ConnectOnStart); // …records the intent SYNCHRONOUSLY, before/regardless of the teardown's outcome
+        Assert.Null(fx.App.ConnectionState.ProfileId);
+        using (var doc = JsonDocument.Parse(File.ReadAllText(fx.ConnectionStatePath))) // cleared on disk too — a restart sees no desire on the raw file
+        {
+            Assert.False(doc.RootElement.GetProperty("connectOnStart").GetBoolean());
+        }
+    }
+
+    // ---- deleting the desired profile clears the desire ---------------------------------------------------------------
+
+    [Fact]
+    public void DeleteProfile_Of_A_Different_Profile_Keeps_The_Desire()
+    {
+        using var fx = new Fixture();
+        var desired = fx.AddProfile("wanted");
+        var other = fx.AddProfile("spare");
+        fx.App.ConnectionState.MarkConnected(desired.Id); // a live desire from an earlier session of this process's life
+
+        Assert.True(fx.App.DeleteProfile(other.Id)); // deleting the OTHER profile must not touch the desire — it is keyed to its own profile id
+
+        Assert.True(fx.App.ConnectionState.ConnectOnStart);
+        Assert.Equal(desired.Id, fx.App.ConnectionState.ProfileId);
+    }
+
+    [Fact]
+    public void DeleteProfile_Of_The_Desired_Profile_Clears_It()
+    {
+        using var fx = new Fixture();
+        var desired = fx.AddProfile("wanted");
+        fx.App.ConnectionState.MarkConnected(desired.Id);
+        Assert.True(fx.App.ConnectionState.ConnectOnStart);
+
+        Assert.True(fx.App.DeleteProfile(desired.Id)); // the deleted profile can no longer be the restore target
+
+        Assert.False(fx.App.ConnectionState.ConnectOnStart);
+        Assert.Null(fx.App.ConnectionState.ProfileId);
+    }
+
+    // ---- start-up restore (ClientHost's decision, unit-tested on DesktopApp) ---------------------------------------
+
+    [Fact]
+    public void TryRestoreConnection_With_A_Known_Desired_Profile_Attempts_The_Connect_And_Keeps_The_Desire()
+    {
+        using var fx = new Fixture();
+        var p = fx.AddProfile("tunnel");
+        fx.App.ConnectionState.MarkConnected(p.Id); // the desire from the previous process's life, found on disk at start
+        var before = fx.Platform.TunCreations;
+
+        var err = fx.App.TryRestoreConnection(serviceMode: false);
+
+        Assert.Null(err); // the request passed validation and was handed to the engine (the handshake may still fail in the background)
+        Assert.Equal(before + 1, fx.Platform.TunCreations); // a TUN was created — the connect was really attempted
+        Assert.True(fx.App.ConnectionState.ConnectOnStart); // the desire KEPT even though the connect itself may fail asynchronously…
+        Assert.Equal(p.Id, fx.App.ConnectionState.ProfileId); // …naming the same profile, so the next restart retries
+    }
+
+    [Fact]
+    public void TryRestoreConnection_With_An_Unknown_Desired_Profile_Clears_The_Desire_And_Attempts_Nothing()
+    {
+        using var fx = new Fixture();
+        fx.App.ConnectionState.MarkConnected("gone"); // a desire naming a profile that no longer exists (deleted while the client was down)
+        var before = fx.Platform.TunCreations;
+
+        var err = fx.App.TryRestoreConnection(serviceMode: false);
+
+        Assert.Null(err);
+        Assert.Equal(before, fx.Platform.TunCreations); // no connect attempt
+        Assert.False(fx.App.ConnectionState.ConnectOnStart); // the desire died with the profile — cleared in memory…
+        Assert.Null(fx.App.ConnectionState.ProfileId);
+        using (var doc = JsonDocument.Parse(File.ReadAllText(fx.ConnectionStatePath))) // …and on disk: the next start sees no desire either
+        {
+            Assert.False(doc.RootElement.GetProperty("connectOnStart").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public void TryRestoreConnection_Without_A_Desire_Is_A_No_Op()
+    {
+        using var fx = new Fixture(); // fresh machine: no connection-state.json, nothing desired — idle start is the normal case
+        var before = fx.Platform.TunCreations;
+
+        var err = fx.App.TryRestoreConnection(serviceMode: false);
+
+        Assert.Null(err);
+        Assert.Equal(before, fx.Platform.TunCreations);
+        Assert.False(fx.App.ConnectionState.ConnectOnStart);
+        Assert.False(File.Exists(fx.ConnectionStatePath)); // a no-op wrote nothing
+    }
+
+    [Fact]
+    public void TryRestoreConnection_In_Service_Mode_Is_A_No_Op_And_Keeps_The_Desire()
+    {
+        using var fx = new Fixture();
+        var p = fx.AddProfile("tunnel");
+        fx.App.ConnectionState.MarkConnected(p.Id);
+        var before = fx.Platform.TunCreations;
+
+        var err = fx.App.TryRestoreConnection(serviceMode: true); // the --config unit connects via its own config — restore must not act
+
+        Assert.Null(err);
+        Assert.Equal(before, fx.Platform.TunCreations); // nothing attempted…
+        Assert.True(fx.App.ConnectionState.ConnectOnStart); // …and the desire is untouched (an interactive start still restores it)
+        Assert.Equal(p.Id, fx.App.ConnectionState.ProfileId);
+    }
+
+    [Fact]
+    public void TryRestoreConnection_After_An_Explicit_Disconnect_Does_Nothing()
+    {
+        using var fx = new Fixture();
+        var p = fx.AddProfile("tunnel");
+        Assert.Null(fx.App.RequestConnect(p)); // was connected…
+        fx.App.RequestDisconnect();            // …then the user's explicit "no longer wanted" cleared the desire
+        var before = fx.Platform.TunCreations;
+
+        var err = fx.App.TryRestoreConnection(serviceMode: false); // the restart after that disconnect must honor the intent
+
+        Assert.Null(err);
+        Assert.Equal(before, fx.Platform.TunCreations);
+        Assert.False(fx.App.ConnectionState.ConnectOnStart);
+    }
+
+    /// <summary>Records every kernel-facing call (the ClientDnsModesTests pattern): per-destination routing is supported
+    /// and the full-tunnel setup is a no-op, so a session comes up on a loopback TUN pair with zero host footprint. The
+    /// TUN-creation count is the restore tests' probe — Engine.Connect creates the TUN synchronously inside Connect.</summary>
+    private sealed class RecordingPlatform : IClientPlatform
+    {
+        public int TunCreations; // every CreateTun() call = one real connect attempt
+        public string Name => "recording";
+        public ITun CreateTun() { TunCreations++; return LoopbackTun.CreatePair().A; }
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
+        public void SetupFullTunnel(TunnelRouting r) { }
+        public void TeardownFullTunnel(TunnelRouting r) { }
+        public string? ExitNodeUnsupported => null;
+        public void SetupExitNodeNat() { }
+        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null) { }
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => null;
+        public void SetupLocalExitBase(TunnelRouting r) { }
+        public void InstallGlobalTunnelDefault() { }
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress d) { }
+        public void AddTunnelRoute(IPAddress d) { }
+        public void AddTunnelSubnet(string cidr) { }
+        public void RemoveDirectRoute(IPAddress d) { }
+        public void RemoveTunnelRoute(IPAddress d) { }
+        public void RemoveTunnelSubnet(string cidr) { }
+        public void CleanupRouting() { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null); // present for the interface — this test never installs anything
+    }
+}

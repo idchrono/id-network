@@ -15,9 +15,9 @@ namespace IdNet.Tests;
 /// <summary>The unattended auto-update path (plan client-auto-update, task 12): with autoUpdate ON and a live offer, the full
 /// pipeline runs by itself — download → verify against the ANNOUNCEMENT hash → install through the platform seam — logging every
 /// step to AppLog; with it OFF nothing moves. A hash mismatch under auto mode lands in Error state + log without touching the
-/// tunnel or exiting. The update-triggered exit marks the one-shot was-connected flag, which is consumed exactly once at the next
-/// start (store-level semantics asserted directly here; full process restart stays a manual check). Same fixture style as
-/// UpdateWebApiTests: seamed LinuxPlatform (throwaway exe, no systemctl probe, recorded restart) + loopback HttpListener.</summary>
+/// tunnel or exiting. The update path writes no reconnect flag at all (plan client-desired-state-reconnect): restart restoration
+/// is desired state's job, asserted here on the persisted settings file. Same fixture style as UpdateWebApiTests: seamed
+/// LinuxPlatform (throwaway exe, no systemctl probe, recorded restart) + loopback HttpListener.</summary>
 public class AutoUpdatePathTests
 {
     private const string Newer = "2099.12.31.235959"; // strictly newer than any real stamp and the dev fallback (AppVersion.Compare)
@@ -204,10 +204,10 @@ public class AutoUpdatePathTests
         Assert.Equal(TunnelState.Idle, fx.App.Engine.State); // this fixture has no live session — and reaching this assert at all proves the process did not exit
     }
 
-    // ---- one-shot was-connected flag on the update-triggered exit ---------------------------------------------------
+    // ---- the update path writes no reconnect flag (plan client-desired-state-reconnect) -----------------------------
 
     [Fact]
-    public async Task Update_Triggered_Exit_Marks_One_Shot_Reconnect_Consumed_Exactly_Once()
+    public async Task Unattended_Apply_Writes_No_Reconnect_Flag()
     {
         var payload = Payload();
         using var server = new DownloadStub(p => p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null));
@@ -219,34 +219,15 @@ public class AutoUpdatePathTests
         await ControlClient.WaitUntilAsync(() => fx.Restarts.Count > 0 || fx.App.Updates.State == UpdateService.Status.Error, cts.Token);
         Assert.Single(fx.Restarts); // the update applied and triggered its restart — the exit path ran
 
-        // The marker must already be on disk BEFORE that restart (a successful install kills this process mid-call): read it with a FRESH store, like the next start would.
-        var nextStart = new UpdateSettings(fx.SettingsPath);
-        Assert.True(nextStart.ConsumeAutoConnectOnce());  // first start after the update: consumed once → ClientHost auto-connects…
-        Assert.False(nextStart.ConsumeAutoConnectOnce()); // …and a second consume on that same store says no.
-
-        var secondStart = new UpdateSettings(fx.SettingsPath); // "second start" — fresh instance reading what survived on disk
-        Assert.False(secondStart.ConsumeAutoConnectOnce());    // the flag is gone from disk too: the SECOND start does NOT auto-connect
-        using (var file = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fx.SettingsPath)))
+        // The update path must not write ANY reconnect flag (plan client-desired-state-reconnect: restart restoration is
+        // connection-state.json's job): the persisted update-settings.json carries ONLY the autoUpdate toggle's own key.
+        using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fx.SettingsPath)))
         {
-            Assert.False(file.RootElement.GetProperty("autoConnectOnce").GetBoolean()); // cleared on disk too — a second start reads the raw file as "not set"
+            Assert.Equal(["autoUpdate"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList());
+            Assert.True(doc.RootElement.GetProperty("autoUpdate").GetBoolean());
         }
-    }
 
-    [Fact]
-    public async Task Failed_Install_Discards_the_One_Shot_Marker()
-    {
-        var payload = Payload();
-        using var server = new DownloadStub(p => p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null));
-        using var fx = new Fixture(_ => "restart boom"); // install reaches the restart step and FAILS there → no update-triggered exit follows
-        fx.App.UpdateSettings.SetAutoUpdate(true);
-
-        fx.SeedOffer(server.BaseUrl, Sha(payload));
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await ControlClient.WaitUntilAsync(() => fx.App.Updates.State == UpdateService.Status.Error && fx.Restarts.Count > 0, cts.Token); // Error state + the boom logged
-
-        Assert.Contains("restart boom", fx.App.Updates.Error);            // surfaced verbatim as always
-        var nextStart = new UpdateSettings(fx.SettingsPath);              // a normal restart of this (still-running) process…
-        Assert.False(nextStart.ConsumeAutoConnectOnce());                 // …must NOT auto-connect: the update never applied, so ApplyStagedUpdateAsync discarded its marker again
+        Assert.True(new UpdateSettings(fx.SettingsPath).AutoUpdate); // a fresh start reads the persisted toggle — with no leftover reconnect state to consume
     }
 
     [Fact]

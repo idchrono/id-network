@@ -134,22 +134,11 @@ public static class ClientHost
             }
         }
 
-        // ---- one-shot auto-reconnect after an update-triggered exit (plan client-auto-update task 12) -------------
-        // The flag was persisted right before that restart (DesktopApp.ApplyStagedUpdateAsync). Consuming it HERE, once, is the whole
-        // contract: interactive mode connects with the previously active profile exactly one time — a second start finds no flag and
-        // stays idle. Service installs reconnect for free via their unit (--config connect + Restart=always), so they only clear it.
-        if (app.UpdateSettings.ConsumeAutoConnectOnce())
-        {
-            if (opts.ConfigPath is not null)
-            {
-                AppLog.Add("update-restart: one-shot auto-connect flag cleared — service mode connects via --config on its own");
-            }
-            else
-            {
-                var err = app.RequestConnect(); // the active profile persisted at connect time IS the previously active one (task 12)
-                AppLog.Add(err is null ? "update-restart: auto-connecting with the previously active profile" : $"update-restart: auto-connect failed: {err} (staying up — fix it in the web ui)");
-            }
-        }
+        // ---- restore the desired connection state (plan client-desired-state-reconnect) --------------------------
+        // "The user WANTED to be connected with profile X" is persisted by every successful connect request and survives
+        // crashes, updates, reboots and redeploys alike; an explicit disconnect (or deleting the desired profile) cleared
+        // it, so an idle last state is a no-op. Service mode is skipped: its unit connects via --config on its own.
+        app.TryRestoreConnection(opts.ConfigPath is not null);
 
         // ---- web control plane (same pattern as the server's admin UI) -------------------------
         ClientWebServer? web = null;

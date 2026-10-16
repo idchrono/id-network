@@ -43,11 +43,18 @@ public sealed class DesktopApp
     /// <summary>The persisted auto-update switch (~/.config/idnet/update-settings.json, plan client-auto-update) — written ONLY by the web-UI toggle (POST /api/update/settings); a CLI/env override still wins at runtime so a service install can pin it at deploy time without fighting the UI.</summary>
     public UpdateSettings UpdateSettings { get; }
 
+    /// <summary>The persisted desired connection state (plan client-desired-state-reconnect): "the user WANTED to be connected
+    /// with profile X". Written by every successful connect request, cleared by an explicit disconnect (and by deleting the
+    /// desired profile); ClientHost restores the desire on every interactive start while it stands — across crashes, updates,
+    /// reboots and redeploys alike. Not touched by service mode: its unit connects via --config.</summary>
+    public ConnectionStateStore ConnectionState { get; }
+
     /// <param name="platform">The OS layer the tunnel engine drives. Defaults to <see cref="NoClientPlatform"/> —
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
     public DesktopApp(string? profilesPath = null, string? statsPath = null, string? accessRulesPath = null,
-        string? routingPath = null, IClientPlatform? platform = null, string? gatewayDnsPath = null, string? updateSettingsPath = null)
+        string? routingPath = null, IClientPlatform? platform = null, string? gatewayDnsPath = null, string? updateSettingsPath = null,
+        string? connectionStatePath = null)
     {
         Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
@@ -79,24 +86,19 @@ public sealed class DesktopApp
 
         UpdateSettings = new UpdateSettings(updateSettingsPath);  // plan client-auto-update: persisted autoUpdate switch, default OFF (file absent)
         Updates.AutoUpdateEnabled = () => IsAutoUpdateEnabled;    // the service's auto-enable decision reads the EFFECTIVE value — CLI/env override > file (task 12 consumes it for the unattended path)
-        Updates.Installer = ApplyStagedUpdateAsync;               // task 12: the unattended pipeline installs through THIS composed step too — one-shot reconnect marker + platform install, identical to the manual button's path
+        Updates.Installer = ApplyStagedUpdateAsync;               // task 12: the unattended pipeline installs through THIS step too — platform install, identical to the manual button's path (no reconnect bookkeeping: restart restoration is desired state's job, plan client-desired-state-reconnect)
+
+        ConnectionState = new ConnectionStateStore(connectionStatePath); // plan client-desired-state-reconnect: the persisted "wanted connected with profile X" desire, restored by ClientHost on every interactive start
     }
 
-    /// <summary>The single update-triggered exit path (plan client-auto-update task 12), shared by the web "Update" button and the
-    /// unattended auto-apply: persist the one-shot was-connected marker FIRST (a successful platform install restarts this process —
-    /// possibly mid-call via SIGTERM/re-exec — so there is no safe moment AFTER it to write the file), then hand the verified artifact
-    /// to the platform installer. An actionable error from the installer means NO restart happens, so the marker is discarded again —
-    /// a normal next start must not auto-connect over an update that never applied. Null = installed + restart triggered.</summary>
+    /// <summary>The single update install path (plan client-auto-update), shared by the web "Update" button and the
+    /// unattended auto-apply: hand the verified artifact to the platform installer (service manager or re-exec —
+    /// null = installed + restart triggered, non-null is actionable text surfaced verbatim). No reconnect bookkeeping
+    /// here: whether the install succeeds and replaces this process or fails and keeps it running, restart restoration
+    /// is desired state's job (plan client-desired-state-reconnect) — the desire is already on disk from the connect request.</summary>
     public async Task<string?> ApplyStagedUpdateAsync(string stagedFile)
     {
-        UpdateSettings.MarkAutoConnectOnce(); // interactive mode consumes it ONCE at the next start (ClientHost); service mode clears it without acting — its unit connects via --config anyway
-        var err = await Engine.Platform.InstallSelfUpdateAsync(stagedFile, CancellationToken.None).ConfigureAwait(false);
-        if (err is not null)
-        {
-            UpdateSettings.ConsumeAutoConnectOnce(); // install failed → this process keeps running and no update-triggered exit follows — the marker must not leak into a normal restart
-        }
-
-        return err;
+        return await Engine.Platform.InstallSelfUpdateAsync(stagedFile, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Run this device as an exit node for the mesh (advertise gateway + enable NAT/forwarding) —
@@ -310,6 +312,11 @@ public sealed class DesktopApp
             }
 
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
+            if (ConnectionState.ProfileId == id)
+            {
+                ConnectionState.Clear(); // plan client-desired-state-reconnect: the deleted profile can no longer be the restore target — the pending desire dies with it (deleting a DIFFERENT profile keeps a live desire, it is keyed to its own id)
+            }
+
             AppLog.Add($"profile '{name}' deleted");
             return true;
         }
@@ -439,6 +446,7 @@ public sealed class DesktopApp
         if (err is null)
         {
             PersistSelection(p.Id);
+            ConnectionState.MarkConnected(p.Id); // plan client-desired-state-reconnect: record "wanted connected with THIS profile" — a synchronous write at REQUEST time, deliberately independent of Engine.SessionStarted, so a connect that passed validation but fails later during the handshake still leaves the desire standing (retry on the next restart)
         }
 
         return err;
@@ -459,12 +467,52 @@ public sealed class DesktopApp
         }
     }
 
-    public void RequestDisconnect() =>
+    public void RequestDisconnect()
+    {
+        ConnectionState.Clear(); // plan client-desired-state-reconnect: an explicit disconnect IS the user saying "no longer wanted" — the intent is recorded before/regardless of the teardown's outcome (task 02's restore must honor exactly this)
         Task.Run(async () =>
         {
             try { await Engine.DisconnectAsync(); }
             catch (Exception e) { AppLog.Add($"disconnect: {e.Message}"); }
         });
+    }
+
+    /// <summary>The start-up restore (plan client-desired-state-reconnect): ClientHost calls this once per process start,
+    /// BEFORE the web server — so the first UI state poll already shows connecting/connected. A standing desire reconnects
+    /// with its profile (across crashes, updates, reboots and redeploys alike); no desire is the normal idle start. Service
+    /// mode (<c>--config</c>) never restores: its unit connects via its own config. A failed connect request KEEPS the desire
+    /// (retry on the next restart) and this process stays up. Returns the connect error or null.</summary>
+    public string? TryRestoreConnection(bool serviceMode)
+    {
+        if (serviceMode)
+        {
+            return null; // log nothing, change nothing — the --config unit connects via its own config
+        }
+
+        if (!ConnectionState.ConnectOnStart)
+        {
+            return null; // idle start is the normal case
+        }
+
+        Profile? desired;
+        lock (_gate)
+        {
+            var id = ConnectionState.ProfileId;
+            desired = _profiles.FirstOrDefault(p => p.Id == id); // resolve under _gate, like FindProfile
+            if (desired is null)
+            {
+                ConnectionState.Clear(); // the desired profile is gone — the desire dies with it
+                AppLog.Add("restart: desired profile is gone — desired connect cleared");
+                return null;
+            }
+        }
+
+        var err = RequestConnect(desired);
+        AppLog.Add(err is null
+            ? "restart: restoring the previously active profile (desired connection state)"
+            : $"restart: desired connect failed: {err} (staying up — fix it in the web ui)"); // the desire STANDS on failure — retry on the next restart
+        return err;
+    }
 
     public string? GetActiveProfileId()
     {
