@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Client self-update & auto update
-description: How desktop + Android clients check for, verify and atomically install new builds — hashes from the authenticated control channel, manual Update button vs opt-in autoUpdate (default off), one-shot reconnect after an update restart.
+description: How desktop + Android clients check for, verify and atomically install new builds — hashes from the authenticated control channel, manual Update button vs opt-in autoUpdate (default off); the tunnel comes back on every restart via the persisted desired connection state.
 tags: [client, updates, security]
 status: stable
-generated: { by: agent/opencode-qwen3.8-flash, at: 2026-10-11T18:00:35Z }
+generated: { by: agent/opencode-glm-5.3-flash, at: 2026-10-16T10:36:45Z }
 sources:
   - id: service
     resource: src/IdNet.Client.Core/Updates/UpdateService.cs
@@ -14,7 +14,10 @@ sources:
     title: SelfInstall / SelfRestart shared helpers (+ startup leftover cleanup)
   - id: settings
     resource: src/IdNet.Client.Core/Storage/UpdateSettings.cs
-    title: update-settings.json — autoUpdate switch + one-shot was-connected marker
+    title: update-settings.json — the autoUpdate switch
+  - id: connection-state
+    resource: src/IdNet.Client.Core/Storage/ConnectionStateStore.cs
+    title: connection-state.json — the persisted desired connection state (restore-on-start)
   - id: endpoints
     resource: src/IdNet.Client.Core/Web/UpdatesEndpoints.cs
     title: /api/update, /api/update/run, /api/update/settings (client web UI)
@@ -46,12 +49,16 @@ The **hashes travel ONLY over the authenticated control channel**: `registered.U
 # Manual vs auto
 
 - **Manual:** the Connection page's Updates card polls `GET /api/update` → `{ currentVersion, latestVersion?, state: "up-to-date"|"update-available"|"error", version?, url?, error?, autoUpdate }`; the Update button (enabled only on update-available) POSTs `/api/update/run`, which runs download→verify→install under a one-at-a-time gate — a repeat call while running gets an immediate 409. After a real install the response may never arrive: the process restarts, and the SPA reconnects to the new build.
-- **Auto (opt-in):** `autoUpdate` persisted at `~/.config/idnet/update-settings.json`, shape `{ "autoUpdate": false, "autoConnectOnce": false }` — 0600 + atomic tmp+move like its sibling stores; corrupt/absent file or key reads as OFF. The web toggle (`POST /api/update/settings { "autoUpdate": bool }`) writes **only this file**. For service installs: `--auto-update on|off` and env `IDNET_AUTO_UPDATE`; precedence for the EFFECTIVE value is **CLI flag > env > file**, resolved once at start-up — a deploy-time override visibly outvotes the UI without losing the flip on disk.
+- **Auto (opt-in):** `autoUpdate` persisted at `~/.config/idnet/update-settings.json`, shape `{ "autoUpdate": false }` — 0600 + atomic tmp+move like its sibling stores; corrupt/absent file or key reads as OFF. The web toggle (`POST /api/update/settings { "autoUpdate": bool }`) writes **only this file**. For service installs: `--auto-update on|off` and env `IDNET_AUTO_UPDATE`; precedence for the EFFECTIVE value is **CLI flag > env > file**, resolved once at start-up — a deploy-time override visibly outvotes the UI without losing the flip on disk.
 - With auto ON, an arriving announcement offering something newer triggers the pipeline unattended (also when flipping the toggle ON over a live offer); every step logs to AppLog (download start/url, bytes + hash-ok, install target, restart command) and any failure settles in Error state **without touching the tunnel/session or exiting**. Retries come with the next registration/reconnect.
 
-# Reconnecting after an update restart
+# Restoring the connection across restarts
 
-Service installs reconnect for free (`Restart=always` / Automatic + `--config …`). Interactive mode uses a one-shot was-connected marker: right before every update-triggered install (manual button and auto path share this exit step) `"autoConnectOnce": true` is persisted — *before* the install, since a successful replace kills the process mid-call; if the install errors instead, the marker is discarded again. The next start consumes it atomically (`ConsumeAutoConnectOnce`) → connects once with the previously active profile; a second start sees nothing and stays idle (service mode consumes-and-clears without acting).
+The connection is no longer tied to the update path at all — it is **desired state**: whether the user last WANTED to be connected, and with which profile. `DesktopApp.RequestConnect(Profile)` persists it synchronously at request time (`ConnectionStateStore.MarkConnected`, file `~/.config/idnet/connection-state.json`, shape `{ "connectOnStart": false, "profileId": null }`, 0600 + atomic tmp+move like its sibling stores; corrupt/absent file → defaults) — deliberately independent of `Engine.SessionStarted`, so a connect that passes request validation but fails later during the handshake still counts as "wanted" and is retried on the next restart. An explicit disconnect clears it (`RequestDisconnect`), as does deleting the profile the desire names (deleting a different profile keeps the desire). A corrupt or absent file defaults to idle; the next save rewrites valid JSON over a corrupt file.
+
+`ClientHost` calls `DesktopApp.TryRestoreConnection` once per start, which consumes the desire in interactive mode — crashes, OOM kills, reboots, external redeploys and self-update restarts alike, right before the web server starts so the UI's first state poll already shows connecting/connected. Unknown desired profile → cleared + logged, no connect. A failed connect request keeps the desire (retry on the next restart) and the process stays up ("staying up — fix it in the web ui"). Service mode (`--config`) never restores: its unit connects via its own config, and the update pipeline (install/restart) touches no flag whatsoever.
+
+**One-time transition** from the previous one-shot reconnect marker: a client deployed from an older build has no `connection-state.json` — after deploying the desired-state build the first restart (including the update that ships it) does not restore; the user reconnects once via the web UI and from then on every restart restores. A stale marker key left over in an old `update-settings.json` is ignored on load and dropped on the next save.
 
 # Android
 
