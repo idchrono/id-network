@@ -1,11 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-16
 updated: 2026-10-16
 ---
 
 # Auto-restore the tunnel after any client restart (desired connection state)
+
+## Status: Completed (2026-10-16 — 71e5e29)
 
 ## Implementation Result
 
