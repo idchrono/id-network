@@ -11,9 +11,7 @@
 
 ## Features
 
-| Feature | Description | Blockers |
-|---------|-------------|----------|
-| [Client DNS mode `system` (DNS forwarding off)](features/client-dns-system-mode.md) | Fourth client DNS mode on every platform: no system-DNS redirection, no :53 steering to the exit node (`MeshNode.Options.SteerDns`), no DoH pin — the OS resolves as without idnet; `*.idnet` not resolved system-wide, exit rules show the inert warning. Desktop: 4th DNS-card item; Android: "DNS through the exit node" checkbox. | Implemented 2026-10-16 (uncommitted) — manual checks remain: per-platform system-DNS-untouched + resolution, Android build (no workload here) + on-device check, live browser check of the DNS card |
+_None open._
 
 ## Tasks
 
@@ -29,6 +27,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Client DNS mode `system` (DNS forwarding off)](archive/features/client-dns-system-mode.md) | feature | 2026-10-16 (6d523bf; per-platform system-DNS-untouched + resolution checks, Android build + on-device check, live browser check of the DNS card remain as deployment-time verification) |
 | [One Overlay IP for the Server (merge self-node into the embedded exit node)](archive/tasks/single-server-mesh-identity.md) | task | 2026-10-16 (676a800; remaining manual checks remain as deployment-time verification: live single `exit-node` registration, peer-browser mesh UI at `http://<exit-ip>:8787`, upgraded-deployment boot with the inert `idnet-server`/`server-node.json` leftovers) |
 | [Server Embedded Exit Node (+ single-network refactor)](archive/features/server-embedded-exit-node.md) | feature | 2026-10-16 (e962635; live VPS deployment checks remain as deployment-time verification: TUN/NAT, egress IP, browser UI, live mesh DNS, reboot persistence, revocation recovery) |
 | [Server Web UI reachable from the mesh](archive/features/server-mesh-web-ui.md) | feature | 2026-10-15 (ea28db2; live peer browser check, VPS ss/capability and no-TUN degradation checks remain as deployment-time verification) |

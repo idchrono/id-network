@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-16
 updated: 2026-10-16
 ---
 
 # Client DNS mode `system` — switch DNS forwarding off on the client
+
+## Status: Completed (2026-10-16 — 6d523bf)
 
 ## Summary
 
