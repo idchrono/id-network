@@ -134,6 +134,9 @@ export interface StatsFrame {
   } | null;
   drops?: DropEntry[] | null;
   dns?: DnsObsFrame | null;
+  // The control-link heartbeat RTT (plan client-web-ui-server-ping): StatsSnapshot.Ping (Engine.ControlRttStatus) in Web
+  // camelCase, nulls omitted — so `lastMs` alone before 2 samples, aggregates added once they exist, absent entirely when idle.
+  ping?: { lastMs?: number | null; avgMs?: number | null; jitterMs?: number | null; atUtc?: string | null } | null;
 }
 
 // Live session's capture registry (plan exit-node-domain-capture), newest first.

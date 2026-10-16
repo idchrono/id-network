@@ -75,6 +75,7 @@ public sealed class DesktopApp
         Stats.SetCounterSource(() => Engine.Traffic);
         Stats.SetDnsSource(() => Engine.DnsStatus); // DNS-observation verification indicators ride the 1 Hz stats frame (plan exit-node-domain-rules)
         Stats.SetGwDnsSource(() => Engine.GwDnsStatus); // mesh-DNS service + DoH health ride it too, when this session serves one (plan gateway-doh-dns)
+        Stats.SetPingSource(() => Engine.ControlRtt); // the heartbeat RTT to the server rides it as well (plan client-web-ui-server-ping)
         Engine.SessionStarted += Stats.BeginSession;
         Engine.SessionEnded += e => Stats.EndSession(e.Reason, e.Traffic);
         Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);

@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-16T18:00:00Z }
 sources:
   - id: web-ui-store
     resource: src/IdNet.Client.Core/Web/ui/src/store.ts
@@ -15,6 +15,12 @@ sources:
   - id: web-ui-cards
     resource: src/IdNet.Client.Core/Web/ui/src/pages
     title: thin pages composed of self-subscribing cards (pages/connection/*, pages/routing/*)
+  - id: web-ui-status-hero
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/StatusHero.tsx
+    title: status hero + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers)
+  - id: web-ui-types
+    resource: src/IdNet.Client.Core/Web/ui/src/types.ts
+    title: wire types (StateFrame, StatsFrame with the dns/gatewayDns/ping live-source fields, …)
   - id: web-ui-package
     resource: src/IdNet.Client.Core/Web/ui/package.json
     title: npm scripts (build / test / lint / dev)
@@ -27,6 +33,12 @@ sources:
   - id: transport-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
     title: Connection-page transport selector
+  - id: engine-rtt
+    resource: src/IdNet.Client.Core/Tunnel/Engine.cs
+    title: Engine state machine + the live status properties the stats frame carries (Traffic, DnsStatus, GwDnsStatus, ControlRtt)
+  - id: stats-store
+    resource: src/IdNet.Client.Core/Storage/StatsStore.cs
+    title: StatsStore sampler (speed window, journal, live-source setters incl. SetPingSource) + StatsSnapshot
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -140,7 +152,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | endpoint | what it does |
 |---|---|
  | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth`, `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` capability boolean + reason string — the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
- | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` keeps its historical "not an exit node" meaning),`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`) |
+ | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` keeps its historical "not an exit node" meaning),`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` DNS-observation indicators, `gatewayDns?` the exit node's mesh-DNS + DoH health, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
 | `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
   | `POST /api/connect` | `{profileId?}` → 202 when starting (full tunnel unless the machine-wide mesh-only mode is on); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
@@ -154,7 +166,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
  | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
  | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` and `transport` shape the NEXT connect only; a `transport` other than the string `udp`/`tcp` is a 400). Persisted to `routing.json` |
 | `POST /api/routing/check` | dry run for the exit-rules editor, **nothing persisted**: body `{rules:[{pattern,gateway,…}], default?, domain?}` (the unsaved working set) → 200 `{errors:[{index,message}]}` — per-index pattern errors from the SAME `RoutingSettings.ValidatePattern` the save path runs (the PUT 400 is that message prefixed `rule #N: `); with a non-blank `domain` also `match: {ruleIndex, gateway, candidates[]}` — the first valid rule that matches the domain (request index, explicit `null` when none), its gateway, and the policy's gateway candidates (the `default` alone when nothing matches). 400 on bad JSON |
-| `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live); 15 s `: ping` keepalive |
+| `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live — the frame is the same snapshot `GET /api/stats` serves, live-source fields included: a `ping` key appears once the heartbeat has round-tripped and is omitted otherwise); 15 s `: ping` keepalive |
 
 The SPA is a **single generated file** — `Web/static/index.html`, a React 19 + TypeScript + Vite bundle (JS + CSS inlined
 by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web/ui/`; it replaced the hand-written vanilla
@@ -177,15 +189,16 @@ navigation.
 - **Selector store, no whole-app re-render.** The state lives OUTSIDE React state: `store.ts` `createStore(reducer, init)`
   (synchronous `dispatch`, subscribers notified only when the reducer returns a new state object) and
   `useStore(selector, isEqual = Object.is)` on `useSyncExternalStore` — each component subscribes to exactly the slices it
-  renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the sparklines, the rate counters and the
-  DNS-observation panel, not the exit-rules editor, the capture table or the profiles table; a log line re-renders only Logs.
+renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the sparklines, the rate counters, the
+   ping badge and the DNS-observation panel, not the exit-rules editor, the capture table or the profiles table; a log
+   line re-renders only Logs.
   `__tests__/render-isolation.test.tsx` pins this. The shell (`App.tsx`) subscribes only to auth/page/connection-liveness/version.
 - **Stable context.** `ClientCtx` (`client.tsx`) carries only identity-stable members — `api`, `d` (dispatch), `getState()`, `toast` and
   the thunks (`refreshRoutingSettings`, `saveExitNodes`, `doConnect`, `reconnect`, `copyText`, …) — so providing it never
   re-renders consumers; thunks read the current state through `getState()` at call time instead of closing over it.
 - **Page / card layout.** Each page file under `pages/` is a thin composition of self-subscribing cards:
-  `pages/connection/` (`StatusHero` — state dot, `#status`/`#summary`, overlay IP + copy, exit line, rates + sparkline;
-  `ConnectionCard` + `ProfilesTable` — rows clickable/keyboard-selectable through `hooks/useSelectProfile.ts`;
+  `pages/connection/` (`StatusHero` — state dot, `#status`/`#summary`, overlay IP + copy, exit line, rates + sparkline
+  and the `#hero-ping` control-link RTT badge; `ConnectionCard` + `ProfilesTable` — rows clickable/keyboard-selectable through `hooks/useSelectProfile.ts`;
   `ExitNodePanel`, `DnsCard`, `UpdatesCard`, `ProfileModal`, `ImportModal`) and `pages/routing/` (`LocalSubnetsCard`,
   `AdvertisedLansCard`, `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`, `DnsObservationPanel`, `CaptureTable`).
   Shared pieces: `hooks/useRoutingPut.ts` (PUT `/api/routing` → patch → toast), `hooks/useOptimisticRoutingFlag.ts`
@@ -195,6 +208,13 @@ navigation.
   client-only `uid` (React key, never sent — `utils.ts` `wireExitNodes` builds the wire body). The Firewall peer list has
   search, all/online/blocked chips and an "online first" sort (kept in `localStorage`); a `prefers-color-scheme: light`
   theme overrides the CSS variables.
+- **The ping badge (tiny subscriber).** `StatusHero`'s `HeroPing` subscribes to exactly the live session's ping slice
+  (`x.stats?.session ? x.stats.ping ?? null : null`, `shallowEqual`) and lives in the hero's head next to the rates —
+  the hero itself never reads it (isolation pinned by `__tests__/render-isolation.test.tsx` alongside the rates case).
+  Mono badge `id="hero-ping"`: `42 ms` while only the last sample exists, `42 ms · avg 45 ±3` once the average/jitter
+  exist (≥2 heartbeat samples); the `title` tooltip reads "control-link round trip to the server — measured Ns ago"
+  (the sample age). Renders nothing while idle or before the first pong — and since heartbeats fire only after 15 s of
+  control silence, a session busy with constant traffic keeps showing the LAST measured value with its age (accepted).
 - **Apply semantics.** Every setting shows WHEN it takes effect with a `components/ApplyBadge.tsx` badge: `live` (exit-rules
   master switch, DNS observation, auto-update), `next connect` (Full tunnel, transport, DNS card, local subnets), `on save · live` (the
   exit-rules working set) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
@@ -293,6 +313,10 @@ A `StatsStore` (owned by `DesktopApp`, wired to the `Engine`) samples the active
    Flushed every 10 s when the counters moved, on session start/end, on drop/restore, and once more in
    `Shutdown` — a crash loses at most one flush interval.
 - **Clearing** (`StatsStore.Clear`, behind `POST /api/stats/clear`) — the Statistics page's "clear" button resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately). A live session is untouched — its counters are since-session-start and keep flowing; accounting is delta-based, so only post-clear deltas land in the new baseline.
+- **Live status sources** — besides the counters, the sampler folds three engine status probes into every frame via source setters wired in `DesktopApp` (`Stats.SetDnsSource(() => Engine.DnsStatus)`, `Stats.SetGwDnsSource(() => Engine.GwDnsStatus)`, `Stats.SetPingSource(() => Engine.ControlRtt)`), carried as optional trailing `StatsSnapshot` fields that the wire simply omits while null — no endpoint change for `GET /api/stats` or the SSE `stats` event:
+  - `DNS` — the DNS-observation verification indicators (plan exit-node-domain-rules) behind the Routing page's panel;
+  - `GatewayDns` — the exit node's mesh-DNS service + DoH health (plan gateway-doh-dns; null unless this session serves one);
+  - `Ping` — the control-link RTT to the server (plan client-web-ui-server-ping): `Engine.ControlRtt` reads the live session's `MeshNode` heartbeat-pong measurement — `lastMs`, then `avgMs`/`jitterMs` once ≥2 samples exist, plus `atUtc` (when the last sample landed); null while idle or before the first pong. Feeds the connection hero's ping badge below.
 
 
 Counted (`TrafficStats`, raised by `MeshNode`):

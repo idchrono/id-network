@@ -22,6 +22,12 @@ public sealed record ControlLinkLost(DateTime At, string Reason, string Detail, 
 /// <summary>A <see cref="ControlLinkLost"/> reconnect succeeded (re-registration done) — <see cref="Downtime"/> is the gap.</summary>
 public sealed record ControlLinkRestored(DateTime At, TimeSpan Downtime);
 
+/// <summary>Round-trip to the coordination server measured on the control heartbeat pongs (plan client-web-ui-server-ping).
+/// <see cref="LastMs"/> is the most recent sample; <see cref="AvgMs"/> is the ring mean and <see cref="JitterMs"/> its mean
+/// absolute deviation over the last 12 samples — both null until at least 2 samples exist; <see cref="AtUtc"/> is when the
+/// last sample was taken. The whole snapshot is null until the first sample.</summary>
+public sealed record ControlRttSample(double? LastMs, double? AvgMs, double? JitterMs, DateTime? AtUtc);
+
 /// <summary>The mesh agent. Wires a TUN device to an encrypted UDP data plane, discovering peers through the
 /// coordination server and falling back to server relay when a direct path cannot be established.</summary>
 public sealed class MeshNode : IAsyncDisposable
@@ -50,11 +56,15 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="Transport">Data-plane transport (plan tcp-data-transport). <see cref="DataTransport.Tcp"/> carries every
     /// frame over a TCP data-link to the server (relay-only, no UDP datagrams) — when the server offers one
     /// (<c>Registered.DataToken</c>); otherwise the node silently runs on UDP. See <see cref="ActiveTransport"/>.</param>
+    /// <param name="PingInterval">Optional shrink of the control-heartbeat cadence (plan client-web-ui-server-ping) for tests
+    /// that force heartbeats quickly — the heartbeat-pong RTT snapshot rides those pings. Null = the unchanged 15 s default;
+    /// production behaviour stays byte-identical.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
         string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null, bool ServeDns = false,
-        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp);
+        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
+        TimeSpan? PingInterval = null);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -132,6 +142,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     private void NoteLinkLost(string reason, string detail)
     {
+        Volatile.Write(ref _pingSentTicks, 0); // an outstanding stamp belongs to the dying link — it must never attribute to (or outlive) a reconnect
         var now = DateTime.UtcNow;
         _linkLostAtUtc = now;
         LinkLost?.Invoke(new ControlLinkLost(now, reason, detail, now - _linkUpAtUtc, _reconnects + 1));
@@ -148,6 +159,61 @@ public sealed class MeshNode : IAsyncDisposable
     /// as "silent") while we never notice, until something hard-fails the socket. Bounding the write keeps the
     /// liveness check running no matter how wedged the send path is.</summary>
     private static readonly TimeSpan PingWriteTimeout = TimeSpan.FromSeconds(10);
+
+    // ---- Heartbeat RTT measurement (plan client-web-ui-server-ping): purely additive observation points on the
+    // ping/pong paths below — the stamp is taken after a successful heartbeat write, the Pong arm turns its age into
+    // the round trip, and link loss clears the stamp so a stale timestamp can never produce a bogus sample after a
+    // reconnect. Intervals, backoff and the dead-link check stay untouched.
+    private long _pingSentTicks;                    // UtcNow ticks of the last successful ControlPing write; 0 = none outstanding
+    private readonly object _rttGate = new();       // protects the sample ring and the last-sample state below
+    private readonly List<double> _rttSamples = []; // last 12 heartbeat RTTs in ms, oldest first
+    private DateTime? _rttLastAtUtc;
+    private TimeSpan _pingInterval = PingInterval;  // the const above; Options.PingInterval (test knob) may shrink it
+
+    /// <summary>Snapshot of the control-link RTT measured on the heartbeat pongs — null until the first sample.
+    /// Thread-safe read for hosts and the UI; aggregates see the ring whole under its lock.</summary>
+    public ControlRttSample? ControlRtt
+    {
+        get
+        {
+            lock (_rttGate)
+            {
+                if (_rttSamples.Count == 0)
+                {
+                    return null;
+                }
+
+                var mean = _rttSamples.Average();
+                int n = _rttSamples.Count;
+                return new(
+                    LastMs: _rttSamples[^1],
+                    AvgMs: n >= 2 ? mean : null,
+                    JitterMs: n >= 2 ? _rttSamples.Sum(s => Math.Abs(s - mean)) / n : null,
+                    AtUtc: _rttLastAtUtc);
+            }
+        }
+    }
+
+    /// <summary>Folds one heartbeat round trip into the ring. Control thread only (the supervisor's Pong arm).</summary>
+    private void RecordHeartbeatRtt(long sentTicks, DateTime now)
+    {
+        var ms = (now.Ticks - sentTicks) / 10_000.0;
+        if (ms < 0)
+        {
+            return; // a backward system-clock step must not poison the ring with a negative sample
+        }
+
+        lock (_rttGate)
+        {
+            _rttSamples.Add(ms);
+            if (_rttSamples.Count > 12)
+            {
+                _rttSamples.RemoveAt(0); // drop-oldest: the aggregates stay on the last 12 heartbeats (~3 min at the default cadence)
+            }
+
+            _rttLastAtUtc = now;
+        }
+    }
 
     /// <summary>A handshake with no reply for this long is abandoned and re-initiated on the next packet — a lost
     /// HsInit/HsReply datagram must not wedge the peer in Pending forever (its OutQueue would grow drop-oldest).
@@ -352,6 +418,7 @@ public sealed class MeshNode : IAsyncDisposable
         _serveDns = opt.ServeDns && opt.AdvertiseGateway; // the capability is meaningless without exit service — never advertise it alone
         _preferredGatewayNodeId = opt.PreferredGatewayNodeId;
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
+        if (opt.PingInterval is { } pi) { _pingInterval = pi; } // test knob (same pattern as KeepaliveInterval) — tests force heartbeats quickly; production keeps the 15 s default
         NodeIdHex = Identity.Display(kp.Id);
         _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1")); // parse always; sealing is gated by Options.Stealth
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
@@ -1434,13 +1501,13 @@ public sealed class MeshNode : IAsyncDisposable
                 var pendingRead = StartPendingRead(liveStream, ct);
                 while (!ct.IsCancellationRequested)
                 {
-                    if (await Task.WhenAny(pendingRead, Task.Delay(PingInterval)).ConfigureAwait(false) != pendingRead)
+                    if (await Task.WhenAny(pendingRead, Task.Delay(_pingInterval)).ConfigureAwait(false) != pendingRead)
                     {
                         // Idle interval elapsed: heartbeat out, and check whether replies have stopped coming back.
                         bool pingFailed = false;
                         using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                         pingCts.CancelAfter(PingWriteTimeout); // a stalled write must not starve the liveness check below — see PingWriteTimeout
-                        try { await ControlWriteAsync(new ControlPing(), pingCts.Token).ConfigureAwait(false); }
+                        try { await ControlWriteAsync(new ControlPing(), pingCts.Token).ConfigureAwait(false); Volatile.Write(ref _pingSentTicks, DateTime.UtcNow.Ticks); } // stamp only after the write succeeded — a failed heartbeat must not start the clock
                         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down, not a link problem
                         catch (Exception e) { pingFailed = true; Diag?.Invoke($"control: ping write failed ({e.GetType().Name}: {e.Message})"); }
 
@@ -1518,7 +1585,15 @@ public sealed class MeshNode : IAsyncDisposable
                                 await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
                                 break;
 
-                            case ControlPong: break; // liveness clock already refreshed above
+                            case ControlPong: // liveness clock already refreshed above — heartbeat RTT observation, purely additive
+                                var pingSent = Volatile.Read(ref _pingSentTicks);
+                                if (pingSent != 0)
+                                {
+                                    Volatile.Write(ref _pingSentTicks, 0); // one pong consumes one stamp — it must never attribute to the next heartbeat
+                                    RecordHeartbeatRtt(pingSent, DateTime.UtcNow);
+                                }
+
+                                break;
                         }
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down mid-handling — not a link problem
@@ -1547,6 +1622,7 @@ public sealed class MeshNode : IAsyncDisposable
                 _control = client;
                 Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
                 _controlStream = stream;
+                Volatile.Write(ref _pingSentTicks, 0); // fresh link — a stamp that somehow survived must not attribute to it (mirrors the NoteLinkLost clear)
                 backoff = TimeSpan.FromSeconds(1);
                 _ = RestartDataLink(ct); // tcp transport: a fresh link bound to this registration's token (no-op on udp)
                 if (_linkLostAtUtc is { } lostAt) // the first loop pass is a fresh start, not a restore

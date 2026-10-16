@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Feature | Description | Blockers |
+|---------|-------------|----------|
+| [Web UI: ping to the server (control-link RTT in StatusHero)](features/client-web-ui-server-ping.md) | Measure RTT on the existing control heartbeat (`ControlPing`→`ControlPong`) in `MeshNode`, surface last/avg/jitter via the 1 Hz stats frame, render a StatusHero badge; no protocol/server/liveness changes. | Implemented 2026-10-16 (uncommitted) — live-browser badge check and the static/index.html pairing commit remain |
 
 ## Tasks
 

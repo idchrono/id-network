@@ -1,7 +1,7 @@
 // The top of the Connection page: the session state at a glance — a coloured dot + the large #status text, the #summary
 // line (server · mode · overlay subnet), the overlay IP with a copy button, the exit-node line (the Exit Node panel's
-// gatewayStatusLine words) and the live ↓/↑ rates + sparkline. The hero itself never reads stats: the rates and the
-// sparkline are their own tiny subscribers, so a 1 Hz frame re-renders only them.
+// gatewayStatusLine words), the live ↓/↑ rates + sparkline and the control-link ping badge. The hero itself never reads
+// stats: the rates, the sparkline and the ping badge are their own tiny subscribers, so a 1 Hz frame re-renders only them.
 import Sparkline from "../../components/Sparkline";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
@@ -13,6 +13,25 @@ function HeroRates() {
   return (
     <span id="hero-rates" className="hero-rates mono">
       <span className="dim">↓</span> {fmtRate(r.rx)} <span className="dim">↑</span> {fmtRate(r.tx)}
+    </span>
+  );
+}
+
+// The control-link RTT badge (plan client-web-ui-server-ping): a tiny subscriber like HeroRates — it selects only the
+// live session's ping slice, so a frame with an unchanged ping re-renders nothing and a new pong (the 15 s heartbeat
+// cadence) re-renders just this badge. The aggregates ride the same object: avg/jitter stay null until 2+ samples.
+function HeroPing() {
+  const ping = useStore((x) => (x.stats?.session ? x.stats.ping ?? null : null), shallowEqual);
+  if (ping?.lastMs == null) return null; // no live session, or no pong yet — nothing measured
+  const ms = (n: number) => String(Math.round(n));
+  const age = ping.atUtc ? Math.max(0, Math.round((Date.now() - Date.parse(ping.atUtc)) / 1000)) : null;
+  return (
+    <span
+      id="hero-ping"
+      className="badge mono"
+      title={age == null ? "control-link round trip to the server" : `control-link round trip to the server — measured ${age} s ago`}
+    >
+      {ms(ping.lastMs)} ms{ping.avgMs != null ? ` · avg ${ms(ping.avgMs)} ±${ms(ping.jitterMs ?? 0)}` : ""}
     </span>
   );
 }
@@ -73,6 +92,7 @@ export default function StatusHero() {
         )}
         <span className="spacer"></span>
         <HeroRates />
+        <HeroPing />
       </div>
       <p id="summary" className="dim mono">
         {summary}

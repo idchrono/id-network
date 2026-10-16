@@ -1,6 +1,7 @@
 using System.Text.Json;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
+using IdNet.Client.Platform;
 using IdNet.Core.Mesh;
 using Xunit;
 
@@ -352,5 +353,30 @@ public class StatsTests : IDisposable
         Assert.True(snap.Dns.RedirectInstalled);
         Assert.Equal(42, snap.Dns.ForwardedQueries);
         Assert.Equal(9, snap.Dns.CapturedDomainCount); // the UI's "captured domains N" needs no list fetch for it
+    }
+
+    [Fact]
+    public void Snapshot_Carries_The_Ping_From_Its_Source()
+    {
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero);
+        Assert.Null(store.Snapshot().Ping); // no source wired — nothing to show
+
+        Engine.ControlRttStatus? status = null;
+        store.SetPingSource(() => status);
+        Assert.Null(store.Snapshot().Ping); // an idle engine reports nothing: no session, no heartbeat, no round trip
+
+        status = new(42, 45, 3, new DateTime(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc));
+        var snap = store.Snapshot(); // the ping rides every snapshot (the SSE frame pushes them at 1 Hz)
+        Assert.NotNull(snap.Ping);
+        Assert.Equal(42, snap.Ping!.LastMs);
+        Assert.Equal(45, snap.Ping.AvgMs);
+        Assert.Equal(3, snap.Ping.JitterMs);
+        Assert.Equal(new DateTime(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc), snap.Ping.AtUtc);
+    }
+
+    [Fact]
+    public void Engine_ControlRtt_Is_Null_While_Idle()
+    {
+        Assert.Null(new Engine(NoClientPlatform.Instance).ControlRtt); // no session: nothing to measure, nothing to show
     }
 }

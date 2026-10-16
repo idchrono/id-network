@@ -43,7 +43,8 @@ public sealed record StatsSnapshot(
     IReadOnlyList<StatsDrop> Drops,
     IReadOnlyList<StatsSessionRecord> Sessions,
     Engine.DnsObservationStatus? Dns = null, // live DNS-observation status (plan exit-node-domain-rules) — verification indicators at 1 Hz
-    Engine.GatewayDnsStatus? GatewayDns = null); // the exit node's mesh-DNS service + DoH health (plan gateway-doh-dns) — null unless serving
+    Engine.GatewayDnsStatus? GatewayDns = null, // the exit node's mesh-DNS service + DoH health (plan gateway-doh-dns) — null unless serving
+    Engine.ControlRttStatus? Ping = null); // the control-link RTT from the heartbeat pongs (plan client-web-ui-server-ping) — null while idle or before the first pong
 
 /// <summary>The desktop client's traffic/drop statistics: samples the active session's counters once per second,
 /// keeps a 6-second sliding window for the current speed, accumulates the lifetime totals, records control-link
@@ -76,6 +77,7 @@ public sealed class StatsStore : IDisposable
     private Func<TrafficStats?>? _counters; // the active session's node (null when idle) — set via SetCounterSource
     private Func<Engine.DnsObservationStatus?>? _dns; // the live DNS-observation status (null when idle) — set via SetDnsSource
     private Func<Engine.GatewayDnsStatus?>? _gwDns; // the exit node's mesh-DNS service status (plan gateway-doh-dns) — set via SetGwDnsSource
+    private Func<Engine.ControlRttStatus?>? _ping; // the control-link heartbeat RTT (null when idle) — set via SetPingSource
 
     // The speed window: a ring of (txBytes, rxBytes, clockMs) — one sample per tick.
     private readonly long[] _winTx = new long[WindowSamples];
@@ -153,6 +155,15 @@ public sealed class StatsStore : IDisposable
         lock (_gate)
         {
             _gwDns = gwDns;
+        }
+    }
+
+    /// <summary>The control-link heartbeat RTT (plan client-web-ui-server-ping) — null when idle or before the first pong. Called on the sampler thread.</summary>
+    public void SetPingSource(Func<Engine.ControlRttStatus?>? ping)
+    {
+        lock (_gate)
+        {
+            _ping = ping;
         }
     }
 
@@ -335,7 +346,8 @@ public sealed class StatsStore : IDisposable
             }
             var dns = _dns?.Invoke(); // the active session's DNS-observation status (null when idle) — verification indicators at 1 Hz
             var gwDns = _gwDns?.Invoke(); // the exit node's mesh-DNS service + DoH health (plan gateway-doh-dns; null unless serving)
-            return new StatsSnapshot(txBps, rxBps, live, CumulativeLocked(), _drops.ToList(), _sessions.ToList(), dns, gwDns);
+            var ping = _ping?.Invoke(); // the control-link heartbeat RTT (plan client-web-ui-server-ping; null while idle/before the first pong)
+            return new StatsSnapshot(txBps, rxBps, live, CumulativeLocked(), _drops.ToList(), _sessions.ToList(), dns, gwDns, ping);
         }
     }
 

@@ -104,6 +104,37 @@ describe("render isolation", () => {
     expect(count("profiles")).toBe(0);
   });
 
+  it("a stats frame re-renders the hero's ping badge, not the hero itself or other pages", async () => {
+    const { view, es } = await renderAuthed();
+    expect(view.container.querySelector("#hero-ping")).toBeNull(); // idle — no session, no ping badge
+    const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
+    act(() => es.emit("stats", { rxBps: 10, txBps: 20, session, ping: { lastMs: 42 } }));
+    expect(view.container.querySelector("#hero-ping")?.textContent).toBe("42 ms");
+    expect(view.container.querySelector("#hero-ping")?.getAttribute("title")).toBe("control-link round trip to the server"); // no atUtc — no age to show
+    reset();
+    act(() => es.emit("stats", { rxBps: 100, txBps: 200, session, ping: { lastMs: 44, avgMs: 45, jitterMs: 3 } }));
+    expect(view.container.querySelector("#hero-ping")?.textContent).toBe("44 ms · avg 45 ±3"); // the badge did update
+    expect(count("hero")).toBe(0);
+    expect(count("profiles")).toBe(0);
+    expect(count("logs")).toBe(0);
+    expect(count("firewall")).toBe(0);
+  });
+
+  it("the ping badge shows last alone before 2 samples, the aggregates once they exist, and hides without a ping", async () => {
+    const { view, es } = await renderAuthed();
+    const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
+    act(() => es.emit("stats", { rxBps: 0, txBps: 0, session }));
+    expect(view.container.querySelector("#hero-ping")).toBeNull(); // live session, no pong yet
+    act(() => es.emit("stats", { rxBps: 0, txBps: 0, session, ping: { lastMs: 42, atUtc: new Date(Date.now() - 12_000).toISOString() } }));
+    const badge = view.container.querySelector("#hero-ping");
+    expect(badge?.textContent).toBe("42 ms"); // fewer than 2 samples — last alone
+    expect(badge?.getAttribute("title")).toMatch(/^control-link round trip to the server — measured 1[2-9] s ago$/); // the sample age
+    act(() => es.emit("stats", { rxBps: 0, txBps: 0, session, ping: { lastMs: 42, avgMs: 45, jitterMs: 3, atUtc: new Date().toISOString() } }));
+    expect(view.container.querySelector("#hero-ping")?.textContent).toBe("42 ms · avg 45 ±3"); // aggregates landed
+    act(() => es.emit("stats", { rxBps: 0, txBps: 0 })); // idle again — the session is gone
+    expect(view.container.querySelector("#hero-ping")).toBeNull();
+  });
+
   it("a log line re-renders Logs but not Routing, Connection or Firewall", async () => {
     const { view, es } = await renderAuthed();
     reset();

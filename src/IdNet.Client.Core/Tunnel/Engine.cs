@@ -413,6 +413,34 @@ public sealed class Engine
         }
     }
 
+    /// <summary>The live control-link RTT measured on the heartbeat pongs (plan client-web-ui-server-ping): the round
+    /// trip to the server as the node's heartbeat observed it — last/average/jitter in ms + when the last sample landed.
+    /// All fields are optional/nullable so the wire shape only ever grows. Null when idle, torn down or before the
+    /// first pong — an idle client and a session that has not heartbeated yet have nothing to show.</summary>
+    public sealed record ControlRttStatus(double? LastMs, double? AvgMs, double? JitterMs, DateTime? AtUtc);
+
+    /// <summary>The live control-link RTT (null when idle or no heartbeat has round-tripped yet) — feeds the 1 Hz
+    /// stats frame so the UI can show the round trip to the server next to the connection status.</summary>
+    public ControlRttStatus? ControlRtt
+    {
+        get
+        {
+            Session? s;
+            lock (_gate)
+            {
+                s = _session;
+            }
+
+            if (s is null || s.TornDown)
+            {
+                return null;
+            }
+
+            var r = s.Node.ControlRtt;
+            return r is null ? null : new ControlRttStatus(r.LastMs, r.AvgMs, r.JitterMs, r.AtUtc);
+        }
+    }
+
     /// <summary>The active session's full captured-domain registry, most-recently-seen first (plan exit-node-domain-capture):
     /// what GET /api/domains serves. Empty when idle or nothing has resolved yet.</summary>
     public IReadOnlyList<IpDomainMap.CapturedDomain> CapturedDomains

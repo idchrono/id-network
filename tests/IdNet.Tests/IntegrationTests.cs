@@ -230,6 +230,75 @@ public class IntegrationTests
         finally { conn.Dispose(); }
     }
 
+    /// <summary>The heartbeat pongs feed the control-link RTT snapshot (plan client-web-ui-server-ping): with a shrunk
+    /// PingInterval the node accumulates samples on the unchanged heartbeat path — the last sample is a believable round
+    /// trip (positive, and smaller than the heartbeat interval: a pong always follows its ping within one cadence on a
+    /// live link) and <c>avg</c>/<c>jitter</c> appear only once at least 2 samples exist.</summary>
+    [Fact]
+    public async Task Heartbeat_Rtt_Accumulates_Plausible_Samples()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ping = TimeSpan.FromSeconds(1);
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tunA, _) = LoopbackTun.CreatePair();
+        await using var node = fx.Node(tunA, with: o => o with { PingInterval = ping });
+        await node.StartAsync(cts.Token);
+        Assert.NotNull(node.OverlayIp);
+
+        // Two heartbeats at minimum: avg/jitter are null before that, so their presence proves >= 2 samples.
+        await WaitUntilAsync(() => node.ControlRtt is { AvgMs: not null, JitterMs: not null }, 10_000);
+
+        var rtt = node.ControlRtt!;
+        Assert.True(rtt.LastMs!.Value > 0);
+        Assert.True(rtt.LastMs!.Value < ping.TotalMilliseconds);
+        Assert.True(rtt.AvgMs!.Value >= 0);
+        Assert.True(rtt.JitterMs!.Value >= 0);
+        Assert.NotNull(rtt.AtUtc);
+        Assert.True(rtt.AtUtc!.Value > DateTime.UtcNow - ping); // the "last sample" is actually last, not a stale leftover
+    }
+
+    /// <summary>Reconnect edge (plan client-web-ui-server-ping): the outstanding send-stamp is cleared on link loss, so
+    /// after the control link is dropped and re-established no implausible sample (>= the heartbeat interval — a stale
+    /// timestamp would span the whole dead gap) may bleed over into the fresh link's samples.</summary>
+    [Fact]
+    public async Task Heartbeat_Rtt_Clears_Outstanding_Stamp_On_Link_Loss()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ping = TimeSpan.FromSeconds(1);
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tunA, _) = LoopbackTun.CreatePair();
+        await using var node = fx.Node(tunA, with: o => o with { PingInterval = ping });
+        var restoredTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        node.LinkRestored += _ => restoredTcs.TrySetResult(true);
+
+        await node.StartAsync(cts.Token);
+        Assert.NotNull(node.OverlayIp);
+        await WaitUntilAsync(() => node.ControlRtt is { AvgMs: not null }, 10_000); // samples flowing before we drop the link
+
+        node.ForceReconnect(); // drop the control socket — possibly while a ping is outstanding
+        await restoredTcs.Task.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
+        var restored = DateTime.UtcNow;
+
+        // Wait for the FIRST sample of the fresh link (AtUtc must move past the restore)...
+        await WaitUntilAsync(() => node.ControlRtt?.AtUtc > restored, 10_000);
+
+        // ...then keep watching several subsequent heartbeats: every observable RTT stays 0 < last < one heartbeat.
+        var deadline = restored + TimeSpan.FromSeconds(4);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (node.ControlRtt is { LastMs: { } last, AvgMs: { } avg, JitterMs: { } jit })
+            {
+                Assert.True(last > 0, "RTT sample must be positive");
+                Assert.True(last < ping.TotalMilliseconds, $"RTT {last:0.###} ms >= one heartbeat — a stale stamp survived the link loss");
+                Assert.True(avg >= 0 && jit >= 0);
+            }
+
+            await Task.Delay(50, cts.Token);
+        }
+    }
+
     /// <summary>Regression for "a node leaves and never comes back until idnet-server is restarted": when the presence
     /// reaper evicts a silent member it must CLOSE that control connection too. Without the close, the server's read loop
     /// keeps answering pings on a session that no longer exists (the HandleControlAsync <c>self</c> local outlives the

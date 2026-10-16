@@ -221,6 +221,18 @@ describe("exit-rules reorder", () => {
   });
 });
 
+describe("stats frame", () => {
+  const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
+
+  it("stores each frame whole — a carried ping passes through untouched, with or without a session", () => {
+    const ping = { lastMs: 42, avgMs: 45, jitterMs: 3, atUtc: "2026-10-16T12:00:00Z" };
+    const live = reducer(store(), { type: "stats", stats: { rxBps: 10, txBps: 20, session, ping } });
+    expect(live.stats?.ping).toBe(ping); // the frame is stored as-is — the reducer never rebuilds it
+    const idle = reducer(live, { type: "stats", stats: { rxBps: 0, txBps: 0, ping } }); // the session left…
+    expect(idle.stats?.ping).toBe(ping); // …but the last ping still rides the idle frame; the badge hides via the selector
+  });
+});
+
 describe("captured-domain selection", () => {
   it("capture-toggle checks and unchecks a family key", () => {
     const on = reducer(store(), { type: "capture-toggle", familyKey: "example.com", on: true });

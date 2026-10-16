@@ -5,6 +5,7 @@ using IdNet.Core;
 using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
 using IdNet.Client.Web;
 using Xunit;
 
@@ -150,18 +151,35 @@ public class DesktopWebApiTests : IAsyncLifetime
     {
         var res = await SendAsync(HttpMethod.Get, "/api/stats");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-        var root = doc.RootElement;
-        Assert.Equal(0, root.GetProperty("txBps").GetInt64());
-        Assert.Equal(0, root.GetProperty("rxBps").GetInt64());
-        Assert.False(root.TryGetProperty("session", out _)); // null session is omitted
-        var cum = root.GetProperty("cumulative");
-        Assert.Equal(0, cum.GetProperty("txBytes").GetInt64());
-        Assert.Equal(0, cum.GetProperty("controlDrops").GetInt64());
-        Assert.Equal(0, cum.GetProperty("sessions").GetInt64());
-        Assert.Equal(0, cum.GetProperty("drops").GetProperty("noPeer").GetInt64());
-        Assert.Equal(0, root.GetProperty("drops").GetArrayLength());
-        Assert.Equal(0, root.GetProperty("sessions").GetArrayLength());
+        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
+        {
+            var root = doc.RootElement;
+            Assert.Equal(0, root.GetProperty("txBps").GetInt64());
+            Assert.Equal(0, root.GetProperty("rxBps").GetInt64());
+            Assert.False(root.TryGetProperty("session", out _)); // null session is omitted
+            var cum = root.GetProperty("cumulative");
+            Assert.Equal(0, cum.GetProperty("txBytes").GetInt64());
+            Assert.Equal(0, cum.GetProperty("controlDrops").GetInt64());
+            Assert.Equal(0, cum.GetProperty("sessions").GetInt64());
+            Assert.Equal(0, cum.GetProperty("drops").GetProperty("noPeer").GetInt64());
+            Assert.Equal(0, root.GetProperty("drops").GetArrayLength());
+            Assert.Equal(0, root.GetProperty("sessions").GetArrayLength());
+            Assert.False(root.TryGetProperty("ping", out _)); // idle → no round trip to show (plan client-web-ui-server-ping)
+        }
+
+        // a live source value surfaces as `ping` in the JSON (plan client-web-ui-server-ping) — the whole-snapshot
+        // ride the dns/gwDns indicators use, so GET /api/stats and the SSE stats event need no endpoint change
+        _app.Stats.SetPingSource(() => new Engine.ControlRttStatus(42, 45, 3, new DateTime(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc)));
+        res = await SendAsync(HttpMethod.Get, "/api/stats");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
+        {
+            var ping = doc.RootElement.GetProperty("ping");
+            Assert.Equal(42, ping.GetProperty("lastMs").GetDouble());
+            Assert.Equal(45, ping.GetProperty("avgMs").GetDouble());
+            Assert.Equal(3, ping.GetProperty("jitterMs").GetDouble());
+            Assert.Equal("2026-10-16T12:00:00Z", ping.GetProperty("atUtc").GetString());
+        }
     }
 
     [Fact]
