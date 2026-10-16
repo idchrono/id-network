@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-16
 updated: 2026-10-16
 ---
 
 # Web UI: ping to the server (control-link RTT in StatusHero)
+
+## Status: Completed (2026-10-16 — f9e4b66)
 
 ## Implementation Result
 

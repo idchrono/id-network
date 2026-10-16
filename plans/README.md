@@ -11,9 +11,7 @@
 
 ## Features
 
-| Feature | Description | Blockers |
-|---------|-------------|----------|
-| [Web UI: ping to the server (control-link RTT in StatusHero)](features/client-web-ui-server-ping.md) | Measure RTT on the existing control heartbeat (`ControlPing`→`ControlPong`) in `MeshNode`, surface last/avg/jitter via the 1 Hz stats frame, render a StatusHero badge; no protocol/server/liveness changes. | Implemented 2026-10-16 (uncommitted) — live-browser badge check and the static/index.html pairing commit remain |
+_None open._
 
 ## Tasks
 
@@ -29,6 +27,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Web UI: ping to the server (control-link RTT in StatusHero)](archive/features/client-web-ui-server-ping.md) | feature | 2026-10-16 (f9e4b66; remaining manual checks remain as deployment-time verification: live-browser badge check against a real server, static/index.html pairing commit) |
 | [Auto-restore the tunnel after any client restart (desired connection state)](archive/bugs/client-desired-state-reconnect.md) | bug | 2026-10-16 (71e5e29; live Linux verification remains as deployment-time verification: update-restart reconnect, `kill -9` restart reconnect, disconnect→restart stays idle, `--config FILE` service path, one-time transition reconnect) |
 | [One Overlay IP for the Server (merge self-node into the embedded exit node)](archive/tasks/single-server-mesh-identity.md) | task | 2026-10-16 (676a800; remaining manual checks remain as deployment-time verification: live single `exit-node` registration, peer-browser mesh UI at `http://<exit-ip>:8787`, upgraded-deployment boot with the inert `idnet-server`/`server-node.json` leftovers) |
 | [Server Embedded Exit Node (+ single-network refactor)](archive/features/server-embedded-exit-node.md) | feature | 2026-10-16 (e962635; live VPS deployment checks remain as deployment-time verification: TUN/NAT, egress IP, browser UI, live mesh DNS, reboot persistence, revocation recovery) |
