@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-16
 updated: 2026-10-16
 ---
 
 # One Overlay IP for the Server (merge self-node into the embedded exit node)
+
+## Status: Completed (2026-10-16 — 676a800)
 
 ## Implementation Result
 

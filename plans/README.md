@@ -15,9 +15,7 @@ _None open._
 
 ## Tasks
 
-| Task | Description | Blockers |
-|-----|-------------|----------|
-| [One Overlay IP for the Server (merge self-node into the embedded exit node)](tasks/single-server-mesh-identity.md) | The server joins its own mesh twice (`idnet-server` self-node + `exit-node` gateway), so the per-node-id allocator hands out two overlay IPs. Fix: delete `SelfMeshNode`, bind the mesh admin UI on the exit node's IP, merge `/api/server/mesh` into one view, rebind the listener on IP reassignment. | Implemented 2026-10-16 (uncommitted) — live-VPS checks remain: single `exit-node` registration, peer-browser mesh UI at `http://<exit-ip>:8787`, upgraded-deployment boot with the inert `idnet-server`/`server-node.json` leftovers |
+_None open._
 
 ## Bugs
 
@@ -29,6 +27,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [One Overlay IP for the Server (merge self-node into the embedded exit node)](archive/tasks/single-server-mesh-identity.md) | task | 2026-10-16 (676a800; remaining manual checks remain as deployment-time verification: live single `exit-node` registration, peer-browser mesh UI at `http://<exit-ip>:8787`, upgraded-deployment boot with the inert `idnet-server`/`server-node.json` leftovers) |
 | [Server Embedded Exit Node (+ single-network refactor)](archive/features/server-embedded-exit-node.md) | feature | 2026-10-16 (e962635; live VPS deployment checks remain as deployment-time verification: TUN/NAT, egress IP, browser UI, live mesh DNS, reboot persistence, revocation recovery) |
 | [Server Web UI reachable from the mesh](archive/features/server-mesh-web-ui.md) | feature | 2026-10-15 (ea28db2; live peer browser check, VPS ss/capability and no-TUN degradation checks remain as deployment-time verification) |
 | [TCP data-plane transport](archive/features/tcp-data-transport.md) | feature | 2026-10-15 (7451970; Android build + device test, live tcp clients on Linux/macOS/Windows (escape route), tcp exit node, admin badge + Connection selector in a browser remain as deployment-time verification) |
