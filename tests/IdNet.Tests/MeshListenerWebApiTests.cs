@@ -83,24 +83,26 @@ public class MeshListenerWebApiTests
 
     }
 
-    // ---- /api/server/mesh reports SelfNodeState --------------------------------------------------------
+    // ---- /api/server/mesh reports the merged single-node view -----------------------------------------
 
     [Fact]
-    public async Task Mesh_Status_Endpoint_Reports_Up_Ip_And_Port_After_Registration()
+    public async Task Mesh_Status_Endpoint_Reports_The_Merged_Exit_Node_View()
     {
-        var self = new SelfNodeState();
-        await using var web = Serve(self);
+        var exit = new ExitNodeState();
+        await using var web = Serve(exit);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client(web.BaseUrl).GetAsync("/api/server/mesh")).StatusCode); // token gate like every /api route
 
-        self.SetUp(IPAddress.Parse("127.0.0.9")); // simulated registration completion — task 03 renders exactly this holder
+        exit.SetUp(IPAddress.Parse("100.64.0.7")); // simulated registration completion — the merged view renders exactly this holder
         web.StartMeshListener(IPAddress.Parse("127.0.0.2"), 0);
         var boundPort = new Uri(web.MeshUrl!).Port;
 
         using (var doc = JsonDocument.Parse(await Client(web.BaseUrl, Token).GetStringAsync("/api/server/mesh"))) // loopback reports it...
         {
             Assert.Equal("up", doc.RootElement.GetProperty("state").GetString());
-            Assert.Equal("127.0.0.9", doc.RootElement.GetProperty("overlayIp").GetString());
+            Assert.Equal("100.64.0.7", doc.RootElement.GetProperty("overlayIp").GetString());
             Assert.Equal(boundPort, doc.RootElement.GetProperty("port").GetInt32());
+            Assert.False(doc.RootElement.TryGetProperty("reason", out _)); // nothing to say while up
+            Assert.False(doc.RootElement.TryGetProperty("exit", out _));   // the old two-node shape is gone — one node, top level
         }
 
         using (var doc = JsonDocument.Parse(await Client(web.MeshUrl!, Token).GetStringAsync("/api/server/mesh"))) // ...and so does the mesh host itself
@@ -109,65 +111,39 @@ public class MeshListenerWebApiTests
             Assert.Equal(boundPort, doc.RootElement.GetProperty("port").GetInt32());
         }
 
-        self.SetDisabled("device revoked"); // permanent failure flips both hosts to disabled with ip/port omitted (null-omission contract)
-        foreach (var url in new[] { web.BaseUrl, web.MeshUrl! })
+        exit.SetDisabled("no /dev/net/tun (need root/CAP_NET_ADMIN?)"); // disabled with the listener STILL bound: the ip is gone, the port stays truthful, the reason IS the payload
+        using (var doc = JsonDocument.Parse(await Client(web.BaseUrl, Token).GetStringAsync("/api/server/mesh")))
         {
-            using var doc = JsonDocument.Parse(await Client(url, Token).GetStringAsync("/api/server/mesh"));
             Assert.Equal("disabled", doc.RootElement.GetProperty("state").GetString());
-            Assert.False(doc.RootElement.TryGetProperty("overlayIp", out _));
+            Assert.Equal("no /dev/net/tun (need root/CAP_NET_ADMIN?)", doc.RootElement.GetProperty("reason").GetString());
+            Assert.False(doc.RootElement.TryGetProperty("overlayIp", out _)); // no address while disabled — nothing to point at
+            Assert.Equal(boundPort, doc.RootElement.GetProperty("port").GetInt32());
+        }
+
+        web.StopMeshListener(); // nothing bound anymore → the port disappears with it
+        using (var doc = JsonDocument.Parse(await Client(web.BaseUrl, Token).GetStringAsync("/api/server/mesh")))
+        {
             Assert.False(doc.RootElement.TryGetProperty("port", out _));
         }
 
-        self.SetStarting(); // the in-flight state renders too (task 02's holder has three states)
+        exit.SetStarting(); // the in-flight state renders too (the holder's three states)
         using var starting = JsonDocument.Parse(await Client(web.BaseUrl, Token).GetStringAsync("/api/server/mesh"));
         Assert.Equal("starting", starting.RootElement.GetProperty("state").GetString());
-    }
-
-    [Fact]
-    public async Task Mesh_Status_Endpoint_Carries_The_Exit_Node_View()
-    {
-        // The embedded exit node's view (plan server-embedded-exit-node step 2.3): a sibling object under `exit` with
-        // the task-04 ExitNodeState's three fields — state always, overlayIp only while up, reason only while disabled
-        // (null-omission like every other field on this endpoint).
-        var exit = new ExitNodeState();
-        await using var web = Serve(exit: exit);
-        var url = web.BaseUrl;
-
-        exit.SetDisabled("no /dev/net/tun (need root/CAP_NET_ADMIN?)"); // the degrade shape — the reason IS the payload
-        using (var doc = JsonDocument.Parse(await Client(url, Token).GetStringAsync("/api/server/mesh")))
-        {
-            var ex = doc.RootElement.GetProperty("exit");
-            Assert.Equal("disabled", ex.GetProperty("state").GetString());
-            Assert.Equal("no /dev/net/tun (need root/CAP_NET_ADMIN?)", ex.GetProperty("reason").GetString());
-            Assert.False(ex.TryGetProperty("overlayIp", out _)); // no address while disabled — nothing to point at
-        }
-
-        exit.SetStarting(); // bootstrap in flight — reason omitted, no address yet
-        using (var doc = JsonDocument.Parse(await Client(url, Token).GetStringAsync("/api/server/mesh")))
-        {
-            var ex = doc.RootElement.GetProperty("exit");
-            Assert.Equal("starting", ex.GetProperty("state").GetString());
-            Assert.False(ex.TryGetProperty("overlayIp", out _));
-            Assert.False(ex.TryGetProperty("reason", out _));
-        }
-
-        exit.SetUp(IPAddress.Parse("100.64.0.7")); // registered — the overlay IP its :53 answers on
-        using (var doc = JsonDocument.Parse(await Client(url, Token).GetStringAsync("/api/server/mesh")))
-        {
-            var ex = doc.RootElement.GetProperty("exit");
-            Assert.Equal("up", ex.GetProperty("state").GetString());
-            Assert.Equal("100.64.0.7", ex.GetProperty("overlayIp").GetString());
-            Assert.False(ex.TryGetProperty("reason", out _));
-        }
+        Assert.False(starting.RootElement.TryGetProperty("overlayIp", out _));
+        Assert.False(starting.RootElement.TryGetProperty("reason", out _));
+        Assert.False(starting.RootElement.TryGetProperty("port", out _));
     }
 
     [Fact]
     public async Task Mesh_Status_Endpoint_Without_A_Wired_State_Is_Disabled()
     {
-        await using var web = Serve(); // WebOptions.Self/Exit unwired — the shape still answers, honestly disabled
+        await using var web = Serve(); // WebOptions.Exit unwired — the shape still answers, honestly disabled
         using var doc = JsonDocument.Parse(await Client(web.BaseUrl, Token).GetStringAsync("/api/server/mesh"));
         Assert.Equal("disabled", doc.RootElement.GetProperty("state").GetString());
-        Assert.Equal("disabled", doc.RootElement.GetProperty("exit").GetProperty("state").GetString()); // same for the exit node's view
+        Assert.False(doc.RootElement.TryGetProperty("exit", out _)); // the exit sub-object is gone from the wire shape
+        Assert.False(doc.RootElement.TryGetProperty("overlayIp", out _));
+        Assert.False(doc.RootElement.TryGetProperty("port", out _));
+        Assert.False(doc.RootElement.TryGetProperty("reason", out _));
     }
 
     // ---- rebind / stop semantics ------------------------------------------------------------------------
@@ -259,12 +235,12 @@ public class MeshListenerWebApiTests
 
     // ---- helpers ------------------------------------------------------------------------------------------
 
-    /// <summary>A WebServer on an ephemeral loopback port with the test token, already started; <paramref name="self"/> and
-    /// <paramref name="exit"/> wire the /api/server/mesh holders.</summary>
-    private static WebServer Serve(SelfNodeState? self = null, ExitNodeState? exit = null)
+    /// <summary>A WebServer on an ephemeral loopback port with the test token, already started; <paramref name="exit"/>
+    /// wires the /api/server/mesh holder.</summary>
+    private static WebServer Serve(ExitNodeState? exit = null)
     {
         var registry = new InMemoryNetworkRegistry(); // same stand-in as WebApiTests — one default network is enough for the parity reads
-        var web = new WebServer(new WebOptions(0, Token, registry, new StubClientAdmin(), Self: self, Exit: exit));
+        var web = new WebServer(new WebOptions(0, Token, registry, new StubClientAdmin(), Exit: exit));
         web.Start(); // loopback listener up — the mesh host is what these tests add on top
         return web;
     }

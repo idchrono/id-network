@@ -3,11 +3,11 @@ using Microsoft.AspNetCore.Http;
 
 namespace IdNet.Server.Web;
 
-/// <summary>The /api/server/mesh endpoint (plan server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): whether
-/// the self-node is on the mesh and where its admin UI answers — { state, overlayIp?, port? } from the task-02
-/// <see cref="SelfNodeState"/> plus this WebServer's live mesh bind (port omitted while no listener runs) — and the embedded
-/// exit node's view under <c>exit</c> ({ state, overlayIp?, reason? } from the task-04 <see cref="ExitNodeState"/>).
-/// Unwired holders (tests without the nodes) report disabled with nothing to say about them. Same token gate and rejection
+/// <summary>The /api/server/mesh endpoint (plan single-server-mesh-identity — merges server-mesh-web-ui task 03 +
+/// server-embedded-exit-node step 2.3): the server's ONE embedded mesh node (device <c>exit-node</c>, the admin UI's
+/// overlay host AND the internet exit) as { state, overlayIp?, port?, reason? } — state/overlayIp/reason from the
+/// <see cref="ExitNodeState"/> holder, port from this WebServer's live mesh bind (omitted while no listener runs).
+/// Unwired holder (tests without the node) reports disabled with nothing to say about it. Same token gate and rejection
 /// shape as every other /api route — see ServerAddressEndpoint for the pattern.</summary>
 internal static class MeshStatusEndpoint
 {
@@ -20,34 +20,19 @@ internal static class MeshStatusEndpoint
                 return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             }
 
-            var v = o.Self?.Current; // null holder = no self-node wired at all — disabled with nothing to say about it
-            var up = v is not null && v.Status == SelfNodeStatus.Up;
-            var e = o.Exit?.Current; // the embedded exit node's view (always launched in production — unwired only in tests)
+            var e = o.Exit?.Current; // null holder = no exit node wired at all — disabled with nothing to say about it
+            var up = e is { Status: ExitNodeStatus.Up };
             return ApiResults.Ok(ctx, new
             {
-                state = v switch
+                state = e is null ? "disabled" : e.Status switch
                 {
-                    null => "disabled",
-                    _ => v.Status switch
-                    {
-                        SelfNodeStatus.Up => "up",
-                        SelfNodeStatus.Starting => "starting",
-                        _ => "disabled",
-                    },
+                    ExitNodeStatus.Up => "up",
+                    ExitNodeStatus.Starting => "starting",
+                    _ => "disabled",
                 },
-                overlayIp = up ? v!.OverlayIp?.ToString() : null, // ip/port only while actually registered — a starting/disabled node has no serving address
-                port = up ? boundPort() : null,
-                exit = new
-                {
-                    state = e is null ? "disabled" : e.Status switch
-                    {
-                        ExitNodeStatus.Up => "up",
-                        ExitNodeStatus.Starting => "starting",
-                        _ => "disabled",
-                    },
-                    overlayIp = e is { Status: ExitNodeStatus.Up } ? e.OverlayIp?.ToString() : null, // only while registered — a starting/disabled exit has no serving address
-                    reason = e is { Status: ExitNodeStatus.Disabled } ? e.Reason : null,             // why the exit is disabled — nothing to say while starting or up
-                },
+                overlayIp = up ? e!.OverlayIp?.ToString() : null, // ip only while actually registered — a starting/disabled node has no serving address
+                port = boundPort(),                               // the mesh listener's bound port — null (omitted) while nothing is bound, whatever the node's state
+                reason = e is { Status: ExitNodeStatus.Disabled } ? e.Reason : null, // why the node is disabled — nothing to say while starting or up
             });
         });
     }

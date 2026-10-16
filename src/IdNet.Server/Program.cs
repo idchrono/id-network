@@ -134,7 +134,6 @@ int Serve(string[] a)
 
     IdNet.Server.Web.WebServer? web = null;
     IdNet.Server.Web.DownloadsServer? downloads = null; // the public /downloads endpoint (plan client-auto-update) — only when enabled
-    IdNet.Server.SelfMeshNode? selfMesh = null; // embedded own-mesh node (plan server-mesh-web-ui task 02): always on, launched after server.Start(), never fatal
 
     var verbose = HasFlag(args, "--verbose") || IsTruthyEnv("IDNET_VERBOSE"); // per-connection + UDP counter diagnostics for debugging reachability/NAT issues
     // The embedded exit node's DoH provider (plan server-embedded-exit-node step 2.3): --doh-url / IDNET_DOH_URL — a
@@ -261,20 +260,13 @@ int Serve(string[] a)
         Console.WriteLine($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
         Console.WriteLine("exit node  : embedded, always on — joins this mesh as the gateway (mesh dns + natted egress out this host)");
 
-        // Embedded self-node (plan server-mesh-web-ui task 02): join our OWN mesh over loopback on the relay-only tcp data-link so every peer can reach
-        // the admin UI at http://<overlay-ip>:8787 once web is up. Always on — identity + PSK resolution and registration run in background; ANY failure logs
-        // "[mesh-ui] self-node unavailable" and coordination keeps running (graceful-degradation AC). The tun gets a distinct "idnetS%d" name so an idnet-client
-        // on this host never collides with it, and only the overlay-subnet address+route are applied — no default route, no DNS.
-        selfMesh = IdNet.Server.SelfMeshNode.Launch(clients, dataDir, store, server.TcpPort, server.UdpPort,
-            log: m => Console.WriteLine(m), // lifecycle lines always visible ([self-node] bootstrap + [mesh-ui] up/unavailable)
-            nodeDiag: verbose ? m => Console.WriteLine($"[diag] {m}") : null); // MeshNode's own event diag rides the same --verbose gate as every other sink
-
         // Embedded exit node (plan server-embedded-exit-node step 2.2/2.3): ALWAYS on, no flag or env gate — the server
-        // itself is the mesh's internet exit. Same log/diag discipline as the self-node ([exit-node] lifecycle always,
-        // MeshNode's diag on --verbose); the DoH provider rides --doh-url/IDNET_DOH_URL (validated above; the default
-        // preset otherwise). NEVER fatal: a failed launch logs its disabled state and coordination keeps running
-        // (graceful-degradation AC). Its registration is what arms the resolver above (GatewayEndpointFor keyed on its
-        // node id) — join/rebind re-stamps the endpoint, its leave pushes a null policy network-wide.
+        // itself is the mesh's internet exit, and (plan single-server-mesh-identity) its only embedded member: the SAME
+        // node's overlay IP hosts the web UI's mesh listener. Lifecycle lines always visible ([exit-node] bootstrap +
+        // up/unavailable), MeshNode's diag on --verbose; the DoH provider rides --doh-url/IDNET_DOH_URL (validated above;
+        // the default preset otherwise). NEVER fatal: a failed launch logs its disabled state and coordination keeps
+        // running (graceful-degradation AC). Its registration is what arms the resolver above (GatewayEndpointFor keyed on
+        // its node id) — join/rebind re-stamps the endpoint, its leave pushes a null policy network-wide.
         exitNode = IdNet.Server.EmbeddedExitNode.Launch(clients, dataDir, store, server.TcpPort, server.UdpPort,
             log: m => Console.WriteLine(m), // lifecycle lines always visible ([exit-node] bootstrap + up/unavailable)
             nodeDiag: verbose ? m => Console.WriteLine($"[diag] {m}") : null, // MeshNode's own event diag rides the same --verbose gate as every other sink
@@ -322,32 +314,43 @@ int Serve(string[] a)
                 // write routes answer 503 and the card reads its static fallback.
                 var dlPublisher = dlState is { } stp ? new IdNet.Server.Web.ReleasePublisher(dlDir, onChanged: stp.Reload) : null;
                 web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, Downloads: dlState?.Current, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
-                    // The status surface (plan server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): both
-                    // embedded nodes' state holders, read per request — Self was never wired here before (the card always
-                    // reported disabled); the exit lands with its own holder now that one exists.
-                    Self: selfMesh?.State, Exit: exitNode?.State));
+                    // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
+                    // embedded node's state holder, read per request.
+                    Exit: exitNode?.State));
                 web.Start();
                 Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
                 Console.WriteLine("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
 
-                // Mesh listener (plan server-mesh-web-ui task 03): once the self-node registers and holds its overlay IP, bind the SAME
-                // admin surface there too. Waits on SelfMeshNode.Startup in background — registration may finish before OR after this point;
-                // a disabled/failed node never binds anything, transient reconnects keep the listener (the state stays Up), and a failed
-                // bind is logged without touching loopback. Task 02 exposes no post-registration permanent-failure transition yet, so there
-                // is nothing to react to on revoke today — WebServer.StopMeshListener() is that hook when one lands.
+                // Mesh listener (plan single-server-mesh-identity): once the embedded exit node registers and holds its overlay IP, bind the SAME
+                // admin surface there too. Waits on EmbeddedExitNode.Startup in background — registration may finish before OR after this point;
+                // a disabled/failed node never binds anything, and a failed bind is logged without touching loopback. An overlay-IP reassignment (a
+                // server restart resets the allocator) rebinds through the node's OverlayIpChanged event below — best-effort: a failed rebind logs and
+                // the loopback UI is unaffected, the previous bind is replaced by WebServer's stop-then-start.
                 var meshWeb = web;
-                var meshNode = selfMesh!; // assigned above, before this block — the lambda's flow analysis cannot see it
+                var exit = exitNode!; // assigned above, before this block — the lambda's flow analysis cannot see it
+                exit.OverlayIpChanged += ip =>
+                {
+                    try
+                    {
+                        meshWeb.StartMeshListener(ip, wp);
+                        Console.WriteLine($"[web] mesh UI : http://{ip}:{wp}   admin code: {token}"); // same line shape as the first bind — the old URL line is stale once the IP moves
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"--web: cannot rebind the mesh listener on {ip}:{wp}: {ex.Message} — loopback ui unaffected");
+                    }
+                };
                 _ = Task.Run(async () =>
                 {
-                    try { await meshNode.Startup.ConfigureAwait(false); } catch { /* SelfMeshNode never faults — belt against future changes */ }
+                    try { await exit.Startup.ConfigureAwait(false); } catch { /* EmbeddedExitNode never faults — belt against future changes */ }
 
                     if (cts.IsCancellationRequested)
                     {
                         return; // shutting down: don't bind a listener nobody will close cleanly
                     }
 
-                    var st = meshNode.State.Current;
-                    if (st.Status != IdNet.Server.SelfNodeStatus.Up || st.OverlayIp is not { } overlayIp)
+                    var st = exit.State.Current;
+                    if (st.Status != IdNet.Server.ExitNodeStatus.Up || st.OverlayIp is not { } overlayIp)
                     {
                         return; // disabled/starting — no mesh URL to offer
                     }
@@ -405,8 +408,7 @@ int Serve(string[] a)
     }
     finally
     {
-        exitNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // the exit leaves the mesh first (server still up → clean PeerLeft), then the self-node and the rest
-        selfMesh?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // leave the mesh (server still up → clean PeerLeft), then web/server down as today
+        exitNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // the exit leaves the mesh first (server still up → clean PeerLeft), then the rest
         downloads?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();

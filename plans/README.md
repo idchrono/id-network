@@ -15,8 +15,9 @@ _None open._
 
 ## Tasks
 
-_None open._
-
+| Task | Description | Blockers |
+|-----|-------------|----------|
+| [One Overlay IP for the Server (merge self-node into the embedded exit node)](tasks/single-server-mesh-identity.md) | The server joins its own mesh twice (`idnet-server` self-node + `exit-node` gateway), so the per-node-id allocator hands out two overlay IPs. Fix: delete `SelfMeshNode`, bind the mesh admin UI on the exit node's IP, merge `/api/server/mesh` into one view, rebind the listener on IP reassignment. | Implemented 2026-10-16 (uncommitted) — live-VPS checks remain: single `exit-node` registration, peer-browser mesh UI at `http://<exit-ip>:8787`, upgraded-deployment boot with the inert `idnet-server`/`server-node.json` leftovers |
 
 ## Bugs
 

@@ -1,15 +1,25 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (also served on the mesh via an always-on embedded self-node), an always-on embedded exit node (internet egress + mesh DNS), and data-dir backups.
+description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP — the server's ONE embedded mesh node), and data-dir backups.
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-16T10:00:00Z }
+generated: { by: agent/opencode, at: 2026-10-16T00:16:46Z }
+sources:
+  - id: embedded-exit-node
+    resource: src/IdNet.Server/EmbeddedExitNode.cs
+    title: EmbeddedExitNode — the server's one embedded mesh member
+  - id: program
+    resource: src/IdNet.Server/Program.cs
+    title: idnet-server wiring — exit-node launch + mesh listener bind/rebind
+  - id: webserver
+    resource: src/IdNet.Server/Web/WebServer.cs
+    title: WebServer.StartMeshListener — the mesh admin listener
 ---
 
 # Coordination server (`CoordinationServer`)
 
-Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI. It also runs two **embedded mesh nodes**: the self-node (admin UI on the mesh) and the always-on **exit node** — the mesh's internet exit, which necessarily *decrypts the network's exit traffic* (and only that; see below). Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
+Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI. It also runs ONE **embedded mesh node**: the always-on **exit node** (device `exit-node`) — the mesh's internet exit, which necessarily *decrypts the network's exit traffic* (and only that; see below), the mesh DNS, and the overlay IP the web admin UI also answers on. Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
 > **Single network (current):** the server hosts **exactly one** network — the implicit `default` (`100.64.0.0/16`, PSK persisted in `<data>/networks.json`). Network create/rename/delete are gone (`INetworkAdmin` deleted; `/api/networks*` answer 404/405), client routes are flat (`/api/clients`, [web-api-contract.md](web-api-contract.md)), and a `Register` naming anything but `default` is refused with `single-network server — re-import a config from the server web ui (network '…' is not hosted)`. An old `networks.json` with created rows still loads: the `default` row's PSK is used and the created rows are ignored with a logged warning (`networks file: ignored N created network row(s) …`) — restored old backups never crash the new build, but clients of a created network must re-import a config from the web UI (their PSK is no longer hosted). Everything below describes this one network's shape.
 
@@ -26,8 +36,8 @@ var server   = new CoordinationServer(network, tcpPort /*0=ephemeral*/, udpPort,
 server.GatewayPresenceChanged += () =>
     server.SendDnsPolicy(dnsEndpoint?.Invoke());    // network-wide push on gateway join/leave (plain event, no network id)
 server.Start();                 // binds TCP listener + starts accept loop and UDP relay loop
-selfMesh = SelfMeshNode.Launch(...);   // always-on embedded self-node (admin UI on the mesh)
-exitNode = EmbeddedExitNode.Launch(...); // always-on embedded exit node — the mesh's internet exit + mesh DNS
+exitNode = EmbeddedExitNode.Launch(...); // always-on embedded exit node — the server's ONE mesh member:
+                                         // internet exit + mesh DNS + the overlay IP the web UI's mesh listener binds
 // ... server.TcpPort / server.UdpPort expose the actual bound ports ...
 await exitNode.DisposeAsync();  // the exit leaves the mesh first (clean PeerLeft), then the rest
 await server.DisposeAsync();    // cancels loops, stops listeners
@@ -64,49 +74,33 @@ the join route serves its bytes verbatim after the dead-link 404 check (the page
 browser. **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — dotnet builds never
 invoke Node, so commit the regenerated files together with any `Web/ui` change or binaries keep shipping the old UI.
 
-## Embedded self-node (`SelfMeshNode`)
-
-The server **always** joins its own mesh (plan `server-mesh-web-ui`, phase 1 — server-side only; there is no flag to
-turn it off). It runs a regular [node-agent](../core/node-agent.md) inside the `idnet-server` process against its own
-`CoordinationServer` over loopback, so every peer can reach the admin UI at **`http://<server-overlay-ip>:8787`** —
-the same routes and token gate as on loopback ([mesh-access](../guides/mesh-access.md)).
-
-- **Identity.** `<data>/server-node.json` (`SelfNode.cs`, mode 0600) holds the self-node's X25519 node key + client id:
-  credential material, its only home on disk. First run mints a device record named `idnet-server` in the **default**
-  network through the same `ClientStore.CreateClient` path as any UI-added device (an active name-holder forces one
-  retry as `idnet-server-<8hex>`; whichever name wins is persisted, so restarts keep it). The loader never overwrites a
-  corrupt file — remove it to re-register.
-- **Transport.** Relay-only **tcp data-link over loopback** (`DataTransport.Tcp`; no UDP plane, WhoAmI probing skipped)
-  — the self-node adds **no new ports and needs no firewall changes**. Host shape is address + overlay-subnet route only
-  (tun `idnetS%d`, distinct from a same-host client's `idnet%d`) — never a default route or DNS.
-- **Mesh listener.** Once registered, a second Kestrel host binds the admin surface to the assigned overlay IP
-  (`WebServer.StartMeshListener`); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--self-node-status-admin).
-- **Revocation consequence.** The `idnet-server` record behaves like any other device: revoking it locks mesh admin —
-  the self-node's registration is refused, so no overlay IP and no UI from inside the network. Loopback keeps working
-  throughout; recovery = re-add the device **and** delete `<data>/server-node.json`, then restart to mint a fresh
-  self-identity (the loader never overwrites credential material).
-- **Host requirement.** TUN creation needs `CAP_NET_ADMIN` + `/dev/net/tun`; the unit written by
-  `scripts/install-service-linux.sh server` grants both (`AmbientCapabilities=`/`CapabilityBoundingSet=CAP_NET_ADMIN`,
-  `DeviceAllow=/dev/net/tun rw`). Anything missing (no tun, refused join, 15 s registration timeout) degrades gracefully:
-  a `[mesh-ui] self-node unavailable — <reason>` journal line and coordination untouched.
-
 ## Embedded exit node (`EmbeddedExitNode`)
 
-The server **always** joins its own mesh a second time, in the **exit role** (plan server-embedded-exit-node — there
-is no flag or toggle; the removal of the earlier flag-coupled built-in gateway in `f1a6e45` was deliberately reversed).
-A full [node-agent](../core/node-agent.md) (`MeshNode`) runs inside the `idnet-server` process beside the self-node,
-registers as device **`exit-node`** with `Register.Gateway=true`, and makes the server host the mesh's internet exit:
+The server **always** joins its own mesh exactly once, in the **exit role** (plan server-embedded-exit-node — there
+is no flag or toggle; the removal of the earlier flag-coupled built-in gateway in `f1a6e45` was deliberately reversed;
+plan single-server-mesh-identity then made this node the server's ONLY mesh member by absorbing the earlier
+self-node). A full [node-agent](../core/node-agent.md) (`MeshNode`) runs inside the `idnet-server` process, registers
+as device **`exit-node`** with `Register.Gateway=true`, and makes the server host the mesh's internet exit:
 full-tunnel members' non-mesh frames ride client → server public socket → relay → loopback data-link → embedded
 node → TUN → MASQUERADE → WAN; return traffic re-enters via conntrack.
 
-- **Identity.** `<data>/exit-node-key.json` (mode 0600 atomic write, the `SelfIdentity` pattern) holds the exit
-  node's X25519 private key — credential material, inside the data dir so backups carry it. The record is ensured
-  through `ClientStore.EnsureClient` (first run mints a device record named `exit-node`; an active name-holder
-  forces one suffixed retry like the self-node's, and the winning name is persisted). The loader never overwrites
-  a corrupt file; revocation recovery re-runs `EnsureClient` with the persisted keypair (same node id and IP).
-- **Transport.** Relay-only **tcp data-link over loopback** (`DataTransport.Tcp`, like the self-node) — its endpoint
+- **Identity.** `<data>/exit-node-key.json` (mode 0600 atomic write) holds the exit node's X25519 private key —
+  credential material, inside the data dir so backups carry it. The record is ensured through
+  `ClientStore.EnsureClient` (first run mints a device record named `exit-node`; an active name-holder forces one
+  suffixed retry, and the winning name is persisted). The loader never overwrites a corrupt file; revocation
+  recovery re-runs `EnsureClient` with the persisted keypair (same node id and IP).
+- **Legacy self-node leftovers.** The retired embedded self-node (plan server-mesh-web-ui) minted a device record
+  `idnet-server` and its own key file `<data>/server-node.json`; NEW deployments never create either. On deployments
+  upgraded from that build both remain as inert leftovers — the record stays in `clients.json` (it never registers
+  again) and the unused key file keeps being swept into backups — and the operator may delete both manually (no
+  auto-cleanup: deliberate).
+- **Transport.** Relay-only **tcp data-link over loopback** (`DataTransport.Tcp`) — its endpoint
   must never be direct-targetable, and loopback candidates are already skipped by peers. No new ports: `:53` rides
-  the tunnel. TUN name pattern `idnetE%d` (distinct from a client's `idnet%d` and the self-node's `idnetS%d`).
+  the tunnel. TUN name pattern `idnetE%d` (distinct from a same-host client's `idnet%d`).
+- **Mesh listener.** Once registered, a second Kestrel host binds the SAME admin surface to the exit node's overlay
+  IP (`WebServer.StartMeshListener`; the loopback host keeps its own bind) — any peer can open the admin UI at
+  **`http://<exit-ip>:8787`** ([mesh-access](../guides/mesh-access.md)). An overlay-IP reassignment rebinds it (see
+  IP reassignment below); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin).
 - **Host shape + NAT.** `GatewayIface` (`src/IdNet.Server/Net/GatewayIface.cs`) applies the exit variant's address +
   overlay-subnet route only — never a default route or DNS — and `ExitNode.SetupNat()` (idempotent `IDNET`/`IDFWD`
   iptables chains, MASQUERADE over `100.64.0.0/10`) runs after the overlay IP is up. An iptables failure is logged,
@@ -123,14 +117,18 @@ node → TUN → MASQUERADE → WAN; return traffic re-enters via conntrack.
   the embedded exit over the relay).
 - **IP reassignment.** The node watches `MeshNode.OverlayIp` (the client Engine's discipline): a (re)registration
   that assigns a new address re-applies the host shape, re-binds `GatewayDns` and re-registers, so the directory
-  endpoint stays truthful. Restart re-registration gets the previous overlay IP back (lease persistence seeds the
-  allocator).
-- **Status.** Read-only via `GET /api/server/mesh`'s `exit` object (`state`: up/starting/disabled, `overlayIp` while
-  up, `reason` when disabled) — [web-api-contract.md](web-api-contract.md). No control surface exists.
+  endpoint stays truthful, and raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
+  (best-effort — a failed rebind logs and the loopback UI is unaffected). Restart re-registration gets the previous
+  overlay IP back (lease persistence seeds the allocator).
+- **Status.** Read-only via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
+  — the merged single-node view (`state`: up/starting/disabled, `overlayIp` while up, `port` while the mesh listener
+  is bound, `reason` when disabled). No control surface exists.
 - **Never fatal.** Every failure path (no `/dev/net/tun`, refused join, registration timeout, NAT failure, `:53`
-  bind failure) logs an `[exit-node]` reason and leaves coordination and the self-node running.
-- **Revocation consequence.** Revoking the `exit-node` device record evicts the live session and the mesh loses its
-  exit until the record is re-added (recovery re-uses the persisted keypair — same node id and IP).
+  bind failure) logs an `[exit-node]` reason and leaves coordination running.
+- **Revocation consequence.** Revoking the `exit-node` device record evicts the live session and the mesh loses BOTH
+  the exit (egress + mesh DNS) AND mesh admin from inside the network — the UI's mesh listener has no overlay IP to
+  bind — until the record is re-added (recovery re-uses the persisted keypair — same node id and IP). The server's
+  own loopback admin keeps working throughout.
 - **Trust note.** Opening full-tunnel frames is the essence of the exit role: the server now decrypts the network's
   **exit** traffic (and sees DNS queries). Peer-to-peer traffic stays end-to-end — the server holds no peer session
   keys, only its own exit-node identity. [security-and-limitations.md](../core/security-and-limitations.md).
@@ -186,7 +184,8 @@ On TCP disconnect (`HandleControlAsync` finally), the member is removed and `Pee
 
 `idnet-server` wires a **`BackupService`** (`src/IdNet.Server/Backup/BackupService.cs`) over the data dir. A backup is a
 single **tar.gz snapshot** of the whole credential-bearing data dir — `networks.json` (incl. the `default` network's
-PSK), `clients.json`, the embedded nodes' key files (`server-node.json`, `exit-node-key.json`), and the `backups.json`
+PSK), `clients.json`, the embedded exit node's key file (`exit-node-key.json`; on a deployment upgraded from the
+retired self-node build a stale `server-node.json` is swept in as an inert leftover), and the `backups.json`
 manifest —
 **minus the backup directory itself** (so a snapshot never nests its predecessors). It is a **full credential
 dump**: restoring it is restoring the entire server's identity, so the download is Bearer-gated and served

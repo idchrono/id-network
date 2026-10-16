@@ -17,8 +17,8 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Server (`server/`)
 
-* [Coordination server](server/server.md) — VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (also served on the mesh via an always-on embedded self-node), an always-on embedded exit node (the mesh's internet exit + mesh DNS), single `default` network, data-dir backups
-* [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes for the server web UI, flat client CRUD (single network; networks area removed), join links, backups, the embedded exit node's `exit` status fields
+* [Coordination server](server/server.md) — VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP), an always-on embedded exit node (the server's ONE mesh member: the mesh's internet exit + mesh DNS), single `default` network, data-dir backups
+* [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes for the server web UI, flat client CRUD (single network; networks area removed), join links, backups, the embedded node's merged `/api/server/mesh` status
 
 ## Clients (`clients/`)
 

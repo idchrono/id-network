@@ -30,10 +30,10 @@ namespace IdNet.Server.Web;
 /// holder the trio shares once hot-reload is wired — when set the GET card reads its <c>Current</c> per request (a
 /// publish appears without a restart) and the SSE stream bridges its <c>Changed</c> to a <c>downloads</c> event;
 /// <see cref="Downloads"/> then only serves as the initial snapshot / pre-holder fallback (all null/false in tests
-/// that don't wire it). <see cref="Self"/> is the embedded self-node's state holder (plan server-mesh-web-ui task 02)
-/// rendered by /api/server/mesh; <see cref="Exit"/> the embedded exit node's (plan server-embedded-exit-node step 2.3)
-/// — null in tests that don't wire them, which reports the respective node disabled.</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, SelfNodeState? Self = null, ExitNodeState? Exit = null);
+/// that don't wire it). <see cref="Exit"/> is the embedded exit node's state holder (plan server-embedded-exit-node
+/// step 2.3) rendered by /api/server/mesh as the server's one merged node view — null in tests that don't wire it,
+/// which reports the node disabled.</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
@@ -47,7 +47,7 @@ public sealed class WebServer : IAsyncDisposable
     private readonly WebOptions _options;
     private readonly EmbeddedUi _ui; // loaded once — the loopback host and any mesh host serve statics from the same reader
 
-    // Mesh listener (plan server-mesh-web-ui task 03): a SECOND Kestrel host bound to the self-node's overlay IP, mapping the
+    // Mesh listener (plan server-mesh-web-ui task 03): a SECOND Kestrel host bound to the exit node's overlay IP, mapping the
     // identical route table with the SAME token. A runtime `_app.Urls.Add` after Start is rejected by ASP.NET Core 10
     // ("IServerAddressesFeature.Addresses cannot be modified after the server has started." — proven by MeshWebApiTests), so a
     // dedicated host reusing MapRoutes is the supported way to widen the bind without touching the loopback listener. All three
@@ -201,7 +201,7 @@ public sealed class WebServer : IAsyncDisposable
         BackupsEndpoints.Map(app, o);
         DownloadsEndpoints.Map(app, o);
         EventsEndpoint.Map(app, o);
-        MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port? } from the task-02 SelfNodeState + this host's live mesh bind
+        MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ExitNodeState holder + this host's live mesh bind
 
         // ---- Static UI (embedded; the catch-all loses to the more specific /api and /join routes) ----
         app.MapGet("/", () => _ui.Serve("index.html"));

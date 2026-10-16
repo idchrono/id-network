@@ -39,9 +39,12 @@ public class EmbeddedExitNodeTests : IDisposable
     private ClientStore Clients(NetworkStore networks) => new(Path.Combine(_dataDir, "clients.json"), networks.Snapshot().Psk);
 
     /// <summary>A server wired like Program.cs (clientLookup + IP persistence — the restart test leans on the latter), on ephemeral loopback ports.</summary>
-    private static CoordinationServer MakeServer(NetworkStore networks, ClientStore clients)
+    private static CoordinationServer MakeServer(NetworkStore networks, ClientStore clients) => MakeServer(networks, clients, tcpPort: 0, udpPort: 0);
+
+    /// <summary>The same wiring on EXPLICIT ports — the reassignment test rebinds the same ports across server restarts so the node's supervisor reconnect lands on the fresh instance.</summary>
+    private static CoordinationServer MakeServer(NetworkStore networks, ClientStore clients, int tcpPort, int udpPort)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort: 0, udpPort: 0, clientLookup: clients.FindByNodeId,
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clientLookup: clients.FindByNodeId,
             persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps());
         server.Start();
         return server;
@@ -424,6 +427,86 @@ public class EmbeddedExitNodeTests : IDisposable
         Assert.DoesNotContain(server.GetDevices(), d => d.Name == "exit-node" && d.Online); // clean PeerLeft, not a timeout eviction
         // The blocked-test-port idiom round-trips: a fresh bind on the released port must succeed immediately.
         using var rebind = new UdpClient(new IPEndPoint(IPAddress.Loopback, dnsPort));
+    }
+
+    [Fact]
+    public async Task Overlay_Ip_Reassignment_Raises_The_Event_And_Survives_A_Throwing_Subscriber()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var lines = new List<string>();
+        var networks = Networks();
+        var clients = Clients(networks);
+
+        var server1 = MakeServer(networks, clients);
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server1.TcpPort, server1.UdpPort,
+            log: lines.Add, tunFactoryOverride: FakeTun, dnsFactoryOverride: _ => TestDns(TakeFreeUdpPort()), dnsBindOverride: () => IPAddress.Loopback);
+        var tcpPort = server1.TcpPort;
+        var udpPort = server1.UdpPort;
+        IPAddress ip1;
+        try
+        {
+            await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+            Assert.True(runner.State.Status == ExitNodeStatus.Up, $"exit node did not come up (status {runner.State.Status}, reason '{runner.State.Reason}') — diag: {string.Join(" | ", lines)}");
+            ip1 = runner.State.OverlayIp!;
+            Assert.NotNull(ip1);
+            Assert.NotNull(runner.NodeIdHex);
+        }
+        finally
+        {
+            await server1.DisposeAsync(); // its sockets die → the node's supervisor reconnects to the restarted server below
+        }
+
+        // The reassignments: persist an adjacent lease for the node, restart the server on the SAME ports (the watch-loop
+        // comment's exact scenario — a server restart resets its IP allocator), and let the supervisor's reconnect
+        // re-register. The fresh server's AddMemberLocked honors the persisted lease, so the new IP is deterministic;
+        // the tun-factory override keeps every step root-free (no host routing is ever touched).
+        var subnet = OverlaySubnet.Parse(networks.Snapshot().Subnet);
+        var offset = subnet.OffsetOf(ip1.ToString())!.Value;
+        var ip2 = IPAddress.Parse(subnet.IpAt(offset + 1));
+        var ip3 = IPAddress.Parse(subnet.IpAt(offset + 2));
+        clients.SetAssignedIp(runner.NodeIdHex!, ip2.ToString());
+
+        // The raise is best-effort per subscriber: the thrower is logged + skipped, the capture still runs, the watch keeps polling.
+        runner.OverlayIpChanged += _ => throw new InvalidOperationException("subscriber boom");
+        var changed1 = new TaskCompletionSource<IPAddress>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var changed2 = new TaskCompletionSource<IPAddress>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action<IPAddress> capture1 = ip => changed1.TrySetResult(ip);
+        Action<IPAddress> capture2 = ip => changed2.TrySetResult(ip);
+        runner.OverlayIpChanged += capture1;
+
+        var server2 = MakeServer(networks, clients, tcpPort, udpPort); // same ports — the reconnect lands here
+        try
+        {
+            var raised = await changed1.Task.WaitAsync(TimeSpan.FromSeconds(30), cts.Token);
+            Assert.Equal(ip2, raised);
+            Assert.Equal(ip2, runner.State.OverlayIp); // the event rides AFTER the state applied the new address
+
+            // The throwing subscriber neither killed the watch loop nor starved the capture — a SECOND reassignment still raises.
+            runner.OverlayIpChanged -= capture1; // capture1 rode raise #1; raise #2 must be observed fresh
+            runner.OverlayIpChanged += capture2;
+            clients.SetAssignedIp(runner.NodeIdHex!, ip3.ToString());
+        }
+        finally
+        {
+            await server2.DisposeAsync();
+        }
+
+        var server3 = MakeServer(networks, clients, tcpPort, udpPort); // same ports again
+        try
+        {
+            var raised = await changed2.Task.WaitAsync(TimeSpan.FromSeconds(30), cts.Token);
+            Assert.Equal(ip3, raised);
+            Assert.Equal(ip3, runner.State.OverlayIp);
+
+            Assert.Contains(lines, l => l.Contains("overlay-ip change handler failed") && l.Contains("subscriber boom")); // the throw was caught + logged, not propagated
+            Assert.DoesNotContain(lines, l => l.Contains("[exit-node] ip watch stopped")); // the loop itself never died (its outer catch would log this)
+        }
+        finally
+        {
+            await server3.DisposeAsync();
+        }
+
+        await runner.DisposeAsync();
     }
 
     private static byte[] FakeIpv4(IPAddress dst, string payload)

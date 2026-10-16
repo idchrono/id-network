@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/opencode-qwen3.8-flash-next, at: 2026-10-15T16:33:07Z }
+generated: { by: agent/opencode, at: 2026-10-16T00:16:46Z }
 ---
 
 # Accessing mesh peers & per-peer access rules (plan `mesh-inter-device-access`)
@@ -19,13 +19,14 @@ run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — direct P2P with re
 
 ## The server's own admin UI on the mesh
 
-Since plan `server-mesh-web-ui` (phase 1) the **server is itself a member** of its base network — an always-on embedded
-self-node with device record `idnet-server`, no flag to disable it. It holds an overlay IP and serves the **full admin
-UI there**: any connected member can open `http://<server-overlay-ip>:8787` (the same web port as on loopback), and when
-mesh DNS is served — i.e. a gateway is registered, see below — also under the name **`idnet-server.default.idnet`**.
-The token gate is identical to loopback: being inside the network buys reachability, not authorization; every request
-still needs the admin code ([server.md](../server/server.md)). Revoking that device in the UI removes this access path
-(the self-node can no longer register) while the server's own loopback UI keeps working either way.
+The **server is itself a member** of its base network — via its always-on embedded exit node (device `exit-node`, no
+flag to disable it; plan single-server-mesh-identity made it the server's ONE mesh member). It holds an overlay IP and
+serves the **full admin UI there**: any connected member can open `http://<exit-ip>:8787` (the same web port as on
+loopback), and when mesh DNS is served — i.e. a gateway is registered, see below — also under the name
+**`exit-node.default.idnet`**. The token gate is identical to loopback: being inside the network buys reachability,
+not authorization; every request still needs the admin code ([server.md](../server/server.md)). Revoking that device
+in the UI removes this access path AND the exit itself (egress + mesh DNS) while the server's own loopback UI keeps
+working either way.
 
 ## Split vs full tunnel
 

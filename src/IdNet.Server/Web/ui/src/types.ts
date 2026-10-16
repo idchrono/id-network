@@ -34,20 +34,14 @@ export interface ServerAddress {
     source: string;
 }
 
-// GET /api/server/mesh (plan server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3) — the self-node's mesh
-// reachability plus the embedded exit node's view, both for the admin card. overlayIp/port are absent (null-omission)
-// unless state is "up"; exit.reason only while the exit is disabled.
+// GET /api/server/mesh (plan single-server-mesh-identity task 01) — the server's ONE embedded mesh node (device
+// exit-node): both the admin UI's overlay host and the internet exit, so one object describes both roles.
+// overlayIp is absent (null-omission) unless state is "up"; port only while the mesh listener is bound; reason
+// only while disabled.
 export interface MeshStatus {
     state: "up" | "starting" | "disabled";
     overlayIp?: string | null;
     port?: number | null;
-    exit?: ExitStatus | null;
-}
-
-// The embedded exit node's view ({ state, overlayIp?, reason? } — null-omitted like every other field).
-export interface ExitStatus {
-    state: "up" | "starting" | "disabled";
-    overlayIp?: string | null;
     reason?: string | null;
 }
 

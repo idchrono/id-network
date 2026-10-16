@@ -60,7 +60,8 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
 
 Or locally on the VPS: `sudo scripts/install-service-linux.sh server` (`-n/--dry-run` previews; re-running updates in
 place, and rewriting `/etc/sysctl.d/90-idnet.conf` is idempotent). The unit runs as a dedicated **`idnet`** system user
-(non-root, no PSK file — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the two embedded nodes. Internet
+(non-root, no PSK file — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded exit node (the
+server's one mesh member). Internet
 exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — it NATs members' internet traffic
 out this host and serves mesh DNS on its overlay IP:53. No exit flags exist; an external exit-role client on another
 host is optional ([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
@@ -71,7 +72,8 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
 - **VPS sizing**: exit traffic transits the server TWICE (public in → relay → loopback data-link out) with an extra
   encrypt/decrypt per frame versus a remote gateway. Public-NIC bandwidth is unchanged either way, but CPU per frame
   roughly doubles — and the exit is always on. Size CPU (not just bandwidth) accordingly; `--verbose`'s per-minute
-  counters and `GET /api/server/mesh`'s `exit` object show whether the exit is up.
+  counters and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
+  show whether the exit is up.
 
 - The **server address** stamped into new configs and join links is auto-detected (IP-echo, then the observed
   client UDP source); pin it with `IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work

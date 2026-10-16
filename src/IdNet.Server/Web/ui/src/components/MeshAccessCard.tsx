@@ -1,12 +1,13 @@
-// Compact "Mesh access" dashboard card (plan server-mesh-web-ui task 04 + server-embedded-exit-node step 2.3): where
-// this admin panel answers inside the mesh, and the embedded exit node's state. Reads GET /api/server/mesh
-// ({ state, overlayIp?, port?, exit: { state, overlayIp?, reason? } } — null-omitted) on mount and every 30 s,
-// ClientsTable's refresh cadence; no SSE event exists for node state, so polling is the sibling pattern.
+// Compact "Mesh access" dashboard card (plan single-server-mesh-identity task 02): where this admin panel answers
+// inside the mesh and what the same node serves — one embedded mesh node (device exit-node) is both the admin UI's
+// overlay host and the internet exit. Reads GET /api/server/mesh ({ state, overlayIp?, port?, reason? } —
+// null-omitted) on mount and every 30 s, ClientsTable's refresh cadence; no SSE event exists for node state, so
+// polling is the sibling pattern.
 import { useEffect, useState } from "react";
-import type { ExitStatus, MeshStatus } from "../types";
+import type { MeshStatus } from "../types";
 import { useAdmin } from "../store";
 
-// Pure view of one endpoint response — exported so all three states can be rendered against mocked payloads without fetch/context.
+// Pure view of one endpoint response — exported so all states can be rendered against mocked payloads without fetch/context.
 export function MeshStatusView({ status, reason }: { status: MeshStatus | null; reason?: string | null }) {
     const [copied, setCopied] = useState(false); // join.tsx's copy-button pattern: 1500 ms "copied" flip on the button itself
 
@@ -45,6 +46,10 @@ export function MeshStatusView({ status, reason }: { status: MeshStatus | null; 
                 </div>
                 {/* task 04's reminder, verbatim: full admin — same token as loopback */}
                 <p className="dim">full admin on the mesh — sign in with the same token as loopback.</p>
+                {/* the same node is the internet exit (plan server-embedded-exit-node step 2.3's wording, same overlayIp as the URL) */}
+                <p className="dim">
+                    internet exit: <span className="mono">{status.overlayIp}</span> — mesh dns (*.idnet + DoH) and natted egress from this server.
+                </p>
             </>
         );
     }
@@ -52,25 +57,7 @@ export function MeshStatusView({ status, reason }: { status: MeshStatus | null; 
     if (status.state === "starting") return <p className="dim">joining the mesh — the address appears once this server registers…</p>;
 
     // disabled, or an up payload without a usable address: say why in one muted line.
-    return <p className="dim">{reason || "not on the mesh — self-node unavailable; admin stays loopback-only."}</p>;
-}
-
-// The embedded exit node's line (plan server-embedded-exit-node step 2.3): always launched by the server, so the
-// interesting states are where it stands — up (with the overlay IP its :53 answers on), starting, or disabled (why).
-// Exported pure like MeshStatusView above for the same render-against-mocked-payload reason.
-export function ExitStatusView({ exit }: { exit: ExitStatus | null }) {
-    if (exit === null) return <p className="dim">…</p>; // placeholder until the first GET lands (same as the self-node view)
-    if (exit.state === "up" && exit.overlayIp)
-    {
-        return (
-            <p className="dim">
-                internet exit: <span className="mono">{exit.overlayIp}</span> — mesh dns (*.idnet + DoH) and natted egress from this server.
-            </p>
-        );
-    }
-
-    if (exit.state === "starting") return <p className="dim">internet exit: joining the mesh…</p>;
-    return <p className="dim">{exit.reason ? `internet exit unavailable — ${exit.reason}` : "internet exit unavailable."}</p>;
+    return <p className="dim">{reason || "not on the mesh — server node unavailable; admin stays loopback-only."}</p>;
 }
 
 export default function MeshAccessCard() {
@@ -105,8 +92,6 @@ export default function MeshAccessCard() {
         <div id="mesh-access" className="mesh-card">
             <h2>mesh access</h2>
             <MeshStatusView status={status} reason={reason} />
-            {/* plan server-embedded-exit-node step 2.3 — the exit node's state rides the same response */}
-            <ExitStatusView exit={status?.exit ?? null} />
         </div>
     );
 }

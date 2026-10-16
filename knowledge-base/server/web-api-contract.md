@@ -1,10 +1,17 @@
 ---
 type: Reference
 title: Web management API contract
-description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, and the embedded exit node's status fields.
+description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, and the embedded exit node's merged status fields.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-16T10:00:00Z }
+generated: { by: agent/opencode, at: 2026-10-16T00:16:46Z }
+sources:
+  - id: mesh-status-endpoint
+    resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
+    title: GET /api/server/mesh (merged single-node shape)
+  - id: webserver
+    resource: src/IdNet.Server/Web/WebServer.cs
+    title: WebServer.MeshPortSnapshot — the mesh listener's bound port
 ---
 
 # Web management API — contract (T0)
@@ -20,8 +27,8 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 
 ## Auth & transport
 
-- Plain HTTP (no TLS), bound to **127.0.0.1** — and, once the embedded self-node is registered, also to the
-  **self-node's overlay IP** (reachable by mesh members over the overlay; the embedded exit node's `:53` is a
+- Plain HTTP (no TLS), bound to **127.0.0.1** — and, once the embedded exit node is registered, also to the
+  **exit node's overlay IP** (reachable by mesh members over the overlay; the exit node's `:53` on the same IP is a
   different service — mesh DNS, not admin). It is never bound to a public interface (the bind address is not
   configurable); the token still guards it.
 - Every request must send `Authorization: Bearer <admin-token>` when a token is configured (serve flag/env — T3).
@@ -102,23 +109,23 @@ and `source` is `none` — the POST above then falls back to the request's `Host
 warning. Unauthenticated → `401`. Changes (detection completing, a new egress IP) are pushed live as an `address`
 event on `GET /api/events`.
 
-### GET /api/server/mesh — self-node + embedded exit status (admin)
+### GET /api/server/mesh — the embedded node's status (admin)
 
-Source: the task-02 `SelfNodeState` holder + this host's live mesh bind (`WebServer.MeshPortSnapshot`) for the
-self-node, and the task-04 `ExitNodeState` holder for the always-on embedded exit node (plan server-mesh-web-ui,
-server-embedded-exit-node step 2.3):
+Source: the `ExitNodeState` holder of the server's ONE embedded mesh node — device `exit-node`, the admin UI's
+overlay host AND the internet exit (plan single-server-mesh-identity merged the retired self-node's view into it,
+so the former `exit` sub-object is gone) — plus this host's live mesh bind (`WebServer.MeshPortSnapshot`):
 
 ```json
-{ "state": "up", "overlayIp": "100.64.0.x", "port": 8787,
-  "exit": { "state": "up", "overlayIp": "100.64.0.y" } }
+{ "state": "up", "overlayIp": "100.64.0.x", "port": 8787 }
 ```
 
-`state` is `up` | `starting` | `disabled`; `overlayIp` and `port` are present **only while up** (null-omission
-convention) — a starting/disabled node has no serving address, and the mesh listener binds only after registration.
-`exit.state` is `up` | `starting` | `disabled` for the embedded exit node; `exit.overlayIp` appears only while up,
-`exit.reason` only while disabled (why the exit is unavailable — no `/dev/net/tun`, refused join, NAT/iptables
-failure, …). Read-only — no control surface exists for the exit. The UI's "Mesh access" card renders both;
-same token gate as every other `/api` route (`401` without it).
+`state` is `up` | `starting` | `disabled`; `overlayIp` is present **only while up** (null-omission convention) — a
+starting/disabled node has no serving address. `port` is the mesh admin listener's bound port and appears **only
+while that listener is bound** (it binds once the node is up — an overlay-IP reassignment rebinds it — and is omitted
+while nothing is bound, whatever the node's state). `reason` appears only while disabled (why the node is unavailable
+— no `/dev/net/tun`, refused join, NAT/iptables failure, …). There is no `exit` sub-object: the single node IS the
+exit. Read-only — no control surface exists. The UI's "Mesh access" card renders the one node's URL line and the
+exit-capabilities line from this same object; same token gate as every other `/api` route (`401` without it).
 
 ### GET /join/{token} — join page (public)
 
@@ -189,7 +196,8 @@ exit node's `Dns` capability bit are where DNS health is read now.
 ### Backups — the in-server backup service (plan container-deploy)
 
 The server snapshots its own data directory (a `tar.gz` of the whole dir: `networks.json` with the `default` network's
-PSK, `clients.json`, the embedded nodes' key files (`server-node.json`, `exit-node-key.json`), `backups.json` — minus the backup
+PSK, `clients.json`, the embedded exit node's key file (`exit-node-key.json`; on a deployment upgraded from the retired
+self-node build a stale `server-node.json` is swept in as an inert leftover), `backups.json` — minus the backup
 directory itself and stray `*.tmp`) on a schedule. These endpoints are the whole management surface; a backup is a
 **full credential dump**, so the download is Bearer-gated + `no-store`. All five answer `503` "backups are not
 wired on this server" when the service is not constructed (test-only — the shipped server always wires it).
@@ -341,7 +349,7 @@ a toast meanwhile).
 | POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) + `JoinLinkStore` (mint/redeem) |
 | GET /join/{token}, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use) + revocation check via `IClientAdmin` |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
-| GET /api/server/mesh | `SelfNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`), plus `ExitNodeState.Current` for the `exit` object — plan server-mesh-web-ui + server-embedded-exit-node |
+| GET /api/server/mesh | `ExitNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
 | GET/PUT /api/dns | REMOVED — mesh DNS is the embedded exit node's `GatewayDns` (config = `--doh-url`/`IDNET_DOH_URL` only); the endpoint is derived per registration/push via `GatewayEndpointFor` |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
