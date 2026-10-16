@@ -25,7 +25,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [Linux desktop client](clients/desktop-client.md) — Profiles, embedded web UI (selector-store React SPA: card layout, apply badges + reconnect banner, `#/<page>` tabs, Vitest/ESLint workflow), service mode, full-tunnel connections (all traffic via the mesh's advertised exit node; machine-wide mesh-only opt-out), UDP/TCP data-plane transport selector + `--transport`, runtime exit-node selection, local DNS resolver, connection-hero ping badge (heartbeat RTT)
 * [macOS client](clients/macos-client.md) — The same client on Darwin: utun TUN, ifconfig/route full tunnel (/1 default split + escape route), `/etc/resolver` mesh DNS, launchd service; shares `IdNet.Client.Core` with the Linux client and refuses the exit-node role by name
 * [Windows client](clients/windows-client.md) — The same client on Windows: Wintun TUN (pre-signed driver via wintun.dll), IP Helper API full tunnel (/1 split + server escape, LUID from the open handle), LocalSystem service mode, `idnet://` registry scheme; cross-builds from any host as plain net10.0
-* [Android client](clients/android-client.md) — .NET for Android client with platform-specific TUN, exit-node selection, server-controlled DNS via in-place VpnService rebuilds, in-session auto-reconnect with dead-on-arrival detection and a TUN liveness self-test, TCP transport switch, one-time join-link flow
+* [Android client](clients/android-client.md) — .NET for Android client with platform-specific TUN, exit-node selection, server-controlled DNS via in-place VpnService rebuilds, in-session auto-reconnect with dead-on-arrival detection and a TUN liveness self-test, TCP transport switch, "DNS through the exit node" steering switch, one-time join-link flow
 
 ## Feature: exit routing (`features/exit-routing/`)
 
@@ -42,7 +42,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [System-DNS redirection (IDNETDNS, Linux)](features/system-dns/dns-redirect.md) — Named iptables nat chain redirecting the host's DNS to the local resolver, with mark + overlay loop avoidance
 * [macOS system-DNS redirection (pf)](features/system-dns/pf-dns-redirect.md) — One pf rdr rule in a managed /etc/pf.conf block; loop avoidance by sender (dedicated 127.0.0.2 forward source), stub-resolver hosts only
 * [Windows adapter-DNS override](features/system-dns/win-dns-override.md) — Every UP DNS-carrying adapter's list pointed at the resolver's actual loopback address via powershell `Set-DnsClientServerAddress`; `:53` bind-fallback chain with `127.0.0.5x` marker aliases, DHCP-assigned capture, GUID-primary key mapping; exact per-adapter snapshot/restore + state-file crash recovery, no kernel mode
-* [Client DNS egress modes](features/system-dns/client-dns-modes.md) — Machine-wide direct-doh (default) / tunnel-doh / gateway choice (Connection page's DNS card, stored in routing.json): DoH resolver without plaintext fallback, provider pinned at connect (recursion guard), provider host/into-tunnel routes, degrade-to-gateway
+* [Client DNS egress modes](features/system-dns/client-dns-modes.md) — Machine-wide direct-doh (default) / tunnel-doh / gateway / system choice (Connection page's DNS card, stored in routing.json): DoH resolver without plaintext fallback, provider pinned at connect (recursion guard), provider host/into-tunnel routes, degrade-to-gateway; `system` = DNS forwarding off (no redirect, no :53 steering via `MeshNode.Options.SteerDns`)
 
 ## Feature: client updates (`features/client-updates/`)
 

@@ -173,6 +173,41 @@ public class GatewaySteeringTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Full_Tunnel_Client_With_SteerDns_Off_Does_Not_Steer_Even_To_A_Capable_Gateway() // plan client-dns-system-mode
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        await using var fx = MeshServerFixture.Create();
+
+        var (gw, _, seen) = await StartGatewayAsync(fx, serveDns: true, cts.Token); // the gateway DOES serve DNS…
+        Assert.NotNull(gw.OverlayIp);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true, SteerDns = false }); // …but the client opted out
+        await client.StartAsync(cts.Token);
+        await ControlClient.WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), cts.Token, 8_000); // the directory (with the capability) is in
+
+        obsC.Write(DnsQueryPacket(client.OverlayIp!, IPAddress.Parse("8.8.8.8")));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        byte[]? arrived = null;
+        while (arrived is null && DateTime.UtcNow < deadline)
+        {
+            lock (seen)
+            {
+                if (seen.Count > 0)
+                {
+                    arrived = seen[0];
+                }
+            }
+
+            await Task.Delay(50).WaitAsync(cts.Token);
+        }
+
+        Assert.NotNull(arrived); // it rides the tunnel to the exit peer like any full-tunnel packet…
+        Assert.Equal(IPAddress.Parse("8.8.8.8"), new IPAddress(arrived!.AsSpan(16, 4))); // …with its ORIGINAL destination
+        Assert.Equal(0, client.GetTrafficStats().DnsSteered);                            // and the steering counter did not move
+    }
+
+    [Fact]
     public async Task Split_Mode_Dns_Is_Not_Steered() // split mode: :53 never enters the TUN path — foreign destinations are dropped by design
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));

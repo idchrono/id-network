@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AccessRule, CapturedDomain, ExitGroup, ExitRule } from "../types";
 import {
   ALL_NODES,
+  dnsModeLineView,
   appendRulesToGroups,
   canonicalizeExitRules,
   capturedFamilies,
@@ -260,5 +261,27 @@ describe("captured domains: ruled badge + sort", () => {
     const byLast = sortVisibleFamilies(visibleFamilies(domains, ""), "last");
     expect(byLast.map(({ fam }) => fam.key)).toEqual(["x.com", "y.com"]);
     expect(byLast[0].shown.map((d) => d.domain)).toEqual(["a.x.com", "b.x.com"]);
+  });
+});
+
+describe("dnsModeLineView", () => {
+  it("hides without a reported mode", () => {
+    expect(dnsModeLineView(null)).toBeNull();
+    expect(dnsModeLineView({ dnsMode: null })).toBeNull();
+  });
+
+  it("appends provider, pins and port for the DoH modes", () => {
+    expect(dnsModeLineView({ dnsMode: "direct-doh", dohProvider: "cloudflare", dohPinned: ["1.1.1.1"], port: 5353 })?.text).toBe(
+      "dns: DoH direct (this machine's connection) · cloudflare (1.1.1.1) · resolver :5353",
+    );
+  });
+
+  it("system mode: labelled as not forwarded, never a provider suffix", () => {
+    expect(dnsModeLineView({ dnsMode: "system", dohProvider: null, dohPinned: [], port: 5353 })).toEqual({
+      text: "dns: system DNS (not forwarded)",
+      warn: false,
+    });
+    // even a stray provider is not shown — the suffix belongs to the DoH modes only
+    expect(dnsModeLineView({ dnsMode: "system", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: system DNS (not forwarded)");
   });
 });
