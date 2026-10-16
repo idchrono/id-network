@@ -50,11 +50,15 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="Transport">Data-plane transport (plan tcp-data-transport). <see cref="DataTransport.Tcp"/> carries every
     /// frame over a TCP data-link to the server (relay-only, no UDP datagrams) — when the server offers one
     /// (<c>Registered.DataToken</c>); otherwise the node silently runs on UDP. See <see cref="ActiveTransport"/>.</param>
+    /// <param name="SteerDns">Full-tunnel DNS steering switch (plan client-dns-system-mode), companion to FullTunnel. True
+    /// (default) rewrites :53 queries to the selected Dns-capable exit node; false leaves them untouched so they ride the
+    /// tunnel as ordinary packets to the exit peer. No effect outside full-tunnel mode.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
         string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null, bool ServeDns = false,
-        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp);
+        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
+        bool SteerDns = true);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -629,8 +633,9 @@ public sealed class MeshNode : IAsyncDisposable
         // egress, rewrite :53 queries to that gateway's overlay IP and send them straight there. Source address/port are
         // preserved so replies match the resolver socket; no port rewriting — the gateway answers on 53. Packets addressed
         // to a known member (dst in the directory) and everything non-UDP/fragmented/non-DNS fall through untouched below,
-        // as does every query when the selected node lacks the capability (legacy plaintext path).
-        if (_opt.FullTunnel && IpV4.IsUdpDnsQuery(span) && !_ipToNode.ContainsKey(ip))
+        // as does every query when the selected node lacks the capability (legacy plaintext path) or when steering is
+        // switched off (Options.SteerDns = false, plan client-dns-system-mode: queries ride the tunnel as ordinary packets).
+        if (_opt.FullTunnel && _opt.SteerDns && IpV4.IsUdpDnsQuery(span) && !_ipToNode.ContainsKey(ip))
         {
             if (PickExitPeer() is { ServesDns: true, OverlayIp: not null } gw && ip != gw.OverlayIp)
             {

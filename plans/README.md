@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Feature | Description | Blockers |
+|---------|-------------|----------|
+| [Client DNS mode `system` (DNS forwarding off)](features/client-dns-system-mode.md) | Fourth client DNS mode on every platform: no system-DNS redirection, no :53 steering to the exit node (`MeshNode.Options.SteerDns`), no DoH pin — the OS resolves as without idnet; `*.idnet` not resolved system-wide, exit rules show the inert warning. Desktop: 4th DNS-card item; Android: "DNS through the exit node" checkbox. | Implemented 2026-10-16 (uncommitted) — manual checks remain: per-platform system-DNS-untouched + resolution, Android build (no workload here) + on-device check, live browser check of the DNS card |
 
 ## Tasks
 

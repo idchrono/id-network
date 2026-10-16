@@ -103,7 +103,8 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>Where this machine's foreign-name lookups go while connected (plan client-dns-modes): one machine-wide
     /// choice for every profile, applied at connect time (no mid-session hot-swap — a live session keeps the mode it
     /// connected with). A never-set key reads as the default (<see cref="ClientDnsModes.Default"/>); an unparseable
-    /// hand edit reads as the default too.</summary>
+    /// hand edit reads as the default too. Wire names: direct-doh | tunnel-doh | gateway | system (plan
+    /// client-dns-system-mode — the provider is not required for gateway/system; whatever is stored is kept).</summary>
     public ClientDnsMode DnsMode { get { lock (_gate) { return ClientDnsModes.ParseOrDefault(_dnsMode); } } }
 
     /// <summary>The DoH provider for the doh modes: a preset name (<see cref="DohProviders.PresetNames"/>) or an http(s)
@@ -122,7 +123,7 @@ public sealed class RoutingSettings : IDisposable
             mode = ClientDnsModes.TryParse(dnsMode);
             if (mode is null)
             {
-                return $"unknown DNS mode '{dnsMode.Trim()}' — use direct-doh, tunnel-doh or gateway";
+                return $"unknown DNS mode '{dnsMode.Trim()}' — use direct-doh, tunnel-doh, gateway or system";
             }
         }
         string? provider = null;

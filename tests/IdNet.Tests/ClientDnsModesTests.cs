@@ -49,6 +49,7 @@ public sealed class ClientDnsModesTests
     [InlineData("direct-doh", ClientDnsMode.DirectDoh)]
     [InlineData("TUNNEL-DOH", ClientDnsMode.TunnelDoh)]
     [InlineData(" gateway ", ClientDnsMode.Gateway)]
+    [InlineData("system", ClientDnsMode.System)]
     public void Mode_Names_Round_Trip(string wire, ClientDnsMode mode)
     {
         Assert.Equal(mode, ClientDnsModes.TryParse(wire));
@@ -324,6 +325,86 @@ public sealed class ClientDnsModesTests
             Assert.False(engine.DnsStatus.RedirectInstalled);
             Assert.Equal(0, platform.Count("dns-redirect"));
             Assert.Equal(0, resolverCalls); // nothing pinned, nothing resolved
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task System_Mode_Touches_No_Dns() // plan client-dns-system-mode: no pin, no provider routes, no redirect — zone-only on plain loopback
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var resolverCalls = 0;
+        var engine = NewEngine(platform, TempFile(), out var handler);
+        engine.SocketMarkEscapes = false; // the macOS/Windows shape: a doh mode WOULD add provider host routes here
+        engine.ProviderHostResolver = _ => { Interlocked.Increment(ref resolverCalls); return [Ip("203.0.113.53")]; };
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.System));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
+            await WaitUntilAsync(() => platform.Count("setup-full-tunnel") >= 1, cts.Token); // routing is up — provider routes would exist by now
+            var st = engine.DnsStatus!;
+            Assert.Equal("zone-only", st.Mode);
+            Assert.Equal("system", st.DnsMode);
+            Assert.Null(st.DohProvider);
+            Assert.Empty(st.DohPinned!);
+            Assert.False(st.RedirectInstalled);
+            Assert.Equal(0, platform.Count("dns-redirect"));
+            Assert.Equal(0, platform.Count("add-direct"));
+            Assert.Equal(0, platform.Count("add-tunnel"));
+            Assert.Equal(0, Volatile.Read(ref resolverCalls)); // nothing pinned, nothing resolved
+            Assert.Equal(0, handler.Requests);
+            Assert.Contains("system DNS untouched (mode system)", AppLog.Snapshot());
+            // MeshNode steering (SteerDns: false) has no engine-level seam: the recording TUN's far side is not exposed, so no
+            // :53 packet can be injected here — MeshNode's own SteerDns test (GatewayDohDnsTests) covers the flag itself.
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task System_Mode_With_Rules_Reports_Inert()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.ExitRouting = new ExitRoutingPolicy(null, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]); // ≥1 rule ⇒ observation wished
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.System));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { ObservationInertReason: not null }, cts.Token, 15_000);
+            var st = engine.DnsStatus!;
+            Assert.False(st.ObservationActive);
+            Assert.Contains("system", st.ObservationInertReason);
+            Assert.Equal("zone-only", st.Mode); // the wish never builds a forwarding resolver in system mode
+            Assert.Equal("system", st.DnsMode);
+            Assert.False(st.RedirectInstalled);
+            Assert.Equal(0, platform.Count("dns-redirect"));
+            Assert.Contains("exit-rules inert: DNS observation not running (DNS mode 'system'", AppLog.Snapshot());
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task System_Mode_Does_Not_Degrade()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { FailRedirect = true }; // any redirect attempt would throw — and a doh mode would degrade
+        var engine = NewEngine(platform, TempFile(), out _);
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.System));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
+            await WaitUntilAsync(() => platform.Count("setup-full-tunnel") >= 1, cts.Token);
+            Assert.Equal("system", engine.DnsStatus!.DnsMode); // never flipped to gateway
+            Assert.Equal("zone-only", engine.DnsStatus.Mode);
+            Assert.False(engine.DnsStatus.RedirectInstalled);
+            Assert.Equal(0, platform.Count("dns-redirect"));
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }

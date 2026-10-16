@@ -119,7 +119,7 @@ public sealed class IdNetVpnService : VpnService
             _cts = new CancellationTokenSource();
             _deferred = new DeferredTun("idnet");
 
-            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name, PreferredGatewayNodeId: cfg.PreferredExitNodeId, Access: PeerAccessRules.Policy, Transport: cfg.Transport);
+            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, Stealth: cfg.Stealth, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name, PreferredGatewayNodeId: cfg.PreferredExitNodeId, Access: PeerAccessRules.Policy, Transport: cfg.Transport, SteerDns: cfg.SteerDns);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
             _activeNodeRef = _node;
             _node.DnsPolicyChanged += OnDnsPolicyChanged;
@@ -146,7 +146,11 @@ public sealed class IdNetVpnService : VpnService
             // AddDnsServer at it directly would still be wrong — a pinned resolver addresses :53 at one specific peer,
             // which steering never rewrites (the destination is already a known node), so lookups break the moment that
             // node stops serving DNS or another exit is picked.
-            if (_node.Dns is { } dnsEp)
+            // DnsMode "system" (plan client-dns-system-mode, cfg.SteerDns = false) switches the steering off: :53 still
+            // rides the full tunnel but goes to the phone's resolvers as addressed — nothing is forwarded to an exit node.
+            if (!cfg.SteerDns)
+                AppLog.Add("dns: system — lookups use the phone's resolvers as-is (not steered)");
+            else if (_node.Dns is { } dnsEp)
                 AppLog.Add($"dns: policy says {dnsEp.Ip}:{dnsEp.Port} — resolvers ride the tunnel; :53 is steered to a Dns-capable exit node");
 
             if (cfg.AllowedApps is { Count: > 0 })
@@ -479,7 +483,7 @@ public sealed class IdNetVpnService : VpnService
     }
 }
 
-public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", string? PreferredExitNodeId = null, IReadOnlyList<string>? LocalSubnets = null, DataTransport Transport = DataTransport.Udp);
+public sealed record ConnectionConfig(System.Net.IPEndPoint ServerEp, System.Net.IPEndPoint UdpEp, byte[] Psk, bool FullTunnel, IReadOnlyList<string>? AllowedApps = null, bool Stealth = false, string NodeKeyHex = null!, string NetworkId = null!, string Name = "", string? PreferredExitNodeId = null, IReadOnlyList<string>? LocalSubnets = null, DataTransport Transport = DataTransport.Udp, bool SteerDns = true);
 
 /// <summary>The TUN read loop died within a second of Establish() — netd's wiring race on some Android builds. Transient:
 /// the supervisor retries with a fresh Establish() instead of surfacing a dead-end failure to the user.</summary>

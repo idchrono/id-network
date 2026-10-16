@@ -38,12 +38,20 @@ public sealed record Profile
 }
 
 /// <summary>The machine-local connection settings (global, not per-profile): full-tunnel mode, the allowed-apps list,
-/// the preferred exit-node and the data-plane transport — plus the LAN-bypass subnets. Old saved values without a key
-/// deserialize to its default.</summary>
+/// the preferred exit-node, the data-plane transport and the DNS mode — plus the LAN-bypass subnets. Old saved values
+/// without a key deserialize to its default.</summary>
 /// <param name="Transport">Data-plane transport for the next connect (plan tcp-data-transport): "udp" (default) or
 /// "tcp". A missing key, null or any other value means udp — read it through <see cref="EffectiveTransport"/>.</param>
-public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps, string? PreferredExitNodeId = null, string Transport = "udp")
+/// <param name="DnsMode">DNS handling for the next connect (plan client-dns-system-mode): "gateway" (default) steers the
+/// full tunnel's :53 to a Dns-capable exit node; "system" leaves lookups on the phone's own resolvers, not forwarded.
+/// A missing key, null or any other value means gateway — read it through <see cref="SteerDns"/>.</param>
+public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps, string? PreferredExitNodeId = null, string Transport = "udp", string DnsMode = "gateway")
 {
+    /// <summary>Whether full-tunnel :53 is steered at the exit node: false only for <see cref="DnsMode"/> "system"
+    /// (case/whitespace-insensitive), else true. Not persisted.</summary>
+    [JsonIgnore]
+    public bool SteerDns => !string.Equals(DnsMode?.Trim(), "system", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The normalized <see cref="Transport"/>: <see cref="IdNet.Core.Mesh.DataTransport.Tcp"/> only for "tcp"
     /// (case/whitespace-insensitive), else <see cref="IdNet.Core.Mesh.DataTransport.Udp"/>. Not persisted.</summary>
     [JsonIgnore]

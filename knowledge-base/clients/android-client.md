@@ -1,10 +1,17 @@
 ---
 type: Component
 title: Android client (IdNet.Client.Droid)
-description: .NET for Android client reusing IdNet.Core with platform-specific TUN, server-controlled DNS via in-place VpnService rebuilds, exit-node selection, a UDP/TCP data-plane transport switch, and the one-time join-link flow.
+description: .NET for Android client reusing IdNet.Core with platform-specific TUN, server-controlled DNS via in-place VpnService rebuilds, exit-node selection, a UDP/TCP data-plane transport switch, a DNS-steering switch ("DNS through the exit node"), and the one-time join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-16T12:00:00Z }
+sources:
+  - id: system-dns-plan
+    resource: plans/features/client-dns-system-mode.md
+    title: Feature plan (DNS mode system — the "DNS through the exit node" checkbox, MeshNode.Options.SteerDns)
+  - id: settings
+    resource: src/IdNet.Client.Droid/ProfileStore.cs
+    title: ConnectionSettings (FullTunnel, AllowedApps, PreferredExitNodeId, Transport, DnsMode)
 ---
 
 # Android client (IdNet.Client.Droid) — architecture
@@ -75,7 +82,8 @@ Control-link flaps are unchanged: Core's supervisor reconnects those (unbounded)
 
 ## DNS (plan server-controlled-dns)
 
-The app has **no DNS settings** — the server is the mesh's DNS authority. `MeshNode` receives the endpoint
+The app has **no resolver settings** — the server is the mesh's DNS authority (the one DNS switch, "DNS through the
+exit node", only turns the full tunnel's :53 steering off — see [Connection settings](#connection-settings-global-not-per-profile)). `MeshNode` receives the endpoint
 (gateway overlay IP + port) in `Registered` (and as a `DnsPolicy` frame on change), and the service reads
 `node.Dns` **after registration, before `Establish()`** — no race: the endpoint is already in hand when the VPN
 is configured:
@@ -129,13 +137,15 @@ imported config (no node key / network) cannot connect — Connect refuses it wi
 
 ## Connection settings (global, not per-profile)
 
-Full-tunnel mode, per-app selection, the preferred exit-node, the **data-plane transport** and the **local subnets** are **global connection settings**, not per-profile fields — LAN bypass has no server-side meaning, so it is configured only on this device.
-The main screen shows a **Full tunnel** checkbox, a **TCP transport** checkbox under it, an **Apps** label/button that opens the app picker, and (while connected)
+Full-tunnel mode, per-app selection, the preferred exit-node, the **data-plane transport**, the **DNS mode** and the **local subnets** are **global connection settings**, not per-profile fields — LAN bypass has no server-side meaning, so it is configured only on this device.
+The main screen shows a **Full tunnel** checkbox, a **DNS through the exit node** checkbox, a **TCP transport** checkbox under them, an **Apps** label/button that opens the app picker, and (while connected)
 the **Exit node** spinner; the ⚙ Settings screen (`ProfileSettingsActivity`) carries the profile list plus a **Local subnets** field — comma-separated CIDRs saved with one button. All of it applies to whichever profile is currently selected. `ProfileEditActivity` no longer carries these
 fields — it edits only connection identity (name, host, ports, stealth).
 The `ProfileStore` persists the settings as one JSON blob (`connection_settings_json`) in SharedPreferences alongside the active profile index, so they survive restarts independently of any single profile; a saved value without the newer key deserializes to its default.
 
 **TCP transport** (plan tcp-data-transport) — `ConnectionSettings.Transport` (`"udp"` default, `"tcp"`; a missing key, null or any other value reads as udp through the `[JsonIgnore] EffectiveTransport` property, normalized locally because Droid only references `IdNet.Core`). Ticking the checkbox ("TCP transport (relay all traffic over TCP; for networks where UDP is lossy or blocked)") saves immediately and applies at the **next connect**: `MainActivity.Connect` puts `EffectiveTransport` into `ConnectionConfig.Transport`, `IdNetVpnService` passes it as `MeshNode.Options.Transport` (reconnects reuse the same config), and the connect log line shows `transport=tcp|udp`. In tcp mode the phone sends no UDP at all — every frame rides one protected TCP data-link to the server (relay-only); a server without data-link support leaves it on UDP with the diag line `transport: server has no tcp data-link — using udp` in the app log. Mechanics: [node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link).
+
+**DNS through the exit node** (plan [client-dns-system-mode](../../plans/features/client-dns-system-mode.md)) — `ConnectionSettings.DnsMode` (`"gateway"` default, `"system"`; a missing key, null or any other value reads as gateway through the `[JsonIgnore] SteerDns` property — false only for `"system"`). The checkbox ("DNS through the exit node (off = phone's own resolvers, not forwarded)") is checked by default (= the pre-feature behavior), saves immediately and applies at the **next connect**: `MainActivity.Connect` puts `SteerDns` into `ConnectionConfig.SteerDns`, `IdNetVpnService` passes it as `MeshNode.Options.SteerDns`. Unchecked, the full tunnel's :53 queries are no longer rewritten to the Dns-capable exit node — they ride the tunnel as ordinary packets to the phone's resolvers as addressed (`DnsSteered` stays 0) and the app log says `dns: system — lookups use the phone's resolvers as-is (not steered)`. The phone never had idnet-set resolvers to undo; this is the Android counterpart of the desktop `system` DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). Split mode is unaffected (no steering there anyway).
 
 In full-tunnel mode each configured subnet becomes a **disallowed route** on `VpnService.Builder` (both the initial establish and the DNS-policy rebuild), so traffic to it stays on the phone's physical interface — Android's equivalent of the desktop client's LAN-bypass routes (`routing.json`). A bad CIDR is logged and skipped per entry instead of failing the tunnel; split mode ignores the list entirely.
 

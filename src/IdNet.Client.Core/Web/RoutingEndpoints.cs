@@ -37,7 +37,7 @@ internal static class RoutingEndpoints
             observeDns = o.App.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
             fullTunnel = o.App.Routing.FullTunnel, // plan mesh-only-mode: the connect-mode choice — a pre-feature file reads as true (full tunnel, exactly as before)
             transport = RoutingSettings.TransportName(o.App.Routing.Transport), // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
-            dnsMode = o.App.Routing.DnsMode.ToWire(), // plan client-dns-modes: machine-wide DNS egress — a pre-move file reads as direct-doh
+            dnsMode = o.App.Routing.DnsMode.ToWire(), // plan client-dns-modes: machine-wide DNS egress (direct-doh | tunnel-doh | gateway | system) — a pre-move file reads as direct-doh
             dohProvider = o.App.Routing.DohProvider,  // preset name or https URL — a pre-move file reads as cloudflare
             exitNodes = new
             {

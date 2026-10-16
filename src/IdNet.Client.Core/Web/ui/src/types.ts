@@ -98,7 +98,7 @@ export interface DnsObsFrame {
   capturedDomainCount?: number | null; // badge without a list fetch (plan exit-node-domain-capture)
   upstreams?: string[] | null;
   recent?: DnsRecent[] | null;
-  dnsMode?: "direct-doh" | "tunnel-doh" | "gateway" | string | null; // the session's EFFECTIVE mode (a degraded one says gateway)
+  dnsMode?: "direct-doh" | "tunnel-doh" | "gateway" | "system" | string | null; // the session's EFFECTIVE mode (a degraded one says gateway)
   dohProvider?: string | null;
   dohPinned?: string[] | null;
   doH?: { errorCount?: number | null; lastErrorMessage?: string | null; lastErrorAtUtc?: string | null } | null;

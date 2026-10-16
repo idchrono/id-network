@@ -833,6 +833,18 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Routing_Dns_System_Mode_Roundtrips() // plan client-dns-system-mode
+    {
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"system"}""");
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString());
+            Assert.Equal("cloudflare", doc.RootElement.GetProperty("dohProvider").GetString()); // the provider slot is untouched
+        }
+    }
+
     // ---- /api/routing: full-tunnel/mesh-only connect choice (plan mesh-only-mode) ----------------
 
     [Fact]

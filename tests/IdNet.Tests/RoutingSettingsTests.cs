@@ -965,6 +965,36 @@ public class RoutingSettingsTests
     }
 
     [Fact]
+    public void SetDns_System_Mode_Roundtrips_And_Keeps_The_Stored_Provider() // plan client-dns-system-mode
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetDns("tunnel-doh", "google"));
+            Assert.Null(r.SetDns("system", null)); // no provider required — whatever is stored is kept, as for gateway
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
+            Assert.Equal("google", r.DohProvider);
+            var raw = File.ReadAllText(path);
+            Assert.Contains("\"DnsMode\":\"system\"", raw);
+            Assert.Contains("\"DohProvider\":\"google\"", raw);
+
+            Assert.Null(r.SetDns(" SYSTEM ", null)); // tolerant input lands canonical
+            Assert.Contains("\"DnsMode\":\"system\"", File.ReadAllText(path));
+
+            using var reloaded = new RoutingSettings(path);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, reloaded.DnsMode);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
     public void SetDns_Validates_Before_Writing_And_Merges_Per_Slot()
     {
         var path = TempPath();
