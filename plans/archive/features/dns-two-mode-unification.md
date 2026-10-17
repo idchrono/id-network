@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-17
 updated: 2026-10-17
 ---
 
 # DNS: two modes on every client (direct-doh | system), mesh-DNS machinery removed
+
+## Status: Completed (2026-10-17 — 8b0cbaa)
 
 > Implemented — all 6 tasks done, see [Implementation Result](#implementation-result).
 

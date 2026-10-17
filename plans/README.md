@@ -11,9 +11,7 @@
 
 ## Features
 
-| Item | Description | Blockers |
-|------|-------------|----------|
-| [DNS: two modes on every client (direct-doh \| system), mesh-DNS machinery removed](features/dns-two-mode-unification.md) | Shrink "DNS for foreign names" to direct-doh + system (default system) on desktop and Android, degrade DoH failures to system, and delete the tunnel-doh/gateway modes with the entire mesh-DNS serving stack (GatewayDns, ServesDns, DnsPolicy, steering, --doh-url). | Implementation complete (uncommitted); deployment-time manual checks remain: Android on-device DoH, per-platform WAN captures, Windows busy-:53 degrade, old-gateway-build fallback, live-browser DNS card |
+_None open._
 
 ## Tasks
 
@@ -27,6 +25,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [DNS: two modes on every client (direct-doh \| system), mesh-DNS machinery removed](archive/features/dns-two-mode-unification.md) | feature | 2026-10-17 (8b0cbaa; remaining manual checks remain as deployment-time verification: Android on-device VPN+DoH, per-platform WAN captures, Windows busy-:53 degrade, old-gateway-build fallback, live-browser DNS card) |
 | [Cleanup dead code and legacy scripts, stabilize the current state](archive/tasks/cleanup-and-stabilize.md) | task | 2026-10-17 (80a1dbb; no remaining manual checks — operator confirmed live-host verification complete) |
 | [Windows: per-domain exit rules silently inert (DNS observation dead)](archive/bugs/windows-exit-rules-dns-observation.md) | bug | 2026-10-17 (operator verification on incident host irbis complete; implementation in 1b70af3) |
 | [Web UI: ping to the server (control-link RTT in StatusHero)](archive/features/client-web-ui-server-ping.md) | feature | 2026-10-16 (f9e4b66; remaining manual checks remain as deployment-time verification: live-browser badge check against a real server, static/index.html pairing commit) |
