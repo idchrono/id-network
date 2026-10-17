@@ -10,7 +10,9 @@ namespace IdNet.Tests;
 /// sandbox (the process is not an SCM child, and on Linux advapi32 does not even load), so that is deployment-time.
 /// Pinned here is the process-side contract: the dispatcher-failure verdict, the payload's args-file resolution
 /// (a missing/broken service-args.json must fail with a clear, path-naming error BEFORE anything else happens),
-/// and the SERVICE_STATUS / SERVICE_TABLE_ENTRY layouts per the Win32 headers.</summary>
+/// the SERVICE_STATUS / SERVICE_TABLE_ENTRY layouts per the Win32 headers — and, plan
+/// windows-service-self-update-restart: the self-stop machinery (the update-restart exit-code shape, the watchdog's
+/// arm/disarm decisions through the seams, RequestRestart's worker cancel), all off-Windows.</summary>
 public class ServiceRuntimeTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"idnet-service-runtime-{Guid.NewGuid():N}");
@@ -20,6 +22,9 @@ public class ServiceRuntimeTests : IDisposable
     public void Dispose()
     {
         ServiceRuntime.ArgsPathProvider = null; // the seam is process-global state — restore it for the other tests
+        ServiceRuntime.WatchdogArmer = null;    // the self-stop seams are process-global too — restore them for the other tests
+        ServiceRuntime.WatchdogDisarmer = null;
+        ServiceRuntime.ResetForTests();         // fresh stop token + cleared request record + no armed watchdog for the next test
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
 
@@ -78,6 +83,100 @@ public class ServiceRuntimeTests : IDisposable
 
         Assert.Contains("not valid JSON", ex.Message);
         Assert.Contains(path, ex.Message);
+    }
+
+    // ---- the self-stop machinery (plan windows-service-self-update-restart — all decisions through the seams) ----
+
+    [Fact]
+    public void Requested_Update_Restart_Code_Resolves_To_The_Distinctive_1066_Shape()
+    {
+        var (win32, specific) = ServiceRuntime.ResolveStoppedExit(payloadExit: 0, requestedExit: ServiceRuntime.UpdateRestartExitCode);
+
+        Assert.Equal(1066u, win32); // ERROR_SERVICE_SPECIFIC_ERROR — the SCM counts the self-initiated stop as a failure
+        Assert.Equal(1u, specific);
+    }
+
+    [Theory]
+    [InlineData(0)]    // a graceful SCM stop stays a clean stop
+    [InlineData(1)]    // a payload's own failure keeps its plain shape (counts for recovery exactly as it always did)
+    [InlineData(7034)] // …and so does any other nonzero verdict
+    public void Without_A_Request_The_Payload_Exit_Passes_Through_Plainly(int payloadExit)
+    {
+        var (win32, specific) = ServiceRuntime.ResolveStoppedExit(payloadExit, requestedExit: null);
+
+        Assert.Equal((uint)payloadExit, win32);
+        Assert.Equal(0u, specific);
+    }
+
+    [Fact]
+    public void A_Non_Special_Requested_Code_Reports_Plainly()
+    {
+        var (win32, specific) = ServiceRuntime.ResolveStoppedExit(payloadExit: 0, requestedExit: 42);
+
+        Assert.Equal(42u, win32);
+        Assert.Equal(0u, specific);
+    }
+
+    [Fact]
+    public void RequestRestart_Records_The_Code_Arms_The_Watchdog_And_Cancels_The_Stop_Token()
+    {
+        var armed = new List<TimeSpan>();
+        ServiceRuntime.WatchdogArmer = armed.Add;
+
+        Assert.Null(ServiceRuntime.RequestedExitCode()); // a fresh slate records nothing
+        ServiceRuntime.RequestRestart(ServiceRuntime.UpdateRestartExitCode);
+
+        // the recorded request, resolved exactly as ServiceMain resolves it for the final STOPPED report:
+        Assert.Equal(ServiceRuntime.UpdateRestartExitCode, ServiceRuntime.RequestedExitCode());
+        var (win32, specific) = ServiceRuntime.ResolveStoppedExit(payloadExit: 0, requestedExit: ServiceRuntime.RequestedExitCode());
+        Assert.Equal(1066u, win32);
+        Assert.Equal(1u, specific);
+
+        Assert.Equal([ServiceRuntime.WatchdogTimeout], armed); // the watchdog is armed for the teardown it is about to guard
+
+        // the stop token is cancelled FROM A WORKER — the update API's request thread gets its beat to answer
+        Assert.True(ServiceRuntime.StopToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)), "the worker's cancel never landed");
+    }
+
+    [Fact]
+    public void Handler_Stop_Case_Arms_The_Watchdog_Without_Disarming_It()
+    {
+        var armed = new List<TimeSpan>();
+        var disarms = 0;
+        ServiceRuntime.WatchdogArmer = armed.Add;
+        ServiceRuntime.WatchdogDisarmer = () => disarms++;
+
+        Assert.Equal(0u, ServiceRuntime.Handler(1, 0, IntPtr.Zero, IntPtr.Zero)); // 1 = SERVICE_CONTROL_STOP — NO_ERROR
+
+        Assert.Equal([ServiceRuntime.WatchdogTimeout], armed); // the stop case arms the watchdog…
+        Assert.Equal(0, disarms);                              // …and must not disarm it — only the payload's completion does
+    }
+
+    [Fact]
+    public void DisarmWatchdog_Goes_Through_The_Seam()
+    {
+        var disarms = 0;
+        ServiceRuntime.WatchdogDisarmer = () => disarms++;
+
+        ServiceRuntime.DisarmWatchdog(); // ServiceMain calls this once the payload completed (before the STOP_PENDING report)
+
+        Assert.Equal(1, disarms);
+    }
+
+    /// <summary>The production arming branch (seams null) creates and disposes the real one-shot timer without ever
+    /// letting it fire — a disarmed watchdog must never FailFast the test runner, which is why the budget here is
+    /// minutes and the disarm is in the finally.</summary>
+    [Fact]
+    public void Production_Watchdog_Arm_Then_Disarm_Never_Fires_The_Fallback()
+    {
+        try
+        {
+            ServiceRuntime.ArmWatchdog(TimeSpan.FromMinutes(10)); // a real timer under the gate — it can never fire within the test
+        }
+        finally
+        {
+            ServiceRuntime.DisarmWatchdog();
+        }
     }
 
     // ---- layout discipline (SERVICE_STATUS per winsvc.h — WinNetConfigTests pins its rows the same way) ----

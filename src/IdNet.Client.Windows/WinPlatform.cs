@@ -188,58 +188,84 @@ public sealed class WinPlatform : IClientPlatform
     /// <summary>Where the running exe parks itself during a self-update: `<exe>.old` next to it (Windows cannot replace a running image in place). Deleted at the next start by SelfInstall.CleanupLeftovers — so a crash between copy and restart leaves an old binary behind, never a broken install path.</summary>
     internal static string OldPathFor(string executable) => executable + ".old";
 
-    /// <summary>The restart after an in-place self-update (plan client-auto-update): when the <c>idnet-client-win</c> service is running, stop/start it — otherwise relaunch the new binary with exactly the args that started this process. Pure: tests assert both branches without touching sc.exe.</summary>
+    /// <summary>The restart after an in-place self-update (plan client-auto-update): when the <c>idnet-client-win</c> service is running, the service stops ITSELF through the SCM — the self-stop plus the recovery restart, plan windows-service-self-update-restart — otherwise the new binary is relaunched with exactly the args that started this process. Pure: tests assert both branches without touching sc.exe.</summary>
     internal static SelfRestart PlanSelfRestart(string executable, string[] args, bool serviceRunning) =>
         serviceRunning ? SelfRestart.Service(executable, ServiceName) : SelfRestart.Reexec(executable, args);
 
     /// <summary>Whether an `sc.exe query` answer says the service is RUNNING (its STATE line reads `<code>4 : RUNNING</code>`).</summary>
     internal static bool ServiceRunningFromQuery(string output) => output.Contains("RUNNING", StringComparison.Ordinal); // only the STATE line ever carries that word in sc's fixed output format
 
-    // Test seams (house style, cf. UpdateService's): production keeps the real executable / probe / runner; tests aim installs at throwaway paths and record restarts so CI never touches a live service or replaces a running binary.
+    // Test seams (house style, cf. UpdateService's): production keeps the real executable / probe / runner / self-stop / recovery spawn; tests aim installs at throwaway paths and record restarts so CI never touches a live service, replaces a running binary, or spawns a single child process.
     internal Func<string?>? ExecutablePathProvider { get; set; }   // where this process thinks its own exe is (tests: a temp-dir copy)
     internal Func<bool>? ServiceRunningProbe { get; set; }         // whether the idnet-client-win service exists and is running (production: `sc.exe query`)
     internal Func<SelfRestart, string?>? RestartRunner { get; set; } // executes the restart plan and returns an optional error (tests record it instead of restarting anything)
+    internal Func<int, string?>? RestartRequester { get; set; }    // the service's self-stop behind the update restart (production: ServiceRuntime.RequestRestart — the graceful self-stop); returns an optional error (tests record the exit code and return null — nothing stops)
+    internal Func<string, bool>? RecoveryActionsRunner { get; set; } // the recovery self-ensure for the named service (production: the redirect-and-drain `sc.exe failure` spawn); tests record the service name and answer true — the SCM is never touched from tests
+    internal Func<int>? WriteAttempts { get; set; }                // the write attempt budget (production: WriteAttemptBudget — three; the failure-path tests drive 1 so they stay fast)
+    internal Func<Task>? WriteRetryPause { get; set; }             // the pause between write attempts (production: ~1.5 s Task.Delay; tests: an already-completed task)
+
+    /// <summary>The write attempt budget (plan windows-service-self-update-restart): the rename-aside + copy unit retries up to three attempts before the failure is reported — the incident's transient "cannot write" (an AV sharing violation on a fresh image) outlived one press but not the seconds of a manual retry, and a bounded retry turns exactly that into a successful update.</summary>
+    private const int WriteAttemptBudget = 3; // ≤3 attempts per the plan; the final failure still answers the unchanged CannotWriteError text
+
+    /// <summary>The pause between write attempts (plan windows-service-self-update-restart): ~1.5 s — the transient lock outlives milliseconds, not seconds; one named value the deployment experience may retune.</summary>
+    private const int WriteRetryPauseMilliseconds = 1500; // ~1.5 s between attempts
 
     /// <inheritdoc />
-    public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct)
+    public async Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested(); // honored before any destructive step — once the exe has been renamed aside there is no half-restart to abort into
         var target = ExecutablePathProvider?.Invoke() ?? SelfInstall.CurrentExecutablePath();
         if (target is null || !File.Exists(target))
         {
-            return Task.FromResult<string?>("cannot determine this process's executable path — install the update manually from your idnet server's /downloads page");
+            return "cannot determine this process's executable path — install the update manually from your idnet server's /downloads page";
         }
 
-        // Windows cannot replace a running image in place: rename it aside to <exe>.old and copy under the original name. A failure between the two must roll back, or the install path is left empty (a crash instead leaves .old behind — cleaned at next start).
-        var old = OldPathFor(target);
-        try { File.Move(target, old, overwrite: true); } // overwrite: a previous attempt that installed but failed to restart left <exe>.old behind WHILE this process kept running (startup cleanup already ran) — the rename must replace it, not die on "file exists"
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { return Task.FromResult<string?>(SelfInstall.CannotWriteError(target, ex)); } // a non-elevated install gets an actionable error, never a crash
-
-        string? copyError = null;
-        try
+        if (!File.Exists(stagedFile)) // checked BEFORE anything is touched: a missing artifact is not a write failure — there is nothing to retry
         {
-            if (!File.Exists(stagedFile))
+            return $"the staged update artifact '{stagedFile}' is missing — download it again, or fetch it manually from your idnet server's /downloads page";
+        }
+
+        // plan windows-service-self-update-restart: the write (rename-aside + copy) retries a bounded number of times.
+        // Between attempts the old binary rolls back home — the install path is never left empty — and only the FINAL
+        // failure answers with the unchanged CannotWriteError text. Cancellation stays honored before destructive steps
+        // only, exactly as before: a cancelled mid-retry would abandon a rolled-back-consistent state for no gain.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
             {
-                copyError = $"the staged update artifact '{stagedFile}' is missing — download it again, or fetch it manually from your idnet server's /downloads page";
-            }
-            else { File.Copy(stagedFile, target, overwrite: true); } // the new binary under the original name (wintun.dll sits next to it and stays put)
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-        {
-            try { File.Move(old, target); } catch { /* best effort — but never leave the install path empty */ } // roll back: the old binary comes home
-            return Task.FromResult<string?>(SelfInstall.CannotWriteError(target, ex));
-        }
+                var old = OldPathFor(target);
+                File.Move(target, old, overwrite: true); // overwrite: a previous attempt that installed but failed to restart left <exe>.old behind WHILE this process kept running (startup cleanup already ran) — the rename must replace it, not die on "file exists"
+                try { File.Copy(stagedFile, target, overwrite: true); } // the new binary under the original name (wintun.dll sits next to it and stays put)
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+                {
+                    RollBack(target, old); // the old binary comes home — never leave the install path empty between attempts
+                    throw;
+                }
 
-        if (copyError is not null)
-        {
-            try { File.Move(old, target); } catch { /* best effort — but never leave the install path empty */ } // roll back: the old binary comes home
-            return Task.FromResult<string?>(copyError);
+                break; // installed
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) // a rename-aside failure lands here too — nothing was moved yet, nothing to roll back
+            {
+                if (attempt >= (WriteAttempts?.Invoke() ?? WriteAttemptBudget))
+                {
+                    return SelfInstall.CannotWriteError(target, ex); // the unchanged actionable error — only after the final attempt
+                }
+
+                await (WriteRetryPause ?? DefaultWriteRetryPause)(); // the transient lock outlives milliseconds, not seconds — then try again
+            }
         }
 
         AppLog.Add($"self-update installed at {target}");
         var plan = PlanSelfRestart(target, SelfInstall.OwnArguments(), (ServiceRunningProbe ?? IsClientWinServiceRunning)());
-        return Task.FromResult((RestartRunner ?? RunRestartPlan)(plan)); // the old instance exits itself as part of this — nothing must follow a successful call
+        return (RestartRunner ?? RunRestartPlan)(plan); // the old instance exits itself as part of this — nothing must follow a successful call
     }
+
+    private static void RollBack(string target, string old)
+    {
+        try { File.Move(old, target); } catch { /* best effort — but never leave the install path empty */ } // roll back: the old binary comes home
+    }
+
+    private static Task DefaultWriteRetryPause() => Task.Delay(WriteRetryPauseMilliseconds); // the production pause between write attempts
 
     private static bool IsClientWinServiceRunning() // `sc.exe query` exits 0 and prints STATE : RUNNING only when the service exists AND is up — anything else (not installed, stopped) takes the relaunch branch; single-instance control means a running service IS this process's parent chain
     {
@@ -255,7 +281,7 @@ public sealed class WinPlatform : IClientPlatform
         catch { return false; } // no sc.exe at all (not on Windows) → relaunch branch
     }
 
-    private string? RunRestartPlan(SelfRestart plan) // production path — tests replace RestartRunner so nothing here ever runs in CI
+    private string? RunRestartPlan(SelfRestart plan) // production path — tests replace RestartRunner/RestartRequester so nothing here ever runs in CI
     {
         if (!plan.ViaService)
         {
@@ -267,27 +293,86 @@ public sealed class WinPlatform : IClientPlatform
             }
             catch (Exception ex) { return $"installed, but could not start the new binary ({plan.Executable}): {ex.Message} — start it manually"; }
 
-            ExitSelfGracefully(); // our own Ctrl+C handler does the graceful teardown + exit (ClientHost); a console-less session falls back to a hard exit
+            ExitSelfGracefully(); // our own Ctrl+C handler does the graceful teardown + exit (ClientHost); a console-less session falls back to the immediate self-kill
+            return null; // installed + restart triggered — the old instance exits itself as part of this
         }
-        else
+
+        // plan windows-service-self-update-restart: the service branch spawns NOTHING — the incident's cmd/timeout/sc
+        // child blocked and the ExitSelfGracefully fallback hung the process into an SCM-unresponsive zombie. Instead
+        // the process stops ITSELF exactly the way an SCM stop stops it: the recovery actions are self-ensured FIRST
+        // (the self-stop's nonzero STOPPED report counts against them), then ServiceRuntime.RequestRestart cancels the
+        // service's stop token — the full graceful teardown runs, the STOPPED report carries the distinctive
+        // 1066/specific-1 failure shape, and the SCM's recovery actions restart the (already replaced) binary ~5 s later.
+        EnsureRecoveryActions(plan.ServiceName!); // ViaService ⇒ the planner named the service (SelfRestart.Service)
+        return (RestartRequester ?? RequestSelfRestart)(ServiceRuntime.UpdateRestartExitCode); // null = "installed; the service restarts itself through the SCM" — nothing else happens in-process
+    }
+
+    /// <summary>The installer's exact SCM recovery line (scripts/install-service-windows.ps1) as sc.exe's argument
+    /// string — <see cref="EnsureRecoveryActions"/> runs <c>sc.exe</c> with exactly this, and the tests pin the shape
+    /// off-Windows (cf. MacPlatform.KickstartCommand). <c>reset= 86400</c> clears the failure counter after a clean
+    /// day; <c>restart/5000</c> ×3 = restart after 5 s, three consecutive chances.</summary>
+    internal static string RecoveryFailureArguments(string serviceName) =>
+        $"failure {serviceName} reset= 86400 actions= restart/5000/restart/5000/restart/5000";
+
+    /// <summary>plan windows-service-self-update-restart: unconditionally re-runs the installer's exact recovery line
+    /// (<see cref="RecoveryFailureArguments"/>) BEFORE the self-stop — the update restart's nonzero STOPPED report
+    /// counts against the recovery actions, so they are guaranteed to exist even where the installer's configuration
+    /// was lost or undone. Idempotent by construction: the command IS the action, no qfailure output is parsed or
+    /// compared. Best-effort: a failed spawn or a nonzero exit is logged and the restart proceeds anyway (the
+    /// installer configured the same actions; an unprivileged interactive run simply cannot change them — and never
+    /// reaches this branch).</summary>
+    private void EnsureRecoveryActions(string serviceName)
+    {
+        try
         {
-            try
-            {
-                var psi = new ProcessStartInfo("cmd.exe", $"/c \"sc.exe stop {plan.ServiceName} & timeout /t 3 >nul & sc.exe start {plan.ServiceName}\"") { UseShellExecute = false, CreateNoWindow = true }; // fire-and-forget: it must OUTLIVE this process — SCM's stop reaches us first (or not at all in a console-less session), and only then does the start run against the new binary
-                using var spawned = Process.Start(psi)!; // disposing the handle here does not terminate cmd.exe or its sc.exe children — that is exactly what we want
-            }
-            catch (Exception ex) { return $"installed, but could not restart the service ({plan.ServiceName}): {ex.Message}"; }
-
-            ExitSelfGracefully(); // belt-and-suspenders: if SCM's stop never reaches this process, we still make room for the new instance
+            if ((RecoveryActionsRunner ?? RunRecoveryActions)(serviceName)) { return; }
+            AppLog.Add($"self-update: ensuring the recovery actions of {serviceName} failed (sc.exe nonzero exit) — the restart proceeds anyway (the installer configured the same actions)");
         }
+        catch (Exception ex)
+        {
+            AppLog.Add($"self-update: ensuring the recovery actions of {serviceName} failed ({ex.Message}) — the restart proceeds anyway (the installer configured the same actions)");
+        }
+    }
 
-        return null; // installed + restart triggered — the old instance exits itself as part of this
+    /// <summary>The redirect-and-drain sc.exe spawn (the class's existing child-process pattern, cf.
+    /// <see cref="IsClientWinServiceRunning"/>): the output is drained so a full pipe can never stall us and is NOT
+    /// parsed — the command itself is the idempotent action; only the exit code says whether it took.</summary>
+    private static bool RunRecoveryActions(string serviceName)
+    {
+        var psi = new ProcessStartInfo("sc.exe", RecoveryFailureArguments(serviceName)) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        using var p = Process.Start(psi)!;
+        p.StandardOutput.ReadToEnd();
+        p.StandardError.ReadToEnd(); // drain so a full buffer can't stall us — nothing is parsed, the command is the action
+        p.WaitForExit();
+        return p.ExitCode == 0;
+    }
+
+    /// <summary>The production self-stop: hand the update-restart exit code to
+    /// <see cref="ServiceRuntime.RequestRestart"/> — the service's own stop token is cancelled (the full graceful
+    /// teardown runs), the final STOPPED report takes the distinctive (1066, specific 1) failure shape, and the SCM's
+    /// recovery actions restart the new binary. Returns null: "installed; the service restarts itself through the
+    /// SCM" — nothing else happens in-process.</summary>
+    private static string? RequestSelfRestart(int exitCode)
+    {
+        ServiceRuntime.RequestRestart(exitCode);
+        return null;
     }
 
     private const uint CtrlCEvent = 0; // CTRL_C_EVENT (wincon.h)
 
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GenerateConsoleCtrlEvent(uint dwCtrlType, uint dwProcessGroupId); // group 0 = our own process group only — the relaunched child has no console and is unaffected
-    private static void ExitSelfGracefully() { if (!GenerateConsoleCtrlEvent(CtrlCEvent, 0)) { Environment.Exit(0); } } // Windows has no SIGTERM: our CancelKeyPress handler (ClientHost) does teardown + exit; a hard exit only when there is no console to signal through
+
+    /// <summary>The interactive reexec branch's exit (Windows has no SIGTERM): signal CTRL_C through our own console so
+    /// the CancelKeyPress handler (ClientHost) runs the full graceful teardown + exit. When there is NO console to
+    /// signal through (e.g. a console-less interactive run started by a scheduler), kill this process immediately —
+    /// TerminateProcess, no finalizer pass — instead of Environment.Exit, whose finalizer pass is exactly what hung the
+    /// session-0 service in the incident (plan windows-service-self-update-restart). The service branch never calls
+    /// this any more: it self-stops through <see cref="ServiceRuntime.RequestRestart"/>.</summary>
+    private static void ExitSelfGracefully()
+    {
+        if (GenerateConsoleCtrlEvent(CtrlCEvent, 0)) { return; }
+        Process.GetCurrentProcess().Kill(); // immediate self-kill: no finalizer pass, no hang — nothing can follow a failed console signal
+    }
 
     // ---- elevation check ---------------------------------------------------------------------------
 

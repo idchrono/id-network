@@ -4,7 +4,7 @@ title: Client self-update & auto update
 description: How desktop + Android clients check for, verify and atomically install new builds — hashes from the authenticated control channel, manual Update button vs opt-in autoUpdate (default off); the tunnel comes back on every restart via the persisted desired connection state.
 tags: [client, updates, security]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-17T16:39:57Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T22:25:24Z }
 sources:
   - id: service
     resource: src/IdNet.Client.Core/Updates/UpdateService.cs
@@ -33,6 +33,12 @@ sources:
   - id: dispatch
     resource: src/IdNet.Core/Mesh/MeshNode.cs
     title: SetUpdate / UpdateChanged — registration seed and live UpdateNotify share one deduped path
+  - id: service-runtime
+    resource: src/IdNet.Client.Windows/ServiceRuntime.cs
+    title: the Windows service's SCM glue — RequestRestart self-stop, teardown watchdog, the (1066, specific 1) STOPPED shape
+  - id: win-platform
+    resource: src/IdNet.Client.Windows/WinPlatform.cs
+    title: the Windows platform layer — install write retry, restart plan (recovery self-ensure + self-stop), ExitSelfGracefully
 ---
 
 # Purpose
@@ -60,14 +66,14 @@ The desktop web UI rides this too: every observable move of `UpdateService` stat
 2. **Download + verify.** HTTP GET streamed to a temp file while hashing incrementally; the computed SHA-256 must equal the **announcement's** hash for this RID — mismatch / HTTP error / timeout deletes the temp and surfaces an actionable `Error`, installed binary untouched, offer survives for retry.
 3. **Atomic replace + restart**, per platform (`IClientPlatform.InstallSelfUpdateAsync`; null = ok, non-null = human-readable error surfaced verbatim by the UI):
    - **Linux / macOS:** write `<path>.new` → chmod 0755 → rename over the original (atomic). Restart: Linux `systemctl restart --no-block <basename>.service` when that unit is active (`systemctl is-active`), else re-exec self with exactly the same args; macOS `launchctl kickstart -k system/network.idnet.mac` when the LaunchDaemon is loaded, else re-exec.
-   - **Windows:** a running image cannot be replaced — rename the exe aside to `<exe>.old`, copy the staged file under the original name (rollback restores `.old` on any failure so the install path is never left empty), then restart the `idnet-client-win` service (`sc stop/start`) or relaunch interactively.
+   - **Windows:** a running image cannot be replaced — rename the exe aside to `<exe>.old`, copy the staged file under the original name (rollback restores `.old` on any failure so the install path is never left empty); the write retries up to 3 attempts (rollback between attempts, ~1.5 s pause) against transient locks — e.g. an AV sharing violation on the install path — and only the final failure answers the actionable error naming the path. Restart: when the `idnet-client-win` service is running, the service stops ITSELF through the SCM — no `cmd`/console child process: it first re-runs the installer's exact `sc.exe failure` recovery line itself (idempotent, best-effort), then cancels its own stop token so the same graceful teardown as a manual `Stop-Service` runs, and the final STOPPED report carries the distinctive `ERROR_SERVICE_SPECIFIC_ERROR` (1066) + specific-1 failure shape so the SCM's configured recovery actions restart the new binary ~5 s later. A hung teardown is self-healing: a watchdog FailFasts the process after ~20 s and the recovery restarts it either way (plan windows-service-self-update-restart). Otherwise the new binary is relaunched interactively.
    - Every entry point runs `SelfInstall.CleanupLeftovers()` at startup, best-effort deleting a `<exe>.new`/`<exe>.old` from a crashed attempt. A non-writable install path (non-root/user installs) gets an actionable error naming the path and pointing at the manual fallback — download by hand from the public `/downloads` page; no setuid helpers exist.
 
 # Manual vs auto
 
 - **Manual:** the Connection page's Updates card polls `GET /api/update` (10 s interval; an SSE `update` frame triggers an immediate refetch with the poll as fallback — [Live push](#live-push-update-notify)) → `{ currentVersion, latestVersion?, state: "up-to-date"|"update-available"|"error", version?, url?, error?, autoUpdate }`; the Update button (enabled only on update-available) POSTs `/api/update/run`, which runs download→verify→install under a one-at-a-time gate — a repeat call while running gets an immediate 409. After a real install the response may never arrive: the process restarts, and the SPA reconnects to the new build.
 - **Auto (opt-in):** `autoUpdate` persisted at `~/.config/idnet/update-settings.json`, shape `{ "autoUpdate": false }` — 0600 + atomic tmp+move like its sibling stores; corrupt/absent file or key reads as OFF. The web toggle (`POST /api/update/settings { "autoUpdate": bool }`) writes **only this file**. For service installs: `--auto-update on|off` and env `IDNET_AUTO_UPDATE`; precedence for the EFFECTIVE value is **CLI flag > env > file**, resolved once at start-up — a deploy-time override visibly outvotes the UI without losing the flip on disk.
-- With auto ON, an arriving announcement offering something newer triggers the pipeline unattended (also when flipping the toggle ON over a live offer); every step logs to AppLog (download start/url, bytes + hash-ok, install target, restart command) and any failure settles in Error state **without touching the tunnel/session or exiting**. Retries come with the next announcement — a live `update-notify` push or a re-registration.
+- With auto ON, an arriving announcement offering something newer triggers the pipeline unattended (also when flipping the toggle ON over a live offer); every step logs to AppLog (download start/url, bytes + hash-ok, install target — Linux/macOS log the exact restart command, the Windows service needs none: it stops itself and the SCM recovery restarts it) and any failure settles in Error state **without touching the tunnel/session or exiting**. Retries come with the next announcement — a live `update-notify` push or a re-registration.
 
 # Restoring the connection across restarts
 

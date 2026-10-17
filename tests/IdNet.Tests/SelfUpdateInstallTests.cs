@@ -396,4 +396,108 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.NotNull(plan);
         Assert.False(plan!.ViaService);
     }
+
+    [Fact]
+    public async Task Win_Service_Mode_Restart_Records_The_Self_Stop_And_The_Recovery_Service_Without_Spawning_Anything() // plan windows-service-self-update-restart: the service branch self-stops through ServiceRuntime and self-ensures the recovery line — no cmd child, no sc stop/start chain, no ExitSelfGracefully
+    {
+        var exe = Path.Combine(_dir, "idnet-client-win.exe");
+        File.WriteAllBytes(exe, new byte[] { 1 });
+        var staged = Path.Combine(_dir, "staged");
+        File.WriteAllBytes(staged, new byte[] { 2, 3 });
+
+        var requested = new List<int>();
+        var ensured = new List<string>();
+        var platform = new WinPlatform
+        {
+            ExecutablePathProvider = () => exe,
+            ServiceRunningProbe = () => true, // service running → the REAL service branch of RunRestartPlan runs (RestartRunner is deliberately NOT injected)
+            RecoveryActionsRunner = service => { ensured.Add(service); return true; }, // recorded, never run — no test ever touches the SCM
+            RestartRequester = code => { requested.Add(code); return null; },          // the self-stop is recorded, never requested for real
+        };
+
+        var err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+
+        Assert.Null(err); // null = "installed; the service restarts itself through the SCM" — nothing else happens in-process
+        Assert.Equal([ServiceRuntime.UpdateRestartExitCode], requested);                                // the self-stop carries the distinctive update-restart exit code (1066 — ServiceMain resolves it to the 1066/specific-1 shape)
+        Assert.Equal([WinPlatform.ServiceName], ensured);                                               // the recovery self-ensure ran BEFORE the self-stop, for the installed service...
+        Assert.Equal("failure idnet-client-win reset= 86400 actions= restart/5000/restart/5000/restart/5000", WinPlatform.RecoveryFailureArguments(WinPlatform.ServiceName)); // ...and its command line is the installer's exact recovery line
+        Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe));                                      // the new binary is in place — the old instance will be restarted by the SCM, not by this process
+        Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(WinPlatform.OldPathFor(exe)));                 // with the old one parked aside for next-start cleanup, as always
+    }
+
+    [Fact]
+    public void Recovery_Failure_Line_Is_The_Installer_Exact_Shape() =>
+        Assert.Equal("failure idnet-client-win reset= 86400 actions= restart/5000/restart/5000/restart/5000", WinPlatform.RecoveryFailureArguments(WinPlatform.ServiceName)); // scripts/install-service-windows.ps1's line, verbatim: reset= clears the failure counter after a clean day, restart/5000 ×3 = restart after 5 s
+
+    [Fact]
+    public async Task Win_Write_Retries_A_Transient_Failure_And_Succeeds_On_A_Later_Attempt() // plan windows-service-self-update-restart: the incident's transient "cannot write" must not kill the update — fail twice, succeed on the third
+    {
+        if (!OperatingSystem.IsWindows()) { return; } // the failure is injected with a Windows share-mode lock on the staged artifact (the rename-aside + copy mechanics are OS-neutral; the injection is not)
+
+        var exe = Path.Combine(_dir, "idnet-client-win.exe");
+        File.WriteAllBytes(exe, new byte[] { 1 });
+        var staged = Path.Combine(_dir, "staged");
+        File.WriteAllBytes(staged, new byte[] { 2, 3 });
+
+        var pauses = 0;
+        FileStream? lockHolder = null; // the transient lock — held across attempts 1+2, released by the second pause
+        SelfRestart? plan = null;
+        var platform = new WinPlatform
+        {
+            ExecutablePathProvider = () => exe,
+            ServiceRunningProbe = () => false,
+            RestartRunner = p => { plan = p; return null; },
+            WriteRetryPause = () => { if (++pauses >= 2) { lockHolder?.Dispose(); lockHolder = null; } return Task.CompletedTask; }, // the pause seam drives the lock's lifetime: attempts 1+2 fail on it, attempt 3 succeeds
+        };
+
+        lockHolder = File.Open(staged, FileMode.Open, FileAccess.Read, FileShare.None); // File.Copy's source open hits the sharing violation — every locked attempt fails
+        try
+        {
+            var err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+
+            Assert.Null(err);                                                                // the third attempt installed — no error ever surfaced
+            Assert.Equal(2, pauses);                                                         // two failed attempts, two pauses between them (the default budget of three attempts)
+            Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe));                       // the new binary is in place...
+            Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(WinPlatform.OldPathFor(exe)));  // ...with the old one parked aside
+            Assert.NotNull(plan);                                                            // the successful attempt went on to plan the restart
+        }
+        finally { lockHolder?.Dispose(); }
+    }
+
+    [Fact]
+    public async Task Win_Write_Failure_After_The_Final_Attempt_Returns_The_Unchanged_Error_Text() // the CannotWriteError contract is untouched — the retry only delays it, never rewrites it
+    {
+        if (!OperatingSystem.IsWindows()) { return; } // same injection as the retry test — a Windows share-mode lock
+
+        var exe = Path.Combine(_dir, "idnet-client-win.exe");
+        File.WriteAllBytes(exe, new byte[] { 1 });
+        var staged = Path.Combine(_dir, "staged");
+        File.WriteAllBytes(staged, new byte[] { 2, 3 });
+
+        var pauses = 0;
+        SelfRestart? plan = null;
+        var platform = new WinPlatform
+        {
+            ExecutablePathProvider = () => exe,
+            ServiceRunningProbe = () => false,
+            RestartRunner = p => { plan = p; return null; },
+            WriteAttempts = () => 1, // the failure path stays fast: one attempt, no pause
+            WriteRetryPause = () => { pauses++; return Task.CompletedTask; },
+        };
+
+        string? err;
+        using (File.Open(exe, FileMode.Open, FileAccess.Read, FileShare.None)) // the lock that fails the rename-aside on the (only) attempt
+        {
+            err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+        }
+
+        Assert.NotNull(err);
+        Assert.Contains("cannot write", err!);                  // the unchanged actionable error...
+        Assert.Contains(exe, err);                              // ...naming the exact install path...
+        Assert.Contains("/downloads", err);                     // ...and pointing at the manual fallback
+        Assert.Equal(0, pauses);                                // a single exhausted attempt never paused
+        Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(exe)); // the binary is untouched (the rename never took)
+        Assert.False(File.Exists(WinPlatform.OldPathFor(exe))); // nothing parked aside either
+        Assert.Null(plan);                                      // no restart was planned for a failed install
+    }
 }

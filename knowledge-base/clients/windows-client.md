@@ -4,17 +4,20 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-18T00:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T22:25:24Z }
 sources:
   - id: install-service-windows
     resource: scripts/install-service-windows.ps1
     title: LocalSystem service installer (install/update/remove path, service-args.json + web-token.txt ACL, binPath "<exe>" --service, SCM recovery)
   - id: service-runtime
     resource: src/IdNet.Client.Windows/ServiceRuntime.cs
-    title: the exe's Win32 SCM glue (--service: StartServiceCtrlDispatcher, status reporting, STOP/PRESHUTDOWN/SHUTDOWN)
+    title: the exe's Win32 SCM glue (--service: StartServiceCtrlDispatcher, status reporting, STOP/PRESHUTDOWN/SHUTDOWN, the self-update self-stop + teardown watchdog)
   - id: service-args
     resource: src/IdNet.Client.Core/App/ServiceArgs.cs
     title: parses the installer-generated service-args.json (JSON array of strings)
+  - id: win-platform
+    resource: src/IdNet.Client.Windows/WinPlatform.cs
+    title: the Windows platform layer (Wintun/routing/DNS glue, self-update install write retry + restart plan, ExitSelfGracefully)
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -167,7 +170,11 @@ name (~10 s cap instead of a fixed sleep) before recreating it — both calls ar
 best-effort — a warning, not an install failure), which is now **meaningful**: the exe registers with the SCM itself, so a
 crash is a real counted failure and the client auto-restarts ~5 s later (first three failures, counter reset after a clean
 day) instead of lying down until a reboot or manual start. Payload failures count too — a bad `service-args.json` or engine
-crash reports STOPPED with a nonzero exit code. `-Remove` stops and deletes the service (`-PurgeData` also removes
+crash reports STOPPED with a nonzero exit code — and so does the self-update's planned restart: the service re-runs the
+installer's exact recovery line itself (idempotent, best-effort) and then stops ITSELF with a distinctive
+(`ERROR_SERVICE_SPECIFIC_ERROR`, specific 1) STOPPED report, so the recovery actions bring the already-replaced binary back
+~5 s later — no `sc stop`/`sc start` helper child (plan windows-service-self-update-restart; see
+[client self-update](../features/client-updates/client-self-update.md)). `-Remove` stops and deletes the service (`-PurgeData` also removes
 LocalSystem's state dir) and keeps `C:\Program Files\idnet` (exe, `service-args.json`, `web-token.txt`, `wintun.dll`) —
 delete the folder manually if unwanted. Its console output goes nowhere by default (no journal) — the web UI token is in
 `web-token.txt`, or pass `--web-token` to pin one. Service and interactive instances remain mutually exclusive through the
@@ -214,6 +221,14 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   service tokens are elevated by definition). Generalizable: an elevation predicate written at a desktop console can be
   silently wrong for services — verify it against a second authority (and mind the neighbours: TokenElevationType=18,
   TokenLinkedToken=19).
+- **Never `Environment.Exit`/`GenerateConsoleCtrlEvent` inside a service process** (plan windows-service-self-update-restart,
+  hit in production 2026-10-18): a session-0 service has no console — `GenerateConsoleCtrlEvent` fails, and the old
+  `Environment.Exit(0)` fallback hung the process inside the CLR finalizer pass (live handles deadlock finalization in
+  session 0), leaving an SCM-unresponsive zombie ("stop failed") with the service down and nothing restarting it. The only
+  immediate exits from a service are `Environment.FailFast` (skips finalizers entirely — the teardown watchdog's fallback)
+  and `Process.GetCurrentProcess().Kill()` (TerminateProcess — the console-less interactive fallback). The service's own
+  update-restart path sidesteps the question: it cancels its stop token and the graceful teardown + SCM recovery do
+  everything (no child processes, no console semantics).
 
 ## MVP limits
 

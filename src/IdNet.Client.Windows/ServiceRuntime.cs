@@ -10,7 +10,11 @@ namespace IdNet.Client.Windows;
 /// process to the SCM: ServiceMain reports START_PENDING → RUNNING → STOP_PENDING → STOPPED and the control handler
 /// turns STOP/PRESHUTDOWN/SHUTDOWN into a cancellation of the payload's stop token — which
 /// <see cref="ClientHost.RunAsync"/> runs the exact existing graceful teardown on. The client's arguments never
-/// travel in binPath: they are loaded from the installer-generated <c>service-args.json</c> beside the exe.</summary>
+/// travel in binPath: they are loaded from the installer-generated <c>service-args.json</c> beside the exe.
+/// plan windows-service-self-update-restart: the service can also stop ITSELF — <see cref="RequestRestart"/> rides
+/// the same graceful teardown, the STOPPED report takes a distinctive failure shape so the SCM's configured recovery
+/// actions restart the (already replaced) binary, and a watchdog turns a hung teardown into a FailFast that recovery
+/// restarts all the same.</summary>
 public static class ServiceRuntime
 {
     // ---- Win32 constants, values straight from the headers (winnt.h / winsvc.h) ---------------------------------
@@ -37,10 +41,18 @@ public static class ServiceRuntime
     private const uint StartPendingCheckPoint = 1000;
     private const uint StartPendingWaitHint = 10000; // ms — the SCM grants patience before judging a stalled START_PENDING
 
+    private const int ErrorServiceSpecificError = 1066; // ERROR_SERVICE_SPECIFIC_ERROR — the exit code whose presence makes dwServiceSpecificExitCode meaningful; the update-restart request carries it and resolves to the (1066, specific 1) STOPPED shape
+    private const uint UpdateRestartSpecificExitCode = 1; // dwServiceSpecificExitCode of the update-restart shape — "the new build is installed; this stop is the planned restart"
+
     // ---- the SCM thread state (the handler and ServiceMain run on different SCM threads, hence the gate) --------
 
     private static readonly object StatusGate = new();
-    private static readonly CancellationTokenSource StopCts = new();
+    private static CancellationTokenSource StopCts = new();   // not readonly: ResetForTests swaps in a fresh token per test (the static outlives any single test)
+    private static volatile bool _restartRequested;           // plan windows-service-self-update-restart: RequestRestart's "a self-stop was requested" mark — the update API's worker races ServiceMain's unwind, so visibility must not depend on luck
+    private static int _requestedExitCode;                    // the exit code RequestRestart recorded — read through Volatile.Read only after the flag above was seen
+    private static readonly object WatchdogGate = new();      // Handler (SCM threads), RequestRestart (the update API's worker) and ServiceMain (the SCM main thread) race the arm/disarm — one watchdog, always
+    private static Timer? _watchdog;                          // the production watchdog timer (null until first armed; the off-Windows tests route around it through the seams)
+    private static int _watchdogEpoch;                        // bumped on every arm/disarm and once when a fire commits — a callback whose captured epoch went stale was disarmed mid-flight and must not FailFast a cleanly stopped service
     private static readonly ServiceMainProc MainThunk = ServiceMain;                       // rooted forever: the SCM keeps raw function pointers across threads long after the marshalled call returned — a collected delegate would be a corrupted SCM callback
     private static readonly ServiceControlHandlerProc HandlerThunk = Handler;
     private static ServiceStatus _status = new() { CurrentState = ServiceStartPending };   // pre-seeded so an ultra-early INTERROGATE still reports a legal state
@@ -66,7 +78,7 @@ public static class ServiceRuntime
             return exit;
         }
 
-        return _exitCode; // ServiceMain's verdict: 0 after a graceful stop, nonzero on a payload failure (SCM recovery counts it)
+        return _exitCode; // ServiceMain's verdict: 0 after a graceful stop, nonzero on a payload failure or a self-requested restart (SCM recovery counts it)
     }
 
     /// <summary>The dispatcher-failure verdict, extracted so it stays inspectable off-Windows (ServiceRuntimeTests):
@@ -131,11 +143,27 @@ public static class ServiceRuntime
             _exitCode = 1;
         }
 
+        DisarmWatchdog(); // plan windows-service-self-update-restart: the payload completed — the FailFast fallback is no longer wanted (the STOPPED report is next)
+
+        // plan windows-service-self-update-restart: a self-requested restart wins over the payload's own verdict —
+        // the requested exit code (a volatile read; RequestRestart races this unwind from a worker) becomes the
+        // process's verdict, and the STOPPED report takes the distinctive 1066/specific-1 failure shape so the SCM's
+        // configured recovery actions restart the new binary.
+        var requestedExit = RequestedExitCode();
+        if (requestedExit is not null)
+        {
+            _exitCode = requestedExit.Value;
+        }
+
+        var (stoppedWin32ExitCode, stoppedSpecificExitCode) = ResolveStoppedExit(_exitCode, requestedExit);
         Report(ServiceStopPending, waitHint: StartPendingWaitHint); // controls no longer accepted once stopping; the teardown (routes, stats flush) is underway
-        Report(ServiceStopped, win32ExitCode: (uint)_exitCode);
+        Report(ServiceStopped, win32ExitCode: stoppedWin32ExitCode, serviceSpecificExitCode: stoppedSpecificExitCode);
     }
 
-    private static uint Handler(uint control, uint eventType, IntPtr eventData, IntPtr context)
+    /// <summary>The SCM's control callback (LPHANDLER_FUNCTION_EX, bound through <see cref="HandlerThunk"/>).
+    /// internal so the off-Windows tests can drive the stop case's watchdog decision; the INTERROGATE case still
+    /// touches real SCM state and stays deployment-time.</summary>
+    internal static uint Handler(uint control, uint eventType, IntPtr eventData, IntPtr context)
     {
         switch (control)
         {
@@ -144,7 +172,10 @@ public static class ServiceRuntime
             case ServiceControlShutdown:
                 // The SCM's stop reaches the payload as a token cancellation — ClientHost.RunAsync then runs the
                 // exact existing teardown; THIS thread only cancels and returns NO_ERROR (the main path reports
-                // STOP_PENDING/STOPPED once the payload unwinds).
+                // STOP_PENDING/STOPPED once the payload unwinds). plan windows-service-self-update-restart: the
+                // watchdog is armed here too — a teardown that never unwinds FailFasts the process so the recovery
+                // actions restart the service.
+                ArmWatchdog(WatchdogTimeout);
                 StopCts.Cancel();
                 return NoError;
 
@@ -157,9 +188,147 @@ public static class ServiceRuntime
         }
     }
 
+    // ---- the self-stop machinery (plan windows-service-self-update-restart) --------------------------------------
+    // The update API stops the service ITSELF once the new binary is installed: the request rides the same graceful
+    // teardown as an SCM stop, the final STOPPED report takes a distinctive failure shape (the SCM counts a
+    // self-initiated nonzero stop as a failure — 7034 — and the configured recovery actions restart the new binary),
+    // and a watchdog turns a hung teardown into a FailFast recovery also restarts. No child processes, no console
+    // semantics, no Environment.Exit — the incident class this plan exists for.
+
+    /// <summary>plan windows-service-self-update-restart: the watchdog's budget — one named value the deployment
+    /// check may raise (the normal teardown is ~1–3 s: route deletes + one powershell spawn per adapter + node
+    /// dispose; 20 s is generous headroom without making a stuck SCM wait feel eternal).</summary>
+    internal static readonly TimeSpan WatchdogTimeout = TimeSpan.FromSeconds(WatchdogTimeoutSeconds);
+
+    private const int WatchdogTimeoutSeconds = 20;
+
+    /// <summary>plan windows-service-self-update-restart: the exit code the update path passes to
+    /// <see cref="RequestRestart"/> — ERROR_SERVICE_SPECIFIC_ERROR (1066). internal so WinPlatform's restart branch
+    /// and the tests share the one value; <see cref="ResolveStoppedExit"/> resolves it to the distinctive
+    /// (1066, specific 1) STOPPED shape.</summary>
+    internal const int UpdateRestartExitCode = ErrorServiceSpecificError;
+
+    /// <summary>plan windows-service-self-update-restart: the watchdog's arming seam — the off-Windows tests install
+    /// a recorder here to pin WHO arms and WHEN, never touching real timers (house test-seam style, cf.
+    /// ArgsPathProvider). Production (null) arms the real one-shot timer.</summary>
+    internal static Action<TimeSpan>? WatchdogArmer { get; set; }
+
+    /// <summary>The disarm counterpart of <see cref="WatchdogArmer"/> — ServiceMain's completion calls through it in
+    /// the tests; production (null) disposes the real timer.</summary>
+    internal static Action? WatchdogDisarmer { get; set; }
+
+    /// <summary>The payload's stop token — the surface the off-Windows tests observe <see cref="RequestRestart"/>'s
+    /// worker cancel through (the static CTS itself stays private; ResetForTests swaps it between tests).</summary>
+    internal static CancellationToken StopToken => StopCts.Token;
+
+    /// <summary>plan windows-service-self-update-restart: the service's SELF-stop — the update API (a Kestrel request
+    /// thread) calls this once the new binary is installed. Records the requested exit code (the final STOPPED report
+    /// resolves its shape with <see cref="ResolveStoppedExit"/>), arms the watchdog, then cancels the stop token from
+    /// a WORKER (<see cref="Task.Run"/>) so the caller's request thread gets a beat to answer before the web host
+    /// dies — the response is best-effort either way (the UI already tolerates the SSE drop and refetches). The
+    /// cancel runs the registered <c>Shutdown()</c> on that worker and is idempotent — racing a real SCM STOP is
+    /// fine: the same token, the same teardown, <c>ShutdownGuard</c> makes it single-shot, and ServiceMain reports
+    /// STOPPED with the requested shape either way.</summary>
+    internal static void RequestRestart(int exitCode)
+    {
+        Volatile.Write(ref _requestedExitCode, exitCode);
+        _restartRequested = true; // raised after the code (a volatile write) — RequestedExitCode's readers see the pair atomically
+        ArmWatchdog(WatchdogTimeout);
+        Task.Run(StopCts.Cancel);
+    }
+
+    /// <summary>The exit code <see cref="RequestRestart"/> recorded, null when no self-stop was requested (the
+    /// volatile flag gates the code's read — RequestRestart writes the code before raising the flag). internal so
+    /// the off-Windows tests pin the record step; ServiceMain is the production consumer.</summary>
+    internal static int? RequestedExitCode() => _restartRequested ? Volatile.Read(ref _requestedExitCode) : null;
+
+    /// <summary>plan windows-service-self-update-restart: the final STOPPED report's exit-code shape. An update
+    /// restart (a SELF-initiated stop — no SCM stop request came in) must read as a failure so the configured
+    /// recovery actions restart the new binary: win32 = ERROR_SERVICE_SPECIFIC_ERROR (1066) + specific = 1 —
+    /// distinctive in <c>sc query</c> output (an update restart is not a payload crash), and any nonzero counts for
+    /// recovery. Any other requested code reports plainly; with no request the payload's own exit code passes
+    /// through unchanged (its nonzero failures keep counting for recovery exactly as they always did, 0 stays a
+    /// clean stop). Extracted pure so the shape stays inspectable off-Windows (ServiceRuntimeTests).</summary>
+    internal static (uint Win32ExitCode, uint ServiceSpecificExitCode) ResolveStoppedExit(int payloadExit, int? requestedExit) =>
+        requestedExit switch
+        {
+            null => ((uint)payloadExit, 0),
+            ErrorServiceSpecificError => ((uint)ErrorServiceSpecificError, UpdateRestartSpecificExitCode),
+            var requested => ((uint)requested, 0),
+        };
+
+    /// <summary>Arms (or restarts) the watchdog countdown — the Handler's stop cases and <see cref="RequestRestart"/>
+    /// both call this. Through <see cref="WatchdogArmer"/> the off-Windows tests observe the decision; production
+    /// creates a fresh one-shot timer per arm under the gate (an in-flight stale callback is fenced by the epoch).</summary>
+    internal static void ArmWatchdog(TimeSpan timeout)
+    {
+        var armer = WatchdogArmer;
+        if (armer is not null) { armer(timeout); return; }
+
+        lock (WatchdogGate)
+        {
+            _watchdogEpoch++;
+            _watchdog?.Dispose();
+            var epoch = _watchdogEpoch;
+            _watchdog = new Timer(_ => WatchdogFired(epoch), null, timeout, Timeout.InfiniteTimeSpan); // one-shot: fires once, a re-arm replaces the timer
+        }
+    }
+
+    /// <summary>Disarms the watchdog — ServiceMain calls it when the payload completed (a completed teardown needs no
+    /// FailFast fallback). Through <see cref="WatchdogDisarmer"/> the off-Windows tests observe the decision;
+    /// production disposes the timer under the gate and bumps the epoch so an in-flight callback no-ops.</summary>
+    internal static void DisarmWatchdog()
+    {
+        var disarmer = WatchdogDisarmer;
+        if (disarmer is not null) { disarmer(); return; }
+
+        lock (WatchdogGate)
+        {
+            _watchdogEpoch++;
+            _watchdog?.Dispose();
+            _watchdog = null;
+        }
+    }
+
+    /// <summary>The watchdog's hard fallback: a hung teardown FailFasts the process — deliberate, per the plan:
+    /// FailFast skips finalizers entirely (the observed hang class dies with it), the SCM counts the death, and the
+    /// recovery actions restart the service either way. The epoch check under the gate makes the arm/disarm race
+    /// airtight: a callback that was disarmed (or re-armed) before it got to run returns silently.</summary>
+    private static void WatchdogFired(int epoch)
+    {
+        lock (WatchdogGate)
+        {
+            if (epoch != _watchdogEpoch) { return; } // the teardown completed (or a fresh arm took over) while this fired callback was in flight
+            _watchdogEpoch++; // commit the fire — a concurrent disarm can no longer cancel it
+        }
+
+        var message = $"--service: the teardown exceeded {WatchdogTimeoutSeconds}s — failing fast so the SCM's recovery actions restart the service";
+        AppLog.Add(message);
+        Console.Error.WriteLine(message);
+        Environment.FailFast(message);
+    }
+
+    /// <summary>Test-only reset of the process-global self-stop state — the stop token, the requested-exit-code
+    /// record and a production watchdog timer all outlive a single test; the suite restores a clean slate in its
+    /// Dispose (the ArgsPathProvider discipline, extended for the new machinery).</summary>
+    internal static void ResetForTests()
+    {
+        StopCts = new CancellationTokenSource();
+        _restartRequested = false;
+        _requestedExitCode = 0;
+        lock (WatchdogGate)
+        {
+            _watchdogEpoch++;
+            _watchdog?.Dispose();
+            _watchdog = null;
+        }
+    }
+
     /// <summary>Reports the service status to the SCM under the gate. Best-effort: a failed report is logged,
-    /// never fatal (the SCM's default pacing takes over).</summary>
-    private static void Report(uint currentState, uint controlsAccepted = 0, uint checkPoint = 0, uint waitHint = 0, uint win32ExitCode = 0)
+    /// never fatal (the SCM's default pacing takes over). The exit-code pair only matters on the final STOPPED
+    /// report (see <see cref="ResolveStoppedExit"/>); ServiceSpecificExitCode stays zeroed otherwise — the field
+    /// must be zero unless Win32ExitCode is ERROR_SERVICE_SPECIFIC_ERROR.</summary>
+    private static void Report(uint currentState, uint controlsAccepted = 0, uint checkPoint = 0, uint waitHint = 0, uint win32ExitCode = 0, uint serviceSpecificExitCode = 0)
     {
         lock (StatusGate)
         {
@@ -167,7 +336,7 @@ public static class ServiceRuntime
             _status.CurrentState = currentState;
             _status.ControlsAccepted = controlsAccepted;
             _status.Win32ExitCode = win32ExitCode;
-            _status.ServiceSpecificExitCode = 0;
+            _status.ServiceSpecificExitCode = serviceSpecificExitCode;
             _status.CheckPoint = checkPoint;
             _status.WaitHint = waitHint;
             if (!SetServiceStatus(_statusHandle, ref _status))

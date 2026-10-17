@@ -19,7 +19,9 @@ _None open._
 
 ## Bugs
 
-_None open._
+| Name | Description | Blockers |
+|------|-------------|----------|
+| [Windows service: make the self-update restart reliable (graceful self-stop + SCM recovery, no cmd/console)](bugs/windows-service-self-update-restart.md) | The service-branch restart wedges the service (zombie via Environment.Exit in session 0, hung cmd helper, "stop failed"). Replace with self-stop through the SCM stop token + nonzero STOPPED + recovery restart, a teardown watchdog, recovery self-ensure, and a write retry. | Deployment-time checks on a real host: live Update press → graceful teardown + recovery restart ≤10 s; watchdog path; recovery self-ensure on an old install. |
 
 ## Archive
 
