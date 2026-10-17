@@ -15,18 +15,19 @@ _None open._
 
 ## Tasks
 
-_None open._
+| Task | Description | Blockers |
+|------|-------------|----------|
+| [Cleanup dead code and legacy scripts, stabilize the current state](tasks/cleanup-and-stabilize.md) | Remove provably unused C# symbols (graph audit + grep-verified), delete `deploy-desktop.sh` and deploy-server's `--clients/--no-clients` legacy path with docs sync; fix 4 flaky integration tests' timings + listed analyzer warnings; green full suite ×3 as acceptance. | None |
 
 ## Bugs
 
-| Bug | Description | Blockers |
-|-----|-------------|----------|
-| [Windows: per-domain exit rules silently inert (DNS observation dead)](bugs/windows-exit-rules-dns-observation.md) | Windows rules never steer because the IP→domain map is never fed: resolver can't bind :53 (ICS holds it), upstream capture ignores DHCP-assigned DNS, ifindex→registry mapping depends on absent `InterfaceIdx` values, and only one adapter is overridden while dnscache queries all in parallel. Fix: robust adapter mapping, DHCP capture, all-adapter override, loopback-marker bind fallback, inert-state diagnostics. | Implemented 2026-10-13 (uncommitted) — live verification on incident host irbis remains: DHCP capture, multi-adapter override/restore, bind chain + no dnscache loop, marker cleanup, A/B/A egress check |
+_None open._
 
 ## Archive
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Windows: per-domain exit rules silently inert (DNS observation dead)](archive/bugs/windows-exit-rules-dns-observation.md) | bug | 2026-10-17 (operator verification on incident host irbis complete; implementation in 1b70af3) |
 | [Web UI: ping to the server (control-link RTT in StatusHero)](archive/features/client-web-ui-server-ping.md) | feature | 2026-10-16 (f9e4b66; remaining manual checks remain as deployment-time verification: live-browser badge check against a real server, static/index.html pairing commit) |
 | [Client DNS mode `system` (DNS forwarding off)](archive/features/client-dns-system-mode.md) | feature | 2026-10-16 (6d523bf; per-platform system-DNS-untouched + resolution checks, Android build + on-device check, live browser check of the DNS card remain as deployment-time verification) |
 | [Auto-restore the tunnel after any client restart (desired connection state)](archive/bugs/client-desired-state-reconnect.md) | bug | 2026-10-16 (71e5e29; live Linux verification remains as deployment-time verification: update-restart reconnect, `kill -9` restart reconnect, disconnect→restart stays idle, `--config FILE` service path, one-time transition reconnect) |

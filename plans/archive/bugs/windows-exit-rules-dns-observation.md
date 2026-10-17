@@ -1,11 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-13
-updated: 2026-10-13
+updated: 2026-10-17
 ---
 
 # Windows: per-domain exit rules are silently inert — DNS observation never runs
+
+## Status: Completed (2026-10-17 — operator verification complete)
 
 ## Summary
 
