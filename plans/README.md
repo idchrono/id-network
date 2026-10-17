@@ -21,12 +21,12 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Windows service: make the self-update restart reliable (graceful self-stop + SCM recovery, no cmd/console)](bugs/windows-service-self-update-restart.md) | The service-branch restart wedges the service (zombie via Environment.Exit in session 0, hung cmd helper, "stop failed"). Replace with self-stop through the SCM stop token + nonzero STOPPED + recovery restart, a teardown watchdog, recovery self-ensure, and a write retry. | Deployment-time checks on a real host: live Update press → graceful teardown + recovery restart ≤10 s; watchdog path; recovery self-ensure on an old install. |
 
 ## Archive
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Windows service: make the self-update restart reliable (graceful self-stop + SCM recovery, no cmd/console)](archive/bugs/windows-service-self-update-restart.md) | bug | 2026-10-18 (983c504; live Update press through teardown + recovery restart, the watchdog's live path, and the recovery self-ensure on a pre-plan install remain as deployment-time verification) |
 | [Windows client: a real SCM service (exe dispatches, graceful stop, persistent auto-start)](archive/bugs/windows-client-real-service.md) | bug | 2026-10-18 (6d85acd; remaining manual checks remain as deployment-time verification: live Start-Service, boot persistence, graceful stop, kill→recovery, real-install ACLs/token file; HIGH detect-changes rating on the additive RunAsync seam stands until human review) |
 | [Windows service installer: reinstall fails while the service is running (+ installer hardening)](archive/bugs/windows-service-installer-fixes.md) | bug | 2026-10-17 (8980a1a; remaining manual checks remain as deployment-time verification) |
 | [Client notices a new version only after reconnecting](archive/bugs/update-push-on-publish.md) | bug | 2026-10-17 (3a3bcc8; live publish→connected-client detection, browser instant-card check and old-build skip diag on real hardware remain as deployment-time verification) |

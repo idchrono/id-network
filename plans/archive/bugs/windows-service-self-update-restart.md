@@ -1,13 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-18
 implemented: 2026-10-18
 ---
 
 # Windows service: make the self-update restart reliable (graceful self-stop + SCM recovery, no cmd/console)
 
-> Implemented — AC 1–3 are deployment-time (a real elevated host); see [Implementation Result](#implementation-result).
+## Status: Completed (2026-10-18 — 983c504)
 
 ## Summary
 
