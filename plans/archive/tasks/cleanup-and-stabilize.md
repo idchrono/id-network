@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-17
 updated: 2026-10-17
 ---
 
 # Cleanup dead code and legacy scripts, stabilize the current state
+
+## Status: Completed (2026-10-17 — 80a1dbb)
 
 ## Summary
 
@@ -125,7 +127,7 @@ The dead-code removals (step 1) are local symbol deletions with no structural ef
 - Flaky fixes must not weaken assertions; if a test proves genuinely environment-dependent (ports/permissions), record it as an explicit skip with reason rather than papering over it.
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-17 · **Commit:** uncommitted (staged for review)
+**Status:** completed · **Date:** 2026-10-17 · **Commit:** 80a1dbb
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|

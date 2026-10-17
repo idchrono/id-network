@@ -15,9 +15,7 @@ _None open._
 
 ## Tasks
 
-| Task | Description | Blockers |
-|------|-------------|----------|
-| [Cleanup dead code and legacy scripts, stabilize the current state](tasks/cleanup-and-stabilize.md) | Remove provably unused C# symbols (graph audit + grep-verified), delete `deploy-desktop.sh` and deploy-server's `--clients/--no-clients` legacy path with docs sync; fix 4 flaky integration tests' timings + listed analyzer warnings; green full suite ×3 as acceptance. | None |
+_None open._
 
 ## Bugs
 
@@ -27,6 +25,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Cleanup dead code and legacy scripts, stabilize the current state](archive/tasks/cleanup-and-stabilize.md) | task | 2026-10-17 (80a1dbb; no remaining manual checks — operator confirmed live-host verification complete) |
 | [Windows: per-domain exit rules silently inert (DNS observation dead)](archive/bugs/windows-exit-rules-dns-observation.md) | bug | 2026-10-17 (operator verification on incident host irbis complete; implementation in 1b70af3) |
 | [Web UI: ping to the server (control-link RTT in StatusHero)](archive/features/client-web-ui-server-ping.md) | feature | 2026-10-16 (f9e4b66; remaining manual checks remain as deployment-time verification: live-browser badge check against a real server, static/index.html pairing commit) |
 | [Client DNS mode `system` (DNS forwarding off)](archive/features/client-dns-system-mode.md) | feature | 2026-10-16 (6d523bf; per-platform system-DNS-untouched + resolution checks, Android build + on-device check, live browser check of the DNS card remain as deployment-time verification) |
