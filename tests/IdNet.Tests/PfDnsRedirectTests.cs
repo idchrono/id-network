@@ -11,7 +11,8 @@ public class PfDnsRedirectTests
     public void Rule_Captures_Only_Loopback_Destinations_From_Non_Forwarder_Senders()
     {
         // udp/tcp 53, destination in the loopback space (apps → stub), sender NOT this client's dedicated forward source.
-        Assert.Equal("rdr pass out proto { udp, tcp } from not 127.0.0.2 to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", PfDnsRedirect.RuleLine(15353));
+        // Darwin pf grammar: explicit interface + family on standalone rdr ("on lo0 inet"), "!" negation — macOS' pfctl rejects both a missing iface and the word "not".
+        Assert.Equal("rdr pass on lo0 inet proto { udp, tcp } from ! 127.0.0.2 to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", PfDnsRedirect.RuleLine(15353));
     }
 
     [Fact]
@@ -19,8 +20,21 @@ public class PfDnsRedirectTests
     {
         var block = PfDnsRedirect.Block(15353);
         Assert.StartsWith(PfDnsRedirect.MarkerBegin + "\n", block);
-        Assert.Contains("rdr pass out proto { udp, tcp } from not 127.0.0.2 to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", block);
+        Assert.Contains("rdr pass on lo0 inet proto { udp, tcp } from ! 127.0.0.2 to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", block);
         Assert.EndsWith(PfDnsRedirect.MarkerEnd + "\n", block);
+    }
+
+    [Fact]
+    public void Block_Goes_Before_Filter_Rules_Not_At_The_End_Of_An_Apple_Config()
+    {
+        // pf enforces options → normalization → queueing → translation (rdr) → filtering: appended at EOF the whole file is refused ("Rules must be in order") on macOS' default /etc/pf.conf.
+        const string apple = "scrub-anchor \"com.apple/*\"\nnat-anchor \"com.apple/*\"\nrdr-anchor \"com.apple/*\"\ndummynet-anchor \"com.apple/*\"\nanchor \"com.apple/*\"\nload anchor \"com.apple\" from \"/etc/pf.anchors/com.apple\"\n";
+        var built = PfDnsRedirect.BuildFileContent(apple, 15353);
+        Assert.Contains(PfDnsRedirect.MarkerEnd + "\n" + "anchor \"com.apple/*\"", built); // our block ends exactly where the filter anchors begin
+        Assert.EndsWith("load anchor \"com.apple\" from \"/etc/pf.anchors/com.apple\"\n", built); // Apple's tail untouched
+
+        var again = PfDnsRedirect.BuildFileContent(built, 15354); // converge over our own previous install: one block, same slot
+        Assert.Equal(1, again.Split(PfDnsRedirect.MarkerBegin).Length - 1);
     }
 
     [Fact]

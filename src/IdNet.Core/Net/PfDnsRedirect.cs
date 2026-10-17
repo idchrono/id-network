@@ -28,9 +28,11 @@ public static class PfDnsRedirect
     internal const string MarkerEnd = "# idnet dns redirect end";
 
     /// <summary>The single rdr line for a local resolver on <paramref name="localPort"/> (exposed for tests). Captures exactly:
-    /// udp/tcp 53, destination in the loopback space (apps → stub), sender NOT this client's dedicated forward source.</summary>
+    /// udp/tcp 53, destination in the loopback space (apps → stub), sender NOT this client's dedicated forward source.
+    /// Darwin's pf parser demands an explicit interface and family on standalone rdr rules (<c>on lo0 inet</c>) and negates
+    /// addresses with <c>!</c>, not the word <c>not</c> — a bare "rdr pass out proto … from not X" is a syntax error there.</summary>
     internal static string RuleLine(int localPort) =>
-        $"rdr pass out proto {{ udp, tcp }} from not {DnsServer.UpstreamSource} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}";
+        $"rdr pass on lo0 inet proto {{ udp, tcp }} from ! {DnsServer.UpstreamSource} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}";
 
     /// <summary>The marker-delimited block as written into the pf config (exposed for tests).</summary>
     internal static string Block(int localPort) => $"{MarkerBegin}\n{RuleLine(localPort)}\n{MarkerEnd}\n";
@@ -59,8 +61,8 @@ public static class PfDnsRedirect
         return string.Join('\n', kept);
     }
 
-    /// <summary>The full pf-config body after install: the user's rules (any stale idnet block stripped first) plus our block at
-    /// the end — so re-installing over a crashed run converges, and removal restores exactly what was there before us.</summary>
+    /// <summary>The full pf-config body after install: the user's rules (any stale idnet block stripped first) plus our block in the
+    /// translation section — so re-installing over a crashed run converges, and removal restores exactly what was there before us.</summary>
     internal static string BuildFileContent(string existing, int localPort)
     {
         var pristine = StripBlock(existing);
@@ -69,7 +71,29 @@ public static class PfDnsRedirect
             pristine += "\n";
         }
 
-        return pristine + Block(localPort);
+        return InsertInTranslationSection(pristine, Block(localPort));
+    }
+
+    /// <summary>pf enforces rule order — options, normalization, queueing, translation (nat/rdr), filtering: an rdr appended at EOF lands AFTER the filter anchors of macOS' default /etc/pf.conf and pfctl refuses the whole file ("Rules must be in order"). Insert before the first top-level filter statement instead; a config without one keeps the append-at-EOF behavior.</summary>
+    private static string InsertInTranslationSection(string content, string block)
+    {
+        var lines = content.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var t = lines[i].TrimStart();
+            if (t.StartsWith("anchor ", StringComparison.Ordinal) || t.StartsWith("match ", StringComparison.Ordinal) || t.StartsWith("block", StringComparison.Ordinal) || t.StartsWith("pass ", StringComparison.Ordinal))
+            {
+                var prefix = string.Join('\n', lines[..i]); // split consumed the separators — re-close the line before our block starts
+                if (prefix.Length > 0 && !prefix.EndsWith('\n'))
+                {
+                    prefix += "\n";
+                }
+
+                return prefix + block + string.Join('\n', lines[i..]); // before the first filter rule — translation section ends where filtering begins
+            }
+        }
+
+        return content + block;
     }
 
     /// <summary>Refused-by-name gate (pure, so it is testable off-macOS): observation needs the host's stub resolver as upstream.
