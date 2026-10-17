@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP — the server's ONE embedded mesh node), and data-dir backups.
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+{ by: agent/opencode, at: 2026-10-17T16:39:57Z }
 sources:
   - id: embedded-exit-node
     resource: src/IdNet.Server/EmbeddedExitNode.cs
@@ -50,7 +50,7 @@ beyond that single field: no per-client routing happens here (the server never s
 - **TCP** (control + [data-links](#tcp-data-links)): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`; a connection whose first frame is a `data-link` hello becomes that node's data-link instead of a control session (same port, no extra listener).
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.
 Both default to port `7443` in `idnet-server`; open both protocols in the firewall.
-- **TCP** (public downloads, optional): a second Kestrel app (`DownloadsServer`) bound to all interfaces on its own port — `--dl [PORT]` / `IDNET_DL=1` + `IDNET_DL_PORT`, default **8789**, off unless enabled for manual runs. It serves ONLY `/downloads/*` (client artifacts, published from the admin UI through the `/api/downloads` write routes) and is the server's ONE public HTTP surface by design: no admin route can reach it, while the web UI stays loopback-only. The same catalog also feeds each `Registered.Update` self-update announcement (re-read per registration from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart); the Downloads card on the loopback plane reads the catalog and IS the publish/rollback surface. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+- **TCP** (public downloads, optional): a second Kestrel app (`DownloadsServer`) bound to all interfaces on its own port — `--dl [PORT]` / `IDNET_DL=1` + `IDNET_DL_PORT`, default **8789**, off unless enabled for manual runs. It serves ONLY `/downloads/*` (client artifacts, published from the admin UI through the `/api/downloads` write routes) and is the server's ONE public HTTP surface by design: no admin route can reach it, while the web UI stays loopback-only. The same catalog also feeds each `Registered.Update` self-update announcement (re-read from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart), and every live member is pushed an `update-notify` control frame when it moves: on `DownloadsState.Changed` (publish / delete-latest fallback) and on `PublicAddress.Changed` (`BaseUrl` re-stamp) via `PushUpdate` in `Program.cs`, so connected clients learn new offers without waiting for their next re-registration; the Downloads card on the loopback plane reads the catalog and IS the publish/rollback surface. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
 
 ## Web UI (generated single-file pages)
 

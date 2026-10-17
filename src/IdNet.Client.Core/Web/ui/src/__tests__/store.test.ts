@@ -283,3 +283,17 @@ describe("captured-domain selection", () => {
     expect(s).toMatchObject({ capturedDomains: [], captureSelected: {}, captureGroupSelected: {} });
   });
 });
+
+describe("update-changed (plan update-push-on-publish)", () => {
+  it("bumps the monotonic updateRev counter — UpdatesCard refetches /api/update on it", () => {
+    const base = store({ updateRev: 7 });
+    expect(reducer(base, { type: "update-changed" }).updateRev).toBe(8); // an SSE "update" frame → the card's fetch effect re-runs…
+    expect(reducer(reducer(base, { type: "update-changed" }), { type: "update-changed" }).updateRev).toBe(9); // …every frame counts (routingRev precedent)
+  });
+
+  it("starts at zero and touches nothing else", () => {
+    const s = reducer(store(), { type: "update-changed" });
+    expect(s.updateRev).toBe(1);
+    expect({ ...s, updateRev: 0 }).toEqual({ ...store(), updateRev: 0 }); // the bump is the ONLY field that moves — no unrelated slice resets
+  });
+});

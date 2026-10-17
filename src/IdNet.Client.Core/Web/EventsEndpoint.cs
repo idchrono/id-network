@@ -36,6 +36,10 @@ internal static class EventsEndpoint
             AppLog.Changed += onLog;
             var onStats = new Action<StatsSnapshot>(s => onFrame("stats", JsonSerializer.SerializeToElement(s, ApiResults.Json).GetRawText()));
             o.App.Stats.Updated += onStats;
+            // Update state changed (offer landed / error set-cleared / reset) — push the GET /api/update snapshot as a named
+            // "update" frame so the Updates card refetches immediately instead of waiting for its 10 s poll (plan update-push-on-publish).
+            var onUpdate = new Action(() => onFrame("update", JsonSerializer.SerializeToElement(UpdatesEndpoints.Snapshot(o), ApiResults.Json).GetRawText()));
+            o.App.Updates.StateChanged += onUpdate;
             try
             {
                 await Raw(ctx, gate, ": connected\n\n"); // flush headers immediately so the stream opens visibly
@@ -56,6 +60,7 @@ internal static class EventsEndpoint
                 o.App.PresenceChanged -= onPresence;
                 AppLog.Changed -= onLog;
                 o.App.Stats.Updated -= onStats;
+                o.App.Updates.StateChanged -= onUpdate;
             }
 
             static string LastLine()

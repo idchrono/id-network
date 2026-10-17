@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using IdNet.Core;
 using IdNet.Client;
 using IdNet.Client.App;
@@ -207,6 +208,81 @@ public class DesktopWebApiTests : IAsyncLifetime
             text += line + "\n";
         }
         Assert.Contains("event: stats", text);
+    }
+
+    [Fact]
+    public async Task Update_State_Changes_Push_An_Update_Frame_Carrying_The_Api_Update_Snapshot()
+    {
+        // plan update-push-on-publish task 03: the Updates card must learn about an offer without waiting for its poll — every
+        // observable transition of _app.Updates rides the SSE stream as a named "update" frame with exactly the GET /api/update JSON body.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var stream = await _http.GetStreamAsync("/api/events?token=" + Token, cts.Token); // opening flushes headers — by then the handler has subscribed to Updates.StateChanged
+        using var reader = new StreamReader(stream);
+
+        const string newer = "2099.12.31.235959"; // strictly newer than any real stamp (cf. UpdateServiceTests)
+        _app.Updates.RidProvider = () => "linux-x64"; // internal test seam: pin this machine's RID so the offer deterministically lands…
+        var ann = new IdNet.Core.Protocol.UpdateAnnouncement { Version = newer, BaseUrl = "http://203.0.113.7:8789/downloads/", Artifacts = new Dictionary<string, string> { ["linux-x64"] = "aabbccdd" } };
+
+        _app.Updates.OnAnnouncement(ann); // offer lands → the stream must carry it…
+        var frame = await NextSseDataAsync(reader, "update", cts.Token);
+        using (var doc = JsonDocument.Parse(frame))
+        {
+            Assert.Equal("update-available", doc.RootElement.GetProperty("state").GetString());
+            Assert.Equal(newer, doc.RootElement.GetProperty("version").GetString()); // the offer itself is in the frame…
+        }
+
+        var snap = await SendAsync(HttpMethod.Get, "/api/update"); // …and it IS what GET /api/update answers right now (same snapshot source + serializer)
+        Assert.Equal(HttpStatusCode.OK, snap.StatusCode);
+        var a = JsonNode.Parse(frame);
+        var b = JsonNode.Parse(await snap.Content.ReadAsStringAsync());
+        Assert.True(JsonNode.DeepEquals(a, b), $"frame {frame} differs from GET /api/update");
+
+        _app.Updates.OnAnnouncement(null); // downloads switched off — the reset must ride too…
+        frame = await NextSseDataAsync(reader, "update", cts.Token);
+        using (var doc = JsonDocument.Parse(frame))
+        {
+            Assert.Equal("up-to-date", doc.RootElement.GetProperty("state").GetString());
+        }
+
+        _app.Updates.RidProvider = null; // restore the production RID detection on this app instance — no cross-test bleed via shared state
+    }
+
+    /// <summary>Reads SSE blocks (blank-line separated) until one carries `name` and returns its data; ": ping" comments form
+    /// empty-name blocks and are skipped. A stream that closes first fails loudly instead of hanging.</summary>
+    private static async Task<string> NextSseDataAsync(StreamReader reader, string name, CancellationToken ct)
+    {
+        while (true)
+        {
+            var ev = "";
+            var data = new StringBuilder(); // single-line JSON frames only — the contract here
+            while (true)
+            {
+                var line = await reader.ReadLineAsync(ct);
+                if (line is null)
+                {
+                    throw new InvalidDataException($"SSE stream closed before an '{name}' frame");
+                }
+
+                if (line.Length == 0)
+                {
+                    break; // blank line ends a block
+                }
+
+                if (line.StartsWith("event:"))
+                {
+                    ev = line["event:".Length..].Trim();
+                }
+                else if (line.StartsWith("data:"))
+                {
+                    data.Append(line["data:".Length..].Trim());
+                }
+            }
+
+            if (ev == name)
+            {
+                return data.ToString();
+            }
+        }
     }
 
     // ---- legacy DNS fields (plan server-controlled-dns) -------------------------------------

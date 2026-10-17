@@ -53,6 +53,13 @@ public sealed class UpdateService
     /// <summary>Bytes received in the current/last download run — optional progress surface for the UI (plan client-auto-update).</summary>
     public long DownloadedBytes { get; private set; }
 
+    /// <summary>Raised when the observable snapshot (<see cref="State"/> / <see cref="Update"/> / <see cref="Error"/>) actually
+    /// changes — plan update-push-on-publish task 03: the web SSE stream pushes an "update" frame from it so the Updates card
+    /// refetches without waiting for its poll. Fires OUTSIDE <c>_gate</c>, on whichever thread performed the change; a no-op
+    /// (content-equal announcement, equal-stamp landing over an unchanged snapshot, repeated null/reset) is silent —
+    /// the same discipline as MeshNode.SetUpdate.</summary>
+    public event Action? StateChanged;
+
     /// <summary>The auto-enable hook (plan client-auto-update, task 11): DesktopApp wires this to the EFFECTIVE autoUpdate value
     /// (explicit CLI flag > env IDNET_AUTO_UPDATE > update-settings.json). Task 12's unattended path consults it before applying an
     /// offer without user action; unwired/null reads as OFF — nothing is ever applied automatically by default.</summary>
@@ -123,39 +130,48 @@ public sealed class UpdateService
     public void OnAnnouncement(UpdateAnnouncement? announcement)
     {
         bool offerLive = false; // set when this announcement establishes an offer — the unattended auto-apply kicks off OUTSIDE the lock below
+        bool changed;
         lock (_gate)
         {
+            var before = SnapshotLocked();
             if (announcement is null)
             {
                 ResetLocked(); // downloads switched off mid-session, or an old server — no offer stands
-                return;
+                changed = !before.Equals(SnapshotLocked()); // repeated nulls over an already-idle service are silent
             }
-
-            NoteLatestLocked(announcement.Version, ref _latestVersion); // the UI's "server latest" tracks what was announced even when nothing applies to this machine
-            var rid = (RidProvider ?? RidForThisMachine)(); // test seam — null in production, so this is the real OS + arch detection
-            string? sha256 = rid is not null && announcement.Artifacts.TryGetValue(rid, out var h) ? h : null;
-            if (_stagedFile is { } stale) // an offer that no longer stands invalidates any previously staged artifact (a different version, or a rollback) — never leave it behind
+            else
             {
-                try { File.Delete(stale); } catch { /* best effort */ }
-            }
+                NoteLatestLocked(announcement.Version, ref _latestVersion); // the UI's "server latest" tracks what was announced even when nothing applies to this machine
+                var rid = (RidProvider ?? RidForThisMachine)(); // test seam — null in production, so this is the real OS + arch detection
+                string? sha256 = rid is not null && announcement.Artifacts.TryGetValue(rid, out var h) ? h : null;
+                if (_stagedFile is { } stale) // an offer that no longer stands invalidates any previously staged artifact (a different version, or a rollback) — never leave it behind
+                {
+                    try { File.Delete(stale); } catch { /* best effort */ }
+                }
 
-            if (sha256 is null || AppVersion.Compare(announcement.Version, CurrentVersion) <= 0)
-            {
-                // No artifact for this RID, or the stamp is equal/older: silently up-to-date — no error, no log noise.
-                _status = Status.UpToDate;
-                _available = null;
-                _error = null;
-                _stagedFile = null;
-                return;
-            }
+                if (sha256 is null || AppVersion.Compare(announcement.Version, CurrentVersion) <= 0)
+                {
+                    // No artifact for this RID, or the stamp is equal/older: silently up-to-date — no error, no log noise.
+                    _status = Status.UpToDate;
+                    _available = null;
+                    _error = null;
+                    _stagedFile = null;
+                }
+                else
+                {
+                    _status = Status.UpdateAvailable;
+                    _available = new Available(announcement.Version, sha256, BuildDownloadUrl(announcement.BaseUrl, announcement.Version, rid!));
+                    _error = null;
+                    _stagedFile = null;
+                    AppLog.Add($"update available: v{announcement.Version} (this client is v{CurrentVersion})");
+                    offerLive = true;
+                }
 
-            _status = Status.UpdateAvailable;
-            _available = new Available(announcement.Version, sha256, BuildDownloadUrl(announcement.BaseUrl, announcement.Version, rid!));
-            _error = null;
-            _stagedFile = null;
-            AppLog.Add($"update available: v{announcement.Version} (this client is v{CurrentVersion})");
-            offerLive = true;
+                changed = !before.Equals(SnapshotLocked()); // a content-equal repeat lands on the same snapshot — silent, cf. MeshNode.SetUpdate's dedup
+            }
         }
+
+        if (changed) { StateChanged?.Invoke(); } // outside _gate: subscribers push SSE frames and must never run under the service lock
 
         // Task 12: an offer just landed and auto-update may be ON — kick the unattended pipeline OUTSIDE the lock. OFF (the default) reads as a no-op here, so state simply stays UpdateAvailable for the manual button.
         if (offerLive)
@@ -205,7 +221,7 @@ public sealed class UpdateService
             var installer = Installer;
             if (installer is null)
             {
-                lock (_gate) { SetErrorLocked("auto-update: no platform install step is wired into this process — apply the update manually"); } // staged artifact deleted by SetErrorLocked; nothing to restart through (only exotic hosts without a platform reach here)
+                FailWith("auto-update: no platform install step is wired into this process — apply the update manually"); // staged artifact deleted by SetErrorLocked; nothing to restart through (only exotic hosts without a platform reach here)
                 return;
             }
 
@@ -213,7 +229,7 @@ public sealed class UpdateService
             var err = await installer(staged).ConfigureAwait(false);   // null = installed + restart triggered (the service manager / re-exec brings the new binary up; in tests a recorder stands in and nothing exits)
             if (err is not null)
             {
-                lock (_gate) { SetErrorLocked($"auto-update: install failed — {err}"); } // step 4a: actionable error, state Error + log only — no exit, tunnel untouched
+                FailWith($"auto-update: install failed — {err}"); // step 4a: actionable error, state Error + log only — no exit, tunnel untouched
                 return;
             }
 
@@ -221,7 +237,7 @@ public sealed class UpdateService
         }
         catch (Exception e) // an unattended run must NEVER take the tunnel down with it — log and settle into Error state instead
         {
-            lock (_gate) { SetErrorLocked($"auto-update failed: {e.Message}"); }
+            FailWith($"auto-update failed: {e.Message}");
         }
         finally
         {
@@ -232,11 +248,18 @@ public sealed class UpdateService
     /// <summary>Session ended / disconnected — no stale offer may survive an idle client. Back to the initial state.</summary>
     public void Reset()
     {
+        bool changed;
         lock (_gate)
         {
+            var before = SnapshotLocked();
             ResetLocked();
+            changed = !before.Equals(SnapshotLocked()); // a reset from an already-idle service is silent — only real transitions notify
         }
+
+        if (changed) { StateChanged?.Invoke(); } // outside _gate, cf. OnAnnouncement
     }
+
+    private (Status Status, Available? Offer, string? Error) SnapshotLocked() => (_status, _available, _error); // caller holds _gate — the observable surface StateChanged dedups on (Available is a record: content equality, so re-announcing an identical offer never counts as a change)
 
     private static void NoteLatestLocked(string version, ref string? latest) // caller holds _gate
     {
@@ -260,8 +283,9 @@ public sealed class UpdateService
         _stagedFile = null;
     }
 
-    private void SetErrorLocked(string message) // caller holds _gate — the offer itself stays in _available so a failed run can be retried
+    private bool SetErrorLocked(string message) // caller holds _gate — the offer itself stays in _available so a failed run can be retried; returns whether the observable snapshot changed (the caller raises StateChanged OUTSIDE the gate via FailWith's pattern)
     {
+        var before = SnapshotLocked();
         if (_stagedFile is { } staged)
         {
             try { File.Delete(staged); } catch { /* best effort */ }
@@ -271,6 +295,14 @@ public sealed class UpdateService
         _error = message;
         _stagedFile = null; // a failed run leaves nothing usable on disk
         AppLog.Add($"update: {message}");
+        return !before.Equals(SnapshotLocked()); // the same error twice in a row is silent — only new content notifies (plan update-push-on-publish task 03)
+    }
+
+    private void FailWith(string message) // every failure path of the download / auto-apply pipelines funnels here: set Error state, then raise StateChanged OUTSIDE _gate so SSE subscribers never run under the lock
+    {
+        bool changed;
+        lock (_gate) { changed = SetErrorLocked(message); }
+        if (changed) { StateChanged?.Invoke(); }
     }
 
     // ---- download pipeline --------------------------------------------------------------------------------------
@@ -282,15 +314,11 @@ public sealed class UpdateService
     public async Task<string?> DownloadAsync(CancellationToken ct = default)
     {
         Available? target;
-        lock (_gate)
+        lock (_gate) { target = _available; } // retryable from Error state: the offer outlives a failed run
+        if (target is null)
         {
-            if (_available is null)
-            {
-                SetErrorLocked("no update available — nothing to download");
-                return null;
-            }
-
-            target = _available; // retryable from Error state: the offer outlives a failed run
+            FailWith("no update available — nothing to download");
+            return null;
         }
 
         var tempPath = Path.Combine(TempDirectory ?? Path.GetTempPath(), $"idnet-update-{target.Version}-{Guid.NewGuid():N}");
@@ -313,7 +341,7 @@ public sealed class UpdateService
             {
                 if (!res.IsSuccessStatusCode)
                 {
-                    lock (_gate) { SetErrorLocked($"download failed: HTTP {(int)res.StatusCode} from {target.Url} — try again, or download manually from the server's /downloads page"); }
+                    FailWith($"download failed: HTTP {(int)res.StatusCode} from {target.Url} — try again, or download manually from the server's /downloads page");
                     return null;
                 }
 
@@ -336,10 +364,11 @@ public sealed class UpdateService
                 var actual = Convert.ToHexString(sha256.Hash!).ToLowerInvariant(); // the ONLY hash a download is verified against: the authenticated-channel announcement — never the public manifest.json
                 if (!string.Equals(actual, target.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
-                    lock (_gate) { SetErrorLocked($"download failed: sha256 mismatch — expected {target.Sha256} (from the authenticated announcement) but got {actual}; the file was discarded. Try again, or download manually from the server's /downloads page"); }
+                    FailWith($"download failed: sha256 mismatch — expected {target.Sha256} (from the authenticated announcement) but got {actual}; the file was discarded. Try again, or download manually from the server's /downloads page");
                     return null; // finally deletes tempPath below — an unverified artifact must not survive on disk
                 }
 
+                var recovered = false; // did this run clear a previous Error? the card's error line must go away without waiting for its poll (plan update-push-on-publish task 03)
                 lock (_gate)
                 {
                     _stagedFile = tempPath;
@@ -347,8 +376,11 @@ public sealed class UpdateService
                     {
                         _status = Status.UpdateAvailable; // a successful run clears the previous failure — the offer is live again, now with a verified artifact staged
                         _error = null;
+                        recovered = true;
                     }
                 }
+
+                if (recovered) { StateChanged?.Invoke(); } // outside _gate: the SSE "update" frame carries the cleared state
 
                 AppLog.Add($"update: downloaded + hash-verified v{target.Version} ({total:N0} bytes, sha256 ok) -> staged at {tempPath}");
                 succeeded = true;
@@ -356,9 +388,9 @@ public sealed class UpdateService
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
-        { lock (_gate) { SetErrorLocked($"download timed out after {(int)DownloadTimeout.TotalMinutes} min from {target.Url!}"); } return null; } // a stalled stream is not "cancelled by the user" — surface it as an error, never hang
+        { FailWith($"download timed out after {(int)DownloadTimeout.TotalMinutes} min from {target.Url!}"); return null; } // a stalled stream is not "cancelled by the user" — surface it as an error, never hang
         catch (Exception e) when (!ct.IsCancellationRequested)
-        { lock (_gate) { SetErrorLocked($"download failed: {e.Message} — try again, or download manually from the server's /downloads page"); } return null; } // network/IO failure mid-download: a visible error beats an unobserved fault in the UI button flow (a caller cancellation still propagates as OperationCanceledException)
+        { FailWith($"download failed: {e.Message} — try again, or download manually from the server's /downloads page"); return null; } // network/IO failure mid-download: a visible error beats an unobserved fault in the UI button flow (a caller cancellation still propagates as OperationCanceledException)
         finally
         {
             if (!succeeded)

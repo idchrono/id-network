@@ -4,11 +4,14 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/opencode, at: 2026-10-17T16:39:57Z }
 sources:
+  - id: web-events-sse
+    resource: src/IdNet.Client.Core/Web/EventsEndpoint.cs
+    title: GET /api/events SSE stream — state/presence/log/stats frames + the "update" frame from UpdateService.StateChanged
   - id: web-ui-store
     resource: src/IdNet.Client.Core/Web/ui/src/store.ts
-    title: selector store (createStore / useStore / shallowEqual), URL-hash tabs, reconnect + dirty-snapshot state
+    title: selector store (createStore / useStore / shallowEqual), URL-hash tabs, reconnect + dirty-snapshot state, updateRev counter bumped by the SSE "update" frame
   - id: web-ui-shell
     resource: src/IdNet.Client.Core/Web/ui/src/App.tsx
     title: app shell, stable ClientCtx thunks, SSE wiring, reconnect banner / unsaved dot / restart overlay
@@ -166,7 +169,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
  | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
  | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` and `transport` shape the NEXT connect only; a `transport` other than the string `udp`/`tcp` is a 400). Persisted to `routing.json` |
 | `POST /api/routing/check` | dry run for the exit-rules editor, **nothing persisted**: body `{rules:[{pattern,gateway,…}], default?, domain?}` (the unsaved working set) → 200 `{errors:[{index,message}]}` — per-index pattern errors from the SAME `RoutingSettings.ValidatePattern` the save path runs (the PUT 400 is that message prefixed `rule #N: `); with a non-blank `domain` also `match: {ruleIndex, gateway, candidates[]}` — the first valid rule that matches the domain (request index, explicit `null` when none), its gateway, and the policy's gateway candidates (the `default` alone when nothing matches). 400 on bad JSON |
-| `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live — the frame is the same snapshot `GET /api/stats` serves, live-source fields included: a `ping` key appears once the heartbeat has round-tripped and is omitted otherwise); 15 s `: ping` keepalive |
+| `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live — the frame is the same snapshot `GET /api/stats` serves, live-source fields included: a `ping` key appears once the heartbeat has round-tripped and is omitted otherwise), `update` whenever the self-update service's observable state moves (offer landed / error set-cleared / reset) carrying the current `GET /api/update` snapshot — the Updates card refetches on it instead of waiting for its 10 s poll, which stays as fallback while SSE is down (plan update-push-on-publish); 15 s `: ping` keepalive |
 
 The SPA is a **single generated file** — `Web/static/index.html`, a React 19 + TypeScript + Vite bundle (JS + CSS inlined
 by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web/ui/`; it replaced the hand-written vanilla

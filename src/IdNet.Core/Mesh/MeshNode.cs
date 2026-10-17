@@ -1509,6 +1509,11 @@ public sealed class MeshNode : IAsyncDisposable
 
                                 break;
 
+                            case UpdateNotify un: // plan update-push-on-publish: runtime announcement push — dedup and event semantics live in SetUpdate (same as the registration seed)
+                                SetUpdate(un.Announcement);
+                                break;
+
+
                             case ControlUnknown uk:
                                 Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");
                                 break;

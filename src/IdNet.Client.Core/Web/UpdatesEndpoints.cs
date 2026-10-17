@@ -91,8 +91,8 @@ internal static class UpdatesEndpoints
         });
     }
 
-    /// <summary>The GET /api/update projection of the service state. States are kebab-case wire strings (the UI compares them verbatim); version/url describe the live offer — they survive an Error so the card still shows what was being applied.</summary>
-    private static object Snapshot(WebOptions o)
+    /// <summary>The GET /api/update projection of the service state. States are kebab-case wire strings (the UI compares them verbatim); version/url describe the live offer — they survive an Error so the card still shows what was being applied. Internal: EventsEndpoint serializes THE SAME snapshot into its SSE "update" frame (plan update-push-on-publish).</summary>
+    internal static object Snapshot(WebOptions o)
     {
         var u = o.App.Updates;
         return new

@@ -210,6 +210,25 @@ int Serve(string[] a)
     server.RegistrationRefused += r => Console.WriteLine(
         $"[mesh] ! refused from {r.RemoteAddress} node={Short(r.NodeIdHex)} host='{Name(r.Hostname, r.NodeIdHex)}' net='{r.NetworkId}': {r.Reason}");
 
+    // Update announcement push over the control channel (plan update-push-on-publish task 02): every live member hears about catalog changes without waiting for its next re-registration — publish / delete-latest fallback / switch-off ride DownloadsState.Changed (raised AFTER Current swaps, so the provider re-read here sees the fresh snapshot) and a detected or moved public address re-stamps BaseUrl via PublicAddress.Changed. Downloads disabled means nothing to announce: with no provider PushUpdate returns early on every event — startup behavior unchanged. Both events are multicast; existing subscriptions stay intact.
+    void PushUpdate()
+    {
+        if (updateAnnouncement is null)
+        {
+            return; // downloads disabled — there is nothing to announce
+        }
+
+        server.SendToAll(new UpdateNotify { Announcement = updateAnnouncement() });
+    }
+
+    if (dlState is not null)
+    {
+        dlState.Changed += PushUpdate; // publish / delete-latest fallback / switch-off, per successful reload
+    }
+
+    publicAddress.Changed += PushUpdate; // address learned later or moved: null→announcement or BaseUrl restamp
+
+
     clients.ClientRevoked += e =>
     {
         server.EvictMember(e.NodeIdHex); // drop the live session (R7); the next (re)register is refused as revoked

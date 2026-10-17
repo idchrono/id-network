@@ -23,6 +23,7 @@ using Crypto = IdNet.Core.Crypto.Crypto; // the class — from within IdNet.Core
 [JsonDerivedType(typeof(SelectGateway), "select-gateway")]
 [JsonDerivedType(typeof(DataLinkHello), "data-link")]
 [JsonDerivedType(typeof(DataLinkAccepted), "data-link-ok")]
+[JsonDerivedType(typeof(UpdateNotify), "update-notify")]
 public abstract record ControlMessage;
 
 /// <summary>Node -> server, as the FIRST frame of a second TCP connection (plan tcp-data-transport): turn this
@@ -98,6 +99,15 @@ public sealed record Registered : ControlMessage
     public UpdateAnnouncement? Update { get; init; }     // published client artifacts for self-update (plan client-auto-update): omitted when the server has no published artifacts or downloads are disabled — old clients ignore unknown fields. Integrity: hashes travel over this authenticated channel, files come from the unauthenticated BaseUrl
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DataToken { get; init; }              // plan tcp-data-transport: hex of 32 random bytes, fresh per registration; presence = the server accepts TCP data-links (DataLinkHello). Old servers omit it (→ client stays on UDP); old clients ignore it
+}
+
+/// <summary>Server -> node: the client-artifact announcement changed while the session was live (plan update-push-on-publish) —
+/// a release was published, the latest was deleted (fallback to an older one), or the public address moved (restamped BaseUrl).
+/// Mirrors <see cref="Registered.Update"/>: null = the server publishes no artifacts (downloads switched off) — the client clears its offer.</summary>
+public sealed record UpdateNotify : ControlMessage
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public UpdateAnnouncement? Announcement { get; init; }     // omitted on the wire when null, so an old reader never even sees the property — same convention as Registered.Update
 }
 
 /// <summary>Client -> server: the client selected a preferred exit-node gateway. Null nodeIdHex clears the preference.</summary>
@@ -215,7 +225,7 @@ public static class ControlFraming
     private static readonly HashSet<string> KnownTypes = new()
     {
         "register", "registered", "peer-joined", "peer-left", "punch-req", "punch-hint",
-        "ping", "pong", "rejected", "select-gateway", "data-link", "data-link-ok",
+        "ping", "pong", "rejected", "select-gateway", "data-link", "data-link-ok", "update-notify",
     };
 
     private static bool TryGetKnownType(ReadOnlySpan<byte> json, out string type)

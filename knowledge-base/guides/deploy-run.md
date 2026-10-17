@@ -4,7 +4,7 @@ title: Deploy and run
 description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, backups/restore, update/rollback, migrating the legacy container deploys in place.
 tags: [deployment, operations, guide, systemd, sudo]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T20:45:00Z }
+{ by: agent/opencode, at: 2026-10-17T16:39:57Z }
 ---
 
 # Deploy and run
@@ -106,8 +106,9 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
 - **Update** = re-run the script: binary and unit are replaced in place. The version stamp lives inside the binary
   (`InformationalVersion`, `YYYY.MM.DD.HHMMSS`), not an image tag — build with a pinned `$BUILD_VERSION` for
   reproducible stamps; rollback is a re-run built from the older source state (data, PSK and web token survive).
-  Clients can update themselves independently of server deploys: a release published through the admin UI is
-  announced to each new registration from the hot-reloaded catalog, so they pick it up via
+  Clients can update themselves independently of server deploys: a release published through the admin UI is pushed
+  live over the control channel (`update-notify`) and seeded at each new registration from the hot-reloaded catalog,
+  so connected clients pick it up without reconnecting via
   self-update ([client self-update](../features/client-updates/client-self-update.md)).
   `--remove [--purge-data]` tears the unit down (+ optionally `/etc/idnet`, `/var/lib/idnet`).
 

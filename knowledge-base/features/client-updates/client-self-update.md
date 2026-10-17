@@ -4,11 +4,11 @@ title: Client self-update & auto update
 description: How desktop + Android clients check for, verify and atomically install new builds — hashes from the authenticated control channel, manual Update button vs opt-in autoUpdate (default off); the tunnel comes back on every restart via the persisted desired connection state.
 tags: [client, updates, security]
 status: stable
-generated: { by: agent/opencode-glm-5.3-flash, at: 2026-10-16T10:36:45Z }
+generated: { by: agent/opencode, at: 2026-10-17T16:39:57Z }
 sources:
   - id: service
     resource: src/IdNet.Client.Core/Updates/UpdateService.cs
-    title: State machine + verified download pipeline (desktop)
+    title: State machine + verified download pipeline (desktop) + StateChanged event feeding the SSE "update" frame
   - id: support
     resource: src/IdNet.Client.Core/Updates/SelfUpdateSupport.cs
     title: SelfInstall / SelfRestart shared helpers (+ startup leftover cleanup)
@@ -26,7 +26,13 @@ sources:
     title: Android pure logic — offer selection, hash check, install-intent spec
   - id: announcement
     resource: src/IdNet.Server/Program.cs
-    title: updateAnnouncement provider — per-registration read of the current DownloadsState catalog
+    title: updateAnnouncement provider (read of the current DownloadsState catalog) + PushUpdate — UpdateNotify broadcast on DownloadsState.Changed / PublicAddress.Changed
+  - id: notify-frame
+    resource: src/IdNet.Core/Protocol/Control.cs
+    title: UpdateNotify control frame ("update-notify") — runtime announcement push, null = clear (plan update-push-on-publish)
+  - id: dispatch
+    resource: src/IdNet.Core/Mesh/MeshNode.cs
+    title: SetUpdate / UpdateChanged — registration seed and live UpdateNotify share one deduped path
 ---
 
 # Purpose
@@ -35,11 +41,22 @@ Let a client replace its own binary with a newer build published on the server (
 
 # Trust model (why no TLS on downloads)
 
-The **hashes travel ONLY over the authenticated control channel**: `registered.Update` (`{Version, BaseUrl, Artifacts:{platform→sha256}}`, wire names PascalCase as declared — normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)) arrives under PSK/node-key authentication. Files themselves come from the unauthenticated public `/downloads` endpoint over plain HTTP. A MITM can swap files on that endpoint but cannot forge the authenticated answer, so any tamper is caught by the hash check and aborts: **integrity is hash-anchored to the announcement — never read `manifest.json` for verification** (the client doesn't fetch it at all). The server omits the field when downloads are disabled, nothing is published, or the public address has not resolved yet; old peers ignore unknown fields both directions. The announcement is computed **per registration from the CURRENT catalog** (the shared `DownloadsState` holder, `src/IdNet.Server/Program.cs`) — so a release published through the admin UI switches what the next registration is offered without a server restart, and deleting the latest release falls back to the next-newest surviving version (the catalog's disk cross-check + newest-stamp fallback, [downloads endpoint](downloads-endpoint.md)).
+The **hashes travel ONLY over the authenticated control channel**: `registered.Update` (`{Version, BaseUrl, Artifacts:{platform→sha256}}`, wire names PascalCase as declared — normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)) arrives under PSK/node-key authentication. Files themselves come from the unauthenticated public `/downloads` endpoint over plain HTTP. A MITM can swap files on that endpoint but cannot forge the authenticated answer, so any tamper is caught by the hash check and aborts: **integrity is hash-anchored to the announcement — never read `manifest.json` for verification** (the client doesn't fetch it at all). The server omits the field when downloads are disabled, nothing is published, or the public address has not resolved yet; old peers ignore unknown fields both directions. The announcement is always computed **from the CURRENT catalog** (the shared `DownloadsState` holder) — seeded into every registration AND pushed live to connected members (**Live push (`update-notify`)** below), so a release published through the admin UI switches what clients are offered without a server restart, and deleting the latest release falls back to the next-newest surviving version (the catalog's disk cross-check + newest-stamp fallback, [downloads endpoint](downloads-endpoint.md)).
+
+# Live push (`update-notify`)
+
+Plan update-push-on-publish: registration is only the **seed** — an already-connected client no longer waits for its next re-registration to hear about a new release. The server broadcasts `{"t":"update-notify","Announcement":{…}}` (same shape as `Registered.Update`, normative in [PROTOCOL.md](../../core/PROTOCOL.md)) to every live member via `PushUpdate` (`src/IdNet.Server/Program.cs`), triggered by:
+
+- **publish / delete-latest fallback / downloads switched off** — the `DownloadsState.Changed` event (raised AFTER the catalog snapshot swaps, so the provider re-read sees fresh state);
+- **public address learned late or moved** — `PublicAddress.Changed`, which null→announces or re-stamps every live offer's `BaseUrl`.
+
+With downloads disabled there is no announcement provider and `PushUpdate` returns early on every event (startup behavior unchanged). On the client, `MeshNode` routes the frame through **the same `SetUpdate` as the registration seed** — deduped (`UpdateChanged`, hence a fresh offer pipeline, fires only when the value actually changed) with identical semantics; an omitted/null `Announcement` clears the offer (downloads switched off mid-session). Old clients skip the unknown discriminator untouched.
+
+The desktop web UI rides this too: every observable move of `UpdateService` state (offer landed / error set-cleared / reset — its `StateChanged` event, silent on content-equal announcements) pushes a named SSE **`update`** frame carrying the current `GET /api/update` snapshot over `/api/events`; the Updates card bumps its store counter (`updateRev`) and refetches immediately instead of waiting for its 10 s poll — which stays as fallback while SSE is down.
 
 # Update flow (desktop)
 
-1. **Check.** Registration delivers the announcement (`MeshNode.UpdateChanged` → `UpdateService.OnAnnouncement`). Strictly-newer stamps only — `AppVersion.Compare` on the `YYYY.MM.DD.HHMMSS` stamp ("dev" and empty sort oldest, so a dev build is always offered updates). The client picks its own RID key from OS+arch (`linux-x64 | linux-arm64 | osx-arm64 | win-x64`; null — e.g. an Intel Mac — silently means up-to-date) and resolves the fixed file name for it (the publish-layout contract, ported into `ReleasePublisher.ArtifactNames`: `idnet-client-linux-x64` / `-linux-arm64` / `idnet-client-mac` / `idnet-client-win.exe` / `idnet-android.apk`). State is `{ UpToDate | UpdateAvailable(version, sha256, url) | Error(msg) }`; a session end resets it.
+1. **Check.** The announcement arrives at registration (seed) and via live `update-notify` pushes — both flow through the same deduped path (`MeshNode.UpdateChanged` → `UpdateService.OnAnnouncement`, see [Live push](#live-push-update-notify)). Strictly-newer stamps only — `AppVersion.Compare` on the `YYYY.MM.DD.HHMMSS` stamp ("dev" and empty sort oldest, so a dev build is always offered updates). The client picks its own RID key from OS+arch (`linux-x64 | linux-arm64 | osx-arm64 | win-x64`; null — e.g. an Intel Mac — silently means up-to-date) and resolves the fixed file name for it (the publish-layout contract, ported into `ReleasePublisher.ArtifactNames`: `idnet-client-linux-x64` / `-linux-arm64` / `idnet-client-mac` / `idnet-client-win.exe` / `idnet-android.apk`). State is `{ UpToDate | UpdateAvailable(version, sha256, url) | Error(msg) }`; a session end resets it.
 2. **Download + verify.** HTTP GET streamed to a temp file while hashing incrementally; the computed SHA-256 must equal the **announcement's** hash for this RID — mismatch / HTTP error / timeout deletes the temp and surfaces an actionable `Error`, installed binary untouched, offer survives for retry.
 3. **Atomic replace + restart**, per platform (`IClientPlatform.InstallSelfUpdateAsync`; null = ok, non-null = human-readable error surfaced verbatim by the UI):
    - **Linux / macOS:** write `<path>.new` → chmod 0755 → rename over the original (atomic). Restart: Linux `systemctl restart --no-block <basename>.service` when that unit is active (`systemctl is-active`), else re-exec self with exactly the same args; macOS `launchctl kickstart -k system/network.idnet.mac` when the LaunchDaemon is loaded, else re-exec.
@@ -48,9 +65,9 @@ The **hashes travel ONLY over the authenticated control channel**: `registered.U
 
 # Manual vs auto
 
-- **Manual:** the Connection page's Updates card polls `GET /api/update` → `{ currentVersion, latestVersion?, state: "up-to-date"|"update-available"|"error", version?, url?, error?, autoUpdate }`; the Update button (enabled only on update-available) POSTs `/api/update/run`, which runs download→verify→install under a one-at-a-time gate — a repeat call while running gets an immediate 409. After a real install the response may never arrive: the process restarts, and the SPA reconnects to the new build.
+- **Manual:** the Connection page's Updates card polls `GET /api/update` (10 s interval; an SSE `update` frame triggers an immediate refetch with the poll as fallback — [Live push](#live-push-update-notify)) → `{ currentVersion, latestVersion?, state: "up-to-date"|"update-available"|"error", version?, url?, error?, autoUpdate }`; the Update button (enabled only on update-available) POSTs `/api/update/run`, which runs download→verify→install under a one-at-a-time gate — a repeat call while running gets an immediate 409. After a real install the response may never arrive: the process restarts, and the SPA reconnects to the new build.
 - **Auto (opt-in):** `autoUpdate` persisted at `~/.config/idnet/update-settings.json`, shape `{ "autoUpdate": false }` — 0600 + atomic tmp+move like its sibling stores; corrupt/absent file or key reads as OFF. The web toggle (`POST /api/update/settings { "autoUpdate": bool }`) writes **only this file**. For service installs: `--auto-update on|off` and env `IDNET_AUTO_UPDATE`; precedence for the EFFECTIVE value is **CLI flag > env > file**, resolved once at start-up — a deploy-time override visibly outvotes the UI without losing the flip on disk.
-- With auto ON, an arriving announcement offering something newer triggers the pipeline unattended (also when flipping the toggle ON over a live offer); every step logs to AppLog (download start/url, bytes + hash-ok, install target, restart command) and any failure settles in Error state **without touching the tunnel/session or exiting**. Retries come with the next registration/reconnect.
+- With auto ON, an arriving announcement offering something newer triggers the pipeline unattended (also when flipping the toggle ON over a live offer); every step logs to AppLog (download start/url, bytes + hash-ok, install target, restart command) and any failure settles in Error state **without touching the tunnel/session or exiting**. Retries come with the next announcement — a live `update-notify` push or a re-registration.
 
 # Restoring the connection across restarts
 

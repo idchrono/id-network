@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
 using IdNet.Core.Protocol;
+using IdNet.Server.Net;
 using IdNet.Server.Web;
 using Xunit;
 
@@ -312,6 +313,176 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
 
         publisher.Delete(VHot);
         Assert.Equal(2, changed); // one event per delete
+    }
+
+    // ---- live push on announcement change (plan update-push-on-publish task 02) ------------------------------
+    // The production wiring of Program.cs replayed here: the holder reload pushes an UpdateNotify carrying whatever the provider resolves, broadcast to every live member — publish hot-swaps the offer in session, delete-latest falls back (or goes null when nothing remains), and a public-address change re-stamps BaseUrl. With downloads disabled there is no provider: PushUpdate returns early on every event.
+
+    /// <summary>Reads frames until an <see cref="UpdateNotify"/> arrives — directory chatter like PeerJoined may precede it, exactly as in the DnsPolicy push tests.</summary>
+    private static async Task<UpdateNotify> ReadUpdateNotifyAsync(Stream stream, CancellationToken ct)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+        while (true)
+        {
+            var msg = await ControlFraming.ReadAsync(stream, linked.Token); // directory chatter (PeerJoined…) may precede the push
+            Assert.NotNull(msg);                                            // stream closed before a push arrived
+            if (msg is UpdateNotify un)
+            {
+                return un;
+            }
+        }
+    }
+
+    /// <summary>Drains frames for a short quiet window, collecting every <see cref="UpdateNotify"/> — an empty result proves no duplicate or spurious pushes trailed the asserted ones.</summary>
+    private static async Task<List<UpdateNotify>> DrainQuietAsync(Stream stream)
+    {
+        var got = new List<UpdateNotify>();
+        using var quiet = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        while (true)
+        {
+            ControlMessage? msg;
+            try
+            {
+                msg = await ControlFraming.ReadAsync(stream, quiet.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return got; // the stream stayed silent for the whole window — nothing more is coming
+            }
+
+            Assert.NotNull(msg);
+            if (msg is UpdateNotify un)
+            {
+                got.Add(un);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Publish_And_Delete_Through_The_Holder_Push_Update_Notify_To_Live_Members()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        // The production trio (Program.cs): holder + publisher that reloads it, and the announcement provider built on top — one catalog lineage.
+        var state = new DownloadsState(DlDir); // fixture manifest: VOld + VNew
+        var publisher = new ReleasePublisher(DlDir, onChanged: state.Reload);
+
+        await using var fx = MeshServerFixture.Create(updateAnnouncement: ProviderFor(state, FakePublicIp, DlPort));
+        var server = fx.Server;
+
+        // The production wiring verbatim (Program.cs): every holder reload pushes the current announcement to all live members.
+        void PushUpdate() => server.SendToAll(new UpdateNotify { Announcement = ProviderFor(state, FakePublicIp, DlPort)() });
+        state.Changed += PushUpdate;
+
+        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, "watcher", cts.Token); // registers BEFORE any publish — the in-session observer
+        using (connA)
+        {
+            Assert.Null(rejA);
+            Assert.Equal(VNew, Assert.IsType<UpdateAnnouncement>(regA!.Update).Version); // registration seeding untouched
+
+            var hotLinux = new byte[] { 9, 8, 7, 6 };
+            publisher.Stage(VHot, "idnet-client-linux-x64", new MemoryStream(hotLinux));
+            publisher.Publish(VHot); // → Reload → Changed → broadcast
+
+            var pushed = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(connA.GetStream(), cts.Token)).Announcement);
+            Assert.Equal(VHot, pushed.Version); // the freshly published version — not what registration seeded
+            Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", pushed.BaseUrl);
+            Assert.Equal(new Dictionary<string, string> { ["linux-x64"] = Sha256(hotLinux) }, pushed.Artifacts); // per-platform hashes of the new bytes
+
+            // Delete latest during session → the push falls back to the surviving version.
+            publisher.Delete(VHot);
+            var fallback = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(connA.GetStream(), cts.Token)).Announcement);
+            Assert.Equal(VNew, fallback.Version);
+            Assert.Equal(Sha256(_linuxX64), fallback.Artifacts["linux-x64"]);
+
+            // And silence after — no duplicate or spurious pushes trailed the two reloads.
+            Assert.Empty(await DrainQuietAsync(connA.GetStream()));
+        }
+    }
+
+    [Fact]
+    public async Task Reload_Of_An_Empty_Catalog_Pushes_A_Null_Announcement()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        // The "nothing remains" half of the delete criterion: ReleasePublisher refuses to delete the last release on disk (LastReleaseDeleteException), so an empty catalog is reached by other means — a dir with no releases, reloaded. Downloads stay ENABLED then: PushUpdate passes the guard and pushes, announcing nothing (the same null as registration omits).
+        var state = new DownloadsState(Path.Combine(_root, "empty-downloads")); // enabled + empty from the start
+
+        await using var fx = MeshServerFixture.Create(updateAnnouncement: ProviderFor(state, FakePublicIp, DlPort));
+        var server = fx.Server;
+        void PushUpdate() => server.SendToAll(new UpdateNotify { Announcement = ProviderFor(state, FakePublicIp, DlPort)() });
+        state.Changed += PushUpdate;
+
+        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, "empty-watcher", cts.Token);
+        using (connA)
+        {
+            Assert.Null(rejA);
+            Assert.Null(regA!.Update); // enabled + empty catalog ⇒ registration omits the field as always
+
+            state.Reload(); // a reload with nothing on disk — switch-off shape: Changed fires, announcement resolves to null
+
+            var notify = await ReadUpdateNotifyAsync(connA.GetStream(), cts.Token);
+            Assert.Null(notify.Announcement); // pushed, announcing nothing (clients clear/reset their offer via SetUpdate(null))
+        }
+    }
+
+    [Fact]
+    public async Task Public_Address_Change_Pushes_The_Announcement_And_Disabled_Downloads_Push_Nothing()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+        // Part 1 — downloads enabled, address learned later (the production shape): the provider reads a mutable PublicAddress and PushUpdate rides its Changed. No refresh loop is started; Observe stands in for detection without any egress probe.
+        var state = new DownloadsState(DlDir);
+        var addrOn = PublicAddress.Create(pinned: null);
+        Func<UpdateAnnouncement?> providerOn = () => addrOn.Current is not { } ip ? null : new UpdateAnnouncement
+        {
+            Version = state.Current.Latest!.Version, // per-call catalog read — the production discipline
+            BaseUrl = $"http://{ip}:{DlPort}/downloads/",
+            Artifacts = state.Current.Latest.Artifacts.ToDictionary(a => a.Platform, a => a.Sha256),
+        };
+
+        await using var fxOn = MeshServerFixture.Create(updateAnnouncement: providerOn);
+        addrOn.Changed += () => fxOn.Server.SendToAll(new UpdateNotify { Announcement = providerOn() }); // production wiring (Program.cs) on the address event
+
+        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fxOn, "early-watcher", cts.Token);
+        using (connA)
+        {
+            Assert.Null(rejA);
+            Assert.Null(regA!.Update); // no address yet — registration omits the announcement as always
+
+            addrOn.Observe(new IPEndPoint(IPAddress.Parse(FakePublicIp), 40000)); // detection moves the address → Changed fires
+
+            var pushed = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(connA.GetStream(), cts.Token)).Announcement);
+            Assert.Equal(VNew, pushed.Version);
+            Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", pushed.BaseUrl); // the freshly detected address is stamped in
+
+            // Part 2 — downloads disabled: no holder, provider null. The production PushUpdate (early return) rides the same event and must stay silent end to end.
+            var addrOff = PublicAddress.Create(pinned: null);
+            await using var fxOff = MeshServerFixture.Create(); // a server without --dl: no dlState, no updateAnnouncement
+            Func<UpdateAnnouncement?>? disabledProvider = null;
+
+            void PushDisabled()
+            {
+                if (disabledProvider is null)
+                {
+                    return; // downloads disabled — nothing to announce (the production guard)
+                }
+
+                fxOff.Server.SendToAll(new UpdateNotify { Announcement = disabledProvider() });
+            }
+
+            addrOff.Changed += PushDisabled;
+
+            var (connB, regB, rejB, _) = await ControlClient.RegisterAsync(fxOff, "off-watcher", cts.Token);
+            using (connB)
+            {
+                Assert.Null(rejB);
+                Assert.Null(regB!.Update); // seeding path untouched by the wiring
+
+                addrOff.Observe(new IPEndPoint(IPAddress.Parse(FakePublicIp), 40001)); // an address change with downloads off…
+
+                Assert.Empty(await DrainQuietAsync(connB.GetStream())); // …pushes nothing
+            }
+        }
     }
 
     private async Task<UpdateAnnouncement> RegisterAsync(MeshServerFixture fx, string hostname, CancellationToken ct)

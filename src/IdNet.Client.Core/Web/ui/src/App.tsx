@@ -391,6 +391,7 @@ export default function App() {
         .catch(() => {});
     });
     es.addEventListener("log", (e) => d({ type: "log-line", line: JSON.parse((e as MessageEvent).data).line }));
+    es.addEventListener("update", () => d({ type: "update-changed" })); // plan update-push-on-publish: offer/error/reset landed — UpdatesCard refetches /api/update now instead of waiting for its 10 s poll
     es.onopen = () => d({ type: "conn-live", live: true });
     es.onerror = () => d({ type: "conn-live", live: false });
     return () => es.close();
