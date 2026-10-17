@@ -19,7 +19,9 @@ _None open._
 
 ## Bugs
 
-_None open._
+| Name | Description | Blockers |
+|------|-------------|----------|
+| [Windows service installer: reinstall fails while the service is running (+ installer hardening)](bugs/windows-service-installer-fixes.md) | Fix install order (stop service before copying files) and harden install-service-windows.ps1: absolute -Config path, run.ps1 ACL, recovery actions, parameter hygiene. | Manual deployment-time checks: reinstall while running (admin host), real-install run.ps1 ACL + service start, crash → SCM auto-restart, `--web` default port. |
 
 ## Archive
 

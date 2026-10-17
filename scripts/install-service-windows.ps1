@@ -37,7 +37,8 @@ Options:
 
 Every connection routes ALL of this host's traffic through the mesh's advertised exit node (full tunnel).
   -DryRun            print what would happen; make no changes and need no admin
-  -Remove            stop/disable/remove the service (add -PurgeData to also delete LocalSystem's client state)
+  -Remove            stop/disable/remove the service (add -PurgeData to also delete LocalSystem's client state);
+                     keeps C:\Program Files\idnet (exe, run.ps1, wintun.dll) — delete the folder manually if unwanted
   -PurgeData         with -Remove: delete $localSysState too
 
 Examples:
@@ -56,7 +57,11 @@ function Test-Admin {
     (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-if (-not $DryRun -and -not (Test-Admin)) { Write-Error "must run as administrator, or use -DryRun to preview." ; exit 1 }
+# parameter hygiene first — bad arguments should error even without elevation
+if ($WebPort -lt -1) { Write-Error "-WebPort $WebPort is invalid — pass a port number, 0 for the default 8788, or -1 to disable the web UI." }
+if ($WebPort -eq -1 -and ($WebHost -ne "127.0.0.1" -or $WebToken)) { Write-Warning "-WebPort -1 disables the web UI — ignoring -WebHost/-WebToken." }
+
+if (-not $DryRun -and -not (Test-Admin)) { Write-Error "must run as administrator, or use -DryRun to preview." }
 
 # ---- remove path -----------------------------------------------------------------------
 if ($Remove) {
@@ -73,16 +78,29 @@ if ($Remove) {
     exit 0
 }
 
-if (-not $Config) { Usage ; Write-Error "-Config FILE|URL is required (the join link / client config carries the key + PSK)." ; exit 2 }
+if (-not $Config) { Usage ; Write-Error "-Config FILE|URL is required (the join link / client config carries the key + PSK)." }
+
+# the service's CWD is C:\Windows\System32 — a relative config path would break there; embed it as absolute (URLs pass through)
+if ($Config -notmatch '^https?://') {
+    if (-not (Test-Path $Config)) { Write-Error "-Config '$Config' does not exist — pass a saved config file path or a join-link URL." }
+    $Config = (Resolve-Path $Config).Path
+}
 
 # ---- resolve the binary ------------------------------------------------------------------
 $repoRoot = Split-Path -Parent $PSScriptRoot
-if (-not $Bin) { $candidate = Join-Path $repoRoot "artifacts/idnet-client-win.exe"; if (Test-Path $candidate) { $Bin = $candidate } }
-if (-not $Bin -or -not (Test-Path $Bin)) {
-    Write-Host "== building idnet-client-win (no prebuilt binary found) =="
-    & powershell -ExecutionPolicy Bypass -File (Join-Path $repoRoot "scripts/build.ps1")
-    if ($LASTEXITCODE -ne 0) { Write-Error "build failed — pass -Bin PATH to a built idnet-client-win.exe." ; exit 1 }
-    $Bin = Join-Path $repoRoot "artifacts/idnet-client-win.exe"
+$binSupplied = $PSBoundParameters.ContainsKey('Bin')
+if ($binSupplied) {
+    # an explicitly passed -Bin must exist — no silent build fallback (a typo'd path would otherwise install the default artifact)
+    if (-not (Test-Path $Bin)) { Write-Error "-Bin '$Bin' does not exist — pass -Bin PATH to a built idnet-client-win.exe." }
+}
+else {
+    if (-not $Bin) { $candidate = Join-Path $repoRoot "artifacts/idnet-client-win.exe"; if (Test-Path $candidate) { $Bin = $candidate } }
+    if (-not $Bin -or -not (Test-Path $Bin)) {
+        Write-Host "== building idnet-client-win (no prebuilt binary found) =="
+        & powershell -ExecutionPolicy Bypass -File (Join-Path $repoRoot "scripts/build.ps1")
+        if ($LASTEXITCODE -ne 0) { Write-Error "build failed — pass -Bin PATH to a built idnet-client-win.exe." }
+        $Bin = Join-Path $repoRoot "artifacts/idnet-client-win.exe"
+    }
 }
 
 # ---- program arguments (raw values — they go into run.ps1, not the service definition) -----
@@ -100,6 +118,17 @@ function ConvertTo-PsLiteral([string]$value) { "'" + $value.Replace("'", "''") +
 # ---- install path ------------------------------------------------------------------------
 $installedBin = Join-Path $installDir "idnet-client-win.exe"
 Write-Host "== installing ${serviceName} (LocalSystem, auto-start) =="
+
+# Re-running updates in place: stop + delete the old service FIRST — a running service holds the exe image locked and
+# Copy-Item -Force would abort. A fresh machine has no service yet — both calls are then harmless no-ops.
+if ($DryRun) { Write-Host "+ Stop-Service $serviceName ; sc.exe delete $serviceName" }
+else {
+    Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue | Out-Null
+    sc.exe delete $serviceName 2>$null | Out-Null
+    # poll until the SCM drops the deleted name (~10 s max), then proceed — New-Service below fails loudly if it lingers
+    for ($i = 0; $i -lt 40 -and (Get-Service -Name $serviceName -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+}
+
 if ($DryRun) { Write-Host "+ mkdir '$installDir' ; copy '$Bin' -> '$installedBin'" }
 else         { New-Item -ItemType Directory -Force $installDir | Out-Null; Copy-Item $Bin $installedBin -Force }
 
@@ -126,25 +155,35 @@ exit `$LASTEXITCODE
 "@
 
 Write-Host "-- service entrypoint: $runScript"
-if ($DryRun) { Write-Host "+ write '$runScript' (carries the client arguments):`n$($runScriptContent.TrimEnd())" }
-else         { Set-Content -Path $runScript -Value $runScriptContent -Encoding UTF8 }
+if ($DryRun) {
+    Write-Host "+ write '$runScript' (carries the client arguments):`n$($runScriptContent.TrimEnd())"
+    Write-Host "+ icacls `"$runScript`" /inheritance:r /grant:r `"*S-1-5-18:F`" `"*S-1-5-32-544:F`" (SYSTEM + Administrators only — the file carries the join link / token)"
+}
+else {
+    Set-Content -Path $runScript -Value $runScriptContent -Encoding UTF8
+    # best-effort: the join link / web token embedded in run.ps1 must not be world-readable (SIDs, locale-independent)
+    icacls $runScript /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Warning "icacls $runScript failed (exit $LASTEXITCODE) — run.ps1 keeps the inherited Program Files ACL." }
+}
 
 # The service definition itself carries no user data — just powershell.exe + the fixed entrypoint path.
 $binPath = "`"$powershellExe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$runScript`""
 Write-Host "-- binPath: $binPath"
-if ($DryRun) { Write-Host "+ New-Service '$serviceName' (LocalSystem, Automatic) ; Start-Service" }
+if ($DryRun) {
+    Write-Host "+ New-Service '$serviceName' (LocalSystem, Automatic) ; Start-Service"
+    Write-Host "+ sc.exe failure $serviceName reset= 86400 actions= restart/5000/restart/5000/restart/5000"
+}
 else {
-    # Re-running updates in place: stop + delete first so the new binary/run.ps1 take effect. A fresh machine has no
-    # service yet — both calls are then harmless no-ops.
-    Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue | Out-Null
-    sc.exe delete $serviceName 2>$null | Out-Null; Start-Sleep -Milliseconds 500   # give the SCM a beat to drop it
     New-Service -Name $serviceName -BinaryPathName $binPath -StartupType Automatic `
         -DisplayName "idnet mesh client" -Description "idnet full-tunnel mesh client (Wintun TUN + IP Helper routing)" | Out-Null
+    # best-effort: auto-restart the tunnel after a client crash (reset= clears the failure counter after a day)
+    sc.exe failure $serviceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Warning "sc.exe failure $serviceName failed (exit $LASTEXITCODE) — the service will not auto-restart after a crash." }
     Start-Service -Name $serviceName
 }
 
-Write-Host "done."
-@"
+Write-Host @"
+done.
 
   status : Get-Service idnet-client-win        (or: sc.exe query idnet-client-win)
   stop   : Stop-Service idnet-client-win

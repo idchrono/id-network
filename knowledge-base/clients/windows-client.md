@@ -4,7 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T23:26:07Z }
+sources:
+  - id: install-service-windows
+    resource: scripts/install-service-windows.ps1
+    title: LocalSystem service installer (install/update/remove path, run.ps1 entrypoint + ACL, SCM recovery)
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -127,11 +131,22 @@ idnet-client-win --config 'http://vps.example.com:8787/join/AbC…'       # one-
 
 `--config` (a bare positional works too) is the whole setup — same as Linux/macOS. `scripts/install-service-windows.ps1
 --Config FILE|URL` installs it: a **LocalSystem** service (`New-Service`, auto-start; LocalSystem is elevated, which Wintun
-+ routing require), binary copied to `C:\Program Files\idnet\` with `wintun.dll` beside it. The service definition carries no
-arguments — the installer generates a `run.ps1` entrypoint in that dir (the client args as single-quoted literals, so join-link
-URLs with `&`/`%` never touch SCM binPath quoting) and points the service at `powershell.exe -File run.ps1`; re-running regenerates it.
-Re-running updates in place (stop + delete first — no-op on fresh machines); `-Remove` stops and deletes the service (`-PurgeData` also removes
-LocalSystem's state dir). Its console output goes nowhere by default (no journal) — run from an elevated terminal once to
++routing require), binary copied to `C:\Program Files\idnet\` with `wintun.dll` beside it. A file `-Config` path is resolved
+to absolute before it is embedded (the service's CWD is `C:\Windows\System32`); a URL passes through unchanged. The service
+definition carries no arguments — the installer generates a `run.ps1` entrypoint in that dir (the client args as single-quoted
+literals, so join-link URLs with `&`/`%` never touch SCM binPath quoting) and points the service at `powershell.exe -File
+run.ps1`; re-running regenerates it.
+
+Re-running updates the service in place **while it is running**: the old service is stopped and deleted BEFORE any file is
+copied (a running service holds the exe image locked), and the installer polls until the SCM has actually dropped the deleted
+name (~10 s cap instead of a fixed sleep) before recreating it — both calls are no-ops on a fresh machine. `run.ps1` carries
+the join-link URL / web token in plaintext, so after every write the installer strips inherited ACLs and grants full access
+only to SYSTEM and Administrators (raw SIDs, locale-independent; best-effort — on failure it warns and the file keeps the
+Program Files ACL). After `New-Service` the installer also configures SCM recovery (`sc.exe failure … reset= 86400 actions=
+restart/5000 ×3`, best-effort — a warning, not an install failure), so a crashed client auto-restarts ~5 s later (first three
+failures, counter reset after a clean day) instead of lying down until a reboot or manual start. `-Remove` stops and deletes
+the service (`-PurgeData` also removes LocalSystem's state dir) and keeps `C:\Program Files\idnet` — delete the folder
+manually if unwanted. Its console output goes nowhere by default (no journal) — run from an elevated terminal once to
 see the web UI token, or pass `--web-token`.
 
 The **`idnet://` URL scheme IS wired on Windows** (unlike macOS): `scripts/url-scheme-windows.ps1` writes
