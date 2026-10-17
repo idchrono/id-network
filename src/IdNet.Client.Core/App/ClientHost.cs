@@ -10,8 +10,10 @@ using IdNet.Core;
 namespace IdNet.Client.App;
 
 /// <summary>What a platform binary tells <see cref="ClientHost"/> about itself: its name (used in the one-shot
-/// commands' messages), its own usage text, and the OS layer the tunnel engine drives.</summary>
-public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatform Platform);
+/// commands' messages), its own usage text, the OS layer the tunnel engine drives — and, in service mode only, the
+/// file an auto-generated web token is persisted to (plan windows-client-real-service: a session-0 process has no
+/// console to print the token to, so the service's operator retrieves it from disk; null on interactive runs).</summary>
+public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatform Platform, string? TokenFile = null);
 
 /// <summary>The client binary itself, minus the operating system: one-shot commands, the single-instance control
 /// channel (<see cref="InstanceChannels"/>) and its <c>idnet://</c> hand-off, service mode (<c>--config FILE|URL</c>),
@@ -20,7 +22,10 @@ public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatf
 /// <c>Program.cs</c> that calls this — so the binaries cannot drift in anything but the OS layer.</summary>
 public static class ClientHost
 {
-    public static async Task<int> RunAsync(string[] args, ClientHostOptions o)
+    /// <summary>Runs the client until signalled. <paramref name="stopRequest"/> is the external stop seam
+    /// (plan windows-client-real-service): the Windows service runtime cancels it on SCM STOP/PRESHUTDOWN so a
+    /// session-0 process — which has no console signals — still runs the exact existing teardown.</summary>
+    public static async Task<int> RunAsync(string[] args, ClientHostOptions o, CancellationToken? stopRequest = null)
     {
         if (args.Length == 0)
         {
@@ -141,8 +146,10 @@ public static class ClientHost
         ClientWebServer? web = null;
         string url = "";
         var webToken = opts.WebToken;
+        var autoToken = false;
         if (!opts.WebOff)
         {
+            autoToken = webToken is null;
             webToken ??= Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             try
             {
@@ -159,11 +166,36 @@ public static class ClientHost
             }
         }
 
+        // plan windows-client-real-service: the service's operator has no console to read the token from — when the
+        // token was auto-generated and the web ui actually came up it is persisted to the TokenFile (the installer
+        // pre-creates it ACL-restricted beside the exe). --web off, a user-supplied token or a failed web start must
+        // never leave the previous auto token behind, so the file is cleared instead (best effort both ways).
+        if (o.TokenFile is not null)
+        {
+            if (TokenFileActionFor(opts.WebOff, opts.WebToken is not null, web is not null) == TokenFileAction.Write)
+            {
+                WriteTokenFile(o.TokenFile, url, webToken!);
+            }
+            else
+            {
+                DeleteTokenFile(o.TokenFile);
+            }
+        }
+
         // ---- run until signalled (declared early: the desktop integration closes over Shutdown) --------
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        // plan windows-client-real-service: the external stop token and a console signal can both fire, so the
+        // teardown must be idempotent — the first caller runs it, later calls (racing on different threads) are no-ops.
+        var shutdownOnce = new ShutdownGuard();
+
         void Shutdown()
         {
+            if (!shutdownOnce.TryBegin())
+            {
+                return;
+            }
+
             AppLog.Add("shutting down…");
             app.Engine.Shutdown();
             app.Stats.FinalFlush(); // the session-end flush races the async teardown; the force-write is the backstop
@@ -171,6 +203,11 @@ public static class ClientHost
             instance.Dispose();     // stop the control listener + unlink the socket (the next start re-probes either way)
             done.TrySetResult();
         }
+
+        // plan windows-client-real-service: the service runtime's STOP/PRESHUTDOWN handler cancels this token, so a
+        // service stop runs the EXACT existing teardown (Engine.Shutdown → stats FinalFlush → app.Dispose →
+        // instance.Dispose → done). Disposed with the same lifetime discipline as the signal registrations below.
+        using var stop = stopRequest?.Register(_ => Shutdown(), null);
 
         using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; AppLog.Add("SIGINT received"); Shutdown(); });
         using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; AppLog.Add("SIGTERM received"); Shutdown(); });
@@ -181,5 +218,42 @@ public static class ClientHost
         try { web?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* shutting down anyway */ }
         Console.WriteLine("stopped.");
         return 0;
+    }
+
+    /// <summary>What the web-setup block must do with <see cref="ClientHostOptions.TokenFile"/> (pure + tested
+    /// off-Windows — running the web plane itself is deployment-time, cf. ShutdownGuardTests): an auto-generated
+    /// token on a STARTED web ui is persisted for the service's operator; --web off, a user-supplied token or a
+    /// failed web start clears the file instead (this run's token is either already known to the operator or dead,
+    /// and any lingering file would name a token that no longer works).</summary>
+    public enum TokenFileAction { Write, Clear }
+
+    internal static TokenFileAction TokenFileActionFor(bool webOff, bool userSuppliedToken, bool webStarted) =>
+        webOff || userSuppliedToken || !webStarted ? TokenFileAction.Clear : TokenFileAction.Write;
+
+    // plan windows-client-real-service: the persistence behind TokenFile — best-effort by contract, never fatal;
+    // the success and the failure both land in the web log tail an operator can still reach in service mode.
+    internal static void WriteTokenFile(string path, string url, string token)
+    {
+        try
+        {
+            File.WriteAllText(path, $"{url}\n{token}");
+            AppLog.Add($"web token persisted to {path}");
+        }
+        catch (Exception ex) { AppLog.Add($"web token file not written ({path}): {ex.Message}"); }
+    }
+
+    internal static void DeleteTokenFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
+            File.Delete(path);
+            AppLog.Add($"stale web token file removed ({path})");
+        }
+        catch (Exception ex) { AppLog.Add($"stale web token file not removed ({path}): {ex.Message}"); }
     }
 }

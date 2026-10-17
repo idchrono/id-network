@@ -4,11 +4,17 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T23:26:07Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-18T00:00:00Z }
 sources:
   - id: install-service-windows
     resource: scripts/install-service-windows.ps1
-    title: LocalSystem service installer (install/update/remove path, run.ps1 entrypoint + ACL, SCM recovery)
+    title: LocalSystem service installer (install/update/remove path, service-args.json + web-token.txt ACL, binPath "<exe>" --service, SCM recovery)
+  - id: service-runtime
+    resource: src/IdNet.Client.Windows/ServiceRuntime.cs
+    title: the exe's Win32 SCM glue (--service: StartServiceCtrlDispatcher, status reporting, STOP/PRESHUTDOWN/SHUTDOWN)
+  - id: service-args
+    resource: src/IdNet.Client.Core/App/ServiceArgs.cs
+    title: parses the installer-generated service-args.json (JSON array of strings)
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -31,11 +37,12 @@ but the operating system.
 | the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
 | single-instance channel (named pipe) | `IdNet.Client.Core` (`WinInstanceChannel`, behind `IInstanceChannel`) | Unix keeps its UDS implementation in the same file family |
 | client state dir resolution | `IdNet.Client.Core` (`ConfigPaths`) | `%LOCALAPPDATA%\idnet` on Windows, XDG-aware `~/.config/idnet` elsewhere — one helper for all stores + the instance channel |
-| `WinPlatform` + `Program.cs` (usage text, binary name) | `src/IdNet.Client.Windows` | the entire Windows-specific surface |
+| `WinPlatform` + `Program.cs` (usage text, binary name, `--service` routing) | `src/IdNet.Client.Windows` | the entire Windows-specific surface; `ServiceRuntime.cs` adds the SCM dispatcher glue |
 
 `ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-win", Usage, new WinPlatform()))` **is** the program:
 one-shot commands (`cleanup-routing`, `peers`, `access-rules …`), single instance, service mode, web UI and shutdown all
-come from the shared host.
+come from the shared host. `--service` is the installer's machine-facing flag (binPath = `"<exe>" --service`) — it routes
+into the SCM dispatcher and is deliberately absent from the user-facing usage text.
 
 ## The platform layer (`WinPlatform`)
 
@@ -132,22 +139,40 @@ idnet-client-win --config 'http://vps.example.com:8787/join/AbC…'       # one-
 `--config` (a bare positional works too) is the whole setup — same as Linux/macOS. `scripts/install-service-windows.ps1
 --Config FILE|URL` installs it: a **LocalSystem** service (`New-Service`, auto-start; LocalSystem is elevated, which Wintun
 +routing require), binary copied to `C:\Program Files\idnet\` with `wintun.dll` beside it. A file `-Config` path is resolved
-to absolute before it is embedded (the service's CWD is `C:\Windows\System32`); a URL passes through unchanged. The service
-definition carries no arguments — the installer generates a `run.ps1` entrypoint in that dir (the client args as single-quoted
-literals, so join-link URLs with `&`/`%` never touch SCM binPath quoting) and points the service at `powershell.exe -File
-run.ps1`; re-running regenerates it.
+to absolute before it is embedded (the service's CWD is `C:\Windows\System32`); a URL passes through unchanged. The exe
+itself is the service process: binPath is just `"<exe>" --service`, and `--service` enters the Win32 SCM dispatcher
+(`ServiceRuntime` — `StartServiceCtrlDispatcher`, an own-process service), which reports START_PENDING → RUNNING and runs
+the shared client host as the payload. SCM STOP/PRESHUTDOWN/SHUTDOWN cancel the host's stop token, so a service stop runs
+the exact existing graceful teardown (engine shutdown, stats flush, routes). `Start-Service` therefore genuinely works and
+auto-start survives the boot. (The old scheme pointed binPath at `powershell.exe -File run.ps1` — a powershell wrapper can
+never call the SCM status API, so the service sat in START_PENDING until SCM error **1053** (the wrapper never reported
+RUNNING; Windows Server 2003+ also kills it at the 30 s timeout / 7009) at every start; the wrapper is gone and the
+installer deletes an orphaned `run.ps1` during reinstall.)
+
+The client's own arguments never travel in binPath: the installer writes them (the same values the CLI consumes —
+`--config`, `--web`, `--web-host`, …) into a generated **`service-args.json`** beside the exe — a JSON **array of
+strings** (`ConvertTo-Json -Compress`), so join-link URLs with `&`/`%` and secrets never touch SCM quoting or `sc qc`
+output — and `ServiceArgs.Load` (IdNet.Client.Core) parses it at start-up (a missing/invalid file fails before the
+service ever reports RUNNING). Re-running the installer regenerates it. An empty **`web-token.txt`** is pre-created beside
+the exe: when the service auto-generates its web UI token and the web UI actually came up, the client persists
+`<url>\n<token>` there, so the operator can retrieve it without a service console (the file is deleted when the web UI is
+off, the token was user-supplied, or the web start failed — no stale token is left behind). Both files get their inherited
+ACLs stripped after every write: full access only to SYSTEM and Administrators (raw SIDs, locale-independent;
+best-effort — on failure the installer warns and the file keeps the Program Files ACL).
 
 Re-running updates the service in place **while it is running**: the old service is stopped and deleted BEFORE any file is
 copied (a running service holds the exe image locked), and the installer polls until the SCM has actually dropped the deleted
-name (~10 s cap instead of a fixed sleep) before recreating it — both calls are no-ops on a fresh machine. `run.ps1` carries
-the join-link URL / web token in plaintext, so after every write the installer strips inherited ACLs and grants full access
-only to SYSTEM and Administrators (raw SIDs, locale-independent; best-effort — on failure it warns and the file keeps the
-Program Files ACL). After `New-Service` the installer also configures SCM recovery (`sc.exe failure … reset= 86400 actions=
-restart/5000 ×3`, best-effort — a warning, not an install failure), so a crashed client auto-restarts ~5 s later (first three
-failures, counter reset after a clean day) instead of lying down until a reboot or manual start. `-Remove` stops and deletes
-the service (`-PurgeData` also removes LocalSystem's state dir) and keeps `C:\Program Files\idnet` — delete the folder
-manually if unwanted. Its console output goes nowhere by default (no journal) — run from an elevated terminal once to
-see the web UI token, or pass `--web-token`.
+name (~10 s cap instead of a fixed sleep) before recreating it — both calls are no-ops on a fresh machine. After
+`New-Service` the installer configures SCM recovery (`sc.exe failure … reset= 86400 actions= restart/5000 ×3`,
+best-effort — a warning, not an install failure), which is now **meaningful**: the exe registers with the SCM itself, so a
+crash is a real counted failure and the client auto-restarts ~5 s later (first three failures, counter reset after a clean
+day) instead of lying down until a reboot or manual start. Payload failures count too — a bad `service-args.json` or engine
+crash reports STOPPED with a nonzero exit code. `-Remove` stops and deletes the service (`-PurgeData` also removes
+LocalSystem's state dir) and keeps `C:\Program Files\idnet` (exe, `service-args.json`, `web-token.txt`, `wintun.dll`) —
+delete the folder manually if unwanted. Its console output goes nowhere by default (no journal) — the web UI token is in
+`web-token.txt`, or pass `--web-token` to pin one. Service and interactive instances remain mutually exclusive through the
+existing single-instance channel: one instance per machine (a service running while a desktop instance starts — or the
+reverse — gets the clear "already running" refusal).
 
 The **`idnet://` URL scheme IS wired on Windows** (unlike macOS): `scripts/url-scheme-windows.ps1` writes
 `HKCU:\Software\Classes\idnet` per user (`(URL Protocol)` + a `command` default of `"exe" "%1"` — no admin needed), so the

@@ -12,7 +12,7 @@ param(
     [string]$Bin,              # built idnet-client-win.exe; default ./artifacts/idnet-client-win.exe (built if missing)
     [int]$WebPort = 0,         # embedded web UI port; 0 = default 8788; -1 = disabled
     [string]$WebHost = "127.0.0.1",   # web UI bind address
-    [string]$WebToken,          # UI token; empty = generated + printed to the console log on start
+    [string]$WebToken,          # UI token; empty = generated + persisted to web-token.txt beside the exe (service mode)
     [switch]$Stealth,           # force anti-DPI obfuscation on
     [switch]$DryRun,            # print what would happen; make no changes and need no admin
     [switch]$Remove,            # stop/disable/remove the service
@@ -32,13 +32,13 @@ Options:
   -Bin PATH          built idnet-client-win.exe (default ./artifacts/idnet-client-win.exe; runs scripts/build.ps1 if absent)
   -WebPort PORT      embedded web UI port (default 8788); pass -1 to disable it
   -WebHost HOST      web UI bind address (default 127.0.0.1)
-  -WebToken CODE     UI token (default: generated and printed to the console log on start)
+  -WebToken CODE     UI token (default: generated and persisted to web-token.txt in service mode)
   -Stealth           force anti-DPI obfuscation on
 
 Every connection routes ALL of this host's traffic through the mesh's advertised exit node (full tunnel).
   -DryRun            print what would happen; make no changes and need no admin
   -Remove            stop/disable/remove the service (add -PurgeData to also delete LocalSystem's client state);
-                     keeps C:\Program Files\idnet (exe, run.ps1, wintun.dll) — delete the folder manually if unwanted
+                     keeps C:\Program Files\idnet (exe, service-args.json, web-token.txt, wintun.dll) — delete the folder manually if unwanted
   -PurgeData         with -Remove: delete $localSysState too
 
 Examples:
@@ -46,8 +46,10 @@ Examples:
   powershell scripts\install-service-windows.ps1 --Config C:\idnet\office.json -WebPort 9000
   powershell scripts\install-service-windows.ps1 --Remove
 
-The service runs as LocalSystem (Wintun adapter + routing need elevation). Its console output goes nowhere by
-default — run it from an elevated terminal first to see the web UI token, or pass -WebToken. State lives under
+The service runs the exe directly with --service (SCM dispatch); its arguments live in service-args.json beside it.
+It runs as LocalSystem (Wintun adapter + routing need elevation). Its console output goes nowhere by
+default — in service mode an auto-generated web UI token is persisted to web-token.txt beside the exe
+(SYSTEM/Administrators only), or pass -WebToken. State lives under
 $localSysState while running as a service (%LOCALAPPDATA% of LocalSystem).
 "@
 }
@@ -103,7 +105,7 @@ else {
     }
 }
 
-# ---- program arguments (raw values — they go into run.ps1, not the service definition) -----
+# ---- program arguments (raw values — they go into service-args.json, not the service definition) -----
 $clientArgs = @("--config", $Config)
 if ($Stealth) { $clientArgs += "--stealth" }
 if ($WebPort -ne -1) {
@@ -112,21 +114,23 @@ if ($WebPort -ne -1) {
     if ($WebToken)      { $clientArgs += @("--web-token", $WebToken) }
 }
 
-# Escape a value as a PowerShell single-quoted literal (embedded quotes doubled).
-function ConvertTo-PsLiteral([string]$value) { "'" + $value.Replace("'", "''") + "'" }
-
 # ---- install path ------------------------------------------------------------------------
 $installedBin = Join-Path $installDir "idnet-client-win.exe"
 Write-Host "== installing ${serviceName} (LocalSystem, auto-start) =="
 
 # Re-running updates in place: stop + delete the old service FIRST — a running service holds the exe image locked and
-# Copy-Item -Force would abort. A fresh machine has no service yet — both calls are then harmless no-ops.
-if ($DryRun) { Write-Host "+ Stop-Service $serviceName ; sc.exe delete $serviceName" }
+# Copy-Item -Force would abort. A fresh machine has no service yet — both calls are then harmless no-ops. A machine
+# updated from the old powershell-stage scheme also loses its orphaned run.ps1 here.
+if ($DryRun) {
+    Write-Host "+ Stop-Service $serviceName ; sc.exe delete $serviceName"
+    Write-Host "+ remove '$(Join-Path $installDir 'run.ps1')' if present (orphaned entrypoint of the old powershell-stage scheme)"
+}
 else {
     Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue | Out-Null
     sc.exe delete $serviceName 2>$null | Out-Null
     # poll until the SCM drops the deleted name (~10 s max), then proceed — New-Service below fails loudly if it lingers
     for ($i = 0; $i -lt 40 -and (Get-Service -Name $serviceName -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+    Remove-Item (Join-Path $installDir "run.ps1") -ErrorAction SilentlyContinue
 }
 
 if ($DryRun) { Write-Host "+ mkdir '$installDir' ; copy '$Bin' -> '$installedBin'" }
@@ -136,38 +140,35 @@ else         { New-Item -ItemType Directory -Force $installDir | Out-Null; Copy-
 if ($DryRun) { Write-Host "+ copy '$(Join-Path (Split-Path $Bin) wintun.dll)' -> '$installDir' (when present)" }
 elseif ((Test-Path (Join-Path (Split-Path $Bin) "wintun.dll"))) { Copy-Item (Join-Path (Split-Path $Bin) "wintun.dll") $installDir -Force }
 
-# The service runs a generated entrypoint (run.ps1) next to the exe instead of carrying the client arguments in its own
-# definition — arbitrary values (join-link URLs with & or % etc.) stay out of the SCM's binPath quoting, and re-running
-# this script regenerates it. Arguments are single-quoted literals; embedded quotes are doubled.
-$runScript = Join-Path $installDir "run.ps1"
-$powershellExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-$argLines = ($clientArgs | ForEach-Object { "    $(ConvertTo-PsLiteral $_)" }) -join ",`n"
+# The client arguments travel in a generated service-args.json beside the exe instead of the service definition —
+# secrets/URLs with & or % never touch the SCM's binPath quoting (JSON strings are data, not code), and re-running
+# this script regenerates it. An empty web-token.txt is pre-created for the service to persist an auto-generated
+# web UI token into, so the operator can retrieve it without a service console.
+$argsFile  = Join-Path $installDir "service-args.json"
+$tokenFile = Join-Path $installDir "web-token.txt"
+$argsJson  = ConvertTo-Json -InputObject $clientArgs -Compress
 
-$runScriptContent = @"
-# Generated by scripts\install-service-windows.ps1 -- do not edit; re-run the installer to change arguments.
-`$exe = $(ConvertTo-PsLiteral $installedBin)
-`$clientArgs = @(
-$argLines
-)
-if (-not (Test-Path -LiteralPath `$exe)) { exit 1 }
-& `$exe @clientArgs
-exit `$LASTEXITCODE
-"@
-
-Write-Host "-- service entrypoint: $runScript"
+Write-Host "-- service args file: $argsFile ; web token file: $tokenFile"
 if ($DryRun) {
-    Write-Host "+ write '$runScript' (carries the client arguments):`n$($runScriptContent.TrimEnd())"
-    Write-Host "+ icacls `"$runScript`" /inheritance:r /grant:r `"*S-1-5-18:F`" `"*S-1-5-32-544:F`" (SYSTEM + Administrators only — the file carries the join link / token)"
+    Write-Host "+ write '$argsFile' (carries the client arguments):`n$argsJson"
+    Write-Host "+ write empty '$tokenFile' (the service fills it in when it auto-generates the web token)"
+    foreach ($file in @($argsFile, $tokenFile)) {
+        Write-Host "+ icacls `"$file`" /inheritance:r /grant:r `"*S-1-5-18:F`" `"*S-1-5-32-544:F`" (SYSTEM + Administrators only — the file carries the join link / token)"
+    }
 }
 else {
-    Set-Content -Path $runScript -Value $runScriptContent -Encoding UTF8
-    # best-effort: the join link / web token embedded in run.ps1 must not be world-readable (SIDs, locale-independent)
-    icacls $runScript /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Warning "icacls $runScript failed (exit $LASTEXITCODE) — run.ps1 keeps the inherited Program Files ACL." }
+    Set-Content -Path $argsFile -Value $argsJson -Encoding UTF8
+    New-Item -ItemType File -Path $tokenFile -Force | Out-Null
+    # best-effort: the join link / web token inside these files must not be world-readable (SIDs, locale-independent)
+    foreach ($file in @($argsFile, $tokenFile)) {
+        icacls $file /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Warning "icacls $file failed (exit $LASTEXITCODE) — $file keeps the inherited Program Files ACL." }
+    }
 }
 
-# The service definition itself carries no user data — just powershell.exe + the fixed entrypoint path.
-$binPath = "`"$powershellExe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$runScript`""
+# The service definition itself carries no user data — just the exe + its fixed --service switch (the SCM dispatcher
+# lives inside the exe; the client arguments live in service-args.json beside it).
+$binPath = "`"$installedBin`" --service"
 Write-Host "-- binPath: $binPath"
 if ($DryRun) {
     Write-Host "+ New-Service '$serviceName' (LocalSystem, Automatic) ; Start-Service"
@@ -188,5 +189,5 @@ done.
   status : Get-Service idnet-client-win        (or: sc.exe query idnet-client-win)
   stop   : Stop-Service idnet-client-win
   remove : powershell scripts\install-service-windows.ps1 --Remove
-$(if ($WebPort -ne -1) { "  web ui : the token is printed to the service's console log on start (or pass -WebToken)." })
+$(if ($WebPort -ne -1) { "  web ui : an auto-generated token is persisted to $installDir\web-token.txt (or pass -WebToken)." })
 "@

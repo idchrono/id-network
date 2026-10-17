@@ -19,7 +19,9 @@ _None open._
 
 ## Bugs
 
-_None open._
+| Name | Description | Blockers |
+|------|-------------|----------|
+| [Windows client: a real SCM service (exe dispatches, graceful stop, persistent auto-start)](bugs/windows-client-real-service.md) | The powershell-run.ps1 service never signals the SCM (7009/1053 at every start). Make the exe the service process (`--service` + service-args.json, graceful STOP via ClientHost stop seam). | Manual deployment-time checks: Start-Service Running, boot persistence, graceful Stop-Service, kill→recovery, real-install ACLs/token file; note the HIGH detect-changes rating (additive RunAsync seam) stands until human review. |
 
 ## Archive
 

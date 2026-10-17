@@ -60,4 +60,13 @@ const string Usage = """
 
 SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail
 
+// plan windows-client-real-service: `--service` is the installer's machine-facing contract (binPath = "<exe> --service"),
+// deliberately NOT in the user-facing usage above — it enters the SCM dispatcher (ServiceRuntime), which only means
+// anything when the process was started by the service control manager. The client's own arguments come from the
+// installer-generated service-args.json beside the exe, not from the command line.
+if (args.Length > 0 && args[0] == "--service")
+{
+    return ServiceRuntime.Run(args.Skip(1).ToArray(), Usage);
+}
+
 return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-win", Usage, new WinPlatform()));
