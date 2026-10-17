@@ -19,14 +19,13 @@ _None open._
 
 ## Bugs
 
-| Name | Description | Blockers |
-|------|-------------|----------|
-| [Windows service installer: reinstall fails while the service is running (+ installer hardening)](bugs/windows-service-installer-fixes.md) | Fix install order (stop service before copying files) and harden install-service-windows.ps1: absolute -Config path, run.ps1 ACL, recovery actions, parameter hygiene. | Manual deployment-time checks: reinstall while running (admin host), real-install run.ps1 ACL + service start, crash → SCM auto-restart, `--web` default port. |
+_None open._
 
 ## Archive
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Windows service installer: reinstall fails while the service is running (+ installer hardening)](archive/bugs/windows-service-installer-fixes.md) | bug | 2026-10-17 (8980a1a; remaining manual checks remain as deployment-time verification) |
 | [DNS: two modes on every client (direct-doh \| system), mesh-DNS machinery removed](archive/features/dns-two-mode-unification.md) | feature | 2026-10-17 (8b0cbaa; remaining manual checks remain as deployment-time verification: Android on-device VPN+DoH, per-platform WAN captures, Windows busy-:53 degrade, old-gateway-build fallback, live-browser DNS card) |
 | [Cleanup dead code and legacy scripts, stabilize the current state](archive/tasks/cleanup-and-stabilize.md) | task | 2026-10-17 (80a1dbb; no remaining manual checks — operator confirmed live-host verification complete) |
 | [Windows: per-domain exit rules silently inert (DNS observation dead)](archive/bugs/windows-exit-rules-dns-observation.md) | bug | 2026-10-17 (operator verification on incident host irbis complete; implementation in 1b70af3) |

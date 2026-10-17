@@ -1,11 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-17
 updated: 2026-10-17
 ---
 
 # Windows service installer: reinstall fails while the service is running (+ installer hardening)
+
+## Status: Completed (2026-10-17 — 8980a1a)
 
 ## Summary
 
