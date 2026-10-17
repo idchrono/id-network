@@ -6,7 +6,7 @@ namespace IdNet.Client.Storage;
 /// <summary>The machine-local capture file (plan exit-node-domain-capture): the running instance's session registry,
 /// mirrored to disk so one-shot CLI invocations (<c>exit-rules add-from-capture</c>) and external scripts can read what a
 /// live observe-only round captured. Machine-local only — never sent anywhere; 0600 + atomic tmp+move like routing.json.
-/// Cleared with the registry on every new session start (each connect is a fresh capture round) and by the Clear action.</summary>
+/// Cleared with the registry on every new session start (each connect is a fresh capture round).</summary>
 public static class CapturedDomainsFile
 {
     public const string FileName = "captured-domains.json";
@@ -55,7 +55,4 @@ public static class CapturedDomainsFile
         }
         catch (Exception) { return []; } // corrupt/partial/unreadable — treat as an empty round
     }
-
-    /// <summary>Clears the file to an empty round (session start / Clear action). Best effort like <see cref="Write"/>.</summary>
-    public static void Clear(string path) => Write(path, []);
 }

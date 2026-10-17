@@ -39,11 +39,6 @@ public sealed record KeyPair(byte[] Private, byte[] Public)
         var p = JsonSerializer.Deserialize<Persisted>(File.ReadAllText(path))!;
         return new KeyPair(Convert.FromHexString(p.PrivateHex), Convert.FromHexString(p.PublicHex));
     }
-
-    /// <summary>Load the keypair from disk, creating and persisting a fresh one if absent.</summary>
-    public static KeyPair LoadOrCreate(string path) => File.Exists(path) ? Load(path) : CreateAndSave(path);
-
-    private static KeyPair CreateAndSave(string path) { var kp = Generate(); kp.Save(path); return kp; }
 }
 
 public static class Identity

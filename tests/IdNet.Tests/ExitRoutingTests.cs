@@ -352,8 +352,8 @@ public class IpDomainMapTests
 
         m.Record("other.net", [IPAddress.Parse("8.8.4.4")], 60);                 // a fresh round starts recording again after the clear
         var snap = m.CapturedDomains();
-        Assert.Equal(1, snap.Count);                                             // only post-clear names — example.ru's pre-clear history is gone by design
-        Assert.Equal("other.net", snap[0].Domain);
+        var survivor = Assert.Single(snap);                                     // only post-clear names — example.ru's pre-clear history is gone by design (xUnit2013: Single asserts the count AND yields the one entry)
+        Assert.Equal("other.net", survivor.Domain);
     }
 
     [Fact]

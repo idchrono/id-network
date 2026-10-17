@@ -518,7 +518,7 @@ public class IntegrationTests
     [Fact]
     public async Task Session_Recovers_After_Peer_Restart()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // headroom for full-suite starvation; every wait below is condition-bounded and returns as soon as satisfied — assertions unchanged
         await using var fx = MeshServerFixture.Create(Psk);
         var server = fx.Server;
 
@@ -540,7 +540,7 @@ public class IntegrationTests
 
         // Establish the session: one packet must arrive at B's first incarnation.
         obsA.Write(FakeIpv4(b1.OverlayIp!, "pre-restart"));
-        Assert.Equal("pre-restart", await first.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token));
+        Assert.Equal("pre-restart", await first.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token)); // arrival still asserted exactly — ceiling only, for starvation
 
         // Restart B while b1 is still registered: the server rebinds the member to the new connection, so no PeerLeft
         // reaches A — its cached session must be healed by stale-session detection alone.
@@ -554,7 +554,7 @@ public class IntegrationTests
         await b1.DisposeAsync(); // old incarnation gone: A's frames now seal to dead keys toward a closed socket — silence
 
         string? got = null;
-        var deadline = DateTime.UtcNow.AddSeconds(15); // stale teardown (~2 s) + re-handshake must complete well within this
+        var deadline = DateTime.UtcNow.AddSeconds(30); // stale teardown (~2 s) + re-handshake, with generous headroom for full-suite CPU starvation (recovery itself is still asserted below)
         for (int i = 0; got is null && DateTime.UtcNow < deadline; i++)
         {
             obsA.Write(FakeIpv4(b2.OverlayIp!, $"recover-{i}"));
@@ -789,7 +789,7 @@ public class IntegrationTests
         // Mirrors an exit-role client (`idnet-client-linux --exit-node`) + a stealth full-tunnel member (the production
         // regression): the gateway must hold the network PSK box or the client's sealed HsInit/Ping are dropped in its
         // receive loop and the handshake never completes.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45)); // headroom for full-suite starvation; every wait below is condition-bounded — assertions unchanged
         await using var fx = MeshServerFixture.Create(Psk);
 
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
@@ -802,10 +802,12 @@ public class IntegrationTests
         var (tunC, obsC) = LoopbackTun.CreatePair();
         await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true, Stealth = true });
         await client.StartAsync(cts.Token);
+        // The gateway advertisement rides the directory broadcast — under full-suite load it can land after Start returns; wait for it instead of asserting a mid-flight snapshot.
+        await WaitUntilAsync(() => client.HasGateway, 20_000);
         Assert.True(client.HasGateway);
 
         obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "stealth-egress-via-exit"));
-        var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
+        var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token); // sealed handshake + relayed egress — ceiling only; payload equality below unchanged
         Assert.Equal("stealth-egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 

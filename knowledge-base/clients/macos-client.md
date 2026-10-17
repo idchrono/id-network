@@ -1,7 +1,7 @@
 ---
 type: Component
 title: macOS client (idnet-client-mac)
-description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, /etc/resolver mesh DNS, launchd service mode, and the same web UI as the Linux client.
+description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, pf-based mesh DNS redirection, launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: stable
 generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
@@ -44,9 +44,9 @@ shared host.
 | `CreateTun()` | `MacTun` — a `utun` unit on the built-in kernel control socket (see below) |
 | `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect; a [mesh-only](../features/exit-routing/mesh-only-mode.md) session skips it entirely |
-| `InstallDnsRedirect` / `RemoveDnsRedirect` | writes / deletes `/etc/resolver/idnet` (see below) |
+| `SetupDnsRedirect` / `TeardownDnsRedirect` | marker block in `/etc/pf.conf` (`PfDnsRedirect`) — one rdr rule steering apps' loopback-bound DNS to the local resolver (see below) |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Darwin has no equivalent of |
-| `CleanupRouting()` | `NetConfig.CleanupRouting()` — flushes the `/1` defaults and removes the resolver file |
+| `CleanupRouting()` | flushes the `/1` defaults, strips both pf marker blocks (DNS redirect + exit NAT) and removes any legacy resolver file |
 
 Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
 `platform.exitNodeReason`, so the shared SPA can explain itself instead of silently doing nothing. This is the one
@@ -110,27 +110,28 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
   the tunnel up without full-tunnel routing and logs it. The other values are passed in `TunnelRouting`, captured
   at connect and at teardown.
 
-## Mesh DNS (`/etc/resolver/idnet`)
+## Mesh DNS (pf rdr block)
 
 The shared engine runs a local resolver (`DnsServer` on `127.0.0.1:15353`, `Engine.LocalDnsPort`) that answers
 `*.idnet` from the live mesh peers and forwards everything else to the server's DNS policy endpoint. Linux points the host at it with an
-`IDNETDNS` iptables REDIRECT chain; macOS has no iptables, so the client uses the **per-domain resolver
-directory** (`man 5 resolver`) instead:
+`IDNETDNS` iptables REDIRECT chain; macOS has no iptables, so the client manages a marker-delimited block in
+**`/etc/pf.conf`** (`PfDnsRedirect`) — the pf twin of that chain:
 
 ```
-/etc/resolver/idnet
-  nameserver 127.0.0.1
-  port 15353
+rdr pass out proto { udp, tcp } from not 127.0.0.2 to 127.0.0.0/8 port 53 -> 127.0.0.1 port <localPort>
 ```
 
-That file is the only macOS mechanism that can point a domain at a resolver on a **non-53 port**
-(`networksetup -setdnsservers` takes no port). It is written when a DNS policy is active and deleted on teardown
-and by `cleanup-routing`; the client only ever touches the one file it wrote.
+One rule captures every loopback-bound DNS query (apps asking the OS stub resolver — macOS always fronts DNS with
+mDNSResponder at `127.0.0.53`) and redirects it to the local resolver, with no resolv.conf surgery (mDNSResponder
+regenerates that file on network churn; a pf rule survives it). Loop avoidance is by **sender**, not socket mark:
+Darwin has no `SO_MARK`, so the block excludes the forwarding resolver's dedicated source (`DnsServer.UpstreamSource`);
+the stub daemon's own upstream queries go to real DNS and never match a loopback-destination rule. Only stub-resolver
+hosts are supported — where `/etc/resolv.conf` lists real servers directly there is no sender to exclude, so that case
+is refused by name. The block is installed while per-domain exit-routing rules are active and removed on disconnect
+and by `cleanup-routing`.
 
-Consequence — and the honest difference from Linux: **only `*.idnet` goes through the mesh resolver.** Every other
-name keeps the system's own DNS path, including in full tunnel (the `localSubnets` bypass keeps a LAN resolver
-reachable). Routing *all* system DNS through the mesh on macOS would mean rewriting every network service's DNS
-servers, which is intrusive and easy to leave behind on a crash — not done, deliberately.
+Legacy: pre-pf versions wrote `/etc/resolver/idnet` (the only macOS form naming a non-53 port); nothing writes it
+anymore, but `MacNetConfig.RemoveResolver()` still deletes any leftover file during teardown and crash recovery.
 
 ## Configuration storage
 
@@ -205,7 +206,7 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
 
 ## MVP limits
 
-- **Needs root** (creates a utun, edits routes, writes `/etc/resolver`). Run as a root LaunchDaemon, or `sudo`.
+- **Needs root** (creates a utun, edits routes, manages `/etc/pf.conf`). Run as a root LaunchDaemon, or `sudo`.
 - The utun control socket is a **public-but-undocumented** kernel interface (stable 15+ years, used by
   wireguard-go/OpenVPN/ziti) — Apple gives no stability guarantee, so pin and test on the target OS versions
   (Sonoma/Sequoia, Apple Silicon). x64 Macs are not built (`osx-arm64` only).
@@ -213,4 +214,4 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   gateway (no NAT/forwarding) — that is the Linux node agent / server's job. `--exit-node` is refused with that
   reason and `state.exitNode` stays `false`.
 - No menu-bar status item; management is the web UI.
-- Only `*.idnet` is routed to the mesh resolver — see [Mesh DNS](#mesh-dns-etcresolveridnet).
+- Mesh DNS redirection needs a stub-resolver host and is installed only while per-domain exit-routing rules are active — see [Mesh DNS](#mesh-dns-pf-rdr-block).

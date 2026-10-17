@@ -7,7 +7,6 @@
     <File Path="scripts\build.ps1" />
     <File Path="scripts\deploy-client-exit.sh" />
     <File Path="scripts\deploy-client-node.sh" />
-    <File Path="scripts\deploy-desktop.sh" />
     <File Path="scripts\deploy-server.sh" />
     <File Path="scripts\install-service-macos.sh" />
     <File Path="scripts\install-service-linux.sh" />

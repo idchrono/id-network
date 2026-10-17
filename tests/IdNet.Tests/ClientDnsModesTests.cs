@@ -17,6 +17,7 @@ namespace IdNet.Tests;
 /// not a profile field). Settings tolerance, the DohClient pinning seam (recursion guard), no-plaintext-fallback, the
 /// provider-route owner, the local-exit exclusion, and the Engine's mode matrix end-to-end against a real
 /// CoordinationServer behind a recording platform (no root needed). The store itself is covered by RoutingSettingsTests.</summary>
+[Collection("engine-session")] // runs a real Engine that can log "exit-rules inert" to the process-wide AppLog — serialized with DnsCaptureIntegrationTests, which counts those lines (see its class comment)
 public sealed class ClientDnsModesTests
 {
     // ---- settings -------------------------------------------------------------------------------------------------------

@@ -27,13 +27,13 @@ public class PublicAddressTests
         => new(code) { Content = new StringContent(body, Encoding.UTF8, "text/plain") };
 
     [Fact]
-    public void Pin_Wins_Over_Observe_And_Http()
+    public async Task Pin_Wins_Over_Observe_And_Http() // xUnit1031: async — the refresh is awaited, never blocked on
     {
         var pa = PublicAddress.Create("203.0.113.9", new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.1"))));
         Assert.Equal("203.0.113.9", pa.Current);
         Assert.Equal("pin", pa.Source);
         pa.Observe(new IPEndPoint(IPAddress.Parse("203.0.113.7"), 1234));
-        pa.RefreshFromHttpAsync().GetAwaiter().GetResult();
+        await pa.RefreshFromHttpAsync();
         Assert.Equal("203.0.113.9", pa.Current);
         Assert.Equal("pin", pa.Source);
     }
@@ -50,7 +50,7 @@ public class PublicAddressTests
     }
 
     [Fact]
-    public void Observed_Accepts_Only_Public_Ipv4_And_Http_Beats_Observed()
+    public async Task Observed_Accepts_Only_Public_Ipv4_And_Http_Beats_Observed() // xUnit1031: awaited, not blocked on
     {
         var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.1"))));
         foreach (var bad in new[] { "10.1.2.3", "172.16.5.5", "192.168.1.1", "127.0.0.1", "169.254.1.1", "100.64.0.9" })
@@ -65,7 +65,7 @@ public class PublicAddressTests
         Assert.Equal("203.0.113.7", pa.Current);
         Assert.Equal("observed", pa.Source);
         Assert.Equal(1, changes);
-        pa.RefreshFromHttpAsync().GetAwaiter().GetResult();
+        await pa.RefreshFromHttpAsync();
         Assert.Equal("198.51.100.1", pa.Current); // the http result re-asserts over the observed one
         Assert.Equal("http", pa.Source);
     }
@@ -138,7 +138,7 @@ public class PublicAddressTests
     }
 
     [Fact]
-    public void UdpLoop_Reports_Every_Received_Endpoint_To_The_Hook()
+    public async Task UdpLoop_Reports_Every_Received_Endpoint_To_The_Hook() // xUnit1031: awaited teardown, no blocking task ops
     {
         // The Core side of the feature: every datagram on the server's UDP port reveals a client's public source —
         // even one that is not idnet traffic (the callback fires before parsing, dedupe lives in the detector).
@@ -164,6 +164,6 @@ public class PublicAddressTests
                 Assert.Equal(IPAddress.Loopback, seen[0].Address);
             }
         }
-        finally { server.DisposeAsync().GetAwaiter().GetResult(); }
+        finally { await server.DisposeAsync(); }
     }
 }

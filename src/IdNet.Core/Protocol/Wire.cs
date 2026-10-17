@@ -113,37 +113,4 @@ public static class Wire
         ushort port = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(1 + addrLen));
         return new IPEndPoint(ip, port);
     }
-
-    /// <summary>Encode a list of endpoints (for punch hints) as [count u8][ep...][ep...].</summary>
-    public static byte[] EncodeEndpoints(IReadOnlyList<IPEndPoint> eps)
-    {
-        using var ms = new MemoryStream();
-        ms.WriteByte((byte)Math.Min(eps.Count, 255));
-        foreach (var ep in eps.Take(255)) { var e = EncodeEndpoint(ep); ms.Write(e); }
-        return ms.ToArray();
-    }
-
-    public static List<IPEndPoint> DecodeEndpoints(ReadOnlySpan<byte> data)
-    {
-        var list = new List<IPEndPoint>();
-        if (data.Length < 1)
-        {
-            return list;
-        }
-
-        int count = data[0], off = 1;
-        for (int i = 0; i < count && off < data.Length; i++)
-        {
-            byte family = data[off];
-            int addrLen = family == 0 ? 4 : 16;
-            var ep = DecodeEndpoint(data.Slice(off, 1 + addrLen + 2));
-            if (ep is null)
-            {
-                break;
-            }
-
-            list.Add(ep); off += 1 + addrLen + 2;
-        }
-        return list;
-    }
 }

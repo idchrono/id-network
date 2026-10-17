@@ -211,15 +211,6 @@ public sealed class DesktopApp
         lanSubnets = p.LanSubnets ?? [], // plan exit-node-lan-access: the LAN CIDRs this peer's exit node advertises reaching (empty for non-gateways)
     };
 
-    /// <summary>One stored profile by id (null when unknown).</summary>
-    public Profile? FindProfile(string id)
-    {
-        lock (_gate)
-        {
-            return _profiles.FirstOrDefault(p => p.Id == id);
-        }
-    }
-
     public object GetProfiles()
     {
         lock (_gate)
@@ -499,7 +490,7 @@ public sealed class DesktopApp
         lock (_gate)
         {
             var id = ConnectionState.ProfileId;
-            desired = _profiles.FirstOrDefault(p => p.Id == id); // resolve under _gate, like FindProfile
+            desired = _profiles.FirstOrDefault(p => p.Id == id); // resolve under _gate
             if (desired is null)
             {
                 ConnectionState.Clear(); // the desired profile is gone — the desire dies with it
@@ -513,14 +504,6 @@ public sealed class DesktopApp
             ? "restart: restoring the previously active profile (desired connection state)"
             : $"restart: desired connect failed: {err} (staying up — fix it in the web ui)"); // the desire STANDS on failure — retry on the next restart
         return err;
-    }
-
-    public string? GetActiveProfileId()
-    {
-        lock (_gate)
-        {
-            return _activeId;
-        }
     }
 
     // ---- Per-peer access control (plan mesh-inter-device-access) ---------------------------

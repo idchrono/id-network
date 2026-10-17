@@ -47,8 +47,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     public sealed record ExitTrafficCounters(long TxBytes, long RxBytes);
 
-    public IReadOnlyDictionary<string, ExitTrafficCounters> GetExitTraffic() => new Dictionary<string, ExitTrafficCounters>(_exitTraffic);
-
     public IReadOnlyDictionary<string, ExitTrafficStats> GetExitTrafficForClient(string nodeIdHex)
     {
         var result = new Dictionary<string, ExitTrafficStats>();

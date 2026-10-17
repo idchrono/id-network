@@ -103,6 +103,5 @@ public static class Crypto
         return n;
     }
 
-    public static string ToHex(this ReadOnlySpan<byte> data) => Convert.ToHexString(data).ToLowerInvariant();
     public static string ToHex(this byte[] data) => Convert.ToHexString(data).ToLowerInvariant();
 }

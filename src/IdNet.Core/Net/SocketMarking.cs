@@ -12,13 +12,9 @@ public static class SocketMarking
 {
     private const int SolSocket = 1; // SOL_SOCKET
     private const int SoMark = 36;   // SO_MARK (Linux)
-    private const int SoBindToDevice = 25; // SO_BINDTODEVICE (Linux)
 
     [DllImport("libc", SetLastError = true)]
     private static extern int setsockopt(int sockfd, int level, int optname, ref int optval, uint optlen);
-
-    [DllImport("libc", SetLastError = true)]
-    private static extern int setsockopt(int sockfd, int level, int optname, byte[] optval, uint optlen);
 
     /// <summary>True when the mark was applied; false when it could not be (non-Linux, no CAP_NET_ADMIN, ...).</summary>
     public static bool TryMark(Socket socket, int mark, Action<string>? diag = null)
@@ -50,40 +46,6 @@ public static class SocketMarking
         catch (Exception ex)
         {
             diag?.Invoke($"SO_MARK failed: {ex.Message}");
-            return false;
-        }
-    }
-
-    /// <summary>Binds a socket to a specific network interface using SO_BINDTODEVICE (Linux). Returns true on success.</summary>
-    public static bool TryBindToDevice(Socket socket, string deviceName, Action<string>? diag = null)
-    {
-        if (!OperatingSystem.IsLinux())
-        {
-            diag?.Invoke("SO_BINDTODEVICE is Linux-only");
-            return false;
-        }
-        try
-        {
-            const BindingFlags NP = BindingFlags.NonPublic | BindingFlags.Instance;
-            object? raw = typeof(Socket).GetProperty("InternalSafeHandle", NP)?.GetValue(socket)
-                ?? typeof(Socket).GetField("_handle", NP)?.GetValue(socket);
-            if (raw is not SafeHandle sh || sh.IsInvalid)
-            {
-                diag?.Invoke("SO_BINDTODEVICE: could not resolve the socket handle");
-                return false;
-            }
-            int fd = checked((int)(nint)sh.DangerousGetHandle());
-            var nameBytes = System.Text.Encoding.ASCII.GetBytes(deviceName);
-            if (setsockopt(fd, SolSocket, SoBindToDevice, nameBytes, (uint)nameBytes.Length) != 0)
-            {
-                diag?.Invoke($"SO_BINDTODEVICE '{deviceName}' failed (errno {Marshal.GetLastWin32Error()}) — needs CAP_NET_RAW or root");
-                return false;
-            }
-            return true;
-        }
-        catch (Exception ex)
-        {
-            diag?.Invoke($"SO_BINDTODEVICE failed: {ex.Message}");
             return false;
         }
     }

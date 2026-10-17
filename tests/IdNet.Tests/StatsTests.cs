@@ -10,6 +10,7 @@ namespace IdNet.Tests;
 /// <summary>The desktop client's StatsStore, driven with a fake clock and a fake counter source (no engine, no
 /// network): the 6-second speed window, delta-once cumulative accounting, session records, control-link drops,
 /// and the on-disk persistence/roundtrip.</summary>
+[Collection("engine-session")] // runs a real Engine (capture path) — shares the process-wide AppLog with DnsCaptureIntegrationTests' line counts; serialized there to keep those windows noise-free
 public class StatsTests : IDisposable
 {
     private readonly string _dir;

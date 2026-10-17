@@ -398,8 +398,6 @@ public sealed class MeshNode : IAsyncDisposable
 
     public sealed record ExitTraffic(long TxBytes, long RxBytes);
 
-    public IReadOnlyDictionary<string, ExitTraffic> GetExitTraffic() => new Dictionary<string, ExitTraffic>(_exitTraffic);
-
     /// <summary>Anti-DPI obfuscation box for the UDP plane: seals outgoing datagrams when Options.Stealth is on, and ALWAYS
     /// opens sealed ones. Every member holds the network PSK, so a stealth-off node must still parse boxes — without it a
     /// sealed HsInit from a stealth member is silently dropped and the pair dead-ends ("unreachable" exit). Mixed

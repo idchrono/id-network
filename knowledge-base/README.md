@@ -45,7 +45,7 @@ src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client
 src/IdNet.Client.Droid/                 # .NET for Android client (VpnService, activities, own ProfileStore) — see its README.md
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
 scripts/
-  build.sh ui-build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh deploy-desktop.sh
+  build.sh ui-build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh
   deploy-client-exit.sh deploy-client-node.sh url-scheme.sh
   build.ps1 install-service-windows.ps1 url-scheme-windows.ps1   # Windows: cross-build (+wintun.dll), LocalSystem service, idnet:// scheme
 ```

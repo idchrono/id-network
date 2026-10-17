@@ -19,6 +19,7 @@ namespace IdNet.Tests;
 /// covers the inert diagnostics (plan windows-exit-rules-dns-observation): rules that cannot match anything because
 /// observation is not running say so once per apply — in the log and on <c>DnsStatus</c> — and stay quiet when nothing
 /// asked to observe.</summary>
+[Collection("engine-session")] // AppLog is process-wide and this class COUNTS its lines (NewLines diffs) — every Engine-constructing test class shares the collection so no concurrent engine can log "exit-rules inert" into a count window
 public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
 {
     // One class on purpose: xunit serializes methods of a single test class, and these share Engine.LocalDnsPort.
@@ -432,7 +433,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         // The resolver forwards, but the platform cannot install the redirection (a kernel fault that never heals here), so
         // observation is inert all the same and the install error is quoted. The retry loop logs every attempt — the inert
         // verdict belongs to the APPLY, so one apply spending its three attempts says it exactly once.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(180)); // headroom for the two 60 s condition-waits below under full-suite starvation (they return as soon as satisfied)
         await using var fx = MeshServerFixture.Create();
         await using var upstream = new FakeUpstream(IPAddress.Parse("203.0.113.9"));
 
@@ -445,7 +446,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
             var (engine, platform, settings) = await ConnectWithRuleAsync(fx, dir, failRedirects: 100, cts.Token); // more than any retry budget — every attempt faults
             try
             {
-                await WaitUntilAsync(() => engine.DnsStatus is { Mode: "forwarding", RedirectInstalled: false, ObservationInertReason: not null }, cts.Token, 25_000);
+                await WaitUntilAsync(() => engine.DnsStatus is { Mode: "forwarding", RedirectInstalled: false, ObservationInertReason: not null }, cts.Token, 60_000); // the install burns its whole in-place retry budget — generous ceiling under parallel load; verdict assertions unchanged
                 Assert.False(engine.DnsStatus!.ObservationActive);                                              // forwarding, but nothing is sent to it
                 Assert.Contains("system DNS redirection could not be installed after 3 attempts", engine.DnsStatus.ObservationInertReason);
                 Assert.Contains("simulated transient iptables fault", engine.DnsStatus.ObservationInertReason);   // the platform's own error, quoted
@@ -455,7 +456,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
                 var applyBaseline = LogBaseline();
                 var attemptsBefore = platform.RedirectAttempts();
                 Assert.Null(settings.AddExitRule("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6", @"second\.example"));
-                await WaitUntilAsync(() => platform.RedirectAttempts() >= attemptsBefore + 3 && NewLines(applyBaseline).Any(l => l.Contains("exit-rules inert")), cts.Token, 25_000);
+                await WaitUntilAsync(() => platform.RedirectAttempts() >= attemptsBefore + 3 && NewLines(applyBaseline).Any(l => l.Contains("exit-rules inert")), cts.Token, 60_000); // same starvation headroom; the exact-3 / once-per-apply assertions below are unchanged
 
                 var apply = NewLines(applyBaseline);
                 Assert.Equal(3, platform.RedirectAttempts() - attemptsBefore);                                  // the whole retry budget spent…

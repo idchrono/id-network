@@ -17,6 +17,7 @@ namespace IdNet.Tests;
 /// installed. End-to-end against a real CoordinationServer behind a recording platform (no root needed), in the
 /// <c>ClientDnsModesTests</c> style; the settings store itself is covered by RoutingSettingsTests, the API slot by
 /// DesktopWebApiTests.</summary>
+[Collection("engine-session")] // runs a real Engine (capture path) — shares the process-wide AppLog with DnsCaptureIntegrationTests' line counts; serialized there to keep those windows noise-free
 public sealed class MeshOnlyModeTests
 {
     [Fact]

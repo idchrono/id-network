@@ -219,14 +219,6 @@ public static class MacNetConfig
         "",
     ]);
 
-    /// <summary>Point <c>*.idnet</c> at the client's local resolver. Needs root (the client already is, for utun).
-    /// Throws with the underlying IO error — the caller logs it and keeps the tunnel up.</summary>
-    public static void InstallResolver(int localPort)
-    {
-        Directory.CreateDirectory(ResolverDir);
-        File.WriteAllText(ResolverPath, ResolverFile(localPort));
-    }
-
     /// <summary>Give <c>*.idnet</c> back to the system resolver (best effort, idempotent) — session teardown and
     /// crash recovery. Only ever removes the file this client writes.</summary>
     public static void RemoveResolver()

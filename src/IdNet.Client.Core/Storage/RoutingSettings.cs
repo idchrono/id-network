@@ -538,8 +538,6 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
     private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?, string?) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null, null);
 
-    public static List<string> Load(string path) => LoadAll(path).Item1;
-
     /// <summary>Persists the subnets (and optionally the DNS egress keys — the first-start migration's seed path) while
     /// preserving whatever advertised list, DNS choice, full-tunnel choice and exit-node block are already on disk
     /// (read-modify-write — only the migration calls this, but it must never wipe a configured value).</summary>

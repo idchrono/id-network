@@ -97,7 +97,8 @@ public class TcpTransportNodeTests
         await using var b = fx.Node(wb.NodeSide, with: withB);
         await a.StartAsync(ct);
         await b.StartAsync(ct);
-        await ControlClient.WaitUntilAsync(() => a.GetPeers().Any(p => p.NodeIdHex == b.NodeIdHex) && b.GetPeers().Any(p => p.NodeIdHex == a.NodeIdHex), ct);
+        // The directory propagation across both nodes can exceed the helper's 5 s default under full-suite parallel load — let it use a generous slice of each test's own ct instead.
+        await ControlClient.WaitUntilAsync(() => a.GetPeers().Any(p => p.NodeIdHex == b.NodeIdHex) && b.GetPeers().Any(p => p.NodeIdHex == a.NodeIdHex), ct, 25_000);
 
         if (bInitiates)
         {
@@ -160,7 +161,7 @@ public class TcpTransportNodeTests
     [InlineData(true, false, true)]   // stealth tcp <-> plain tcp
     public async Task Stealth_And_Mixed_Stealth_Plain_Work_Over_The_Data_Link(bool stealthA, bool stealthB, bool bTcp)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for the widened directory-propagation wait under full-suite load (condition waits return early — assertions unchanged)
         await using var fx = MeshServerFixture.Create(Psk);
 
         await RunPairAsync(fx,

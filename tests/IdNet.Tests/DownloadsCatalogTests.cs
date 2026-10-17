@@ -26,7 +26,7 @@ public class DownloadsCatalogTests
         File.WriteAllText(Path.Combine(dir, "manifest.json"), manifest.ToJson());
         foreach (var v in presentVersions)
         {
-            var entry = Assert.Single(manifest.Versions.Where(e => e.Version == v));
+            var entry = Assert.Single(manifest.Versions, e => e.Version == v); // xUnit2031: predicate overload — same single-match semantics
             var vdir = Path.Combine(dir, v);
             Directory.CreateDirectory(vdir);
             foreach (var a in entry.Artifacts)

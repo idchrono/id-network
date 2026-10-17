@@ -257,7 +257,7 @@ public class ReleasePublisherTests
     // ---- single-flight + re-publish -----------------------------------------------------------
 
     [Fact]
-    public void Concurrent_Publish_Second_Call_Fails_With_In_Progress_Error()
+    public async Task Concurrent_Publish_Second_Call_Fails_With_In_Progress_Error() // xUnit1031: awaited, not blocked on
     {
         var dir = TempDir();
         try
@@ -273,7 +273,7 @@ public class ReleasePublisherTests
             Assert.Throws<PublishInProgressException>(() => publisher.Publish(Stamp(2))); // a second publish cannot pass the gate
 
             publisher.Release.Set();
-            first.Wait(TimeSpan.FromSeconds(10));
+            await first.WaitAsync(TimeSpan.FromSeconds(10)); // same bounded wait, awaited (xUnit1031) — TimeoutException still fails an unfinished run
             Assert.False(publisher.Running); // the slot is released after the run
             Assert.True(Directory.Exists(Path.Combine(dir, Stamp(1)))); // and the first publish really completed
         }

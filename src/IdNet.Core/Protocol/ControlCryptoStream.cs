@@ -27,11 +27,11 @@ public sealed class ControlCryptoStream : Stream
 
     /// <summary>Server side: plaintext JSON starts with '{', a stealth frame cannot — the first received frame decides,
     /// and replies follow whatever mode the client chose. Old plain clients keep working untouched.</summary>
-    public static ControlCryptoStream ForServer(Stream inner, byte[] psk, Action<string>? diag = null) => new(inner, serverPsks: [psk], diag: diag);
-
-    /// <summary>Multi-network variant: a stealth first frame carries no network id (that would be its own fingerprint),
-    /// so the sniffer tries every hosted network's key until one opens it — ChaCha20-Poly1305 tags make false hits
-    /// cryptographically negligible. The stream then pins to whichever candidate authenticated.</summary>
+    /// <summary>Server side: plaintext JSON starts with '{', a stealth frame cannot — the first received frame decides,
+    /// and replies follow whatever mode the client chose. Old plain clients keep working untouched. Multi-network form:
+    /// a stealth first frame carries no network id (that would be its own fingerprint), so the sniffer tries every hosted
+    /// network's key until one opens it — ChaCha20-Poly1305 tags make false hits cryptographically negligible; the stream
+    /// then pins to whichever candidate authenticated.</summary>
     public static ControlCryptoStream ForServer(Stream inner, System.Collections.Generic.IReadOnlyList<byte[]> psks, Action<string>? diag = null) => new(inner, serverPsks: psks, diag: diag);
 
     private ControlCryptoStream(Stream inner, System.Collections.Generic.IReadOnlyList<byte[]>? serverPsks = null, Action<string>? diag = null) { _inner = inner; _serverPsks = serverPsks; _diag = diag; }

@@ -35,7 +35,7 @@ sources:
     title: Flag/env resolution (--dl, --dl-dir), holder + announcement wiring
   - id: deploy
     resource: scripts/deploy-server.sh
-    title: Legacy rsync publish (--clients, off by default) + --publish-clients local staging
+    title: Local release staging via --publish-clients DIR (remote rsync publish removed)
 ---
 
 # Purpose
@@ -96,7 +96,7 @@ Releases are published **in-process from the loopback admin UI** (plan release-u
 
 After every successful publish/delete the kernel fires its `onChanged` hook: `DownloadsState.Reload()` swaps the catalog snapshot (public endpoint + card + announcement see it immediately — no restart) and the holder's `Changed` event surfaces on `GET /api/events` as a `downloads` SSE record so an open card refetches (contract: [web-api-contract.md](../../server/web-api-contract.md)). All three write routes answer `503` until a `ReleasePublisher` is wired (the shipped server always wires it when `--dl` is on).
 
-**Legacy path (transition window):** `scripts/deploy-server.sh --clients` still builds + rsyncs + jq-merges the same layout — it is now **off by default** (`--no-clients` is an accepted no-op; a plain `deploy-server.sh vps` deploys the server binary only) and drops in v2. Two writers converge because both merge against disk and the catalog re-checks disk, but the UI is the publishing surface; `--publish-clients DIR` keeps only the build/staging role.
+**Legacy rsync publish — REMOVED:** the old `scripts/deploy-server.sh` remote-publish path (build + rsync of artifacts into the target's `<dl-dir>` with a jq-merged manifest) no longer exists, along with its flags; a plain `deploy-server.sh <host>` deploys the server binary only. The admin UI is now the single publishing surface: releases are staged locally by `scripts/build.sh` or `deploy-server.sh --publish-clients DIR` and uploaded through the Downloads card.
 
 **Rollback & retention:** the newest 3 version dirs survive a publish (name order = chronological; a re-deployed older stamp still survives, exactly like the script), so an older release stays listed on the index page and served from its direct URL — rolling back is the card's **delete** on the bad release (or publishing the older folder again). Remember clients never downgrade: only a stamp strictly newer than their own triggers an update offer, so already-updated clients ignore older announcements.
 

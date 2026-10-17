@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
 using IdNet.Core.Dns;
@@ -95,6 +96,7 @@ public class EmbeddedExitNodeTests : IDisposable
     }
 
     [Fact]
+    [UnsupportedOSPlatform("windows")] // the key-file 0600 assertion below is Unix-only (CA1416 context) — xunit runs this on Linux/macOS runners, where it executes normally
     public async Task Up_Path_Registers_The_Gateway_Advertises_The_Dns_Capability_And_Probes_NAT()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -424,9 +426,27 @@ public class EmbeddedExitNodeTests : IDisposable
 
         await runner.DisposeAsync(); // the node left the mesh; startup + watch both settled — nothing left to wait on
 
+        // The server processes PeerLeft asynchronously — under full-suite load it can land after DisposeAsync returns, so wait for it instead of reading a mid-flight snapshot.
+        await ControlClient.WaitUntilAsync(() => !server.GetDevices().Any(d => d.Name == "exit-node" && d.Online), cts.Token, 10_000);
         Assert.DoesNotContain(server.GetDevices(), d => d.Name == "exit-node" && d.Online); // clean PeerLeft, not a timeout eviction
-        // The blocked-test-port idiom round-trips: a fresh bind on the released port must succeed immediately.
-        using var rebind = new UdpClient(new IPEndPoint(IPAddress.Loopback, dnsPort));
+
+        // The blocked-test-port idiom round-trips: the DNS listener's socket is released asynchronously by DisposeAsync — wait for the port to actually free (bounded bind polling) instead of binding blind against a still-held socket.
+        UdpClient rebind;
+        var bindDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (true)
+        {
+            try
+            {
+                rebind = new UdpClient(new IPEndPoint(IPAddress.Loopback, dnsPort));
+                break; // the released port accepts a fresh bind — teardown has landed
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse && DateTime.UtcNow < bindDeadline)
+            {
+                await Task.Delay(50, cts.Token); // still held: poll again; past the deadline the exception propagates and names the contention
+            }
+        }
+
+        using var _rebind = rebind; // held to end of test — a fresh bind on the released port succeeds once teardown lands (assertion strength unchanged)
     }
 
     [Fact]

@@ -56,7 +56,7 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
 ./scripts/deploy-server.sh vps --firewall                    # also open the ports on ufw/firewalld (incl. the downloads port)
 ```
 
-- **Client artifact publishing is OFF by default** (plan release-upload-web-ui): a plain `deploy-server.sh <host>` deploys the server binary only and the target keeps serving whatever is already in its downloads dir. Releases are published from the **admin web UI's Downloads card** (reach it via `ssh -L 8787:127.0.0.1:8787 <host>`): pick the release folder produced by `scripts/build.sh` or by `deploy-server.sh --publish-clients DIR`, upload its whitelisted artifacts, and the server writes `<dl-dir>/<version>/`, merges + prunes `manifest.json`, and hot-reloads the catalog — no restart. `--publish-clients DIR` is the local staging/publishing mode (all desktop builds under ONE release stamp, newest-3 retention, `jq` required locally; `CLIENT_RIDS` narrows the RID set). `--clients` re-enables the **legacy rsync path** during the transition (it drops in v2); `--no-clients` is the default (an accepted no-op). `--dl [PORT]` / `--dl-dir DIR` set the endpoint port/dir forwarded to the installer; the unit gets `IDNET_DL=1 IDNET_DL_PORT=<port> IDNET_DL_DIR=<dir>` and serves artifacts publicly at `http://<host>:8789/downloads/` — **open `<dl-port>/tcp` in your cloud provider's firewall too** (`--firewall` covers local ufw/firewalld only). The newest 3 version dirs are kept; rollback = delete a release from the card (or publish an older retained folder again) — clients never auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md), [client self-update](../features/client-updates/client-self-update.md).
+- **Server deploys never publish client artifacts**: a plain `deploy-server.sh <host>` deploys the server binary only and the target keeps serving whatever is already in its downloads dir. Releases are published from the **admin web UI's Downloads card** (reach it via `ssh -L 8787:127.0.0.1:8787 <host>`): pick the release folder produced by `scripts/build.sh` or by `deploy-server.sh --publish-clients DIR`, upload its whitelisted artifacts, and the server writes `<dl-dir>/<version>/`, merges + prunes `manifest.json`, and hot-reloads the catalog — no restart. `--publish-clients DIR` is a local-only staging mode (all desktop builds under ONE release stamp into the dir you pick, newest-3 retention + merged manifest there; `jq` required locally; `CLIENT_RIDS` narrows the RID set) — it never touches the server. `--dl [PORT]` / `--dl-dir DIR` set the endpoint port/dir forwarded to the installer; the unit gets `IDNET_DL=1 IDNET_DL_PORT=<port> IDNET_DL_DIR=<dir>` and serves artifacts publicly at `http://<host>:8789/downloads/` — **open `<dl-port>/tcp` in your cloud provider's firewall too** (`--firewall` covers local ufw/firewalld only). The newest 3 version dirs are kept; rollback = delete a release from the card (or publish an older retained folder again) — clients never auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md), [client self-update](../features/client-updates/client-self-update.md).
 
 Or locally on the VPS: `sudo scripts/install-service-linux.sh server` (`-n/--dry-run` previews; re-running updates in
 place, and rewriting `/etc/sysctl.d/90-idnet.conf` is idempotent). The unit runs as a dedicated **`idnet`** system user
@@ -204,8 +204,8 @@ with a hint to import a fresh config. The default network's PSK still exists, bu
 Likewise, **containerization is removed**: `Dockerfile` / `Dockerfile.server`, `compose.yaml`, the entrypoint and
 `scripts/container.sh` are gone from the repo, along with the container deploys (`deploy-container.sh`,
 `deploy-client-container.sh`). The standalone binary deploy above is the only form. Hosts still running a container
-install migrate in place — server via section 2's migration note; client by re-running `deploy-desktop.sh` /
-`install-service-linux.sh desktop` (see below), which replaces the legacy `idnet-client.service`, moves its state from
+install migrate in place — server via section 2's migration note; client by re-running
+`install-service-linux.sh desktop` (see below; role deploys use `deploy-client-node.sh` / `deploy-client-exit.sh`), which replaces the legacy `idnet-client.service`, moves its state from
 `/var/lib/idnet-client` to `/root/.config/idnet` and reuses `/etc/idnet/client.json`.
 
 ## Notes & troubleshooting
@@ -251,7 +251,7 @@ the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`)
 
 ## Remote host permissions (sudo requirement)
 
-Every one-SSH deploy script (`deploy-server.sh`, `deploy-desktop.sh`, `deploy-client-node.sh`,
+Every one-SSH deploy script (`deploy-server.sh`, `deploy-client-node.sh`,
 `deploy-client-exit.sh`) installs a **systemd system unit**, so before it copies anything it probes the target:
 
 1. `systemctl` exists and `/run/systemd/system` is present (else `no systemd on <target>` — container hosts fail here),

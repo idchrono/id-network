@@ -54,8 +54,8 @@ if [[ -z "$BIN" ]]; then
   [[ -f "$repo_root/artifacts/$BIN_NAME" ]] && BIN="$repo_root/artifacts/$BIN_NAME"
 fi
 [[ -n "$BIN" && -x "$BIN" ]] || {
-  echo "error: '$BIN_NAME' not found in PATH or ./artifacts — install it first (scripts/deploy-desktop.sh)," >&2
-  echo "       or put the binary in PATH and re-run." >&2
+  echo "error: '$BIN_NAME' not found in PATH or ./artifacts — build it with scripts/build.sh," >&2
+  echo "       install it via sudo scripts/install-service-linux.sh desktop, or put the binary in PATH; then re-run." >&2
   exit 1
 }
 

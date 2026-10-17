@@ -457,7 +457,7 @@ public sealed class LocalExitRouterTests : IDisposable
             map.Record("other.net", [RuIp], 60); // a later change re-applies — no second burst of refusals (the flag stops it)
         }
         Assert.Equal(1, p.Count("add-subnet-FAILED")); // still one: the platform-level refusal is remembered for the whole session
-        Assert.Single(diag.Where(m => m.Contains("not supported on this platform"))); // ...and so is its log line — no flood on every map change
+        Assert.Single(diag, m => m.Contains("not supported on this platform")); // ...and so is its log line — no flood on every map change (xUnit2031: predicate overload)
     }
 
     [Fact]
