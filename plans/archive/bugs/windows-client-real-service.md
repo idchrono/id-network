@@ -1,11 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-18
 updated: 2026-10-18
 ---
 
 # Windows client: a real SCM service (exe dispatches, graceful stop, persistent auto-start)
+
+## Status: Completed (2026-10-18 — 6d85acd)
 
 ## Summary
 

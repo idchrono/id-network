@@ -19,14 +19,13 @@ _None open._
 
 ## Bugs
 
-| Name | Description | Blockers |
-|------|-------------|----------|
-| [Windows client: a real SCM service (exe dispatches, graceful stop, persistent auto-start)](bugs/windows-client-real-service.md) | The powershell-run.ps1 service never signals the SCM (7009/1053 at every start). Make the exe the service process (`--service` + service-args.json, graceful STOP via ClientHost stop seam). | Manual deployment-time checks: Start-Service Running, boot persistence, graceful Stop-Service, kill→recovery, real-install ACLs/token file; note the HIGH detect-changes rating (additive RunAsync seam) stands until human review. |
+_None open._
 
 ## Archive
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Windows client: a real SCM service (exe dispatches, graceful stop, persistent auto-start)](archive/bugs/windows-client-real-service.md) | bug | 2026-10-18 (6d85acd; remaining manual checks remain as deployment-time verification: live Start-Service, boot persistence, graceful stop, kill→recovery, real-install ACLs/token file; HIGH detect-changes rating on the additive RunAsync seam stands until human review) |
 | [Windows service installer: reinstall fails while the service is running (+ installer hardening)](archive/bugs/windows-service-installer-fixes.md) | bug | 2026-10-17 (8980a1a; remaining manual checks remain as deployment-time verification) |
 | [Client notices a new version only after reconnecting](archive/bugs/update-push-on-publish.md) | bug | 2026-10-17 (3a3bcc8; live publish→connected-client detection, browser instant-card check and old-build skip diag on real hardware remain as deployment-time verification) |
 | [DNS: two modes on every client (direct-doh \| system), mesh-DNS machinery removed](archive/features/dns-two-mode-unification.md) | feature | 2026-10-17 (8b0cbaa; remaining manual checks remain as deployment-time verification: Android on-device VPN+DoH, per-platform WAN captures, Windows busy-:53 degrade, old-gateway-build fallback, live-browser DNS card) |
