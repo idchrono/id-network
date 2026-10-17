@@ -4,48 +4,34 @@ using IdNet.Client.Platform;
 
 namespace IdNet.Client.Tunnel;
 
-/// <summary>The one owner of every DoH-provider route a client session installs (plan client-dns-modes, decisions 5 and 7):
-/// <list type="bullet">
-/// <item><b>direct-doh</b> on platforms without a per-socket escape (macOS, Windows — no SO_MARK): a host route per pinned
-/// provider IP out the physical interface, in either base — the /1 split would otherwise carry the DoH sockets into the TUN.
-/// Linux needs none (the socket mark escapes), so the engine never creates this helper there for direct-doh.</item>
-/// <item><b>tunnel-doh</b> in LOCAL-default (all platforms): an into-tunnel route per pinned IP — there is no catch-all, so
-/// the DoH sockets would otherwise leave directly. In TUN-default nothing is needed (the catch-all / split carries them),
-/// so the set follows the base live through <see cref="SetLocalDefault"/>.</item>
-/// </list>
-/// The pinned IPs are reported to <see cref="LocalExitRouter"/> as an exclusion set (<see cref="Owns"/>) for the whole session
-/// — independent of the base — so the two owners never add or remove the same route. Applied sets are mirrored to a state
+/// <summary>The one owner of every DoH-provider route a client session installs (plan client-dns-modes, decision 7):
+/// <b>direct-doh</b> on platforms without a per-socket escape (macOS, Windows — no SO_MARK): a host route per pinned
+/// provider IP out the physical interface — the /1 split would otherwise carry the DoH sockets into the TUN.
+/// Linux needs none (the socket mark escapes), so the engine never creates this helper there.
+/// The pinned IPs are reported to <see cref="LocalExitRouter"/> as an exclusion set (<see cref="Owns"/>) for the whole
+/// session, so the two owners never add or remove the same route. Applied sets are mirrored to a state
 /// file that <c>cleanup-routing</c> reads after a killed run. Failed adds stay out of "applied" and are retried on the next
-/// <see cref="Apply"/> (re-pin, base switch).</summary>
+/// <see cref="Apply"/> (re-pin).</summary>
 public sealed class DohProviderRoutes : IDisposable
 {
     /// <summary>The crash-recovery mirror's file name, next to local-exit-routes.json (one session at a time).</summary>
     public const string StateFileName = "doh-provider-routes.json";
 
     private readonly IClientPlatform _platform;
-    private readonly bool _direct; // true = direct-doh host routes; false = tunnel-doh into-tunnel routes (LOCAL-default only)
     private readonly string _statePath;
     private readonly Action<string> _diag;
 
     private readonly object _gate = new();
     private volatile HashSet<IPAddress> _pins = [];    // read lock-free by Owns (LocalExitRouter's apply thread)
-    private bool _localDefault;
     private HashSet<IPAddress> _applied = [];
     private bool _disposed;
 
-    /// <param name="direct">True for direct-doh (host routes out the physical NIC), false for tunnel-doh (into-tunnel routes in LOCAL-default).</param>
-    /// <param name="localDefault">The session's base at creation (LocalExitRouter's initial mode).</param>
-    public DohProviderRoutes(IClientPlatform platform, bool direct, bool localDefault, string statePath, Action<string> diag)
+    public DohProviderRoutes(IClientPlatform platform, string statePath, Action<string> diag)
     {
         _platform = platform;
-        _direct = direct;
-        _localDefault = localDefault;
         _statePath = statePath;
         _diag = diag;
     }
-
-    /// <summary>Which kind of route this owner installs (for logs/status).</summary>
-    public bool IsDirect => _direct;
 
     /// <summary>True when <paramref name="ip"/> is a pinned provider address — LocalExitRouter's exclusion predicate.</summary>
     public bool Owns(IPAddress ip) => _pins.Contains(ip);
@@ -65,16 +51,9 @@ public sealed class DohProviderRoutes : IDisposable
             }
 
             _pins = [.. pins];
-            foreach (var ip in _applied.Except(Wanted()).ToList()) { Remove(ip); _applied.Remove(ip); }
+            foreach (var ip in _applied.Except(_pins).ToList()) { Remove(ip); _applied.Remove(ip); }
             SaveState();
         }
-    }
-
-    /// <summary>The session's base flipped (LocalExitRouter.ModeChanged): tunnel-doh routes follow it.</summary>
-    public void SetLocalDefault(bool localDefault)
-    {
-        lock (_gate) { _localDefault = localDefault; }
-        Apply();
     }
 
     /// <summary>Converge the kernel on the wanted set: remove what is no longer wanted, add (or retry) the rest.</summary>
@@ -87,43 +66,26 @@ public sealed class DohProviderRoutes : IDisposable
                 return;
             }
 
-            var want = Wanted();
-            foreach (var ip in _applied.Except(want).ToList()) { Remove(ip); _applied.Remove(ip); }
-            foreach (var ip in want.Except(_applied).ToList())
+            foreach (var ip in _applied.Except(_pins).ToList()) { Remove(ip); _applied.Remove(ip); }
+            foreach (var ip in _pins.Except(_applied).ToList())
             {
                 try
                 {
-                    if (_direct)
-                    {
-                        _platform.AddDirectRoute(ip);
-                    }
-                    else
-                    {
-                        _platform.AddTunnelRoute(ip);
-                    }
+                    _platform.AddDirectRoute(ip);
                     _applied.Add(ip);
                 }
-                catch (Exception e) { _diag($"could not install a {(_direct ? "direct" : "tunnel")} route for the DoH provider {ip}: {e.Message} — retried on the next re-pin or routing-mode change"); }
+                catch (Exception e) { _diag($"could not install a direct route for the DoH provider {ip}: {e.Message} — retried on the next re-pin"); }
             }
 
             SaveState();
         }
     }
 
-    private HashSet<IPAddress> Wanted() => _direct || _localDefault ? [.. _pins] : []; // caller holds _gate
-
     private void Remove(IPAddress ip)
     {
         try
         {
-            if (_direct)
-            {
-                _platform.RemoveDirectRoute(ip);
-            }
-            else
-            {
-                _platform.RemoveTunnelRoute(ip);
-            }
+            _platform.RemoveDirectRoute(ip);
         }
         catch { /* best effort by contract */ }
     }
@@ -150,7 +112,7 @@ public sealed class DohProviderRoutes : IDisposable
         DeleteStateFile(_statePath);
     }
 
-    private sealed record State(IReadOnlyList<string> Direct, IReadOnlyList<string> Tunnel); // the LocalExitRouter shape — strings for a stable on-disk form
+    private sealed record State(IReadOnlyList<string> Direct); // strings for a stable on-disk form (the pre-2-mode shape also carried a Tunnel list — removed names are ignored on read)
 
     private void SaveState() // caller holds _gate
     {
@@ -165,7 +127,7 @@ public sealed class DohProviderRoutes : IDisposable
 
             var ips = _applied.Select(ip => ip.ToString()).ToList();
             var tmp = _statePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(_direct ? new State(ips, []) : new State([], ips)));
+            File.WriteAllText(tmp, JsonSerializer.Serialize(new State(ips)));
             File.Move(tmp, _statePath, overwrite: true); // atomic temp+rename like the other stores
         }
         catch (Exception e) { _diag($"could not persist the DoH provider route state: {e.Message}"); } // degrades only crash recovery
@@ -187,14 +149,6 @@ public sealed class DohProviderRoutes : IDisposable
                     if (IPAddress.TryParse(s, out var ip))
                     {
                         try { platform.RemoveDirectRoute(ip); } catch { /* best effort */ }
-                    }
-                }
-
-                foreach (var s in loaded?.Tunnel ?? [])
-                {
-                    if (IPAddress.TryParse(s, out var ip))
-                    {
-                        try { platform.RemoveTunnelRoute(ip); } catch { /* best effort */ }
                     }
                 }
             }

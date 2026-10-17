@@ -93,8 +93,10 @@ transcript(eA=00..1f, eB=01..20, sA=pubA)
 CipherState(key=42x32, counter 0) seal("idnet") =
   0000000000000000 || ct||tag → "000000000000000030028a4e69bbfcd0992cfae27ebf35980c5bebea4e"
 
-control Register JSON (exact bytes, discriminator first; Network is REQUIRED — a register without it is refused):
-  {"t":"register","NodeIdHex":"2397...ec017","PubKeyHex":"7a1a...8522","Hostname":"phone","Gateway":true,"Dns":false,"Network":"default","AuthMac":"3eb3...3f0d"}
+control Register JSON (exact bytes, discriminator first; Network is REQUIRED — a register without it is refused; no
+DNS fields since plan dns-two-mode-unification — a legacy `Dns` field from old peers parses harmlessly as an
+unknown-field skip):
+  {"t":"register","NodeIdHex":"2397...ec017","PubKeyHex":"7a1a...8522","Hostname":"phone","Gateway":true,"Network":"default","AuthMac":"3eb3...3f0d"}
 control Ping JSON: {"t":"ping"}
 
 data-link (token = 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff):

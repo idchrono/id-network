@@ -45,14 +45,10 @@ const string Usage = """
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
        --web-token TOKEN  UI token (default: generated and printed on start)
          --stealth          with --config: force anti-DPI obfuscation on
-        --exit-node        with --config: run this device as an EXIT NODE — it advertises internet exit to the
-                           network and enables forwarding + MASQUERADE for the overlay range, so other devices'
-                           traffic can leave the mesh through it (the network's routing rules in the server UI
-                            pick who uses it; with no policy it becomes the default exit). Needs root/CAP_NET_ADMIN.
-          --no-dns         with --exit-node: do NOT serve mesh DNS on this node — full-tunnel clients fall back to
-                           legacy plaintext :53 egress through its NAT (default: ON, provider in ~/.config/idnet/dns.json)
-        --doh-url PROVIDER  with --exit-node: the DoH provider foreign names are forwarded to — a preset
-                           (cloudflare | google | adguard) or an https URL; overrides dns.json. Default: cloudflare.
+         --exit-node        with --config: run this device as an EXIT NODE — it advertises internet exit to the
+                            network and enables forwarding + MASQUERADE for the overlay range, so other devices'
+                            traffic can leave the mesh through it (the network's routing rules in the server UI
+                             pick who uses it; with no policy it becomes the default exit). Needs root/CAP_NET_ADMIN.
       --auto-update ON|OFF  unattended self-updates: apply newer announced versions without asking (default OFF).
                            Overrides ~/.config/idnet/update-settings.json; env IDNET_AUTO_UPDATE sits between them.
       --transport UDP|TCP  data-plane transport for this run: tcp carries all mesh traffic over one TCP link to the

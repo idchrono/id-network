@@ -87,7 +87,7 @@ public sealed class MeshOnlyModeTests
             var st = engine.DnsStatus!;
             Assert.Equal("zone-only", st.Mode);
             Assert.False(st.RedirectInstalled);
-            Assert.Equal("gateway", st.DnsMode); // the EFFECTIVE mode reports the truth, not the stored wish
+            Assert.Equal("system", st.DnsMode); // the EFFECTIVE mode reports the truth, not the stored wish
             Assert.Empty(st.DohPinned!);
             Assert.Equal(0, platform.Count("dns-redirect"));
             Assert.Equal(0, platform.Count("add-direct"));
@@ -182,14 +182,14 @@ public sealed class MeshOnlyModeTests
         {
             CapturedDomainsPath = capturePath ?? TempFile(),
             DnsBindPort = TakeFreeUdpPort(),
-            DohRoutesStatePath = routesState,
+            DohProviderRoutesStatePath = routesState,
             LocalExitStatePath = TempFile(), // never the real client state dir
             ProviderHostResolver = _ => [Ip("203.0.113.53")],
-            DohClientFactory = (url, route, pins, diag) => { provider.Route = route; return new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, provider, route: route, pinnedAddresses: pins); },
+            DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, provider, pinnedAddresses: pins),
         };
     }
 
-    private static string? Connect(Engine engine, MeshServerFixture fx, bool meshOnly, ClientDnsMode mode = ClientDnsMode.Gateway, string? deviceName = null)
+    private static string? Connect(Engine engine, MeshServerFixture fx, bool meshOnly, ClientDnsMode mode = ClientDnsMode.System, string? deviceName = null)
     {
         var (cfg, _) = fx.Mint(name: deviceName);
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, deviceName, false,
@@ -235,7 +235,6 @@ public sealed class MeshOnlyModeTests
     {
         private int _requests;
         public int Requests => Volatile.Read(ref _requests);
-        public DohRoute Route;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -261,7 +260,7 @@ public sealed class MeshOnlyModeTests
         public void TeardownFullTunnel(TunnelRouting r) => Log("teardown-full-tunnel");
         public string? ExitNodeUnsupported => "not needed in this test";
         public void SetupExitNodeNat() => throw new NotSupportedException();
-        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null) => Log($"dns-redirect :{localPort}{(serverAddress is null ? "" : $" @{serverAddress}")}");
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => Log($"dns-redirect :{localPort}{(serverAddress is null ? "" : $" @{serverAddress}")}");
         public void TeardownDnsRedirect() => Log("teardown-dns-redirect");
         public string? LocalExitUnsupported => null;
         public void SetupLocalExitBase(TunnelRouting r) => Log("setup-local-exit-base");

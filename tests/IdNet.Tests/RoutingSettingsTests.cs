@@ -936,23 +936,23 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode); // a pre-move file has no DNS keys — the defaults apply…
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode); // a pre-move file has no DNS keys — the defaults apply…
             Assert.Equal("cloudflare", r.DohProvider);
             r.SetLocalSubnets(["10.9.8.0/24"]); // …and an unrelated save must not start writing them (old shape kept)
             var shape = File.ReadAllText(path);
             Assert.DoesNotContain("DnsMode", shape);
             Assert.DoesNotContain("DohProvider", shape);
 
-            Assert.Null(r.SetDns("tunnel-doh", "google"));
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, r.DnsMode);
+            Assert.Null(r.SetDns("direct-doh", "google"));
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode);
             Assert.Equal("google", r.DohProvider);
             var raw = File.ReadAllText(path); // once set, the keys land in the store's PascalCase shape…
-            Assert.Contains("\"DnsMode\":\"tunnel-doh\"", raw);
+            Assert.Contains("\"DnsMode\":\"direct-doh\"", raw);
             Assert.Contains("\"DohProvider\":\"google\"", raw);
             Assert.Contains("\"LocalSubnets\":[\"10.9.8.0/24\"]", raw); // …without disturbing the other slots
 
             using var reloaded = new RoutingSettings(path); // a fresh process reads the same choice back
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, reloaded.DnsMode);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, reloaded.DnsMode);
             Assert.Equal("google", reloaded.DohProvider);
         }
         finally
@@ -971,8 +971,8 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetDns("tunnel-doh", "google"));
-            Assert.Null(r.SetDns("system", null)); // no provider required — whatever is stored is kept, as for gateway
+            Assert.Null(r.SetDns("direct-doh", "google"));
+            Assert.Null(r.SetDns("system", null)); // no provider required — whatever is stored is kept
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
             Assert.Equal("google", r.DohProvider);
             var raw = File.ReadAllText(path);
@@ -1001,22 +1001,24 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetDns("gateway", null)); // a configured baseline
+            Assert.Null(r.SetDns("system", null)); // a configured baseline
 
-            Assert.Contains("unknown DNS mode", r.SetDns("split", null));       // strict mode parse…
+            Assert.Contains("unknown DNS mode 'split' — use direct-doh or system", r.SetDns("split", null)); // strict mode parse…
+            Assert.Contains("use direct-doh or system", r.SetDns("tunnel-doh", null));  // …removed names are refused with the same hint (plan dns-two-mode-unification)…
+            Assert.Contains("use direct-doh or system", r.SetDns("gateway", null));     // …both of them
             Assert.Contains("unknown DoH provider", r.SetDns(null, "ftp://nope/")); // …and the shared provider table both reject…
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, r.DnsMode); // …and a rejection changes nothing on disk or in memory
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);  // …and a rejection changes nothing on disk or in memory
             Assert.Equal("cloudflare", r.DohProvider);
 
-            Assert.Null(r.SetDns(" TUNNEL-DOH ", "https://dns.example/dns-query")); // a tolerant input lands canonical…
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, r.DnsMode);
+            Assert.Null(r.SetDns(" DIRECT-DOH ", "https://dns.example/dns-query")); // a tolerant input lands canonical…
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode);
             Assert.Equal("https://dns.example/dns-query", r.DohProvider);
-            Assert.Contains("\"DnsMode\":\"tunnel-doh\"", File.ReadAllText(path));
+            Assert.Contains("\"DnsMode\":\"direct-doh\"", File.ReadAllText(path));
 
             Assert.Null(r.SetDns(null, "   ")); // an explicit blank provider resets to the default…
             Assert.Equal("cloudflare", r.DohProvider);
             Assert.Null(r.SetDns(null, null));  // …and an all-absent write is a persisted no-op that keeps both slots
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, r.DnsMode);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode);
         }
         finally
         {
@@ -1035,8 +1037,38 @@ public class RoutingSettingsTests
         {
             File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"DnsMode":"nonsense","DohProvider":"ftp://x/"}""");
             using var r = new RoutingSettings(path);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode); // unknown → the default, never a crash
-            Assert.Equal("cloudflare", r.DohProvider);                            // unresolvable → the default preset
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode); // unknown → the default, never a crash
+            Assert.Equal("cloudflare", r.DohProvider);                          // unresolvable → the default preset
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("tunnel-doh")]
+    [InlineData("gateway")]
+    public void Stored_Removed_Dns_Names_Read_As_System_And_A_Save_Rewrites_Them(string removed) // plan dns-two-mode-unification
+    {
+        var path = TempPath();
+        try
+        {
+            // An old routing.json still carrying a removed mode name: it is not parseable, so the stored key reads as
+            // "never set" — the system default applies (with the provider slot untouched)…
+            File.WriteAllText(path, $$"""{"LocalSubnets":["10.9.8.0/24"],"DnsMode":"{{removed}}","DohProvider":"google"}""");
+            using var r = new RoutingSettings(path);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
+            Assert.Equal("google", r.DohProvider);
+
+            // …and the next save rewrites the file: the unparseable key is dropped entirely (the store's normalized shape).
+            r.SetLocalSubnets(["10.9.8.0/24"]);
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("DnsMode", raw);
+            Assert.Contains("\"DohProvider\":\"google\"", raw);
         }
         finally
         {
@@ -1063,7 +1095,9 @@ public class RoutingSettingsTests
             RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
 
             using var r = new RoutingSettings(routing);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.TunnelDoh, r.DnsMode);
+            // The ACTIVE profile's provider survives, but "tunnel-doh" is a removed name (plan dns-two-mode-unification) —
+            // it migrates as "not set", so the machine lands on the system default with the stored preset kept.
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
             Assert.Equal("adguard", r.DohProvider);
         }
         finally
@@ -1090,7 +1124,8 @@ public class RoutingSettingsTests
             RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
 
             using var r = new RoutingSettings(routing);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, r.DnsMode);
+            // The provider survives; the removed "gateway" name migrates as "not set" — the system default applies.
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
             Assert.Equal("google", r.DohProvider);
         }
         finally
@@ -1117,7 +1152,9 @@ public class RoutingSettingsTests
             using (var r = new RoutingSettings(routing))
             {
                 Assert.Equal(new[] { "172.16.0.0/12" }, r.LocalSubnets); // …so the subnets stay exactly as configured…
-                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, r.DnsMode); // …and only the missing DNS keys are merged in
+                // …and only the missing DNS keys are merged in — the removed "gateway" name carries no mode, so the
+                // system default applies with the legacy provider preset on top.
+                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
                 Assert.Equal("google", r.DohProvider);
             }
 
@@ -1175,7 +1212,9 @@ public class RoutingSettingsTests
                 accessRulesPath: TempPath("access"), routingPath: routing);
             try
             {
-                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, app.Routing.DnsMode); // the explicit choice survived the upgrade…
+                // The provider preset survived the upgrade; the removed "gateway" name migrates as "not set", so the
+                // system default applies (plan dns-two-mode-unification).
+                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, app.Routing.DnsMode);
                 Assert.Equal("google", app.Routing.DohProvider);
             }
             finally { app.Dispose(); }
@@ -1345,7 +1384,9 @@ public class RoutingSettingsTests
             using var r = new RoutingSettings(routing);
             Assert.False(r.FullTunnel); // the mesh-only choice survived the migration…
             Assert.True(r.MeshOnly);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.Gateway, r.DnsMode); // …while the DNS choice was merged in
+            // …while the DNS choice was merged in — the removed "gateway" name carries no mode, so the system
+            // default applies with the legacy provider preset on top (plan dns-two-mode-unification).
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
             Assert.Equal("google", r.DohProvider);
         }
         finally

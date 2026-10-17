@@ -3,10 +3,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
-using IdNet.Core.Dns;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
-using IdNet.Core.Protocol; // MeshPeer — the live directory provider handed to the mesh-DNS service
 using IdNet.Core.Tun;
 using IdNet.Server.Net; // GatewayIface — the exit host shape (NetConfig contract)
 
@@ -227,10 +225,9 @@ public sealed class ExitNodeState
 /// <summary>The mesh's internet exit running INSIDE the coordination process (plan server-embedded-exit-node step 2.2):
 /// a real <see cref="MeshNode"/> — device <c>exit-node</c> with its own keypair and TUN — that registers against the
 /// process's own <see cref="CoordinationServer"/> over loopback on the relay-only tcp data-link, advertises the gateway
-/// role (<c>PeerEntry.Gateway</c>) and the DNS capability (<c>ServesDns</c>), NATs members' traffic out the host's NIC
-/// and serves mesh DNS (<see cref="GatewayDns"/>) on its overlay IP:53. Launched unconditionally from Program.cs
+/// role (<c>PeerEntry.Gateway</c>) and NATs members' traffic out the host's NIC. Launched unconditionally from Program.cs
 /// Serve() — there is NO enable/disable path by plan decision. NEVER fatal: any failure (no
-/// /dev/net/tun, refused join, registration timeout, NAT or :53 bind trouble) degrades to a logged
+/// /dev/net/tun, refused join, registration timeout, NAT trouble) degrades to a logged
 /// <c>[exit-node]</c> state and coordination keeps running untouched.</summary>
 public sealed class EmbeddedExitNode : IAsyncDisposable
 {
@@ -246,15 +243,15 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
 
     public ExitNodeState State { get; } = new();
 
-    /// <summary>Raised by the overlay-IP watch AFTER a reassignment has been applied (state + mesh-DNS rebind settled) —
+    /// <summary>Raised by the overlay-IP watch AFTER a reassignment has been applied (state settled) —
     /// the web server's mesh listener follows it with a best-effort rebind (plan single-server-mesh-identity); the payload
     /// is the NEW address. Handlers run on the watch task and are isolated: a throwing handler is logged and skipped, the
     /// remaining handlers still run and the watch loop keeps polling either way.</summary>
     public event Action<IPAddress>? OverlayIpChanged;
 
     /// <summary>The exit node's wire identity (node id hex) once its bootstrap holds the identity — null before that
-    /// (bootstrap still in flight or failed). Program.cs's DNS-endpoint resolver reads it to derive the served endpoint
-    /// through <see cref="CoordinationServer.GatewayEndpointFor"/>; volatile because bootstrap runs on its own task.</summary>
+    /// (bootstrap still in flight or failed). Presence lookups and tests key on it; volatile because bootstrap runs on
+    /// its own task.</summary>
     public string? NodeIdHex => _nodeIdHex;
     private volatile string? _nodeIdHex;
 
@@ -267,9 +264,6 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
     private readonly Func<ITun> _createTun;
     private readonly bool _applyHostShape;          // false when the tun factory was overridden (tests): host routing is never touched then
     private readonly Action? _setupNat;             // host NAT (ExitNode.SetupNat); null when the tun factory was overridden — tests never touch iptables
-    private readonly Func<Func<IReadOnlyList<MeshPeer>>, GatewayDns>? _dnsFactory; // test seam: the mesh-DNS service built on a test port + scripted DoH, handed THIS node's live directory provider; null = the production one on :53
-    private readonly Func<IPAddress>? _dnsBind;     // test seam: where DNS binds (loopback in tests; production binds the overlay IP)
-    private readonly string _providerUrl;
     private readonly TimeSpan _registrationTimeout;
     private readonly CancellationTokenSource _cts = new();
 
@@ -277,47 +271,34 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
     private Task? _watch;                           // the overlay-IP reassignment loop (assigned once the node is up; cancelled via _cts)
     private volatile MeshNode? _node;               // set once constructed, disposed in DisposeAsync (MeshNode does not dispose the tun)
     private ITun? _tun;                             // owned from creation on: our device to close alongside the node
-    private GatewayDns? _gwDns;                     // owned from construction on: stopped + disposed alongside the node
-    private volatile bool _dnsEnabled;              // false once a bind failure degraded us out of mesh DNS (the capability withdrawn)
     private int _disposed;                          // 0/1 via Interlocked — Serve()'s finally and test teardown can both reach DisposeAsync
 
-    private EmbeddedExitNode(Action<string>? log, Action<string>? nodeDiag, Func<ITun> createTun, bool applyHostShape, Action? setupNat,
-        Func<Func<IReadOnlyList<MeshPeer>>, GatewayDns>? dnsFactory, Func<IPAddress>? dnsBind, string providerUrl, TimeSpan registrationTimeout)
+    private EmbeddedExitNode(Action<string>? log, Action<string>? nodeDiag, Func<ITun> createTun, bool applyHostShape, Action? setupNat, TimeSpan registrationTimeout)
     {
         _log = log; _nodeDiag = nodeDiag; _createTun = createTun; _applyHostShape = applyHostShape; _setupNat = setupNat;
-        _dnsFactory = dnsFactory; _dnsBind = dnsBind; _providerUrl = providerUrl; _registrationTimeout = registrationTimeout;
+        _registrationTimeout = registrationTimeout;
     }
 
     /// <summary>Launches the embedded exit node and returns immediately (bootstrap + registration run in background):
     /// load-or-create the identity through <see cref="ExitNodeIdentity.TryLoadOrCreate"/>, take the hosted network's
     /// PSK from the networks store, join our own server over loopback with <see cref="DataTransport.Tcp"/>, then apply
-    /// host shape, NAT and mesh DNS once the overlay IP is up. Never throws: expected failures land as Disabled + a
+    /// host shape and NAT once the overlay IP is up. Never throws: expected failures land as Disabled + a
     /// logged reason.</summary>
     /// <param name="log">Lifecycle lines ([exit-node]) — always on in production.</param>
     /// <param name="nodeDiag">MeshNode's own event diag — verbose-gated by the caller, like every other [diag] sink.</param>
-    /// <param name="dohUrl">The DoH provider foreign names are forwarded to (a preset name or URL, resolved through
-    /// <see cref="DohProviders"/>); null = the default preset. The --doh-url/env wiring lives in the call site.</param>
     /// <param name="tunFactoryOverride">Test seam: supplies the tun instead of <c>LinuxTun("idnetE%d")</c> AND skips host
     /// shape AND NAT entirely, so CI never touches host routing. Production passes null.</param>
     /// <param name="natSetupOverride">Test seam: invoked instead of <see cref="ExitNode.SetupNat"/> after the overlay IP
     /// is up; null = the real setup when host shape applies (never under a tun override). Lets tests probe the NAT step.</param>
-    /// <param name="dnsFactoryOverride">Test seam: builds the mesh-DNS service (a test port + scripted DoH provider);
-    /// the runner hands it THIS node's live directory provider (<c>node.GetPeers()</c>) so a test's zone can be the
-    /// embedded node's real view; null = <c>new GatewayDns(...)</c> bound to the overlay IP:53. Tests never take port 53.</param>
-    /// <param name="dnsBindOverride">Test seam: where the DNS listener binds (loopback in tests; production binds the
-    /// overlay IP — a CI host holds no such address). Null in production.</param>
     /// <param name="registrationTimeout">Test seam: shrinks the 15 s overlay-IP budget so refused/timeout cases settle
     /// fast; null = the engine's budget.</param>
     public static EmbeddedExitNode Launch(ClientStore clients, string dataDir, NetworkStore networks, int serverTcpPort, int serverUdpPort,
-        Action<string>? log = null, Action<string>? nodeDiag = null, string? dohUrl = null,
-        Func<ITun>? tunFactoryOverride = null, Action? natSetupOverride = null,
-        Func<Func<IReadOnlyList<MeshPeer>>, GatewayDns>? dnsFactoryOverride = null, Func<IPAddress>? dnsBindOverride = null, TimeSpan? registrationTimeout = null)
+        Action<string>? log = null, Action<string>? nodeDiag = null,
+        Func<ITun>? tunFactoryOverride = null, Action? natSetupOverride = null, TimeSpan? registrationTimeout = null)
     {
         var applyHostShape = tunFactoryOverride is null;
         var runner = new EmbeddedExitNode(log, nodeDiag, tunFactoryOverride ?? DefaultTun, applyHostShape,
             natSetupOverride ?? (applyHostShape ? ExitNode.SetupNat : null),
-            dnsFactoryOverride, dnsBindOverride,
-            DohProviders.Resolve(dohUrl) ?? DohProviders.DefaultUrl,
             registrationTimeout ?? DefaultRegistrationTimeout);
         runner._startup = Task.Run(() => runner.RunAsync(clients, dataDir, networks, serverTcpPort, serverUdpPort)); // RunAsync catches everything — no unobserved fault path
         return runner;
@@ -340,7 +321,7 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
                 return;
             }
 
-            _nodeIdHex = identity.NodeIdHex; // published before any registration: Program.cs's endpoint resolver keys GatewayEndpointFor on it
+            _nodeIdHex = identity.NodeIdHex; // published before any registration: presence lookups and tests key on it
 
             var psk = networks.Snapshot().Psk; // the one hosted network's PSK — the MAC + stealth key this node proves itself with
             if (psk.Length == 0)
@@ -357,8 +338,7 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
                 ServerUdp: new IPEndPoint(IPAddress.Loopback, udpPort),        // unused while the tcp data-link holds; WhoAmI probing stays silent on this transport (MeshNode.WhoAmILoopAsync skips it under Tcp)
                 Transport: DataTransport.Tcp,                                  // relay-only frames through our own server — the endpoint must never be direct-targetable, and peers skip loopback candidates (plan decision)
                 AdvertiseGateway: true,                                        // THE exit role: the directory advertises us as the mesh's internet gateway
-                ServeDns: true,                                                // mesh DNS rides the gateway role until a bind failure withdraws it (SetServeDns(false) below)
-                FullTunnel: false,                                             // never a default route / DNS from here — the blackholing guard: this node FORWARDS, it does not route itself
+                FullTunnel: false,                                             // never a default route from here — the blackholing guard: this node FORWARDS, it does not route itself
                 Stealth: false,                                                // PINNED (plan's implementation-time check): PLAIN. The node only ever speaks to our own server over loopback (control + tcp data-link, relay-only, never direct-targetable), so there is no public wire of its own to obfuscate. The PSK box every MeshNode holds and dual-parses (MeshNode: "parse always; sealing is gated by Options.Stealth") is what keeps a stealth member interoperating with a plain gateway: its sealed HsInit/data frames are relayed VERBATIM and opened here, and this node's plain replies are opened by the member (the control channel likewise sniffs per connection — ControlCryptoStream.ForServer). Pinned by EmbeddedExitNodeTests.
                 NetworkId: NetworkInfo.DefaultNetworkId, Name: identity.Name, Diag: _nodeDiag));
             _node = node;
@@ -404,35 +384,12 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
                 }
             }
 
-            // Mesh DNS (Engine.PumpAsync recipe): the capability already rode the registration; bind for real now that the
-            // overlay IP is up. A failure degrades per the client's plan decision 4 — withdraw the capability via
-            // re-registration and keep exit egress. The zone source is this node's LIVE directory view, in production
-            // and through the test seam alike (the seam receives the same provider the production build would).
-            Func<IReadOnlyList<MeshPeer>> peers = () => node.GetPeers();
-            var gw = _dnsFactory?.Invoke(peers) ?? new GatewayDns(_providerUrl, peers, _log, self: () => (node.RegisteredName, node.OverlayIp));
-            _gwDns = gw;
-            var bindTo = _dnsBind?.Invoke() ?? ip;
-            try
-            {
-                gw.Start(bindTo);
-                _dnsEnabled = true;
-                _log?.Invoke($"[exit-node] mesh dns ON at {bindTo}:{gw.Port} — *.idnet from the directory, foreign names via DoH to {gw.ProviderUrl}");
-            }
-            catch (Exception ex)
-            {
-                _log?.Invoke($"[exit-node] could not bind mesh dns at {bindTo}:{gw.Port} ({ex.Message}) — continuing WITHOUT mesh DNS; re-advertising the registration without the capability so clients fall back");
-                _dnsEnabled = false;  // no retry (the port is taken or we lack permission) — exit egress stays
-                node.SetServeDns(false);
-                node.ForceReconnect(); // re-register: the directory must reflect Dns=false, not a dead listener
-            }
-
+            // Client Engine's IP-reassignment discipline: a server restart resets its IP allocator, so a later registration
+            // may hand out a NEW overlay IP. The watch below re-applies the host shape and raises OverlayIpChanged so the
+            // web mesh listener follows the reassignment —
+            // it lives for the node's lifetime on its own task (Startup settles first, dispose cancels the watch via _cts).
             State.SetUp(ip); // the status surface (step 2.3) reads this
             _log?.Invoke($"[exit-node] exit node up at {ip}");
-
-            // Client Engine's IP-reassignment discipline: a server restart resets its IP allocator, so a later registration
-            // may hand out a NEW overlay IP. The watch below re-applies the host shape and re-binds DNS so the directory
-            // endpoint stays truthful, and raises OverlayIpChanged so the web mesh listener follows the reassignment —
-            // it lives for the node's lifetime on its own task (Startup settles first, dispose cancels the watch via _cts).
             _watch = Task.Run(() => WatchIpAsync(node, tun, ip), _cts.Token);
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -446,7 +403,7 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
     }
 
     /// <summary>The Engine.PumpAsync watch loop: every <see cref="IpPollInterval"/> recheck the assigned IP; on a
-    /// reassignment re-apply the host shape, re-bind mesh DNS and raise <see cref="OverlayIpChanged"/> (the web mesh
+    /// reassignment re-apply the host shape and raise <see cref="OverlayIpChanged"/> (the web mesh
     /// listener's hook). Exits when cancelled. Never sets Disabled: a live
     /// session with a moved IP is a reconfiguration, not a loss of service.</summary>
     private async Task WatchIpAsync(MeshNode node, ITun tun, IPAddress configuredIp)
@@ -475,24 +432,7 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
                     State.SetUp(cur);
                     _log?.Invoke($"[exit-node] overlay IP reassigned: {tun.Name} = {cur}/{NetConfig.Prefix(node.OverlaySubnet)}");
 
-                    var bindTo = _dnsBind?.Invoke() ?? cur;
-                    if (_dnsEnabled && bindTo != (_gwDns?.BindAddress ?? bindTo))
-                    {
-                        try
-                        {
-                            _gwDns?.Start(bindTo);
-                            _log?.Invoke($"[exit-node] mesh dns rebound to {bindTo}:{_gwDns?.Port} after the overlay-IP change");
-                        }
-                        catch (Exception e2)
-                        {
-                            _log?.Invoke($"[exit-node] could not rebind mesh dns to {bindTo} ({e2.Message}) — mesh DNS down; re-advertising without the capability so clients fall back");
-                            _dnsEnabled = false; // Engine's rule: no further retries within the session
-                            node.SetServeDns(false);
-                            node.ForceReconnect(); // re-register so the directory reflects the withdrawn capability; exit egress stays
-                        }
-                    }
-
-                    RaiseOverlayIpChanged(cur); // the web mesh listener follows the reassignment (best-effort — see the event) — last, after the state + dns handling it depends on
+                    RaiseOverlayIpChanged(cur); // the web mesh listener follows the reassignment (best-effort — see the event)
                     configured = cur; // baseline refresh, Engine.ConfiguredIp discipline — the next poll compares against the APPLIED address (a failed apply above skips this, so it retries)
                 }
                 catch (Exception e)
@@ -541,8 +481,8 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
         startTask.Exception?.Flatten().InnerExceptions.FirstOrDefault(e => e is not OperationCanceledException)?.Message;
 
     /// <summary>Stops the exit node with the process (Program.cs Serve()'s shutdown path, alongside web/server):
-    /// cancel the watch + registration loops, wait for startup to settle, close control + data-link sockets, stop the
-    /// DNS listener and close our tun device. Idempotent; best-effort all the way down.</summary>
+    /// cancel the watch + registration loops, wait for startup to settle, close control + data-link sockets and close
+    /// our tun device. Idempotent; best-effort all the way down.</summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -557,11 +497,6 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
         if (node is not null)
         {
             try { await node.DisposeAsync().ConfigureAwait(false); } catch { /* closing on the way down — nothing left to do about it */ } // closes control socket → server sees us leave cleanly
-        }
-
-        if (_gwDns is { } gw)
-        {
-            try { await gw.DisposeAsync().ConfigureAwait(false); } catch { /* best effort — the port may already be gone */ }
         }
 
         var tun = _tun;     // ours, never MeshNode's: close it here or the kernel device leaks until process exit

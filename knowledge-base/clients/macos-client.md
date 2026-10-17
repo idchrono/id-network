@@ -1,10 +1,10 @@
 ---
 type: Component
 title: macOS client (idnet-client-mac)
-description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, pf-based mesh DNS redirection, launchd service mode, and the same web UI as the Linux client.
+description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, pf-based DNS redirection for the direct-doh mode, launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 ---
 
 # macOS client (`idnet-client-mac`) — architecture
@@ -110,25 +110,29 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
   the tunnel up without full-tunnel routing and logs it. The other values are passed in `TunnelRouting`, captured
   at connect and at teardown.
 
-## Mesh DNS (pf rdr block)
+## DNS (pf rdr block)
 
 The shared engine runs a local resolver (`DnsServer` on `127.0.0.1:15353`, `Engine.LocalDnsPort`) that answers
-`*.idnet` from the live mesh peers and forwards everything else to the server's DNS policy endpoint. Linux points the host at it with an
-`IDNETDNS` iptables REDIRECT chain; macOS has no iptables, so the client manages a marker-delimited block in
-**`/etc/pf.conf`** (`PfDnsRedirect`) — the pf twin of that chain:
+`*.idnet` from the live mesh peers. What happens to every other name is the machine-wide
+[client DNS mode](../features/system-dns/client-dns-modes.md):
+
+- **`system` (default)** — the resolver stays zone-only and the host's DNS is untouched; `*.idnet` answers only if
+  you query the loopback resolver directly.
+- **`direct-doh`** — the resolver forwards foreign names over DoH from this machine's own connection (pinned
+  provider, no plain-UDP fallback), and macOS has no iptables, so the client manages a marker-delimited block in
+  **`/etc/pf.conf`** (`PfDnsRedirect`) — the pf twin of the Linux `IDNETDNS` chain — to point apps' DNS at it:
 
 ```
-rdr pass out proto { udp, tcp } from not 127.0.0.2 to 127.0.0.0/8 port 53 -> 127.0.0.1 port <localPort>
+rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port <localPort>
 ```
 
-One rule captures every loopback-bound DNS query (apps asking the OS stub resolver — macOS always fronts DNS with
-mDNSResponder at `127.0.0.53`) and redirects it to the local resolver, with no resolv.conf surgery (mDNSResponder
-regenerates that file on network churn; a pf rule survives it). Loop avoidance is by **sender**, not socket mark:
-Darwin has no `SO_MARK`, so the block excludes the forwarding resolver's dedicated source (`DnsServer.UpstreamSource`);
-the stub daemon's own upstream queries go to real DNS and never match a loopback-destination rule. Only stub-resolver
-hosts are supported — where `/etc/resolv.conf` lists real servers directly there is no sender to exclude, so that case
-is refused by name. The block is installed while per-domain exit-routing rules are active and removed on disconnect
-and by `cleanup-routing`.
+  One rule captures every loopback-bound DNS query (apps asking the OS stub resolver — macOS always fronts DNS with
+  mDNSResponder at `127.0.0.53`) and redirects it to the local resolver, with no resolv.conf surgery (mDNSResponder
+  regenerates that file on network churn; a pf rule survives it). Loop avoidance needs no clause at all now: the
+  resolver sends nothing to udp/53 (its only egress is DoH on 443), so nothing of ours can match the rule and loop
+  back — the old `from not 127.0.0.2` sender exclusion died with the forwarding resolver, and with it the old
+  stub-resolver-host restriction (the rule now works on any host). Every direct-doh failure degrades the session to
+  `system` with a loud log line. The block is removed on disconnect and by `cleanup-routing`.
 
 Legacy: pre-pf versions wrote `/etc/resolver/idnet` (the only macOS form naming a non-53 port); nothing writes it
 anymore, but `MacNetConfig.RemoveResolver()` still deletes any leftover file during teardown and crash recovery.
@@ -214,4 +218,4 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   gateway (no NAT/forwarding) — that is the Linux node agent / server's job. `--exit-node` is refused with that
   reason and `state.exitNode` stays `false`.
 - No menu-bar status item; management is the web UI.
-- Mesh DNS redirection needs a stub-resolver host and is installed only while per-domain exit-routing rules are active — see [Mesh DNS](#mesh-dns-pf-rdr-block).
+- The pf DNS redirect is installed only while the DNS mode is `direct-doh` (removed on degrade/disconnect); no host-shape restriction remains — see [DNS](#dns-pf-rdr-block).

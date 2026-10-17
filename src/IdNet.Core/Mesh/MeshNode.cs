@@ -59,15 +59,12 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="PingInterval">Optional shrink of the control-heartbeat cadence (plan client-web-ui-server-ping) for tests
     /// that force heartbeats quickly — the heartbeat-pong RTT snapshot rides those pings. Null = the unchanged 15 s default;
     /// production behaviour stays byte-identical.</param>
-    /// <param name="SteerDns">Full-tunnel DNS steering switch (plan client-dns-system-mode), companion to FullTunnel. True
-    /// (default) rewrites :53 queries to the selected Dns-capable exit node; false leaves them untouched so they ride the
-    /// tunnel as ordinary packets to the exit peer. No effect outside full-tunnel mode.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = false,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
-        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null, bool ServeDns = false,
+        string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null,
         Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
-        TimeSpan? PingInterval = null, bool SteerDns = true);
+        TimeSpan? PingInterval = null);
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -259,32 +256,6 @@ public sealed class MeshNode : IAsyncDisposable
     /// PeerLeft from the server = left(false). Endpoint-only refreshes do NOT fire this. Carries the device hostname for display.</summary>
     public event Action<MeshPresence>? PeerPresenceChanged;
 
-    /// <summary>The DNS endpoint the server told us to use for this network (plan server-controlled-dns): seeded
-    /// from <c>Registered.Dns</c> at every (re)registration and updated by <see cref="DnsPolicy"/> frames.
-    /// Null = the server serves no DNS here (old server, DNS disabled, or no exit node) — the host app keeps its
-    /// previous behaviour (no redirection). Read any time.</summary>
-    public DnsEndpoint? Dns { get; private set; }
-
-    /// <summary>Raised from the control thread when the DNS policy changes (a new endpoint, or DNS switched off).
-    /// Fires only on an actual value change — a (re)registration with the same endpoint is silent. Subscribers must
-    /// marshal; the host applies the new endpoint to its local DNS plumbing (hot-swap of the resolver's upstream,
-    /// platform DNS redirection on/off).</summary>
-    public event Action<DnsEndpoint?>? DnsPolicyChanged;
-
-    /// <summary>Applies a DNS policy (registration seed or DnsPolicy frame): stores it and fires
-    /// <see cref="DnsPolicyChanged"/> when the value actually changed. Control thread.</summary>
-    private void SetDnsPolicy(DnsEndpoint? endpoint)
-    {
-        if (Equals(Dns, endpoint))
-        {
-            return; // (re)registrations repeat the policy most of the time — no event for a no-op
-        }
-
-        Dns = endpoint;
-        Diag?.Invoke(endpoint is null ? "dns: policy — the server no longer serves DNS for this network" : $"dns: policy — point DNS at {endpoint.Ip}:{endpoint.Port}");
-        DnsPolicyChanged?.Invoke(endpoint);
-    }
-
     /// <summary>The client-artifact announcement published by the coordination server (plan client-auto-update): seeded from
     /// <c>Registered.Update</c> at every (re)registration. Null = the server publishes no artifacts (downloads disabled or none
     /// uploaded — old servers omit the field). Read any time; the host app feeds it to its update service.</summary>
@@ -384,12 +355,6 @@ public sealed class MeshNode : IAsyncDisposable
         return true;
     }
 
-    /// <summary>The DNS capability advertised in this node's Register frame (plan gateway-doh-dns): true while the host
-    /// serves mesh DNS on its overlay IP with DoH egress. Flipped at runtime via <see cref="SetServeDns"/> when that
-    /// service comes up or goes away — the next registration carries the new value.</summary>
-    private volatile bool _serveDns;
-
-
     /// <summary>Raised when the set of available gateways changes or the active gateway switches. Carries the current
     /// list of gateway peers and the node id of the one currently selected for routing (null when none available).</summary>
     public event Action<IReadOnlyList<MeshPeer>, string?>? GatewaySelectionChanged;
@@ -416,7 +381,6 @@ public sealed class MeshNode : IAsyncDisposable
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
         RegisteredName = string.IsNullOrWhiteSpace(opt.Name) ? System.Net.Dns.GetHostName() : opt.Name!.Trim(); // the hostname we register under — also what our own local zone answers for us (plan resolver-self-name-nxdomain)
         _dnsServers = opt.DnsServers;
-        _serveDns = opt.ServeDns && opt.AdvertiseGateway; // the capability is meaningless without exit service — never advertise it alone
         _preferredGatewayNodeId = opt.PreferredGatewayNodeId;
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         if (opt.PingInterval is { } pi) { _pingInterval = pi; } // test knob (same pattern as KeepaliveInterval) — tests force heartbeats quickly; production keeps the 15 s default
@@ -447,7 +411,6 @@ public sealed class MeshNode : IAsyncDisposable
         public IPAddress? OverlayIp;
         public string Hostname = "";                      // device name from the directory (display label)
         public bool IsGateway;                            // peer advertises internet exit (full-tunnel target)
-        public volatile bool ServesDns;                   // gateway serves mesh DNS on its overlay IP with DoH egress (plan gateway-doh-dns) — the steering rule's gate
         public string? ClientVersion;                     // peer's app build stamp from the directory (diagnostics only)
 
         // LAN subnets this gateway advertises reaching (plan exit-node-lan-access): same copy-on-write pattern as Endpoints —
@@ -576,11 +539,10 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
-        SetDnsPolicy(reg.Dns); // seed the DNS policy from the registration (a pre-DNS server omits it -> null)
         SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (an old / downloads-off server omits it -> null)
         foreach (var p in reg.Peers)
         {
-            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion, p.Dns, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
+            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
         }
     }
 
@@ -599,7 +561,7 @@ public sealed class MeshNode : IAsyncDisposable
         _activeTransport = (int)(tcp ? DataTransport.Tcp : DataTransport.Udp);
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null, bool servesDns = false, IReadOnlyList<string>? lanSubnets = null)
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanSubnets = null)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
         // A placeholder created by a racing TUN-path lookup (empty pubkey — handshake impossible) must adopt the real
@@ -633,7 +595,6 @@ public sealed class MeshNode : IAsyncDisposable
             peer.IsGateway = false;
             _gateways.TryRemove(nodeIdHex, out _);
         }
-        peer.ServesDns = servesDns && gateway; // same authority as IsGateway — and meaningless for non-gateways (old peers omit it -> false)
         peer.LanSubnets = gateway && lanSubnets is not null ? [.. lanSubnets] : []; // plan exit-node-lan-access: same authority as IsGateway — a demoted or old peer advertises nothing from this moment on
         if (!string.IsNullOrEmpty(clientVersion))
         {
@@ -691,23 +652,6 @@ public sealed class MeshNode : IAsyncDisposable
         if (ip is null)
         {
             return;
-        }
-
-        // DNS steering (plan gateway-doh-dns): in full-tunnel mode, when the selected exit node serves mesh DNS with DoH
-        // egress, rewrite :53 queries to that gateway's overlay IP and send them straight there. Source address/port are
-        // preserved so replies match the resolver socket; no port rewriting — the gateway answers on 53. Packets addressed
-        // to a known member (dst in the directory) and everything non-UDP/fragmented/non-DNS fall through untouched below,
-        // as does every query when the selected node lacks the capability (legacy plaintext path) or when steering is
-        // switched off (Options.SteerDns = false, plan client-dns-system-mode: queries ride the tunnel as ordinary packets).
-        if (_opt.FullTunnel && _opt.SteerDns && IpV4.IsUdpDnsQuery(span) && !_ipToNode.ContainsKey(ip))
-        {
-            if (PickExitPeer() is { ServesDns: true, OverlayIp: not null } gw && ip != gw.OverlayIp)
-            {
-                _stats.DnsSteered();
-                IpV4.RewriteDestination(pkt.AsSpan(0, len), gw.OverlayIp); // in place; both checksums repaired inside
-                await SendIpPacketAsync(gw, pkt.AsSpan(0, len).ToArray(), ct).ConfigureAwait(false);
-                return;
-            }
         }
 
         // A mesh member's overlay IP -> that peer. Otherwise, in full-tunnel mode (or for a configured resolver),
@@ -874,11 +818,6 @@ public sealed class MeshNode : IAsyncDisposable
     /// interprets itself (plan local-exit-node's "local") — such values are never advertised gateways, so <see cref="PickExitPeer"/>
     /// falls through to rules/default for them.</summary>
     public string? PreferredGatewayNodeId => _preferredGatewayNodeId;
-
-    /// <summary>Toggles the DNS capability this node advertises in its Register frame (plan gateway-doh-dns) — called by
-    /// the host when its overlay-IP:53 service starts or fails to start. The change takes effect at the NEXT registration,
-    /// so a caller that needs it reflected now must also force a control-link reconnect.</summary>
-    public void SetServeDns(bool serve) => _serveDns = serve;
 
     /// <summary>Sets the preferred exit-node at runtime without reconnecting. Pass null to clear the preference
     /// (auto-pick). Triggers immediate re-evaluation of routing and fires <see cref="GatewaySelectionChanged"/>.
@@ -1449,7 +1388,7 @@ public sealed class MeshNode : IAsyncDisposable
         var stream = (Stream)new ControlCryptoStream(control.GetStream(), _psk, _opt.Stealth, diag: Diag); // seals every control frame when stealth is on; plain passthrough otherwise
         // The network-bound MAC mixes the target network id into the proof — the only form the server accepts. LanSubnets is deliberately NOT in its input: an advertisement is a claim at the same trust level as the Gateway flag, not part of the membership identity (plan exit-node-lan-access).
         var mac = Membership.ComputeMacForNetwork(_psk, _opt.NetworkId!, NodeIdHex, _kp.Public.ToHex()).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, Dns = _serveDns, LanSubnets = OwnLanSubnetsForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId, AuthMac = mac }, ct).ConfigureAwait(false);
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanSubnets = OwnLanSubnetsForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId, AuthMac = mac }, ct).ConfigureAwait(false);
         Diag?.Invoke($"tcp: register sent (stealth={_opt.Stealth}), waiting for answer…");
 
         // A silent server (old build that never answers a rejected register, or a middlebox eating the reply) must not hang us.
@@ -1531,7 +1470,7 @@ public sealed class MeshNode : IAsyncDisposable
                         {
                             case PeerJoined j:
                                 bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion, j.Peer.Dns, j.Peer.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
+                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion, j.Peer.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
                                 if (isNew)
                                 {
                                     PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
@@ -1570,13 +1509,10 @@ public sealed class MeshNode : IAsyncDisposable
 
                                 break;
 
-                            case DnsPolicy dp:
-                                SetDnsPolicy(dp.Dns);
-                                break;
-
                             case UpdateNotify un: // plan update-push-on-publish: runtime announcement push — dedup and event semantics live in SetUpdate (same as the registration seed)
                                 SetUpdate(un.Announcement);
                                 break;
+
 
                             case ControlUnknown uk:
                                 Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");

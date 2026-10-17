@@ -1,9 +1,9 @@
-// The Connection page's DNS card (plan client-dns-modes; still stored via /api/routing): machine-wide DNS egress.
+// The Connection page's DNS card (plan dns-two-mode-unification; still stored via /api/routing): machine-wide DNS egress.
 // Form values are card-local drafts — synced from the store whenever it was re-fetched (routingRev), exactly the moments
 // app.js called renderDnsSettings(); a failed save leaves the draft untouched. While mesh-only is set (plan
 // mesh-only-mode) the card hides (.hidden) with the dim hint — the control ids stay in the DOM and the stored mode/provider
-// are untouched (no auto-clear); a mesh-only session never redirects DNS anyway. The 4th mode, system (plan
-// client-dns-system-mode), switches DNS forwarding off entirely — like gateway it has no DoH provider, so the box hides.
+// are untouched (no auto-clear); a mesh-only session never redirects DNS anyway. The system mode switches DNS handling
+// off entirely — it has no DoH provider, so the box hides.
 import { useEffect, useState } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
 import { useClient } from "../../client";
@@ -61,14 +61,12 @@ export default function DnsCard() {
         <div className="field">
           <label htmlFor="dns-mode">DNS for foreign names</label>
           <select id="dns-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="direct-doh">DoH, direct — from this machine's own connection (default)</option>
-            <option value="tunnel-doh">DoH through the mesh — leaves from the exit gateway</option>
-            <option value="gateway">Served by the exit gateway (DNS rides the tunnel)</option>
-            <option value="system">Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide)</option>
+            <option value="system">Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)</option>
+            <option value="direct-doh">DoH, direct — from this machine's own connection</option>
           </select>
         </div>
-        {mode !== "gateway" && mode !== "system" && (
-          // gateway and system modes have no provider choice
+        {mode === "direct-doh" && (
+          // only direct-doh has a provider choice; system mode has none
           <div className="field" id="dns-provider-box">
             <label htmlFor="dns-provider">DoH provider</label>
             <select id="dns-provider" value={preset} onChange={(e) => setPreset(e.target.value)}>
@@ -91,10 +89,9 @@ export default function DnsCard() {
         <Hint>
           Machine-local (<code>~/.config/idnet/routing.json</code>) and applied at connect time — a live session keeps the
           mode it connected with, so reconnect after saving. Not per profile: DNS egress shapes every connection this device
-          makes. Direct DoH: lookups are attributed to this machine's IP at the provider; your ISP only sees TLS to it.
-          Gateway: the pre-DoH path (needs a Dns-capable exit node). System: idnet leaves DNS alone — the OS resolvers
-          answer everything as plain :53 (through the tunnel as ordinary traffic), mesh peers are reachable by overlay IP
-          only, and per-domain exit rules cannot match.
+          makes. System: idnet leaves DNS alone — the OS resolvers answer everything as plain :53 (through the tunnel as
+          ordinary traffic), mesh peers are reachable by overlay IP only, and per-domain exit rules cannot match. Direct
+          DoH: lookups are attributed to this machine's IP at the provider; your ISP only sees TLS to it.
         </Hint>
       </section>
       {meshOnly && <p className="dim hint">{MESH_ONLY_HINT}</p>}

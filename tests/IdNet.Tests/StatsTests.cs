@@ -30,8 +30,8 @@ public class StatsTests : IDisposable
 
     private static TrafficStats Ts(long txBytes = 0, long rxBytes = 0, long txPkts = 0, long rxPkts = 0,
         long udpTx = 0, long udpRx = 0, long noPeer = 0, long noExit = 0, long unroutable = 0,
-        long queueOverflow = 0, long authFailed = 0, long stale = 0, long accessBlocked = 0, long dnsSteered = 0) =>
-        new(txBytes, rxBytes, txPkts, rxPkts, udpTx, udpRx, noPeer, noExit, unroutable, queueOverflow, authFailed, stale, accessBlocked, dnsSteered);
+        long queueOverflow = 0, long authFailed = 0, long stale = 0, long accessBlocked = 0) =>
+        new(txBytes, rxBytes, txPkts, rxPkts, udpTx, udpRx, noPeer, noExit, unroutable, queueOverflow, authFailed, stale, accessBlocked);
 
     private static Engine.SessionInfo Session(DateTime at = default, bool meshOnly = false) =>
         new(at == default ? DateTime.UtcNow : at, "office", "192.0.2.10", "work", FullTunnel: true, Stealth: false, MeshOnly: meshOnly);
@@ -347,13 +347,15 @@ public class StatsTests : IDisposable
         store.SetDnsSource(() => status);
         Assert.Null(store.Snapshot().Dns); // a session whose resolver is not running reports nothing either
 
-        status = new(15353, "forwarding", true, ["9.9.9.9:53"], 42, 0, 7, 3, [], 9); // the capture badge rides along too (plan exit-node-domain-capture)
+        status = new(15353, "doh", true, 42, 0, 7, 3, [], 9, "direct-doh", "cloudflare", ["9.9.9.9", "149.112.112.112"]); // the capture badge rides along too (plan exit-node-domain-capture)
         var snap = store.Snapshot(); // the verification indicators ride every snapshot (the SSE frame pushes them at 1 Hz)
         Assert.NotNull(snap.Dns);
-        Assert.Equal("forwarding", snap.Dns!.Mode);
+        Assert.Equal("doh", snap.Dns!.Mode);
         Assert.True(snap.Dns.RedirectInstalled);
         Assert.Equal(42, snap.Dns.ForwardedQueries);
         Assert.Equal(9, snap.Dns.CapturedDomainCount); // the UI's "captured domains N" needs no list fetch for it
+        Assert.Equal("direct-doh", snap.Dns.DnsMode);  // the session's effective mode rides along (plan dns-two-mode-unification)
+        Assert.Equal(["9.9.9.9", "149.112.112.112"], snap.Dns.DohPinned);
     }
 
     [Fact]

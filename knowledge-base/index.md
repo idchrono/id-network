@@ -17,32 +17,32 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Server (`server/`)
 
-* [Coordination server](server/server.md) — VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP), an always-on embedded exit node (the server's ONE mesh member: the mesh's internet exit + mesh DNS), single `default` network, data-dir backups
+* [Coordination server](server/server.md) — VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP), an always-on embedded exit node (the server's ONE mesh member: the mesh's internet exit; it serves no DNS), single `default` network, data-dir backups
 * [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes for the server web UI, flat client CRUD (single network; networks area removed), join links, backups, the embedded node's merged `/api/server/mesh` status
 
 ## Clients (`clients/`)
 
-* [Linux desktop client](clients/desktop-client.md) — Profiles, embedded web UI (selector-store React SPA: card layout, apply badges + reconnect banner, `#/<page>` tabs, Vitest/ESLint workflow), service mode, full-tunnel connections (all traffic via the mesh's advertised exit node; machine-wide mesh-only opt-out), UDP/TCP data-plane transport selector + `--transport`, runtime exit-node selection, local DNS resolver, connection-hero ping badge (heartbeat RTT)
-* [macOS client](clients/macos-client.md) — The same client on Darwin: utun TUN, ifconfig/route full tunnel (/1 default split + escape route), `/etc/resolver` mesh DNS, launchd service; shares `IdNet.Client.Core` with the Linux client and refuses the exit-node role by name
+* [Linux desktop client](clients/desktop-client.md) — Profiles, embedded web UI (selector-store React SPA: card layout, apply badges + reconnect banner, `#/<page>` tabs, Vitest/ESLint workflow), service mode, full-tunnel connections (all traffic via the mesh's advertised exit node; machine-wide mesh-only opt-out), UDP/TCP data-plane transport selector + `--transport`, runtime exit-node selection, client DNS modes (zone-only resolver + optional DoH forwarding), connection-hero ping badge (heartbeat RTT)
+* [macOS client](clients/macos-client.md) — The same client on Darwin: utun TUN, ifconfig/route full tunnel (/1 default split + escape route), pf-block DNS redirection, launchd service; shares `IdNet.Client.Core` with the Linux client and refuses the exit-node role by name
 * [Windows client](clients/windows-client.md) — The same client on Windows: Wintun TUN (pre-signed driver via wintun.dll), IP Helper API full tunnel (/1 split + server escape, LUID from the open handle), LocalSystem service mode, `idnet://` registry scheme; cross-builds from any host as plain net10.0
-* [Android client](clients/android-client.md) — .NET for Android client with platform-specific TUN, exit-node selection, server-controlled DNS via in-place VpnService rebuilds, in-session auto-reconnect with dead-on-arrival detection and a TUN liveness self-test, TCP transport switch, "DNS through the exit node" steering switch, one-time join-link flow
+* [Android client](clients/android-client.md) — .NET for Android client with platform-specific TUN, exit-node selection, client DNS modes resolved in-tunnel (direct-doh / system), in-session auto-reconnect with dead-on-arrival detection and a TUN liveness self-test, TCP transport switch, one-time join-link flow
 
 ## Feature: exit routing (`features/exit-routing/`)
 
-* [Exit-node domain routing](features/exit-routing/exit-node-domain-routing.md) — Per-domain regex rules + default steer full-tunnel egress across gateways; hot-reloaded, DNS observation on all three desktop platforms
-* [Domain capture mode (observe-only)](features/exit-routing/domain-capture-mode.md) — Observe DNS with zero exit rules, record every resolved domain per session, bulk-create rules from what was captured
+* [Exit-node domain routing](features/exit-routing/exit-node-domain-routing.md) — Per-domain regex rules + default steer full-tunnel egress across gateways; hot-reloaded, DoH-fed DNS observation on all three desktop platforms
+* [Domain capture mode (observe-only)](features/exit-routing/domain-capture-mode.md) — Observe DNS with zero exit rules, record every DoH-resolved domain per session, bulk-create rules from what was captured
 * [Local exit node (direct internet)](features/exit-routing/local-exit-node.md) — "local" as a first-class exit choice: per-destination kernel routing sends matching domains out this machine's own internet instead of the mesh
 * [Mesh-only mode ("Full tunnel" checkbox)](features/exit-routing/mesh-only-mode.md) — Machine-wide opt-out of full tunnel: zero host footprint, peers reachable by overlay IP only; stored exit rules, DNS mode and observation ignored; applied at the next connect, refused together with the exit-node role
 * [LAN access through an exit node](features/exit-routing/lan-subnet-access.md) — reach the physical LAN behind a gateway: manual CIDR declaration, `LanSubnets` directory propagation, subnet-aware pick + into-tunnel rules for LOCAL-default (v1 Linux full tunnel)
-* [Routing settings store (routing.json)](features/exit-routing/routing-settings.md) — Machine-local routing file: LAN-bypass subnets, machine-wide DNS egress keys, the full-tunnel/mesh-only connect choice, the udp/tcp data-plane transport + exit-node block, watcher-hot-reloaded into live sessions
+* [Routing settings store (routing.json)](features/exit-routing/routing-settings.md) — Machine-local routing file: LAN-bypass subnets, the client DNS mode + DoH provider choice, the full-tunnel/mesh-only connect choice, the udp/tcp data-plane transport + exit-node block, watcher-hot-reloaded into live sessions
 * [macOS exit-node NAT (pf)](features/exit-routing/pf-nat.md) — Marker block in /etc/pf.conf: NATs the overlay space out the WAN + passes its flows — the pf twin of Linux' MASQUERADE
 
 ## Feature: system-DNS redirection (`features/system-dns/`)
 
-* [System-DNS redirection (IDNETDNS, Linux)](features/system-dns/dns-redirect.md) — Named iptables nat chain redirecting the host's DNS to the local resolver, with mark + overlay loop avoidance
-* [macOS system-DNS redirection (pf)](features/system-dns/pf-dns-redirect.md) — One pf rdr rule in a managed /etc/pf.conf block; loop avoidance by sender (dedicated 127.0.0.2 forward source), stub-resolver hosts only
-* [Windows adapter-DNS override](features/system-dns/win-dns-override.md) — Every UP DNS-carrying adapter's list pointed at the resolver's actual loopback address via powershell `Set-DnsClientServerAddress`; `:53` bind-fallback chain with `127.0.0.5x` marker aliases, DHCP-assigned capture, GUID-primary key mapping; exact per-adapter snapshot/restore + state-file crash recovery, no kernel mode
-* [Client DNS egress modes](features/system-dns/client-dns-modes.md) — Machine-wide direct-doh (default) / tunnel-doh / gateway / system choice (Connection page's DNS card, stored in routing.json): DoH resolver without plaintext fallback, provider pinned at connect (recursion guard), provider host/into-tunnel routes, degrade-to-gateway; `system` = DNS forwarding off (no redirect, no :53 steering via `MeshNode.Options.SteerDns`)
+* [System-DNS redirection (IDNETDNS, Linux)](features/system-dns/dns-redirect.md) — Named iptables nat chain redirecting the host's DNS to the local resolver while `direct-doh` is active, with mark + overlay loop avoidance
+* [macOS system-DNS redirection (pf)](features/system-dns/pf-dns-redirect.md) — One pf rdr rule in a managed /etc/pf.conf block, installed while `direct-doh` is active (no sender exclusions needed — the resolver's only egress is DoH)
+* [Windows adapter-DNS override](features/system-dns/win-dns-override.md) — Every UP DNS-carrying adapter's list pointed at the resolver's actual loopback address via powershell `Set-DnsClientServerAddress`, installed while `direct-doh` is active; per-adapter snapshot/restore + state-file crash recovery (upstream capture is retired)
+* [Client DNS modes](features/system-dns/client-dns-modes.md) — Machine-wide `direct-doh` / `system` choice (Connection page's DNS card, stored in routing.json; default `system`): zone-only `*.idnet` resolver always up, DoH foreign-name forwarding + system-DNS redirect + provider pinning only in `direct-doh`, degrade-to-system on failure; the old tunnel-doh/gateway names read as `system`
 
 ## Feature: client updates (`features/client-updates/`)
 

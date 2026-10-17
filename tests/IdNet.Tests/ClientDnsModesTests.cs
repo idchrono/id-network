@@ -13,9 +13,9 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan client-dns-modes: machine-wide DNS egress (direct-doh default, tunnel-doh, gateway — a routing setting,
-/// not a profile field). Settings tolerance, the DohClient pinning seam (recursion guard), no-plaintext-fallback, the
-/// provider-route owner, the local-exit exclusion, and the Engine's mode matrix end-to-end against a real
+/// <summary>Plan dns-two-mode-unification: machine-wide DNS egress (direct-doh | system, default system — a routing
+/// setting, not a profile field). Settings tolerance, the DohClient pinning seam (recursion guard), no-plaintext-fallback, the
+/// provider-route owner, the local-exit exclusion, and the Engine's two-mode matrix end-to-end against a real
 /// CoordinationServer behind a recording platform (no root needed). The store itself is covered by RoutingSettingsTests.</summary>
 [Collection("engine-session")] // runs a real Engine that can log "exit-rules inert" to the process-wide AppLog — serialized with DnsCaptureIntegrationTests, which counts those lines (see its class comment)
 public sealed class ClientDnsModesTests
@@ -48,8 +48,6 @@ public sealed class ClientDnsModesTests
 
     [Theory]
     [InlineData("direct-doh", ClientDnsMode.DirectDoh)]
-    [InlineData("TUNNEL-DOH", ClientDnsMode.TunnelDoh)]
-    [InlineData(" gateway ", ClientDnsMode.Gateway)]
     [InlineData("system", ClientDnsMode.System)]
     public void Mode_Names_Round_Trip(string wire, ClientDnsMode mode)
     {
@@ -58,33 +56,26 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
-    public void Unknown_Mode_Is_Rejected_Strictly_But_Defaults_Tolerantly()
+    public void Removed_Mode_Names_Are_Rejected_Strictly_But_Default_Tolerantly()
     {
+        Assert.Null(ClientDnsModes.TryParse("tunnel-doh"));
+        Assert.Null(ClientDnsModes.TryParse("gateway"));
         Assert.Null(ClientDnsModes.TryParse("split"));
-        Assert.Equal(ClientDnsMode.DirectDoh, ClientDnsModes.ParseOrDefault("split"));
-        Assert.Equal(ClientDnsMode.DirectDoh, ClientDnsModes.ParseOrDefault(null));
-    }
-
-    [Fact]
-    public void Provider_Table_Is_Shared_With_The_Exit_Role()
-    {
-        foreach (var name in DohProviders.PresetNames)
-        {
-            Assert.Equal(DohProviders.Resolve(name), GatewayDnsSettings.Resolve(name));
-        }
-
-        Assert.Equal(DohProviders.DefaultUrl, GatewayDnsSettings.DefaultProvider);
-        Assert.Null(DohProviders.Resolve("ftp://nope/"));
+        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("tunnel-doh")); // old stored values read as the new default
+        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("gateway"));
+        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("split"));
+        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault(null));
+        Assert.Equal(ClientDnsMode.System, ClientDnsModes.Default);
     }
 
     // ---- DnsServer: no plaintext fallback ---------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Doh_Failure_Without_Upstreams_Is_Servfail()
+    public async Task Doh_Failure_Is_Servfail()
     {
         var handler = new Scripted(_ => new HttpResponseMessage(HttpStatusCode.BadGateway));
         var doh = new DohClient("https://doh.test/dns-query", TimeSpan.FromSeconds(1), retries: 0, useSocketMark: false, diag: null, handler);
-        await using var dns = new DnsServer(new InMemoryNetworkRegistry(), port: 0, upstreams: [], forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback);
+        await using var dns = new DnsServer(new InMemoryNetworkRegistry(), port: 0, forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback);
         dns.Start();
 
         var (rcode, _) = await QueryAsync(dns.Port, "example.com");
@@ -135,11 +126,11 @@ public sealed class ClientDnsModesTests
     // ---- provider routes + local-exit exclusion ---------------------------------------------------------------------------
 
     [Fact]
-    public void Direct_Routes_Install_In_Either_Base_And_Follow_Repins()
+    public void Direct_Routes_Install_And_Follow_Repins()
     {
         var p = new RecordingPlatform();
         var state = TempFile();
-        using (var r = new DohProviderRoutes(p, direct: true, localDefault: false, state, _ => { }))
+        using (var r = new DohProviderRoutes(p, state, _ => { }))
         {
             r.SetPins([Ip("192.0.2.1"), Ip("192.0.2.2")]);
             Assert.Equal(0, p.Count("add-direct")); // SetPins never adds — LocalExitRouter must release first
@@ -152,7 +143,6 @@ public sealed class ClientDnsModesTests
             Assert.Equal(1, p.Count("remove-direct 192.0.2.1"));
             r.Apply();
             Assert.Equal(1, p.Count("add-direct 192.0.2.3"));
-            r.SetLocalDefault(true); // direct routes are base-independent
             Assert.Equal(2, r.Applied.Count);
         }
         Assert.Equal(1, p.Count("remove-direct 192.0.2.2"));
@@ -161,26 +151,11 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
-    public void Tunnel_Routes_Exist_Only_In_Local_Default()
-    {
-        var p = new RecordingPlatform();
-        using var r = new DohProviderRoutes(p, direct: false, localDefault: false, TempFile(), _ => { });
-        r.SetPins([Ip("192.0.2.9")]);
-        r.Apply();
-        Assert.Equal(0, p.Count("add-tunnel"));   // TUN-default: the catch-all carries it
-        Assert.True(r.Owns(Ip("192.0.2.9")));      // …but the IP stays excluded from the local-exit router all session
-        r.SetLocalDefault(true);
-        Assert.Equal(1, p.Count("add-tunnel 192.0.2.9"));
-        r.SetLocalDefault(false);
-        Assert.Equal(1, p.Count("remove-tunnel 192.0.2.9"));
-    }
-
-    [Fact]
     public void Failed_Adds_Are_Retried_And_Crash_Leftovers_Are_Cleaned()
     {
         var p = new RecordingPlatform { FailAdds = true };
         var state = TempFile();
-        var r = new DohProviderRoutes(p, direct: true, localDefault: false, state, _ => { });
+        var r = new DohProviderRoutes(p, state, _ => { });
         r.SetPins([Ip("192.0.2.5")]);
         r.Apply();
         Assert.Empty(r.Applied);
@@ -238,7 +213,6 @@ public sealed class ClientDnsModesTests
             Assert.Equal(["203.0.113.53"], st.DohPinned);
             Assert.Equal(1, platform.Count("add-direct 203.0.113.53")); // the provider leaves outside the /1 split
             Assert.True(File.Exists(routesState));
-            Assert.Equal(DohRoute.Direct, handler.Route);
 
             var (rcode, answers) = await QueryAsync(st.Port, "foreign.example");
             Assert.Equal(DnsWire.RcodeNoError, rcode);
@@ -286,46 +260,19 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
-    public async Task Linux_Direct_Doh_Needs_No_Routes_And_Tunnel_Doh_Rides_The_Tunnel()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create();
-        foreach (var mode in new[] { ClientDnsMode.DirectDoh, ClientDnsMode.TunnelDoh })
-        {
-            var platform = new RecordingPlatform();
-            var engine = NewEngine(platform, TempFile(), out var handler);
-            engine.SocketMarkEscapes = true;
-            try
-            {
-                Assert.Null(Connect(engine, fx, mode));
-                await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
-                Assert.Equal(mode.ToWire(), engine.DnsStatus!.DnsMode);
-                Assert.Equal(0, platform.Count("add-")); // SO_MARK (direct) / catch-all (tunnel, TUN-default): no per-IP routes
-                Assert.Equal(mode == ClientDnsMode.TunnelDoh ? DohRoute.Tunnel : DohRoute.Direct, handler.Route);
-                await engine.DisconnectAsync();
-            }
-            finally { engine.Shutdown(); }
-        }
-    }
-
-    [Fact]
-    public async Task Gateway_Mode_Keeps_The_Pre_Feature_Path()
+    public async Task Linux_Direct_Doh_Needs_No_Routes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
-        var resolverCalls = 0;
-        var engine = NewEngine(platform, TempFile(), out _);
-        engine.ProviderHostResolver = _ => { resolverCalls++; return [Ip("203.0.113.53")]; };
+        var engine = NewEngine(platform, TempFile(), out var handler);
+        engine.SocketMarkEscapes = true;
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.Gateway));
-            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
-            Assert.Equal("zone-only", engine.DnsStatus!.Mode);
-            Assert.Equal("gateway", engine.DnsStatus.DnsMode);
-            Assert.False(engine.DnsStatus.RedirectInstalled);
-            Assert.Equal(0, platform.Count("dns-redirect"));
-            Assert.Equal(0, resolverCalls); // nothing pinned, nothing resolved
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
+            Assert.Equal("direct-doh", engine.DnsStatus!.DnsMode);
+            Assert.Equal(0, platform.Count("add-")); // SO_MARK: no per-IP routes
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
@@ -358,8 +305,7 @@ public sealed class ClientDnsModesTests
             Assert.Equal(0, Volatile.Read(ref resolverCalls)); // nothing pinned, nothing resolved
             Assert.Equal(0, handler.Requests);
             Assert.Contains("system DNS untouched (mode system)", AppLog.Snapshot());
-            // MeshNode steering (SteerDns: false) has no engine-level seam: the recording TUN's far side is not exposed, so no
-            // :53 packet can be injected here — MeshNode's own SteerDns test (GatewayDohDnsTests) covers the flag itself.
+            // The recording TUN's far side is not exposed, so no :53 packet can be injected here.
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
@@ -421,7 +367,7 @@ public sealed class ClientDnsModesTests
         var engine = NewEngine(platform, TempFile(), out _);
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.Gateway, deviceName)); // default Gateway mode → zone-only resolver on loopback at DnsBindPort
+            Assert.Null(Connect(engine, fx, ClientDnsMode.System, deviceName)); // system mode → zone-only resolver on loopback at DnsBindPort
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
 
             Assert.True(fx.Server.TryResolve(deviceName, out var ownIp), "the registered member must resolve on the server authority");
@@ -442,7 +388,7 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
-    public async Task Pre_Resolution_Failure_Degrades_The_Session_To_Gateway()
+    public async Task Pre_Resolution_Failure_Degrades_The_Session_To_System()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
@@ -453,9 +399,12 @@ public sealed class ClientDnsModesTests
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh)); // the connect itself never fails on DNS
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
-            Assert.Equal("gateway", engine.DnsStatus!.DnsMode);
+            Assert.Equal("system", engine.DnsStatus!.DnsMode);
             Assert.Equal("zone-only", engine.DnsStatus.Mode);
             Assert.Equal(0, platform.Count("dns-redirect"));
+            var log = AppLog.Snapshot();
+            Assert.Contains("falls back to system DNS", log);
+            Assert.Contains("reconnect to retry direct-doh", log);
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
@@ -472,7 +421,7 @@ public sealed class ClientDnsModesTests
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
-            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "gateway" }, cts.Token, 15_000);
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "system" }, cts.Token, 15_000);
             Assert.Equal("zone-only", engine.DnsStatus!.Mode);
             Assert.False(engine.DnsStatus.RedirectInstalled);
             Assert.Equal(1, platform.Count("remove-direct 203.0.113.53")); // the provider IP is handed back
@@ -482,7 +431,7 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
-    public async Task Busy_Resolver_Port_Degrades_The_Session_To_Gateway()
+    public async Task Busy_Resolver_Port_Degrades_The_Session_To_System()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
@@ -497,11 +446,11 @@ public sealed class ClientDnsModesTests
             Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh)); // the connect itself never fails on DNS
             // The degrade drops the provider routes — observable only AFTER the resolver bind failed (the bind runs first).
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && platform.Count("remove-direct 203.0.113.53") == 1, cts.Token, 15_000);
-            Assert.Null(engine.DnsStatus); // no resolver ever came up — the port stayed busy (the gateway-mode rebuild binds it too)
+            Assert.Null(engine.DnsStatus); // no resolver ever came up — the port stayed busy (the system-mode rebuild binds it too)
             Assert.Equal(0, platform.Count("dns-redirect")); // nothing was pointed at a dead resolver
             var log = AppLog.Snapshot(); // the criterion's "log line explaining why": unique on this test's port
             Assert.Contains($"could not bind 127.0.0.1:{busyPort}", log);
-            Assert.Contains("falls back to gateway-served DNS", log);
+            Assert.Contains("falls back to system DNS", log);
             await engine.DisconnectAsync(); // the tunnel itself stayed up — DNS degraded, the session did not
         }
         finally { engine.Shutdown(); }
@@ -569,24 +518,24 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
-    public async Task Resolver_Bind_Selection_Failure_Degrades_Doh_To_Gateway()
+    public async Task Resolver_Bind_Selection_Failure_Degrades_Doh_To_System()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
         var engine = NewEngine(platform, TempFile(), out _);
         // Script the bind-fallback chain to throw — simulates :53 being completely unavailable (every candidate exhausted).
-        // The doh-mode session must degrade to gateway, exactly like a busy DnsBindPort does today.
+        // The doh-mode session must degrade to system, exactly like a busy DnsBindPort does.
         engine.ResolverBindSelector = _ => throw new Exception("loopback port 53 is unavailable to the local resolver — tried: 127.0.0.1:53 plain bind (address in use); 127.0.0.1:53 SO_REUSEADDR (refused); 127.0.0.54:53 alias add failed (access denied)");
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
-            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "gateway" }, cts.Token, 15_000);
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "system" }, cts.Token, 15_000);
             Assert.Equal("zone-only", engine.DnsStatus!.Mode);
             Assert.False(engine.DnsStatus.RedirectInstalled);
             Assert.Equal(0, platform.Count("dns-redirect")); // nothing was pointed at a dead resolver
             var log = AppLog.Snapshot();
-            Assert.Contains("falls back to gateway-served DNS", log);
+            Assert.Contains("falls back to system DNS", log);
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
@@ -602,10 +551,10 @@ public sealed class ClientDnsModesTests
         {
             CapturedDomainsPath = capturePath ?? TempFile(),
             DnsBindPort = TakeFreeUdpPort(),
-            DohRoutesStatePath = routesState,
+            DohProviderRoutesStatePath = routesState,
             LocalExitStatePath = TempFile(), // never the real client state dir
             ProviderHostResolver = _ => [Ip("203.0.113.53")],
-            DohClientFactory = (url, route, pins, diag) => { provider.Route = route; return new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, provider, route: route, pinnedAddresses: pins); },
+            DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, provider, pinnedAddresses: pins),
         };
     }
 
@@ -662,7 +611,6 @@ public sealed class ClientDnsModesTests
         private int _requests;
         public int Requests => Volatile.Read(ref _requests);
         public volatile bool Fail;
-        public DohRoute Route;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -771,7 +719,7 @@ public sealed class ClientDnsModesTests
         public void TeardownFullTunnel(TunnelRouting r) => Log("teardown-full-tunnel");
         public string? ExitNodeUnsupported => "not needed in this test";
         public void SetupExitNodeNat() => throw new NotSupportedException();
-        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null) { if (FailRedirect) { throw new Exception("scripted redirect failure"); } Log($"dns-redirect :{localPort}{(serverAddress is null ? "" : $" @{serverAddress}")}"); }
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { if (FailRedirect) { throw new Exception("scripted redirect failure"); } Log($"dns-redirect :{localPort}{(serverAddress is null ? "" : $" @{serverAddress}")}"); }
         public void TeardownDnsRedirect() => Log("teardown-dns-redirect");
         public string? LocalExitUnsupported => null;
         public void SetupLocalExitBase(TunnelRouting r) => Log("setup-local-exit-base");

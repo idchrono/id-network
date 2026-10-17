@@ -4,7 +4,7 @@ title: System architecture
 description: High-level system overview, server and client binaries, components, two-plane design (UDP or TCP data-link data plane), threading model, overlay addressing.
 tags: [architecture, overview]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 ---
 
 # Architecture
@@ -13,10 +13,10 @@ generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
 
 idnet ships as a Linux server + client pair (plus an Android client) built from a shared core:
 
-- **Coordination server** (`src/IdNet.Server` → `idnet-server`; engine `src/IdNet.Core/Coordination/CoordinationServer.cs`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) helps nodes discover their own public endpoint and each other's endpoints, (d) relays encrypted frames when a direct path can't be used, and (e) hosts the embedded web admin UI (networks + per-device clients) and the mesh's DNS (the `idnet.` zone + upstream forwarding, the endpoint delivered to members in `Registered`/`DnsPolicy`). Clients are minted in that UI: each gets a server-generated X25519 node key and a record in `clients.json` (`ClientStore`), which is what registration and revocation key off.
+- **Coordination server** (`src/IdNet.Server` → `idnet-server`; engine `src/IdNet.Core/Coordination/CoordinationServer.cs`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) helps nodes discover their own public endpoint and each other's endpoints, (d) relays encrypted frames when a direct path can't be used, and (e) hosts the embedded web admin UI (per-device clients). Clients are minted in that UI: each gets a server-generated X25519 node key and a record in `clients.json` (`ClientStore`), which is what registration and revocation key off. DNS is none of its business — every client resolves the `idnet.` zone itself ([client DNS modes](../features/system-dns/client-dns-modes.md)).
 - **Node agent** (engine `src/IdNet.Core/Mesh/MeshNode.cs`; on Linux the `idnet-client-linux` binary's `Engine`, headless via `--config FILE`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and decides per peer whether to send directly or via the relay. It takes its identity + credentials from a web-UI-generated config file (`--config`: node key + network PSK + network id) — there is no local-keypair fallback (the removed legacy flow).
 
-The Android client (`src/IdNet.Client.Droid`) reuses `MeshNode` unchanged (`VpnService`); see [android-client.md](../clients/android-client.md). The desktop clients share one application layer, `src/IdNet.Client.Core` (profiles, the tunnel `Engine`, CLI and web UI), behind an OS seam (`IClientPlatform`): `src/IdNet.Client.Linux` is its Linux implementation (`idnet-client-linux` — `LinuxTun`, ip/iptables routing + exit-node NAT; consumer connections are full tunnel, the exit-node role routes its host normally) and `src/IdNet.Client.Mac` its Darwin one (`idnet-client-mac` — `MacTun`/utun, ifconfig/route, `/etc/resolver`); see [desktop-client.md](../clients/desktop-client.md) and [macos-client.md](../clients/macos-client.md).
+The Android client (`src/IdNet.Client.Droid`) reuses `MeshNode` unchanged (`VpnService`); see [android-client.md](../clients/android-client.md). The desktop clients share one application layer, `src/IdNet.Client.Core` (profiles, the tunnel `Engine`, CLI and web UI), behind an OS seam (`IClientPlatform`): `src/IdNet.Client.Linux` is its Linux implementation (`idnet-client-linux` — `LinuxTun`, ip/iptables routing + exit-node NAT; consumer connections are full tunnel, the exit-node role routes its host normally) and `src/IdNet.Client.Mac` its Darwin one (`idnet-client-mac` — `MacTun`/utun, ifconfig/route, pf); see [desktop-client.md](../clients/desktop-client.md) and [macos-client.md](../clients/macos-client.md).
 
 ```
         ┌────────────┐   control (TCP/JSON)    ┌───────────────────┐

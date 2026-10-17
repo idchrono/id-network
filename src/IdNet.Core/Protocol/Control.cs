@@ -20,7 +20,6 @@ using Crypto = IdNet.Core.Crypto.Crypto; // the class — from within IdNet.Core
 [JsonDerivedType(typeof(ControlPing), "ping")]
 [JsonDerivedType(typeof(ControlPong), "pong")]
 [JsonDerivedType(typeof(RegisterRejected), "rejected")]
-[JsonDerivedType(typeof(DnsPolicy), "dns-policy")]
 [JsonDerivedType(typeof(SelectGateway), "select-gateway")]
 [JsonDerivedType(typeof(DataLinkHello), "data-link")]
 [JsonDerivedType(typeof(DataLinkAccepted), "data-link-ok")]
@@ -41,11 +40,6 @@ public sealed record DataLinkHello : ControlMessage
 /// <summary>Server -> node: the <see cref="DataLinkHello"/> was accepted; the next bytes in both directions are
 /// <see cref="DataLinkFraming"/> frames.</summary>
 public sealed record DataLinkAccepted : ControlMessage;
-
-/// <summary>One DNS endpoint the server tells clients to point their DNS at (plan server-controlled-dns): the
-/// built-in gateway's mesh-routable overlay IP plus the server's DNS listener port. Clients never configure
-/// resolvers themselves — the server is the single DNS authority for the mesh.</summary>
-public sealed record DnsEndpoint(string Ip, int Port);
 
 /// <summary>Node -> server: control-channel liveness probe. Intermediate NATs drop idle TCP flows in ~30-60 s,
 /// which silently evicted quiet members (server saw the close and broadcast PeerLeft). One-way traffic already
@@ -73,7 +67,6 @@ public sealed record Register : ControlMessage
     public required string PubKeyHex { get; init; }      // X25519 static public key
     public required string Hostname { get; init; }
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
-    public bool Dns { get; init; }                       // this gateway serves mesh DNS on its overlay IP, forwarding foreign names over DoH (plan gateway-doh-dns); old clients omit → false
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? LanSubnets { get; init; }       // physical LAN CIDRs reachable through this exit node (plan exit-node-lan-access) — sent only while the Gateway role is active, sanitized server-side; old clients omit → null. NOT part of the membership MAC: an unverified claim at the same trust level as the Gateway flag
     public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics; old clients omit it
@@ -103,19 +96,9 @@ public sealed record Registered : ControlMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Subnet { get; init; }                 // overlay subnet CIDR of the joined network (e.g. "100.65.2.0/24"); old clients ignore it and assume 100.64.0.0/16
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public DnsEndpoint? Dns { get; init; }               // the DNS endpoint to use for this network (plan server-controlled-dns); null = the server serves none (no exit node / DNS disabled) — old servers omit the field
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UpdateAnnouncement? Update { get; init; }     // published client artifacts for self-update (plan client-auto-update): omitted when the server has no published artifacts or downloads are disabled — old clients ignore unknown fields. Integrity: hashes travel over this authenticated channel, files come from the unauthenticated BaseUrl
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DataToken { get; init; }              // plan tcp-data-transport: hex of 32 random bytes, fresh per registration; presence = the server accepts TCP data-links (DataLinkHello). Old servers omit it (→ client stays on UDP); old clients ignore it
-}
-
-/// <summary>Server -> node: the DNS endpoint for this network changed at runtime (plan server-controlled-dns) —
-/// the web UI saved new DNS settings, DNS was switched on/off, or the gateway re-registered with a new overlay
-/// IP. <see cref="Dns"/> null = the server no longer serves DNS here (the client drops its redirection).</summary>
-public sealed record DnsPolicy : ControlMessage
-{
-    public DnsEndpoint? Dns { get; init; }
 }
 
 /// <summary>Server -> node: the client-artifact announcement changed while the session was live (plan update-push-on-publish) —
@@ -127,8 +110,7 @@ public sealed record UpdateNotify : ControlMessage
     public UpdateAnnouncement? Announcement { get; init; }     // omitted on the wire when null, so an old reader never even sees the property — same convention as Registered.Update
 }
 
-/// <summary>Client -> server: the client selected a preferred exit-node gateway. The server uses this to push
-/// per-client DNS policy updates pointing at the chosen gateway's overlay IP. Null nodeIdHex clears the preference.</summary>
+/// <summary>Client -> server: the client selected a preferred exit-node gateway. Null nodeIdHex clears the preference.</summary>
 public sealed record SelectGateway : ControlMessage
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -143,7 +125,6 @@ public sealed record PeerEntry
     public required string OverlayIp { get; init; }
     public string Hostname { get; init; } = "";            // device name reported at registration (display label)
     public bool Gateway { get; init; }                     // advertises itself as an internet exit node for full-tunnel clients
-    public bool Dns { get; init; }                         // serves mesh DNS on its overlay IP with DoH egress (plan gateway-doh-dns); old peers omit → false
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? LanSubnets { get; init; }         // physical LAN CIDRs this exit node can reach (plan exit-node-lan-access) — sanitized server-side, omitted when empty/absent so old peers keep their exact wire shape
     public string? ClientVersion { get; init; }            // app build stamp reported at registration (display/diagnostics)
@@ -244,7 +225,7 @@ public static class ControlFraming
     private static readonly HashSet<string> KnownTypes = new()
     {
         "register", "registered", "peer-joined", "peer-left", "punch-req", "punch-hint",
-        "ping", "pong", "rejected", "dns-policy", "select-gateway", "data-link", "data-link-ok", "update-notify",
+        "ping", "pong", "rejected", "select-gateway", "data-link", "data-link-ok", "update-notify",
     };
 
     private static bool TryGetKnownType(ReadOnlySpan<byte> json, out string type)

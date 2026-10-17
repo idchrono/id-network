@@ -26,6 +26,7 @@ _None open._
 | Item | Kind | Completed |
 |------|------|-----------|
 | [Client notices a new version only after reconnecting](archive/bugs/update-push-on-publish.md) | bug | 2026-10-17 (3a3bcc8; live publish→connected-client detection, browser instant-card check and old-build skip diag on real hardware remain as deployment-time verification) |
+| [DNS: two modes on every client (direct-doh \| system), mesh-DNS machinery removed](archive/features/dns-two-mode-unification.md) | feature | 2026-10-17 (8b0cbaa; remaining manual checks remain as deployment-time verification: Android on-device VPN+DoH, per-platform WAN captures, Windows busy-:53 degrade, old-gateway-build fallback, live-browser DNS card) |
 | [Cleanup dead code and legacy scripts, stabilize the current state](archive/tasks/cleanup-and-stabilize.md) | task | 2026-10-17 (80a1dbb; no remaining manual checks — operator confirmed live-host verification complete) |
 | [Windows: per-domain exit rules silently inert (DNS observation dead)](archive/bugs/windows-exit-rules-dns-observation.md) | bug | 2026-10-17 (operator verification on incident host irbis complete; implementation in 1b70af3) |
 | [Web UI: ping to the server (control-link RTT in StatusHero)](archive/features/client-web-ui-server-ping.md) | feature | 2026-10-16 (f9e4b66; remaining manual checks remain as deployment-time verification: live-browser badge check against a real server, static/index.html pairing commit) |

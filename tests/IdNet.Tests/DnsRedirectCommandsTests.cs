@@ -29,23 +29,6 @@ public class DnsRedirectCommandsTests
     }
 
     [Fact]
-    public void Stub_Upstreams_Get_A_Non_Loopback_Escape_Before_The_Redirects()
-    {
-        // When the captured upstreams are the OS's own stub (systemd-resolved 127.0.0.53), that daemon is ALSO a local
-        // udp/53 sender: its queries toward real DNS must escape, or they bounce back into this machine and it can never
-        // reach the internet while we observe — every forwarded query would loop forever (seen live on Ubuntu).
-        var cmds = DnsRedirect.InstallCommands(15353, escapeNonLocal: true);
-
-        Assert.Contains("-t nat -A IDNETDNS ! -d 127.0.0.0/8 -j RETURN", cmds);
-        // ...and it must sit BEFORE any REDIRECT can see a packet (ordering IS the behavior):
-        var list = cmds.ToList();
-        Assert.True(list.IndexOf("-t nat -A IDNETDNS ! -d 127.0.0.0/8 -j RETURN") < list.FindIndex(c => c.Contains("REDIRECT")));
-
-        // Non-stub machines keep today's semantics: no escape rule, everything on dport-53 is observed.
-        Assert.DoesNotContain("-t nat -A IDNETDNS ! -d 127.0.0.0/8 -j RETURN", DnsRedirect.InstallCommands(15353));
-    }
-
-    [Fact]
     public void Output_Jumps_Cover_Udp_And_Tcp_53() =>
         Assert.Equal(new[] { "-p udp --dport 53 -j IDNETDNS", "-p tcp --dport 53 -j IDNETDNS" }, DnsRedirect.OutputJumps());
 

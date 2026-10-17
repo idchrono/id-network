@@ -23,7 +23,7 @@ sources:
     title: status hero + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers)
   - id: web-ui-types
     resource: src/IdNet.Client.Core/Web/ui/src/types.ts
-    title: wire types (StateFrame, StatsFrame with the dns/gatewayDns/ping live-source fields, …)
+    title: wire types (StateFrame, StatsFrame with the dns/ping live-source fields, …)
   - id: web-ui-package
     resource: src/IdNet.Client.Core/Web/ui/package.json
     title: npm scripts (build / test / lint / dev)
@@ -38,7 +38,7 @@ sources:
     title: Connection-page transport selector
   - id: engine-rtt
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
-    title: Engine state machine + the live status properties the stats frame carries (Traffic, DnsStatus, GwDnsStatus, ControlRtt)
+    title: Engine state machine + the live status properties the stats frame carries (Traffic, DnsStatus, ControlRtt)
   - id: stats-store
     resource: src/IdNet.Client.Core/Storage/StatsStore.cs
     title: StatsStore sampler (speed window, journal, live-source setters incl. SetPingSource) + StatsSnapshot
@@ -121,10 +121,10 @@ equivalent) plus a stable `Id` the API addresses it by:
   connect mode is machine-wide, not per-profile: full tunnel by default (the exit-node role excepted), or mesh-only
   with the "Full tunnel" checkbox off ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)); old files with a per-profile `FullTunnel` key load fine (ignored) and
   the key is dropped on the next save.
-  No DNS fields: the mesh zone is server-authoritative (plan server-controlled-dns) and foreign-name egress is a
-  machine-wide routing setting (plan client-dns-modes, `routing.json` — above), so old profiles with `dns`/`doh*` keys
-  — or the brief per-profile `DnsMode`/`DohProvider` of 24f9267 — are ignored on load and dropped on the next save
-  (see [the DNS section](#dns-plan-server-controlled-dns) and
+  No DNS fields: the mesh zone is answered from the live peer list by the client's own resolver and foreign-name
+  egress is a machine-wide routing setting (plan client-dns-modes, `routing.json` — above), so old profiles with
+  `dns`/`doh*` keys — or the brief per-profile `DnsMode`/`DohProvider` of 24f9267 — are ignored on load and dropped on
+  the next save (see [the DNS section](#dns-two-client-modes) and
   [client DNS modes](../features/system-dns/client-dns-modes.md)).
   And no local-subnet field: LAN bypass moved to machine-local routing settings (`routing.json`, above) — a body or
   file `localSubnets` key is likewise ignored on load and dropped on the next save.
@@ -155,7 +155,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 | endpoint | what it does |
 |---|---|
  | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth`, `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` capability boolean + reason string — the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
- | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` keeps its historical "not an exit node" meaning),`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` DNS-observation indicators, `gatewayDns?` the exit node's mesh-DNS + DoH health, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
+ | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` keeps its historical "not an exit node" meaning),`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` the effective DNS mode/observation indicators, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
 | `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
   | `POST /api/connect` | `{profileId?}` → 202 when starting (full tunnel unless the machine-wide mesh-only mode is on); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
@@ -163,7 +163,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
  | `POST /api/selection` | `{profileId?}` — persist which profile to connect with next; the UI calls it on every dropdown change so a reopened window restores it → 200 `{ok}`; **400** unknown target. A legacy `mode` field in the body is ignored |
 | `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it). Profiles carry no mode — a body `fullTunnel` is ignored |
  | `GET /api/gateways` | `{gateways:[{nodeIdHex,name,overlayIp,version}], activeGateway}` — the exit-nodes currently advertised in the mesh (live snapshot; empty when disconnected or none present) and which one is routing traffic now |
- | `POST /api/gateway/select` | `{nodeIdHex?}` → 200 `{ok}` — switch the preferred exit-node **at runtime, no reconnect**: null/absent clears it back to auto-pick; the node id must be in the current gateway list (**400** otherwise). Triggers immediate re-routing of traffic + a per-client DNS policy update from the server (see [Exit-node selection](#exit-node-selection)) |
+ | `POST /api/gateway/select` | `{nodeIdHex?}` → 200 `{ok}` — switch the preferred exit-node **at runtime, no reconnect**: null/absent clears it back to auto-pick; the node id must be in the current gateway list (**400** otherwise). Triggers immediate re-routing of traffic (see [Exit-node selection](#exit-node-selection)) |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
  | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
@@ -251,33 +251,30 @@ the sources with Vite. To check a build without touching the tracked bundle, pas
 it. dotnet builds never invoke Node and embed whatever bundle is in the tree, so binaries ship the UI as of the last
 regeneration. The build is deterministic (unchanged sources → byte-identical dist); `Web/ui/node_modules/` is git-ignored.
 
-## DNS (plan server-controlled-dns)
+## DNS (two client modes)
 
-The client has **no DNS settings of its own** — the **server** is the mesh's DNS authority and delivers its
-endpoint (the gateway's overlay IP + port) to every member: inside `Registered` at (re)registration and as a
-`DnsPolicy` frame when it changes (the built-in gateway joins the default network, so the endpoint appears and
-disappears with its presence). The client does two things with the policy:
+The desktop client's DNS is entirely client-side — the server neither serves nor advertises DNS ([client DNS modes](../features/system-dns/client-dns-modes.md)). Every live session runs Core's `DnsServer` on **`127.0.0.1:15353`**
+(`Engine.LocalDnsPort`, loopback only, torn down **before** the node on stop; deliberately not 5353 — that port is
+commonly taken, e.g. by Chrome/mDNS on macOS) answering **`<device>.<network>.idnet` from the live mesh peer list**
+(Core's `MeshDeviceDirectory` — a client has no server registry to read, so only the peers we can actually reach
+resolve; names matched through `DnsServer.NormalizeName` on both sides, network-strict; a peer without an overlay IP
+doesn't resolve). What happens to every OTHER name is the machine-wide **DNS mode**:
 
-- **Local resolver** — every live session runs Core's `DnsServer` on **`127.0.0.1:15353`**
-  (`Engine.LocalDnsPort`, loopback only, torn down **before** the node on stop; deliberately not 5353 — that port is commonly taken, e.g. by Chrome/mDNS on macOS):
-  - **`<device>.default.idnet`** answers from the **live mesh peer list** (Core's `MeshDeviceDirectory` — a client
-    has no server registry to read, so only the peers we can actually reach resolve; names matched through
-    `DnsServer.NormalizeName` on both sides, network-strict; a peer without an overlay IP doesn't resolve).
-  - **foreign names** are forwarded as plain UDP **to the delivered endpoint**. The gateway's overlay IP is
-    mesh-routable always (full tunnel), so the forwarding socket is unmarked (`socketMark: 0`) — no special routing.
-    Without a policy (server without DNS, or no gateway registered) the resolver runs **zone-only** and foreign
-    names get REFUSED (the existing no-upstream behavior).
-- **System redirection** — while a policy is active, an `IDNETDNS` nat chain (Core's `DnsRedirect`; needs
-  root/CAP_NET_ADMIN) REDIRECTs the host's own DNS (udp/tcp 53) to `127.0.0.1:15353`. A leading
-  `-d 100.64.0.0/10 -j RETURN` is loop avoidance: the resolver's own upstream queries (destined for the overlay
-  space) must not re-enter the redirect. The chain is installed when a policy arrives, removed on a null policy,
-  on disconnect, and by `cleanup-routing`. A [mesh-only](../features/exit-routing/mesh-only-mode.md) session never
-  installs it — its resolver stays zone-only and the host keeps its own DNS.
+- **`system` (default)** — the resolver is zone-only, nothing points at it and system DNS is untouched; foreign names
+  are the OS resolvers' plain :53, riding the tunnel as ordinary traffic. `*.idnet` answers only if you query the
+  loopback resolver directly.
+- **`direct-doh`** — the resolver forwards foreign names over DoH from this machine's own connection (pinned provider,
+  no plain-UDP fallback), and system DNS is redirected through it (Linux `IDNETDNS` chain, macOS pf block, Windows
+  adapter-DNS override), so `*.idnet` resolves system-wide too. Every DoH failure (provider pre-resolve, resolver bind,
+  redirect install after retries) degrades the session to `system` with a loud log line — names keep resolving as
+  ordinary tunnel traffic; reconnect to retry.
 
-The policy is applied on a worker thread (`Engine.EnsureLocalDns`, serialized with in-flight teardowns by
-`_dnsGate`) and **hot-swaps mid-session**: a new endpoint rebinds the resolver's upstream, a cleared policy
-removes the redirection and leaves the zone-only resolver. Everything DNS is **best effort** — a bind failure
-(port taken) or an iptables failure logs and continues; the tunnel never comes down over DNS.
+The mode is machine-local state in `routing.json` (`DnsMode`/`DohProvider` slots on `GET/PUT /api/routing` — a removed
+name such as a stored `gateway` reads as `system` and is rewritten on the next save; a strict PUT rejects it with a
+400), applied at connect time ([client DNS modes](../features/system-dns/client-dns-modes.md) for the full lifecycle:
+pinning, provider routes, re-pin loop, observation). A mesh-only session forces the `system` shape regardless of the
+stored mode; the connect log prints the effective one (`· dns system` / `· dns direct-doh`). Everything DNS is
+**best effort** — the tunnel never comes down over DNS.
 
 ## Exit-node selection
 
@@ -293,13 +290,11 @@ server stays a pure relay; the selection is per-client state:
 - **Routing** — `MeshNode.PickExitPeer()` resolves internet-bound traffic as *preferred* (if set and still alive)
   → anchored gateway → first available → none. `SetPreferredGateway(nodeIdHex?)` changes the preference live, fires
   `GatewaySelectionChanged`, and sends a `SelectGateway` control message to the server — no tunnel teardown.
-- **DNS follows the selection** — on `SelectGateway` the server stores the per-client preference (`Member.PreferredGatewayNodeId`)
-  and pushes that client a fresh `DnsPolicy` pointing at the chosen gateway's overlay IP (falling back to the
-  network-wide endpoint when cleared/unknown), so foreign-name forwarding goes through the selected exit-node. The
-  local resolver hot-swaps as usual via `EnsureLocalDns`.
 - **Fallback** — if the preferred gateway leaves, `_preferredGatewayNodeId` is cleared on its `PeerLeft`, traffic
   re-picks (anchor → first available) and the UI's status line reflects it; a single-gateway mesh behaves exactly
-  as before when no preference is set. The choice is session-local: not persisted in `profiles.json`.
+  as before when no preference is set. The choice is session-local: not persisted in `profiles.json`. DNS does not
+  follow the selection — foreign-name egress is the client's own [DNS mode](#dns-two-client-modes), not an
+  exit-node property.
 
 ## Traffic and link statistics (`StatsStore`)
 
@@ -316,9 +311,8 @@ A `StatsStore` (owned by `DesktopApp`, wired to the `Engine`) samples the active
    Flushed every 10 s when the counters moved, on session start/end, on drop/restore, and once more in
    `Shutdown` — a crash loses at most one flush interval.
 - **Clearing** (`StatsStore.Clear`, behind `POST /api/stats/clear`) — the Statistics page's "clear" button resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately). A live session is untouched — its counters are since-session-start and keep flowing; accounting is delta-based, so only post-clear deltas land in the new baseline.
-- **Live status sources** — besides the counters, the sampler folds three engine status probes into every frame via source setters wired in `DesktopApp` (`Stats.SetDnsSource(() => Engine.DnsStatus)`, `Stats.SetGwDnsSource(() => Engine.GwDnsStatus)`, `Stats.SetPingSource(() => Engine.ControlRtt)`), carried as optional trailing `StatsSnapshot` fields that the wire simply omits while null — no endpoint change for `GET /api/stats` or the SSE `stats` event:
-  - `DNS` — the DNS-observation verification indicators (plan exit-node-domain-rules) behind the Routing page's panel;
-  - `GatewayDns` — the exit node's mesh-DNS service + DoH health (plan gateway-doh-dns; null unless this session serves one);
+- **Live status sources** — besides the counters, the sampler folds two engine status probes into every frame via source setters wired in `DesktopApp` (`Stats.SetDnsSource(() => Engine.DnsStatus)`, `Stats.SetPingSource(() => Engine.ControlRtt)`), carried as optional trailing `StatsSnapshot` fields that the wire simply omits while null — no endpoint change for `GET /api/stats` or the SSE `stats` event:
+  - `DNS` — the DNS-observation verification indicators (plan exit-node-domain-rules) behind the Routing page's panel, plus the session's effective DNS mode/provider/pins ([client DNS modes](../features/system-dns/client-dns-modes.md));
   - `Ping` — the control-link RTT to the server (plan client-web-ui-server-ping): `Engine.ControlRtt` reads the live session's `MeshNode` heartbeat-pong measurement — `lastMs`, then `avgMs`/`jitterMs` once ≥2 samples exist, plus `atUtc` (when the last sample landed); null while idle or before the first pong. Feeds the connection hero's ping badge below.
 
 
@@ -430,4 +424,4 @@ the `tun` module load at boot. The UI token is printed to the journal:
 - No tray icon or native GUI — the embedded web UI (or CLI) is the whole interface. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
 - The `IDNETDNS` redirection (see above) needs root/CAP_NET_ADMIN like the rest of the client; without it the local
   resolver still answers on `127.0.0.1:15353` but the host has to point its resolver at it manually. Android's
-  `VpnService` points the phone's resolver at the server's endpoint instead — it has no iptables equivalent.
+  `VpnService` points the phone's resolver at 127.0.0.1 in its direct-doh mode instead — it has no iptables equivalent.

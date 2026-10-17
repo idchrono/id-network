@@ -1,17 +1,23 @@
 ---
 type: Component
 title: Android client (IdNet.Client.Droid)
-description: .NET for Android client reusing IdNet.Core with platform-specific TUN, server-controlled DNS via in-place VpnService rebuilds, exit-node selection, a UDP/TCP data-plane transport switch, a DNS-steering switch ("DNS through the exit node"), and the one-time join-link flow.
+description: .NET for Android client reusing IdNet.Core with platform-specific TUN, in-tunnel DNS answering (per-device direct-doh/system modes via TunDnsResponder), exit-node selection, a UDP/TCP data-plane transport switch, and the one-time join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-16T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 sources:
-  - id: system-dns-plan
-    resource: plans/features/client-dns-system-mode.md
-    title: Feature plan (DNS mode system — the "DNS through the exit node" checkbox, MeshNode.Options.SteerDns)
+  - id: dns-plan
+    resource: plans/features/dns-two-mode-unification.md
+    title: Feature plan (two DNS modes on every client; TunDnsResponder resurrect)
   - id: settings
     resource: src/IdNet.Client.Droid/ProfileStore.cs
-    title: ConnectionSettings (FullTunnel, AllowedApps, PreferredExitNodeId, Transport, DnsMode)
+    title: ConnectionSettings (FullTunnel, AllowedApps, PreferredExitNodeId, Transport, DnsMode, DohProvider)
+  - id: responder
+    resource: src/IdNet.Core/Dns/TunDnsResponder.cs
+    title: TunDnsResponder + TunIp — the in-tunnel DNS answering (zone, pinned host, protected DoH, no UDP fallback)
+  - id: service
+    resource: src/IdNet.Client.Droid/IdNetVpnService.cs
+    title: AddDnsServer + responder wiring, provider pre-resolve before Establish()
 ---
 
 # Android client (IdNet.Client.Droid) — architecture
@@ -49,8 +55,8 @@ multi-hop profiles, and only split (apps allowlist) and full tunnel remain.
 - **Selection** — picking an item persists `PreferredExitNodeId` in the global connection settings (see below)
   and applies it immediately via `MeshNode.SetPreferredGateway(nodeIdHex)` — no reconnect: Core re-picks the exit
   peer for internet-bound traffic (`preferred → anchor → first available`) and sends a `SelectGateway` control
-  message, so the server pushes this client a per-client `DnsPolicy` pointing at the chosen gateway's overlay IP.
-  The phone resolver follows it through the existing in-place VPN rebuild on `DnsPolicyChanged`.
+  message, so the server stores the preference for that client. DNS does not follow the selection — foreign-name
+  egress is the phone's own [DNS mode](#dns-two-modes-direct-doh-system).
 - **At connect time** — the persisted choice rides into `ConnectionConfig.PreferredExitNodeId` →
   `MeshNode.Options.PreferredGatewayNodeId`, so an always-on restart resumes with the same exit-node. If that
   gateway is gone, Core falls back to auto-pick (the preference clears on its `PeerLeft`).
@@ -80,27 +86,35 @@ The tunnel can die while the service runs — most commonly when Android tears t
 Control-link flaps are unchanged: Core's supervisor reconnects those (unbounded), and network handover still calls
 `ForceReconnect()` as before.
 
-## DNS (plan server-controlled-dns)
+## DNS (two modes: direct-doh | system)
 
-The app has **no resolver settings** — the server is the mesh's DNS authority (the one DNS switch, "DNS through the
-exit node", only turns the full tunnel's :53 steering off — see [Connection settings](#connection-settings-global-not-per-profile)). `MeshNode` receives the endpoint
-(gateway overlay IP + port) in `Registered` (and as a `DnsPolicy` frame on change), and the service reads
-`node.Dns` **after registration, before `Establish()`** — no race: the endpoint is already in hand when the VPN
-is configured:
+DNS is a client-side choice, mirroring the desktop's two-mode story ([client DNS modes](../features/system-dns/client-dns-modes.md)):
+the server neither serves nor advertises DNS, and the phone never steers its :53 anywhere. The per-device choice lives
+in the global connection settings (`ConnectionSettings.DnsMode`, default `system`; a stored `"gateway"` from the
+steering era — or any unrecognized value — reads as `system` through `EffectiveDnsMode`):
 
-- **Endpoint delivered** → `Builder.AddDnsServer(<ip>)`: the phone's resolver points at the gateway. Its overlay IP
-  is covered by the `100.64.0.0/16` route; a non-overlay endpoint gets a `/32` route in split mode. The mesh zone
-  *and* upstream forwarding (DoH on the server) are then answered through the tunnel.
-- **No endpoint** (server without DNS, or no gateway registered) → no `AddDnsServer` at all: the phone keeps its
-  normal DNS, as with an empty profile.
+- **`system` (default)** — idnet touches nothing: no `AddDnsServer`, no responder, no resolver. The phone keeps its
+  normal resolvers and their :53 rides the tunnel as ordinary traffic; `*.idnet` names are reached by overlay IP.
+- **`direct-doh`** — the phone's DNS is answered on the tunnel fd:
+  1. **Pre-resolve before `Establish()`** — the provider host (from `ConnectionSettings.DohProvider`: a preset
+     `cloudflare`/`google`/`adguard` or a custom https URL, through the shared `DohProviders` table) is resolved over
+     the ordinary network while the VPN is not yet up (bounded, kicked off to overlap registration; on failure the
+     provider's own name answers SERVFAIL until reconnect, everything else works).
+  2. **`builder.AddDnsServer("127.0.0.1")`** — the platform resolver sends its queries to loopback, which lands inside
+     the VPN as ordinary packets on the tunnel fd (UDP/53 to 127.0.0.1:53).
+  3. **`TunDnsResponder`** (`src/IdNet.Core/Dns/TunDnsResponder.cs`, resurrected from the archived
+     android-dns-over-https design) consumes those packets off the tunnel's read loop and answers as raw IPv4/UDP
+     packets (the `TunIp` codec computes correct IPv4 + UDP checksums — the kernel validates them on delivery):
+     `<device>.<network>.idnet` from the live member directory (same normalization as the desktop resolver), the
+     pinned provider host from the pre-resolved cache (recursion guard — its name never reaches DoH), and foreign
+     names over `DohClient` on **protected sockets** (`VpnService.protect` — direct egress outside the VPN).
+     **No plain-UDP fallback**: a DoH failure answers SERVFAIL, the same posture as the desktop resolver.
+  4. The responder is disposed **before** the node at teardown (its directory reads the node's peers).
 
-**Port caveat.** Android's `AddDnsServer` only takes an address — the platform resolver queries **UDP/53** on it.
-So the server's DNS port should be 53 for full-tunnel phones (it is the default; it needs root on the server). A
-non-53 port is still delivered and logged, but names will not resolve on the device.
-
-**Hot changes.** An Android VPN's DNS is fixed at `Establish()` time, so on `DnsPolicyChanged` the service
-**rebuilds the VPN interface in place** (`RebuildTunnelForDnsAsync`: re-`Establish()` with the new or cleared
-`AddDnsServer`, same address and routes) — serialized by a gate (a rebuild already running is skipped) and logged.
+Unlike an Android VPN's `AddDnsServer` of old there is no in-place VPN rebuild for DNS — the tunnel address is fixed
+per session and the responder needs no changes mid-session (the provider pin is refreshed by the pre-resolve at every
+connect). The old "DNS through the exit node" steering switch (and `MeshNode.Options.SteerDns`, which no longer
+exists) is gone entirely — split mode is unaffected, as it always was.
 
 ## Configuration storage (`ProfileStore`)
 
@@ -138,20 +152,34 @@ imported config (no node key / network) cannot connect — Connect refuses it wi
 ## Connection settings (global, not per-profile)
 
 Full-tunnel mode, per-app selection, the preferred exit-node, the **data-plane transport**, the **DNS mode** and the **local subnets** are **global connection settings**, not per-profile fields — LAN bypass has no server-side meaning, so it is configured only on this device.
-The main screen shows a **Full tunnel** checkbox, a **DNS through the exit node** checkbox, a **TCP transport** checkbox under them, an **Apps** label/button that opens the app picker, and (while connected)
+The main screen shows a **Full tunnel** checkbox, a **Resolve names over DoH** checkbox, a **TCP transport** checkbox
+under them, an **Apps** label/button that opens the app picker, and (while connected)
 the **Exit node** spinner; the ⚙ Settings screen (`ProfileSettingsActivity`) carries the profile list plus a **Local subnets** field — comma-separated CIDRs saved with one button. All of it applies to whichever profile is currently selected. `ProfileEditActivity` no longer carries these
 fields — it edits only connection identity (name, host, ports, stealth).
 The `ProfileStore` persists the settings as one JSON blob (`connection_settings_json`) in SharedPreferences alongside the active profile index, so they survive restarts independently of any single profile; a saved value without the newer key deserializes to its default.
 
 **TCP transport** (plan tcp-data-transport) — `ConnectionSettings.Transport` (`"udp"` default, `"tcp"`; a missing key, null or any other value reads as udp through the `[JsonIgnore] EffectiveTransport` property, normalized locally because Droid only references `IdNet.Core`). Ticking the checkbox ("TCP transport (relay all traffic over TCP; for networks where UDP is lossy or blocked)") saves immediately and applies at the **next connect**: `MainActivity.Connect` puts `EffectiveTransport` into `ConnectionConfig.Transport`, `IdNetVpnService` passes it as `MeshNode.Options.Transport` (reconnects reuse the same config), and the connect log line shows `transport=tcp|udp`. In tcp mode the phone sends no UDP at all — every frame rides one protected TCP data-link to the server (relay-only); a server without data-link support leaves it on UDP with the diag line `transport: server has no tcp data-link — using udp` in the app log. Mechanics: [node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link).
 
-**DNS through the exit node** (plan [client-dns-system-mode](../../plans/features/client-dns-system-mode.md)) — `ConnectionSettings.DnsMode` (`"gateway"` default, `"system"`; a missing key, null or any other value reads as gateway through the `[JsonIgnore] SteerDns` property — false only for `"system"`). The checkbox ("DNS through the exit node (off = phone's own resolvers, not forwarded)") is checked by default (= the pre-feature behavior), saves immediately and applies at the **next connect**: `MainActivity.Connect` puts `SteerDns` into `ConnectionConfig.SteerDns`, `IdNetVpnService` passes it as `MeshNode.Options.SteerDns`. Unchecked, the full tunnel's :53 queries are no longer rewritten to the Dns-capable exit node — they ride the tunnel as ordinary packets to the phone's resolvers as addressed (`DnsSteered` stays 0) and the app log says `dns: system — lookups use the phone's resolvers as-is (not steered)`. The phone never had idnet-set resolvers to undo; this is the Android counterpart of the desktop `system` DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). Split mode is unaffected (no steering there anyway).
+**Resolve names over DoH** (plan [dns-two-mode-unification](../../plans/features/dns-two-mode-unification.md)) —
+`ConnectionSettings.DnsMode` (`"system"` default, `"direct-doh"`; a missing key, a stored `"gateway"` from the
+steering era or any other value reads as system through `EffectiveDnsMode`). The checkbox ("Resolve names over DoH
+(direct — from this phone's own connection). Off = system DNS (don't touch)") saves immediately and applies at the
+**next connect**: checked, `MainActivity.Connect` puts the provider (`ConnectionSettings.DohProvider`, through
+`SafeDohProvider`) into `ConnectionConfig.DohUrl` and the service runs the [in-tunnel DNS
+responder](#dns-two-modes-direct-doh-system) described above; unchecked, the phone's resolvers are left exactly as
+they are. Ticking the checkbox reveals the **provider editor**: a preset spinner (cloudflare / google / adguard /
+custom) plus a free-text URL field for the custom slot — the same `DohProviders` table the desktop DNS card uses.
+This is the Android counterpart of the desktop DNS card's two modes ([client DNS
+modes](../features/system-dns/client-dns-modes.md)).
 
-In full-tunnel mode each configured subnet becomes a **disallowed route** on `VpnService.Builder` (both the initial establish and the DNS-policy rebuild), so traffic to it stays on the phone's physical interface — Android's equivalent of the desktop client's LAN-bypass routes (`routing.json`). A bad CIDR is logged and skipped per entry instead of failing the tunnel; split mode ignores the list entirely.
+In full-tunnel mode each configured subnet becomes a **disallowed route** on `VpnService.Builder` (at the initial
+establish), so traffic to it stays on the phone's physical interface — Android's equivalent of the desktop client's
+LAN-bypass routes (`routing.json`). A bad CIDR is logged and skipped per entry instead of failing the tunnel; split
+mode ignores the list entirely.
 
 ## Build & usage
 
-Toolchain, commands and current limits: see [`src/IdNet.Client.Droid/README.md`](../../src/IdNet.Client.Droid/README.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Core changes it relies on (`ProtectSocket`, `DeferredTun`, `ForceReconnect`, `MeshNode.Dns`/`DnsPolicyChanged`) are covered by unit/integration tests in the main suite.
+Toolchain, commands and current limits: see [`src/IdNet.Client.Droid/README.md`](../../src/IdNet.Client.Droid/README.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Core changes it relies on (`ProtectSocket`, `DeferredTun`, `ForceReconnect`, `TunDnsResponder`) are covered by unit/integration tests in the main suite.
 
 The byte-level contract both sides must honor lives in [PROTOCOL.md](../core/PROTOCOL.md), pinned by golden vectors in `tests/IdNet.Tests/ProtocolVectorsTests.cs`.
 

@@ -85,9 +85,6 @@ public static class ClientHost
         AppLog.Add($"{o.Binary} v{AppVersion.Current} starting on {o.Platform.Name}");
         var app = new DesktopApp(platform: o.Platform);
         app.ExitNode = opts.ExitNode || Environment.GetEnvironmentVariable("IDNET_EXIT_NODE") == "1";
-        // Plan gateway-doh-dns: the exit role's mesh-DNS overrides (the machine-local dns.json holds the defaults).
-        app.ServeMeshDns = !opts.NoDns;
-        app.MeshDohUrl = opts.DohUrl;
 
         // Plan client-auto-update: the CLI/env autoUpdate override (CliOptions already resolved flag > env IDNET_AUTO_UPDATE);
         // null here means neither was set and ~/.config/idnet/update-settings.json decides.

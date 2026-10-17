@@ -1,8 +1,7 @@
 namespace IdNet.Core.Dns;
 
-/// <summary>The DoH provider preset table shared by both roles that speak DoH (plan client-dns-modes, scope 1): the exit
-/// node's mesh-DNS service (<see cref="GatewayDnsSettings"/>, dns.json / <c>--doh-url</c>) and a full-tunnel client's own
-/// local resolver (the machine-wide routing setting <see cref="RoutingSettings.DohProvider"/>). A stored value may be one of the preset names OR any
+/// <summary>The DoH provider preset table shared by every DoH speaker (plan client-dns-modes, scope 1): a full-tunnel
+/// client's own local resolver (the machine-wide routing setting <see cref="RoutingSettings.DohProvider"/>). A stored value may be one of the preset names OR any
 /// http(s) URL. AdGuard's unfiltered endpoint — the filtered ones would silently eat domains this mesh is meant to resolve.</summary>
 public static class DohProviders
 {

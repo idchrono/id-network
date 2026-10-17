@@ -4,8 +4,9 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a min
 .NET 10. It joins several devices into one private IPv4 overlay (the `default` network, `100.64.0.0/16`) with
 end-to-end encryption and NAT traversal through a small coordination + relay server you run on your own VPS. The
 server hosts exactly one network, runs an embedded web admin UI (where devices are added and revoked) and an
-always-on **embedded exit node** — the mesh's internet exit (NAT egress out the server) plus mesh DNS (the
-`<name>.default.idnet` zone + upstream forwarding, the mesh's resolver).
+always-on **embedded exit node** — the mesh's internet exit (NAT egress out the server). DNS is client-side: every
+device resolves the `<name>.default.idnet` zone itself and chooses how foreign names leave ([client DNS
+modes](features/system-dns/client-dns-modes.md)).
 
 > This knowledge base describes the code as implemented in this repository. Where something is an MVP simplification or
 > not yet built, it says so explicitly — do not assume production features that aren't documented here.
@@ -19,10 +20,10 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   AppVersion.cs
   Coordination/  CoordinationServer.cs Registry.cs NetworkStore.cs ClientStore.cs ClientConfig.cs JoinLinks.cs
   Crypto/        Crypto.cs Noise.cs CipherState.cs Identity.cs Obfuscation.cs
-  Dns/           DnsServer.cs DohClient.cs DohProviders.cs GatewayDns.cs MeshDeviceDirectory.cs
+  Dns/           DnsServer.cs DohClient.cs DohProviders.cs MeshDeviceDirectory.cs TunDnsResponder.cs   # zone resolver + DoH stack + the Android in-tunnel responder
   Mesh/          MeshNode.cs AccessControl.cs TrafficStats.cs DataTransport.cs
   Net/           NetConfig.cs MacNetConfig.cs WinNetConfig.cs ExitNode.cs SocketMarking.cs
-                 DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs PfNat.cs   # system-DNS redirection (incl. the Windows :53 bind chain) + macOS exit NAT
+                 DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs PfNat.cs   # system-DNS redirection (Linux chain / macOS pf / Windows adapter override) + macOS exit NAT
   Protocol/      Wire.cs Control.cs ControlCryptoStream.cs DataLinkFraming.cs IpPacket.cs
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
 src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + embedded exit node (Linux, loopback-only web)
@@ -34,13 +35,13 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   App/           DesktopApp.cs ClientHost.cs        # orchestrator + binary host (one-shot commands, service mode, web UI)
   Cli/           CliOptions.cs CliOutput.cs PeersCommand.cs AccessRulesCommand.cs ExitRulesCommand.cs
   Platform/      IClientPlatform.cs                 # the OS seam: TUN, routing, system DNS, exit-node role
-  Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs RoutingSettings.cs GatewayDnsSettings.cs CapturedDomainsFile.cs UpdateSettings.cs
-  Tunnel/        Engine.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
-                 LocalExitRouter.cs SystemNameservers.cs PublicSuffixList.cs public_suffix_list.dat
+  Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs RoutingSettings.cs CapturedDomainsFile.cs UpdateSettings.cs
+  Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
+                 LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat
   Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine + verified download, atomic replace/restart helpers (plan client-auto-update)
   Web/           ClientWebServer.cs *Endpoints.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (React sources → scripts/ui-build.sh)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
-src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, /etc/resolver, pf
+src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, pf
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
 src/IdNet.Client.Droid/                 # .NET for Android client (VpnService, activities, own ProfileStore) — see its README.md
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
@@ -57,7 +58,7 @@ dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-e
 
 # server on a VPS (standalone binary under systemd; no PSK needed — clients are added in the web UI):
 ./scripts/build.sh && ./scripts/deploy-server.sh vps     # or locally: sudo scripts/install-service-linux.sh server
-# the server IS the mesh's internet exit + mesh DNS out of the box (embedded exit-node device; no exit host needed)
+# the server IS the mesh's internet exit out of the box (embedded exit-node device; no exit host needed); DNS is per-client
 # add a device in http://127.0.0.1:8787/  ->  open/scan the one-time join link on the device
 
 # node (Linux, needs CAP_NET_ADMIN):

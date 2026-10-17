@@ -8,7 +8,7 @@ namespace IdNet.Client.Cli;
 /// (<c>cleanup-routing</c>, <c>peers</c>, <c>access-rules</c>, help/version).</summary>
 public sealed record StartOptions(
     string? ConfigPath, int WebPort, bool WebOff, string WebHost, string? WebToken,
-    bool Stealth, bool ExitNode, bool NoDns = false, string? DohUrl = null,
+    bool Stealth, bool ExitNode,
     // Plan client-auto-update: the EFFECTIVE autoUpdate precedence is explicit --auto-update flag > env IDNET_AUTO_UPDATE
     // (both resolved here) > persisted ~/.config/idnet/update-settings.json — this slot carries only the first two;
     // null means neither was set and the file decides.
@@ -35,8 +35,6 @@ internal static class CliOptions
         string? webToken = null;
         var stealthFlag = false;
         var exitNodeFlag = false;
-        var noDnsFlag = false; // plan gateway-doh-dns: opt out of serving mesh DNS in the exit role (on by default)
-        string? dohUrl = null;  // plan gateway-doh-dns: DoH provider preset name or https URL for the exit node's foreign-name egress
         bool? autoUpdateFlag = null; // plan client-auto-update: explicit --auto-update on|off — wins over IDNET_AUTO_UPDATE, which wins over update-settings.json
         DataTransport? transport = null; // plan tcp-data-transport: explicit --transport udp|tcp — wins over routing.json for this run
 
@@ -77,15 +75,6 @@ internal static class CliOptions
                     break;
                 case "--stealth": stealthFlag = true; break;
                 case "--exit-node": exitNodeFlag = true; break;
-                case "--no-dns": noDnsFlag = true; break; // plan gateway-doh-dns: this machine will not serve mesh DNS as an exit node
-                case "--doh-url":
-                    if (++i >= args.Length)
-                    {
-                        return (null, "error: --doh-url needs a PROVIDER argument");
-                    }
-
-                    dohUrl = args[i];
-                    break;
                 case "--auto-update": // plan client-auto-update: service installs opt in at deploy time; precedence flag > env IDNET_AUTO_UPDATE > update-settings.json (documented on StartOptions.AutoUpdate)
                     if (++i >= args.Length)
                     {
@@ -125,12 +114,6 @@ internal static class CliOptions
 
         try { _ = IPAddress.Parse(webHost); } catch { return (null, $"error: --web-host '{webHost}' is not an IP address"); }
 
-        // Plan gateway-doh-dns: the provider value must resolve to a real endpoint NOW — a typo should fail at start-up, not mid-session.
-        if (dohUrl is not null && IdNet.Client.Storage.GatewayDnsSettings.Resolve(dohUrl) is null)
-        {
-            return (null, $"error: --doh-url '{dohUrl}' is not a provider preset or an http(s) URL (presets: cloudflare, google, adguard)");
-        }
-
         // ---- deep link (plan join-links): idnet://join?url=<config url> — the URL-scheme handler's payload -----
         // A bare idnet:// argument (what the join page's "Open in idnet app" button fires) carries the config URL as
         // its `url` query param; rewrite it so the rest of start-up treats it exactly like --config URL.
@@ -149,7 +132,7 @@ internal static class CliOptions
         // like the exit-node env) > persisted file — null here means "the file decides" (DesktopApp.IsAutoUpdateEnabled).
         var autoUpdate = autoUpdateFlag ?? ParseBoolFlag(Environment.GetEnvironmentVariable("IDNET_AUTO_UPDATE"));
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, stealthFlag, exitNodeFlag, noDnsFlag, dohUrl, autoUpdate, transport), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, stealthFlag, exitNodeFlag, autoUpdate, transport), null);
     }
 
     /// <summary>Tri-state boolean flag value shared by the --auto-update argument and the IDNET_AUTO_UPDATE env var:

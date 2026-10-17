@@ -1,5 +1,5 @@
 using System.Net;
-using System.Net.Sockets;
+using System.Net.Http.Headers;
 using IdNet.Core.Coordination;
 using IdNet.Core.Dns;
 using Xunit;
@@ -113,35 +113,12 @@ public class DnsServerTests
         Assert.Equal((0L, 0L, 0L, 0L), dns.Counters);
         Query(dns, "alice.work.idnet"); // zone hit
         Query(dns, "ghost.work.idnet"); // zone NXDOMAIN — still an ANSWERED LOCAL (the operator wants the zone usage)
-        Query(dns, "example.com");      // no upstream configured -> REFUSED: a policy answer, NOT a failure
+        Query(dns, "example.com");      // no DoH client -> REFUSED: a policy answer, NOT a failure
         var c = dns.Counters;
         Assert.Equal(3, c.Queries);
         Assert.Equal(2, c.AnsweredLocal);
         Assert.Equal(0, c.Forwarded);
         Assert.Equal(0, c.Failed);
-
-        // A foreign name with a LIVE upstream is a successful forward (the upstream's REFUSED still counts — it IS a response).
-        var (upReg, upstream) = StartFixture();
-        await using var _up = upstream;
-        var withUp = new DnsServer(reg, 0, upstreams: [new IPEndPoint(IPAddress.Loopback, upstream.Port)]);
-        withUp.Start();
-        await using var _withUp = withUp;
-        Query(withUp, "example.com");
-        var c2 = withUp.Counters;
-        Assert.Equal(1, c2.Forwarded);
-        Assert.Equal(0, c2.Failed);
-
-        // A DEAD upstream SERVFAILS after its retries — that IS a failure (the admin block's red number).
-        var dead = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        var deadPort = ((IPEndPoint)dead.Client.LocalEndPoint!).Port;
-        dead.Dispose();
-        var toDead = new DnsServer(reg, 0, upstreams: [new IPEndPoint(IPAddress.Loopback, deadPort)], forwardTimeout: TimeSpan.FromMilliseconds(100));
-        toDead.Start();
-        await using var _toDead = toDead;
-        Query(toDead, "example.com");
-        var c3 = toDead.Counters;
-        Assert.Equal(0, c3.Forwarded);
-        Assert.Equal(1, c3.Failed);
     }
 
     [Theory]
@@ -162,112 +139,44 @@ public class DnsServerTests
 
     // ---- forwarded-answer observation (plan exit-node-domain-rules) ------------------------------
 
-    /// <summary>A minimal fake upstream: answers every A query with one record derived from the question name — enough to
-    /// exercise the forwarding path and its observer without a real resolver. The per-name answer is what makes response
-    /// PAIRING observable in tests (a stolen answer carries another question's IP).</summary>
-    private sealed class FakeUpstream : IAsyncDisposable
+    /// <summary>A scripted DoH provider (plan dns-two-mode-unification: the only forwarding path left): answers every
+    /// parseable A query with one record derived from the question name — enough to exercise the forwarding path and
+    /// its observer without a real provider. The per-name answer is what makes response PAIRING observable in tests.</summary>
+    private sealed class ScriptedDohAnswer : HttpMessageHandler
     {
-        public readonly UdpClient Client = new(new IPEndPoint(IPAddress.Loopback, 0));
-        public int Port => ((IPEndPoint)Client.Client.LocalEndPoint!).Port;
-
-        /// <summary>The sender endpoint of the last datagram received — lets a test assert WHICH source address the server's forward went out from.</summary>
-        public IPEndPoint? LastSender { get; private set; }
-
-        /// <param name="answerFor">Maps the question name to its A record (default: one fixed address).</param>
-        public FakeUpstream(Func<string, IPAddress>? answerFor = null)
-        {
-            _answerFor = answerFor ?? (_ => IPAddress.Parse("93.184.216.34"));
-            _ = Task.Run(Loop);
-        }
-
         private readonly Func<string, IPAddress> _answerFor;
 
-        private async Task Loop()
+        public ScriptedDohAnswer(Func<string, IPAddress>? answerFor = null) =>
+            _answerFor = answerFor ?? (_ => IPAddress.Parse("93.184.216.34"));
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            while (true)
+            var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(ct);
+            if (DnsWire.TryParseQuery(body, out var id, out var name, out var qtype, out var rd))
             {
-                try
+                return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    var recv = await Client.ReceiveAsync();
-                    LastSender = recv.RemoteEndPoint; // the forward's source address — what a pf `from not` clause would key on
-                    if (!DnsWire.TryParseQuery(recv.Buffer, out var id, out var name, out var qtype, out _))
+                    Content = new ByteArrayContent(DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 42, _answerFor(name)))
                     {
-                        continue;
-                    }
-
-                    if (qtype != DnsWire.TypeA)
-                    {
-                        continue; // the observer only cares about A answers anyway
-                    }
-
-                    var resp = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 42, _answerFor(name));
-                    await Client.SendAsync(resp, resp.Length, recv.RemoteEndPoint);
-                }
-                catch { return; } // the client went away — dispose is on us
+                        Headers = { ContentType = new MediaTypeHeaderValue("application/dns-message") },
+                    },
+                };
             }
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
         }
-
-        public ValueTask DisposeAsync() { Client.Dispose(); return ValueTask.CompletedTask; }
-    }
-
-    [Fact]
-    public async Task Concurrent_Forwards_Each_Get_Their_Own_Answer()
-    {
-        var (reg, _) = StartFixture();
-        // Each question gets a distinct A record — so "client X received Y's answer" is detectable.
-        static IPAddress IpFor(string name) => new([10, 0, (byte)(name.Sum(c => c) % 250), 7]);
-        await using var upstream = new FakeUpstream(IpFor);
-
-        var dns = new DnsServer(reg, 0, upstreams: [new IPEndPoint(IPAddress.Loopback, upstream.Port)]);
-        dns.Start();
-        await using var _dns = dns;
-
-        // Several foreign queries in flight at once. With a single shared upstream socket their answers could be consumed by
-        // whichever ReceiveAsync happened to wait first — pairing them to the wrong question (the pre-fix failure mode).
-        var names = Enumerable.Range(0, 8).Select(i => $"concurrent{i}.example.com").ToList();
-        var results = await Task.WhenAll(names.Select(n => Task.Run(() => Query(dns, n))));
-
-        for (var i = 0; i < names.Count; i++)
-        {
-            Assert.Equal(DnsWire.RcodeNoError, results[i].Rcode); // every query answered...
-            var a = Assert.Single(results[i].Answers);             // ...with exactly its OWN record — no stolen answers
-            Assert.Equal(IpFor(names[i]), a.A);
-        }
-
-        await ControlClient.WaitUntilAsync(() => dns.Counters.Forwarded == names.Count, CancellationToken.None, timeoutMs: 5_000);
-        var c = dns.Counters;
-        Assert.Equal(8, c.Forwarded); // all eight forwards succeeded — none lost to a wrong-socket race
-        Assert.Equal(0, c.Failed);
-    }
-
-    [Fact]
-    public async Task Direct_Forwards_Send_From_The_Dedicated_Source_When_Bound()
-    {
-        var (reg, _) = StartFixture();
-        await using var upstream = new FakeUpstream();
-
-        // macOS passes this bind: Darwin has no SO_MARK, so the pf redirection rule excludes exactly THIS sender to keep our own forwards from looping back in.
-        var dns = new DnsServer(reg, 0, upstreams: [new IPEndPoint(IPAddress.Loopback, upstream.Port)],
-            forwardMode: DnsServer.ForwardMode.Direct, bind: IPAddress.Loopback, upstreamBind: DnsServer.UpstreamSource);
-        dns.Start();
-        await using var _dns = dns;
-
-        var (rcode, answers) = Query(dns, "bound.example.com");
-        Assert.Equal(DnsWire.RcodeNoError, rcode); // the forward still works from a dedicated source...
-        Assert.Single(answers);
-        Assert.NotNull(upstream.LastSender);       // ...and it went out exactly FROM there — what pf's `from not` clause keys on.
-        Assert.Equal(DnsServer.UpstreamSource, upstream.LastSender!.Address);
     }
 
     [Fact]
     public async Task Forwarded_A_Answers_Fire_The_Observer_Zone_Hits_Never_Do()
     {
         var (reg, _) = StartFixture();
-        await using var upstream = new FakeUpstream();
 
         object gate = new(); // the observer fires from the resolver thread; readers below take this lock too
         List<(string Name, IPAddress[] Ips, int Ttl)>? seen = null; // the observer's view — what feeds an IpDomainMap
-        var dns = new DnsServer(reg, 0, upstreams: [new IPEndPoint(IPAddress.Loopback, upstream.Port)],
+        var doh = new DohClient("https://doh.test/dns-query", TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false,
+            diag: null, handler: new ScriptedDohAnswer());
+        var dns = new DnsServer(reg, 0, forwardMode: DnsServer.ForwardMode.Doh, doh: doh,
             onForwardedAnswer: (name, ips, ttl) => { lock (gate) { seen ??= []; seen.Add((name, [.. ips], ttl)); } });
         dns.Start();
         await using var _dns = dns;

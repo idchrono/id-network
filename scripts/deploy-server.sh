@@ -45,6 +45,7 @@ STAGE=""                            # staging dir for one release: $REPO_ROOT/ar
 DRY_RUN=false
 REMOVE=false
 PURGE_DATA=false
+SKIP_CLIENTS=false
 
 usage() {
   cat <<'USAGE'
@@ -87,6 +88,9 @@ Options:
                     to the newest 3) — no ssh, no server sync. For CI / offline verification; needs no target.
                     Client publishing needs 'jq' locally (manifest merge). Env CLIENT_RIDS="linux-x64 ..." narrows
                     the staged RID set on a host that cannot build them all (default: linux-x64 linux-arm64 osx-arm64 win-x64).
+  --no-clients     server-only deploy: skip staging + publishing the desktop clients. A normal remote
+                    deploy publishes them too (same machinery as --publish-clients, into the target's
+                    <dl-dir>/<stamp>/ + manifest.json) so one command sets the whole thing up.
   --port N          SSH port (default: from ssh config)
   --ssh-opt OPT     extra ssh option, repeatable (e.g. -i ~/.ssh/vps_key)
   --firewall        also open the TCP/UDP ports + the client downloads port on the target (ufw or firewalld, if present)
@@ -101,6 +105,7 @@ Options:
 Examples:
   scripts/deploy-server.sh vps                          # ssh alias
   scripts/deploy-server.sh root@1.2.3.4 --tcp 7443 --udp 7443 --firewall
+  scripts/deploy-server.sh root@1.2.3.4 --web-token '...'   # server + desktop clients, one command
   scripts/deploy-server.sh vps --restore ./idnet-backup-2026.09.23-120000.tar.gz
   scripts/deploy-server.sh vps --remove --purge-data
 USAGE
@@ -117,6 +122,7 @@ while [[ $# -gt 0 ]]; do
     --dl)         if [[ "${2:-}" =~ ^[0-9]+$ ]]; then DL_PORT="$2"; shift 2; else shift; fi ;;
     --dl-dir)     DL_DIR="$2"; shift 2 ;;
     --publish-clients) PUBLISH_CLIENTS_DIR="$2"; shift 2 ;;
+    --no-clients) SKIP_CLIENTS=true; shift ;;
     --port)       SSH_PORT="$2"; shift 2 ;;
     --ssh-opt)    SSH_OPTS+=("$2"); shift 2 ;;
     --firewall)   FIREWALL=true; shift ;;
@@ -141,6 +147,14 @@ if [[ -n "$RESTORE_FILE" ]]; then
 fi
 DL_PORT="${DL_PORT:-8789}"          # the downloads endpoint defaults ON (installer-side default too)
 
+# Client publishing on a remote deploy: ON by default — the same one command stages all desktop
+# clients under the release stamp and publishes them into the target's <dl-dir>/<stamp>/ after the
+# server is up. --no-clients opts out; --remove / --restore never touch client artifacts.
+PUBLISH_REMOTE=false
+if [[ -n "$TARGET" && -z "$PUBLISH_CLIENTS_DIR" ]]; then
+  if ! $SKIP_CLIENTS && ! $REMOVE && [[ -z "$RESTORE_FILE" ]]; then PUBLISH_REMOTE=true; fi
+fi
+
 # ---- artifact reuse -------------------------------------------------------------------
 # Repeated deploys upload what was already built — a rebuild happens only when the tracked sources changed.
 # HEAD and the stamp of the last staged release are recorded in artifacts/.release-stamp ("rev version"):
@@ -152,7 +166,7 @@ GIT_DIRTY=false
 [[ -n "$GIT_REV" ]] && [[ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null | head -n1)" ]] && GIT_DIRTY=true
 RELEASE_REUSED=false                # set when the stamp below was reused, so stage_clients does not repeat it
 
-if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then
+if [[ -n "$PUBLISH_CLIENTS_DIR" || $PUBLISH_REMOTE == true ]]; then
   if [[ -n "${BUILD_VERSION:-}" ]]; then
     VERSION="$BUILD_VERSION"                                   # an explicit pin wins over reuse
   elif [[ -z "$GIT_REV" ]] || $GIT_DIRTY; then
@@ -621,11 +635,31 @@ fi
 
 $LEGACY_CONTAINER && migrate_container_server
 resolve_psk
+
+if $PUBLISH_REMOTE; then   # desktop clients ship with the server by default — one command, one stamp
+  stage_clients
+  # deploy() reuses the server binary from this very staging pass when HEAD is unchanged and clean —
+  # pre-seed its reuse marker so the linux-x64 pair is not compiled twice.
+  if [[ -f "$STAGE/idnet-server" && "$GIT_DIRTY" == false && -n "$GIT_REV" ]]; then
+    cp "$STAGE/idnet-server" "$REPO_ROOT/artifacts/idnet-server"
+    printf '%s %s\n' linux-x64 "$GIT_REV" > "$REPO_ROOT/artifacts/.idnet-server.built"
+  fi
+fi
+
 deploy
 $FIREWALL && open_firewall
 
+if $PUBLISH_REMOTE; then
+  publish_clients
+fi
+
 ADMIN_NOTE="admin code is printed to the logs (journalctl -u idnet-server | grep 'admin code')"
-[[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the one you passed with --web-token$([[ "$LEGACY_CONTAINER" == true ]] && echo ' (reused from the container deploy)')"
+[[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the one you passed with --web-token$([[ "$LEGACY_CONTAINER" == true ]] && echo ' (reused from the container deploy)' || true)"
+if $PUBLISH_REMOTE; then
+  CLIENTS_NOTE="desktop clients v$VERSION published to $DL_DIR on the target (newest-3 rollback kept) — clients download from http://<target>:$DL_PORT/manifest.json; skip with --no-clients"
+else
+  CLIENTS_NOTE="this run did not publish client artifacts (--no-clients) — the server serves whatever is already in $DL_DIR; re-run without --no-clients to stage + publish a fresh release"
+fi
 cat <<EOF
 
 == idnet server deployed to $TARGET (systemd) ==
@@ -637,7 +671,7 @@ cat <<EOF
   clients: add them in the web UI on the target's loopback — tunnel in with
             ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   ($ADMIN_NOTE)
   ports  : open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)') — and in your CLOUD provider's firewall too; the web UI is loopback-only, never opened.
-  clients: this script does not publish client artifacts — the server serves whatever is already in $DL_DIR; publish releases via the admin web UI Downloads card (tunnel in above, upload the release folder produced by scripts/build.sh or --publish-clients DIR).
+  clients: $CLIENTS_NOTE
 EOF
 if [[ ${#PSK_ARGS[@]} -gt 0 ]]; then
   echo "  PSK    : installed at $REMOTE_PSK on the target (the default network's PSK)."

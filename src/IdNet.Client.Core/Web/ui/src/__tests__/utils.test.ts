@@ -284,4 +284,9 @@ describe("dnsModeLineView", () => {
     // even a stray provider is not shown — the suffix belongs to the DoH modes only
     expect(dnsModeLineView({ dnsMode: "system", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: system DNS (not forwarded)");
   });
+
+  it("removed mode names (plan dns-two-mode-unification) fall back to the raw wire name, never a provider suffix", () => {
+    expect(dnsModeLineView({ dnsMode: "tunnel-doh", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: tunnel-doh");
+    expect(dnsModeLineView({ dnsMode: "gateway", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: gateway");
+  });
 });

@@ -22,7 +22,7 @@ internal static class ControlClient
     /// register and the server refuses it before the MAC is ever checked, so any MAC value is fine there.</summary>
     public static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej)> RawRegisterAsync(
         CoordinationServer server, string nodeIdHex, string pubKeyHex, byte[] psk, string? network, string hostname, CancellationToken ct,
-        string? clientVersion = null, string? authMac = null, bool gateway = false, bool dns = false, List<string>? lanSubnets = null) // plan gateway-doh-dns: the DNS capability bit; plan exit-node-lan-access: advertised LANs (server sanitizes per its authority rules)
+        string? clientVersion = null, string? authMac = null, bool gateway = false, List<string>? lanSubnets = null) // plan exit-node-lan-access: advertised LANs (server sanitizes per its authority rules)
     {
         var conn = new TcpClient();
         await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), ct);
@@ -38,7 +38,6 @@ internal static class ControlClient
             AuthMac = mac,
             ClientVersion = clientVersion,
             Gateway = gateway,
-            Dns = dns,
             LanSubnets = lanSubnets,
         }, ct);
         var reply = await ControlFraming.ReadAsync(stream, ct);
@@ -114,8 +113,6 @@ internal sealed class MeshServerFixture : IAsyncDisposable
     /// <param name="udpPort">Data port (0 = ephemeral).</param>
     /// <param name="serverDiag">Optional verbose sink (the server's per-connection lines, incl. the plain/stealth
     /// control-mode sniff decision) — null in most tests.</param>
-    /// <param name="dnsEndpoint">(plan server-controlled-dns) The served DNS endpoint, stamped into
-    /// <see cref="Registered.Dns"/> at registration — null in tests that don't exercise DNS delivery.</param>
     /// <param name="updateAnnouncement">(plan client-auto-update) Resolves the published-artifact announcement stamped
     /// into <see cref="Registered.Update"/> at each registration (the same provider Program.cs builds from the downloads
     /// catalog + public address). null = no announcements, as in every pre-feature test.</param>
@@ -125,13 +122,12 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         int tcpPort = 0,
         int udpPort = 0,
         Action<string>? serverDiag = null,
-        Func<DnsEndpoint?>? dnsEndpoint = null,
         Func<UpdateAnnouncement?>? updateAnnouncement = null,
         bool enableDataLink = true)
     {
         var networks = new NetworkStore(null, defaultPsk ?? ControlClient.PskDefault);
         var clients = new ClientStore(null, networks.Snapshot().Psk);
-        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint, updateAnnouncement, enableDataLink);
+        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, updateAnnouncement, enableDataLink);
     }
 
     /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
@@ -140,18 +136,16 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         NetworkStore networks, ClientStore clients,
         int tcpPort = 0, int udpPort = 0, TimeSpan? presenceTimeout = null,
         Action<string>? serverDiag = null,
-        Func<DnsEndpoint?>? dnsEndpoint = null,
         Func<UpdateAnnouncement?>? updateAnnouncement = null)
-        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, dnsEndpoint, updateAnnouncement);
+        => Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, updateAnnouncement);
 
     private static MeshServerFixture Build(
         NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout,
         Action<string>? serverDiag = null,
-        Func<DnsEndpoint?>? dnsEndpoint = null,
         Func<UpdateAnnouncement?>? updateAnnouncement = null,
         bool enableDataLink = true)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), presenceTimeout: presenceTimeout, diag: serverDiag, dnsEndpoint: dnsEndpoint, updateAnnouncement: updateAnnouncement, enableDataLink: enableDataLink);
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), presenceTimeout: presenceTimeout, diag: serverDiag, updateAnnouncement: updateAnnouncement, enableDataLink: enableDataLink);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NodeIdHex); // production wiring: drop the live session
         return new MeshServerFixture(networks, clients, server);

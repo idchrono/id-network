@@ -4,7 +4,7 @@ title: Security model & limitations
 description: Trust model, what the data plane protects, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
-generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B-BF16, at: 2026-10-07T00:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 ---
 
 # Security model & limitations
@@ -46,10 +46,10 @@ A node's public endpoint is whatever UDP source address the server observed (`Wh
 
 ### Server is a single point of failure & metadata sink
 - Network definitions (the single `default` network's PSK) persist in `networks.json` and client records (node key fingerprints, revocation) in `clients.json`; **live membership is still in-memory** — a restart forces every node to re-register and re-handshake, but recorded clients reconnect with the same config and are admitted from the persisted record. The embedded exit node re-registers from its persisted keypair (`<data>/exit-node-key.json`) with its previous overlay IP.
-- The server (and anyone watching it) sees connection timing and which members exchange traffic — standard VPN-metadata caveat for any relay/coordination design. It also sees the plaintext of the network's exit traffic (the embedded exit role — see the trust model) and every member's DNS queries.
+- The server (and anyone watching it) sees connection timing and which members exchange traffic — standard VPN-metadata caveat for any relay/coordination design. It also sees the plaintext of the network's exit traffic (the embedded exit role — see the trust model) and (in the default `system` mode) the tunneled DNS queries of its exit users.
 
 ### Data-plane DoS surface
-Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate limiting or proof-of-work on `WhoAmI`/relay requests, so a spammer can burn server send bandwidth toward recorded endpoints (bounded amplification — frames aren't enlarged). Registration has no throttling either. The embedded DNS server has a small per-connection buffer bound but no rate limiting, and the web API has none at all (mitigation: don't expose it beyond localhost).
+Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate limiting or proof-of-work on `WhoAmI`/relay requests, so a spammer can burn server send bandwidth toward recorded endpoints (bounded amplification — frames aren't enlarged). Registration has no throttling either. The clients' local DNS resolvers have a small per-connection buffer bound but no rate limiting, and the web API has none at all (mitigation: don't expose it beyond localhost).
 
 ### Scope limits
 - **IPv4 only** (`ExtractDestination` reads an IPv4 header; the overlay is `100.64.0.0/16`).
@@ -80,14 +80,22 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
   to the server, so the mitigations above apply unchanged. A running desktop instance only imports a handed-off link
   (no auto-connect), so a link tap can never yank a live session.
 
-### DNS (served by the embedded exit node)
+### DNS (client-side; plan dns-two-mode-unification)
 
-- The zone answers from the **live directory**: anyone reaching the :53 port can enumerate *online* device names (hostnames — potentially identifying) and their overlay IPs. Offline members are NXDOMAIN. This grants no join or talk (that still requires the network PSK), but treat the DNS port as "reveals who is online and under what name". In practice the port rides the tunnel only (the exit node binds its overlay IP, not a public interface).
-- The mesh's DNS **full resolver runs inside the server process now** (the embedded exit node, [server.md](../server/server.md#embedded-exit-node-embeddedexitnode)): members' resolvers are pointed at its overlay IP:53 (the endpoint is delivered in `Registered`/`DnsPolicy`), and foreign names are forwarded to the upstream (DoH by default, provider overridable via `--doh-url`/`IDNET_DOH_URL`). The server therefore sees every member's queries in plaintext — unconditionally now, the same trust level as the exit traffic itself. Member→server queries ride the encrypted mesh; the server→provider leg is DoH (TLS) by default.
+- DNS moved off the server entirely: no member's queries are answered by the server, and the old "anyone reaching
+  the exit's :53 can enumerate who is online" surface is gone — the exit node binds no DNS port. Each **client**
+  answers `*.idnet` from its own live directory view (loopback-bound on desktops, in-tunnel on Android), so
+  enumeration is limited to queries an attacker can already inject into that client's machine — not a network
+  service ([client DNS modes](../features/system-dns/client-dns-modes.md)).
+- Foreign-name resolution is the client's own choice: the default `system` mode leaves the OS resolver alone (plain
+  DNS to the network's normal servers, which in full tunnel rides the tunnel and is visible to the exit — same
+  trust level as the exit traffic itself); `direct-doh` moves it to DoH over TLS from the client's own connection,
+  invisible to the exit node. Either way the server no longer sees every member's queries in plaintext — only what
+  tunneling itself necessarily carries.
 
 ### Exit-traffic trust (embedded exit node)
 
-- The server hosts the mesh's always-on exit: it decrypts full-tunnel frames (NAT egress out its public IP) and serves mesh DNS. There is no off switch — a deployment that needs a blind coordination server must run one that never carries exit duty, i.e. keep coordination off untrusted exit duty entirely or accept the exposure. The previous design ("internet exit is a client duty — run an exit-role client on any trusted egress host") remains available for exactly that case: an external `idnet-client-linux --exit-node` still works alongside the embedded one, and full-tunnel clients can prefer it — but the embedded exit is registered regardless.
+- The server hosts the mesh's always-on exit: it decrypts full-tunnel frames (NAT egress out its public IP). There is no off switch — a deployment that needs a blind coordination server must run one that never carries exit duty, i.e. keep coordination off untrusted exit duty entirely or accept the exposure. The previous design ("internet exit is a client duty — run an exit-role client on any trusted egress host") remains available for exactly that case: an external `idnet-client-linux --exit-node` still works alongside the embedded one, and full-tunnel clients can prefer it — but the embedded exit is registered regardless.
 
 ### Single network
 
@@ -95,4 +103,4 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
 - The **data plane itself is not partitioned by anything** — it authenticates by static key, not by membership. Two nodes could still complete a direct handshake if they learned each other's public keys and endpoints out of band. Isolation between groups that distrust each other therefore requires separate servers (unchanged semantics, just no multi-network layer pretending otherwise).
 
 ## Roadmap to close these gaps
-Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and the unrecorded legacy join path is removed — the remaining gap is signed certs and member-to-member ACLs) · endpoint verification via control channel · bind handshake transcript into transport keys / first-frame AAD · full ICE hole-punching with port prediction · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · rate limiting on the server's UDP/DNS surface · web UI hardening (HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.
+Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and the unrecorded legacy join path is removed — the remaining gap is signed certs and member-to-member ACLs) · endpoint verification via control channel · bind handshake transcript into transport keys / first-frame AAD · full ICE hole-punching with port prediction · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · rate limiting on the server's UDP surface · web UI hardening (HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.

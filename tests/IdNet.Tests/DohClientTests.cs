@@ -1,16 +1,15 @@
 using System.Net;
 using System.Net.Http.Headers;
 using IdNet.Core.Dns;
-using IdNet.Core.Mesh;
 using Xunit;
 
 namespace IdNet.Tests;
 
 /// <summary>DohClient (plan dns-over-https) against a scripted in-memory handler: the RFC 8484 request shape
 /// (POST + application/dns-message + the raw wire-format body), the wire-format round-trip through DnsWire, the
-/// retry/timeout policy, the error-only stats, and the hot-swap (UpdateUrl/UpdateRoute) behaviour. No sockets —
+/// retry/timeout policy, the error-only stats, and the hot-swap (UpdateUrl) behaviour. No sockets —
 /// the internal constructor injects the handler, so the SO_MARK path (ConnectCallback) stays out of scope here;
-/// its mark selection is covered by the MarkForRoute theory.</summary>
+/// the platform-bypass seam gets one real-socket test below.</summary>
 public class DohClientTests
 {
     private const string Url = "https://doh.test/dns-query";
@@ -209,22 +208,7 @@ public class DohClientTests
     }
 
     [Fact]
-    public void UpdateRoute_Switches_The_Route_And_The_Socket_Mark_Follows()
-    {
-        var handler = new ScriptedHandler([req => ScriptedHandler.Ok([])]);
-        using var client = Client(handler);
-
-        Assert.Equal(DohRoute.Direct, client.Route);
-        client.UpdateRoute(DohRoute.Tunnel);
-        Assert.Equal(DohRoute.Tunnel, client.Route);
-        // The mark that would be stamped on new sockets tracks the route (the ConnectCallback seam).
-        Assert.Equal(MeshNode.SocketMark, DohClient.MarkForRoute(DohRoute.Direct));
-        Assert.Equal(0, DohClient.MarkForRoute(DohRoute.Tunnel));
-        Assert.Equal(MeshNode.SocketMark, 0x4944); // "ID" — the full-tunnel loop-avoidance mark
-    }
-
-    [Fact]
-    public async Task ProtectSocket_Applies_To_The_Direct_Route_Only()
+    public async Task ProtectSocket_Runs_Before_The_Connect()
     {
         // The injected-handler tests bypass ConnectCallback, so the platform-bypass seam (Android VpnService.protect)
         // needs the public constructor's real SocketsHttpHandler path: a loopback TCP listener that answers each
@@ -238,7 +222,7 @@ public class DohClientTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         _ = Task.Run(() =>
         {
-            for (var i = 0; i < 2; i++)
+            for (var i = 0; i < 1; i++)
             {
                 try
                 {
@@ -256,12 +240,8 @@ public class DohClientTests
         using var client = new DohClient($"http://127.0.0.1:{port}/dns-query", TimeSpan.FromSeconds(5), retries: 0,
             useSocketMark: false, diag: null, protectSocket: s => { Interlocked.Increment(ref protectedCalls); return true; });
 
-        Assert.Equal(r, await client.ResolveAsync(q, cts.Token)); // Direct is the default route
-        Assert.Equal(1, Volatile.Read(ref protectedCalls)); // the Direct socket was protected before it connected
-
-        client.UpdateRoute(DohRoute.Tunnel); // the handler is rebuilt — the next socket must NOT be protected
         Assert.Equal(r, await client.ResolveAsync(q, cts.Token));
-        Assert.Equal(1, Volatile.Read(ref protectedCalls)); // a Tunnel-route socket rides the platform tunnel
+        Assert.Equal(1, Volatile.Read(ref protectedCalls)); // the DoH socket was protected before it connected
     }
 
     private static byte[] HttpDnsResponse(byte[] dns)

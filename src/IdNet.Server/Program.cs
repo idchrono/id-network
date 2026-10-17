@@ -5,7 +5,6 @@ using IdNet.Core.Protocol;
 using IdNet.Server.Backup;
 using IdNet.Server.Net;
 using IdNet.Core;
-using IdNet.Core.Dns;
 
 // idnet-server — the coordination + relay server (Linux, VPS). Clients are managed ONLY through the embedded web
 // UI (plan SPLIT): "Add device" mints a per-client node keypair (the device's identity), stores the record in
@@ -18,20 +17,17 @@ const string Usage = """
 
       idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
                     [--data DIR] [--networks PATH] [--verbose] [--public-ip IP]
-                    [--web [PORT]] [--web-token TOKEN] [--doh-url PRESET|URL]
+                    [--web [PORT]] [--web-token TOKEN]
                     [--dl [PORT]] [--dl-dir DIR]
 
       --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
                                 (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
         --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
        --networks PATH        networks.json at an explicit path (default <data>/networks.json)
-        --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 only — it never binds a public
-                                 or mesh interface, so admin access from outside goes through ssh -L. The admin code is
-                                 printed on startup (or set via --web-token / env IDNET_WEB_TOKEN). Clients are added/revoked here.
-         --doh-url PRESET|URL  the DoH provider the embedded exit node forwards foreign DNS names to (env
-                               IDNET_DOH_URL): a preset name (cloudflare, google, adguard) or any https URL.
-                               Default: cloudflare. Invalid values are refused at startup, not mid-session.
-          --dl [PORT]           public download endpoint for client artifacts (plan auto-update; default port 8789) — the server's ONE
+         --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 only — it never binds a public
+                                  or mesh interface, so admin access from outside goes through ssh -L. The admin code is
+                                  printed on startup (or set via --web-token / env IDNET_WEB_TOKEN). Clients are added/revoked here.
+           --dl [PORT]           public download endpoint for client artifacts (plan auto-update; default port 8789) — the server's ONE
                                 public HTTP surface: a separate app bound to all interfaces serving ONLY /downloads/* (browsable index,
                                 manifest.json, versioned files), so no admin route can leak onto it. Artifacts are public by design —
                                 integrity comes from the hashes on the authenticated control channel, not TLS. Off unless --dl or IDNET_DL=1.
@@ -44,12 +40,12 @@ const string Usage = """
 
         Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
         (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
-         IDNET_WEB_TOKEN, IDNET_DOH_URL, IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_VERBOSE (0/1).
+         IDNET_WEB_TOKEN, IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_VERBOSE (0/1).
 
          Internet exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — a full mesh node
-       with its own TUN that advertises the gateway role, serves mesh DNS (*.idnet + DoH) on its overlay IP:53 and
-       NATs members' traffic out this host. No flag turns it off; an external `idnet-client-linux --exit-node` on
-       another host keeps working alongside it as just another gateway.
+       with its own TUN that advertises the gateway role and NATs members' traffic out this host. No flag turns it
+       off; an external `idnet-client-linux --exit-node` on another host keeps working alongside it as just another
+       gateway.
     """;
 
 // This is the SERVER binary: with no arguments it just serves (service installs may be env-driven instead). The bare flags
@@ -71,7 +67,6 @@ switch (args[0])
     case "--data":
     case "--networks":
     case "--web":
-    case "--doh-url":
     case "--dl":
     case "--dl-dir":
     case "--public-ip":
@@ -136,15 +131,6 @@ int Serve(string[] a)
     IdNet.Server.Web.DownloadsServer? downloads = null; // the public /downloads endpoint (plan client-auto-update) — only when enabled
 
     var verbose = HasFlag(args, "--verbose") || IsTruthyEnv("IDNET_VERBOSE"); // per-connection + UDP counter diagnostics for debugging reachability/NAT issues
-    // The embedded exit node's DoH provider (plan server-embedded-exit-node step 2.3): --doh-url / IDNET_DOH_URL — a
-    // preset name or https URL, resolved through the Core primitive (DohProviders); no value = the default preset.
-    // A value that is neither fails fast here — an operator typo must not silently resolve to the default.
-    var dohUrl = GetVal(a, "--doh-url") ?? Environment.GetEnvironmentVariable("IDNET_DOH_URL");
-    if (dohUrl is not null && DohProviders.Resolve(dohUrl) is null)
-    {
-        Console.Error.WriteLine($"--doh-url: '{dohUrl}' is neither a preset (cloudflare, google, adguard) nor an http(s) URL\n" + Usage);
-        return 2;
-    }
     // The server's own WAN address (plan auto-server-address): pin (--public-ip / IDNET_PUBLIC_IP) > http echo >
     // observed client UDP source; null = the request's Host header (the pre-feature fallback, warned about in the ui).
     var pinnedIp = GetVal(a, "--public-ip") ?? Environment.GetEnvironmentVariable("IDNET_PUBLIC_IP");
@@ -205,24 +191,17 @@ int Serve(string[] a)
         };
     }
 
-    // Mesh-DNS endpoint push (plan server-embedded-exit-node step 2.3): the network-wide DNS endpoint IS the embedded
-    // exit node's overlay IP, resolved through GatewayEndpointFor() — the ONE derivation shared with OnSelectGateway's
-    // fallback — so a DNS bind-failure degrade (the node re-registers without the capability) resolves to null just the
-    // same. Both the resolver and the push handler are holder lambdas: `exitNode` only exists after the launch below,
-    // and every registration / presence push reads the CURRENT value — the pre-launch window simply serves no endpoint.
-    Func<DnsEndpoint?>? dnsEndpoint = null;
-    IdNet.Server.EmbeddedExitNode? exitNode = null; // assigned by the launch below; read per call by the resolver above
-
     // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
     // pubkey matches, MAC verifies against the network PSK. Stealth is per-network (the shared PSK), so no per-client
     // boxes to maintain. Revoking one evicts its live session (R7); the next (re)register is refused as revoked.
+    IdNet.Server.EmbeddedExitNode? exitNode = null; // assigned by the launch below
+
     var server = new CoordinationServer(network, tcp, udp,
         diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null,
         clientLookup: clients.FindByNodeId,
         persistAssignedIp: clients.SetAssignedIp,
         assignedIps: clients.GetAssignedIps(),
         endpointObserved: publicAddress.Observe,
-        dnsEndpoint: () => dnsEndpoint?.Invoke(),
         updateAnnouncement: updateAnnouncement);
     server.PresenceChanged += p =>
     {
@@ -230,15 +209,6 @@ int Serve(string[] a)
     };
     server.RegistrationRefused += r => Console.WriteLine(
         $"[mesh] ! refused from {r.RemoteAddress} node={Short(r.NodeIdHex)} host='{Name(r.Hostname, r.NodeIdHex)}' net='{r.NetworkId}': {r.Reason}");
-
-    // Gateway presence changes push the resolved policy network-wide (the plain event, plan step 2.3): a gateway
-    // join/re-registration re-stamps the endpoint, a gateway leave resolves to null so consumers drop mesh DNS and
-    // fall back to their local DoH — no dangling overlayIp:53 anywhere.
-    server.GatewayPresenceChanged += () => server.SendDnsPolicy(dnsEndpoint?.Invoke());
-
-    // The resolver itself: the embedded exit node's identity (published by the runner before its registration) keys
-    // the one GatewayEndpointFor derivation. Assigned BEFORE Start() so no registration can race it.
-    dnsEndpoint = () => exitNode?.NodeIdHex is { } exitId ? server.GatewayEndpointFor(exitId) : null;
 
     // Update announcement push over the control channel (plan update-push-on-publish task 02): every live member hears about catalog changes without waiting for its next re-registration — publish / delete-latest fallback / switch-off ride DownloadsState.Changed (raised AFTER Current swaps, so the provider re-read here sees the fresh snapshot) and a detected or moved public address re-stamps BaseUrl via PublicAddress.Changed. Downloads disabled means nothing to announce: with no provider PushUpdate returns early on every event — startup behavior unchanged. Both events are multicast; existing subscriptions stay intact.
     void PushUpdate()
@@ -258,6 +228,7 @@ int Serve(string[] a)
 
     publicAddress.Changed += PushUpdate; // address learned later or moved: null→announcement or BaseUrl restamp
 
+
     clients.ClientRevoked += e =>
     {
         server.EvictMember(e.NodeIdHex); // drop the live session (R7); the next (re)register is refused as revoked
@@ -276,19 +247,16 @@ int Serve(string[] a)
         // (Other networks' PSKs live in the networks file only — not printed.)
         Console.WriteLine($"psk in use : {server.PskHex}   (network 'default')");
         Console.WriteLine($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
-        Console.WriteLine("exit node  : embedded, always on — joins this mesh as the gateway (mesh dns + natted egress out this host)");
+        Console.WriteLine("exit node  : embedded, always on — joins this mesh as the gateway (natted egress out this host)");
 
-        // Embedded exit node (plan server-embedded-exit-node step 2.2/2.3): ALWAYS on, no flag or env gate — the server
+        // Embedded exit node (plan server-embedded-exit-node step 2.2): ALWAYS on, no flag or env gate — the server
         // itself is the mesh's internet exit, and (plan single-server-mesh-identity) its only embedded member: the SAME
         // node's overlay IP hosts the web UI's mesh listener. Lifecycle lines always visible ([exit-node] bootstrap +
-        // up/unavailable), MeshNode's diag on --verbose; the DoH provider rides --doh-url/IDNET_DOH_URL (validated above;
-        // the default preset otherwise). NEVER fatal: a failed launch logs its disabled state and coordination keeps
-        // running (graceful-degradation AC). Its registration is what arms the resolver above (GatewayEndpointFor keyed on
-        // its node id) — join/rebind re-stamps the endpoint, its leave pushes a null policy network-wide.
+        // up/unavailable), MeshNode's diag on --verbose. NEVER fatal: a failed launch logs its disabled state and
+        // coordination keeps running (graceful-degradation AC).
         exitNode = IdNet.Server.EmbeddedExitNode.Launch(clients, dataDir, store, server.TcpPort, server.UdpPort,
             log: m => Console.WriteLine(m), // lifecycle lines always visible ([exit-node] bootstrap + up/unavailable)
-            nodeDiag: verbose ? m => Console.WriteLine($"[diag] {m}") : null, // MeshNode's own event diag rides the same --verbose gate as every other sink
-            dohUrl: dohUrl);
+            nodeDiag: verbose ? m => Console.WriteLine($"[diag] {m}") : null); // MeshNode's own event diag rides the same --verbose gate as every other sink
 
         // Backups (plan container-deploy): start the schedule loop under the main CTS and echo the persisted
         // settings — the web ui (when up) edits them; the loop re-reads the config every pass.

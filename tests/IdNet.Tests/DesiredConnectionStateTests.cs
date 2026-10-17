@@ -36,10 +36,10 @@ public sealed class DesiredConnectionStateTests
             Platform = new RecordingPlatform(); // CreateTun records every call — the restore tests' observability of "a connect was really attempted"
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "routing.json"), Platform,
-                Path.Combine(Dir, "gateway-dns.json"), Path.Combine(Dir, "update-settings.json"), ConnectionStatePath);
+                Path.Combine(Dir, "update-settings.json"), ConnectionStatePath);
             // Keep every engine-side state file out of the real user config dir (same discipline as MeshOnlyModeTests):
             App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
-            App.Engine.DohRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
+            App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => []; // failed DoH pre-resolution → gateway-served DNS: no network, no local resolver in this test
         }
@@ -246,7 +246,7 @@ public sealed class DesiredConnectionStateTests
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported => null;
         public void SetupExitNodeNat() { }
-        public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null) { }
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { }
         public void TeardownDnsRedirect() { }
         public string? LocalExitUnsupported => null;
         public void SetupLocalExitBase(TunnelRouting r) { }

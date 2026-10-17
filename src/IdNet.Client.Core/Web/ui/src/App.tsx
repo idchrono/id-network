@@ -94,7 +94,7 @@ export default function App() {
           advertisedSubnets: data.advertisedSubnets || [], // plan exit-node-lan-access; [] on pre-feature files
           exitEnabled: data.exitRulesEnabled !== false, // missing key (old file) reads as on, like the store does
           observeDns: data.observeDns === true, // missing key (pre-feature file) reads as off
-          dnsMode: data.dnsMode || "direct-doh", // missing key (pre-move file) reads as the default
+          dnsMode: data.dnsMode || "system", // missing key (pre-move file) reads as the default
           dohProvider: data.dohProvider || "cloudflare",
           fullTunnel: data.fullTunnel !== false, // plan mesh-only-mode: missing key (pre-feature file) reads as ON — exactly the historical behavior
           transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: missing key / unknown value reads as udp, like routing.json itself

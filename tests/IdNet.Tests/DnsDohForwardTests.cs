@@ -2,59 +2,18 @@ using System.Net;
 using System.Net.Http.Headers;
 using IdNet.Core.Coordination;
 using IdNet.Core.Dns;
-using System.Net.Sockets;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>DnsServer's <c>ForwardMode.Doh</c> branch (plan dns-over-https) against a scripted DoH provider
-/// and a real loopback UDP upstream: foreign names go over DoH first, fall back to plain UDP when DoH fails,
-/// and SERVFAIL only when both do. The <c>*.idnet</c> zone keeps answering from the directory untouched.</summary>
+/// <summary>DnsServer's <c>ForwardMode.Doh</c> branch (plan dns-over-https) against a scripted DoH provider:
+/// foreign names go over DoH and a provider failure is SERVFAIL — never plaintext :53 (plan
+/// dns-two-mode-unification removed every plain-UDP forwarding path). The <c>*.idnet</c> zone keeps answering
+/// from the directory untouched.</summary>
 public class DnsDohForwardTests
 {
     private const string DohUrl = "https://doh.test/dns-query";
     private static readonly IPAddress AnswerIp = IPAddress.Parse("93.184.216.34");
-
-    /// <summary>A loopback UDP "upstream resolver": answers every parseable query with a NOERROR/A for
-    /// <paramref name="answerIp"/>. Counts the queries it saw (the fallback evidence).</summary>
-    private sealed class FakeUpstream : IAsyncDisposable
-    {
-        private readonly UdpClient _udp;
-        private readonly Task _loop;
-        private int _queries;
-
-        public FakeUpstream(IPAddress answerIp)
-        {
-            _udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-            Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
-            _loop = Task.Run(() => ListenAsync(answerIp));
-        }
-
-        public int Port { get; }
-        public int Queries => Interlocked.CompareExchange(ref _queries, 0, 0);
-
-        private async Task ListenAsync(IPAddress answerIp)
-        {
-            while (true)
-            {
-                UdpReceiveResult r;
-                try { r = await _udp.ReceiveAsync(); }
-                catch { return; } // disposed
-                Interlocked.Increment(ref _queries);
-                if (DnsWire.TryParseQuery(r.Buffer, out var id, out var name, out var qtype, out var rd))
-                {
-                    try { await _udp.SendAsync(DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 60, answerIp), r.RemoteEndPoint); }
-                    catch { /* listener going away */ }
-                }
-            }
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            try { _udp.Dispose(); } catch { /* already gone */ }
-            return ValueTask.CompletedTask;
-        }
-    }
 
     private sealed class ScriptedHandler : HttpMessageHandler
     {
@@ -109,7 +68,7 @@ public class DnsDohForwardTests
     {
         var reg = Registry();
         var doh = DohClient(out var handler);
-        var dns = new DnsServer(reg, 0, null, upstreams: [], forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback);
+        var dns = new DnsServer(reg, 0, null, forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback);
         dns.Start();
         await using var _dns = dns;
 
@@ -126,33 +85,13 @@ public class DnsDohForwardTests
     }
 
     [Fact]
-    public async Task Doh_Mode_Falls_Back_To_Direct_Udp_When_Doh_Fails()
-    {
-        var reg = Registry();
-        var doh = DohClient(out var handler, HttpStatusCode.InternalServerError);
-        await using var upstream = new FakeUpstream(IPAddress.Parse("203.0.113.7"));
-        var dns = new DnsServer(reg, 0, null,
-            upstreams: [new IPEndPoint(IPAddress.Loopback, upstream.Port)],
-            forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback);
-        dns.Start();
-        await using var _dns = dns;
-
-        var (rcode, answers) = ControlClient.DnsQuery(dns, "www.example.com");
-
-        Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Equal(IPAddress.Parse("203.0.113.7"), Assert.Single(answers).A); // the UDP upstream's answer, not the provider's
-        Assert.Single(handler.Requests);   // DoH was tried first…
-        Assert.Equal(1, upstream.Queries); // …then the fallback answered
-    }
-
-    [Fact]
-    public async Task Doh_Mode_Servfails_When_Doh_Fails_And_There_Are_No_Upstreams()
+    public async Task Doh_Mode_Servfails_When_The_Provider_Fails()
     {
         // Doh mode is a real resolver: it TRIED the provider and it failed, so the honest answer is SERVFAIL
         // (REFUSED would mean "not my job" and mislead a resolver stack into trying its next nameserver).
         var reg = Registry();
         var doh = DohClient(out _, HttpStatusCode.InternalServerError);
-        var dns = new DnsServer(reg, 0, null, upstreams: [], forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback);
+        var dns = new DnsServer(reg, 0, null, forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback);
         dns.Start();
         await using var _dns = dns;
 
@@ -167,7 +106,7 @@ public class DnsDohForwardTests
     {
         var reg = Registry();
         var doh = DohClient(out var handler);
-        var dns = new DnsServer(reg, 0, null, upstreams: [], forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback);
+        var dns = new DnsServer(reg, 0, null, forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback);
         dns.Start();
         await using var _dns = dns;
 
@@ -179,28 +118,10 @@ public class DnsDohForwardTests
     }
 
     [Fact]
-    public async Task Direct_Mode_Still_Forwards_Plain_Udp()
-    {
-        var reg = Registry();
-        await using var upstream = new FakeUpstream(IPAddress.Parse("203.0.113.7"));
-        var dns = new DnsServer(reg, 0, null,
-            upstreams: [new IPEndPoint(IPAddress.Loopback, upstream.Port)],
-            forwardMode: DnsServer.ForwardMode.Direct, bind: IPAddress.Loopback);
-        dns.Start();
-        await using var _dns = dns;
-
-        var (rcode, answers) = ControlClient.DnsQuery(dns, "www.example.com");
-
-        Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Equal(IPAddress.Parse("203.0.113.7"), Assert.Single(answers).A);
-        Assert.Equal(1, upstream.Queries);
-    }
-
-    [Fact]
     public void Doh_Mode_Requires_A_Client()
     {
         var reg = Registry();
         Assert.Throws<ArgumentNullException>(() =>
-            new DnsServer(reg, 0, null, upstreams: [], forwardMode: DnsServer.ForwardMode.Doh));
+            new DnsServer(reg, 0, null, forwardMode: DnsServer.ForwardMode.Doh));
     }
 }

@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -41,7 +41,7 @@ come from the shared host.
 | `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — runs on every full-tunnel connect; a [mesh-only](../features/exit-routing/mesh-only-mode.md) session skips it entirely; teardown matches routes by destination and never throws |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
-| `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Mesh DNS](#mesh-dns) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
+| `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Client DNS](#client-dns-two-modes) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
 | `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + adapter-DNS restore from the state file (incl. its loopback marker alias) + local-exit route and DoH provider-route leftovers |
 
 Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
@@ -88,19 +88,22 @@ The marshalled structs (`MIB_IPFORWARD_ROW2`, `MIB_UNICASTIPADDRESS_ROW`, `MIB_I
 against the Windows SDK headers and wireguard-windows' Go types; verified x64/arm64 sizes: SockaddrInet=28, IpAddressPrefix=30,
 unicast row=80 (LUID@32), forward row 2=104, interface row=**168**. Two traps that cost real time — see [Known pitfalls](#known-pitfalls).
 
-## Mesh DNS
+## Client DNS (two modes)
 
-Same shared Engine resolver as Linux/macOS: zone-only on `127.0.0.1:15353` it answers `*.idnet` from live mesh peers and REFUSEs
-foreign names. System-DNS redirection DOES exist on Windows — as an **adapter-DNS override**, not a packet filter
-([win-dns-override](../features/system-dns/win-dns-override.md)): every session in a DoH DNS mode, and gateway-mode sessions
-while exit-routing observation is wished, get EVERY UP adapter that carries a DNS server list pointed at the resolver, written
+Same shared Engine resolver as Linux/macOS on `127.0.0.1:15353`: it answers `*.idnet` from live mesh peers; foreign names
+are the machine-wide [DNS mode](../features/system-dns/client-dns-modes.md) — `system` (default) leaves the host's DNS
+untouched, `direct-doh` forwards them over DoH from this machine's own connection. System-DNS redirection exists on
+Windows as an **adapter-DNS override**, not a packet filter
+([win-dns-override](../features/system-dns/win-dns-override.md)): a session in the `direct-doh` mode gets EVERY UP adapter
+that carries a DNS server list pointed at the resolver, written
 via powershell's `Set-DnsClientServerAddress` (the v1 undocumented iphlpapi export is gone — it does not exist on Windows 11
 24H2+) with exact per-adapter snapshot/restore through `dns-override.json`. Adapter DNS entries carry no port, so the
 redirecting resolver binds loopback `:53` — through a fallback chain (`WinResolverBind`: plain `127.0.0.1:53` → `SO_REUSEADDR`
 coexistence → a `127.0.0.54..58` marker alias added via netsh, never the dnscache stub's `127.0.0.53`), and the adapters point
-at whatever address the chain actually holds. Kernel-mode redirection (WFP callout) stays deliberately out of scope. When ≥1
-exit rule is active but observation could not come up, the log says so plainly (`exit-rules inert: …`) and `/api/state` +
-the Routing page carry the reason — troubleshooting skill FM9.
+at whatever address the chain actually holds. Kernel-mode redirection (WFP callout) stays deliberately out of scope; a
+failed install degrades the session to `system` (log line). When ≥1 exit rule is active but observation could not come
+up, the log says so plainly (`exit-rules inert: …`) and `/api/state` + the Routing page carry the reason —
+troubleshooting skill FM9.
 
 ## Configuration storage & single instance
 
@@ -171,9 +174,8 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   identical to access-denied and are called out in the same message.
 - Member-only: joins and full-tunnels its own traffic (the default — [mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out); it does not act as a mesh exit gateway —
   `--exit-node` is refused with that reason and `state.exitNode` stays `false`.
-- System-DNS redirection ([Mesh DNS](#mesh-dns)) keeps narrow platform gaps — the old "one adapter only / static DNS only /
-  busy :53 = no observation" limitations are fixed (multi-adapter override, DHCP-assigned servers captured, bind-fallback
-  chain): an adapter appearing MID-SESSION (Wi-Fi off→on, dongles) keeps its own DNS until the next connect/re-setup; a user
+- The adapter-DNS override ([Client DNS](#client-dns-two-modes)) keeps narrow platform gaps — the old "one adapter only /
+  static DNS only" limitations are fixed (multi-adapter override, bind-fallback chain): an adapter appearing MID-SESSION (Wi-Fi off→on, dongles) keeps its own DNS until the next connect/re-setup; a user
   manually squatting `127.0.0.54..58` loses the marker-alias fallback (logged at selection); netsh's loopback interface name
   is localized, so on a non-English Windows whose alias adds fail the chain throws loudly instead of aliasing; each adapter
   write spawns powershell (~0.5-1 s, one-shot setup/teardown paths only).

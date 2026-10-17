@@ -89,7 +89,7 @@ export interface DnsRecent {
 
 // The DNS-observation block of a stats frame (plan exit-node-domain-rules / client-dns-modes).
 export interface DnsObsFrame {
-  mode?: "doh" | "forwarding" | string | null; // doh = the DoH resolver IS the observation path; forwarding = pre-move plumbing
+  mode?: "doh" | string | null; // doh = the DoH resolver IS the observation path (zone-only otherwise)
   port?: number | null;
   redirectInstalled?: boolean;
   forwardedQueries?: number | null;
@@ -98,7 +98,7 @@ export interface DnsObsFrame {
   capturedDomainCount?: number | null; // badge without a list fetch (plan exit-node-domain-capture)
   upstreams?: string[] | null;
   recent?: DnsRecent[] | null;
-  dnsMode?: "direct-doh" | "tunnel-doh" | "gateway" | "system" | string | null; // the session's EFFECTIVE mode (a degraded one says gateway)
+  dnsMode?: "direct-doh" | "system" | string | null; // the session's EFFECTIVE mode (a degraded one says system)
   dohProvider?: string | null;
   dohPinned?: string[] | null;
   doH?: { errorCount?: number | null; lastErrorMessage?: string | null; lastErrorAtUtc?: string | null } | null;
@@ -190,7 +190,7 @@ export interface RoutingResponse {
   advertisedSubnets?: string[] | null; // plan exit-node-lan-access; [] on pre-feature files
   exitRulesEnabled?: boolean | null; // missing key (old file) reads as on
   observeDns?: boolean | null; // missing key (pre-feature file) reads as off
-  dnsMode?: string | null; // missing key (pre-move file) reads as "direct-doh"
+  dnsMode?: "direct-doh" | "system" | string | null; // missing key (pre-move file) reads as "system"
   dohProvider?: string | null;
   fullTunnel?: boolean | null; // plan mesh-only-mode: missing key (pre-feature file) reads as on — unchecked = mesh only (overlay IPs reachable, nothing else touched)
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key (pre-feature server) reads as udp

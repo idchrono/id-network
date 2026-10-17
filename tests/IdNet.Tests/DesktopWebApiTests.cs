@@ -885,19 +885,21 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Routing_Dns_Slots_Roundtrip_Validate_And_Keep_On_Absent_Keys()
     {
-        // a fresh machine reads the defaults (a pre-move file has no DNS keys at all)
+        // a fresh machine reads the defaults (a pre-move file has no DNS keys at all) — the default is system
+        // (plan dns-two-mode-unification)
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
-            Assert.Equal("direct-doh", doc.RootElement.GetProperty("dnsMode").GetString());
+            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString());
             Assert.Equal("cloudflare", doc.RootElement.GetProperty("dohProvider").GetString());
         }
 
-        // present sets both slots (the Routing page's DNS save shape)…
-        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"tunnel-doh","dohProvider":"google"}""");
+        // present sets both slots (the Routing page's DNS save shape)… "tunnel-doh" is a removed name now (plan
+        // dns-two-mode-unification), so a valid one carries the round trip instead.
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"direct-doh","dohProvider":"google"}""");
         Assert.Equal(HttpStatusCode.OK, put.StatusCode);
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
-            Assert.Equal("tunnel-doh", doc.RootElement.GetProperty("dnsMode").GetString());
+            Assert.Equal("direct-doh", doc.RootElement.GetProperty("dnsMode").GetString());
             Assert.Equal("google", doc.RootElement.GetProperty("dohProvider").GetString());
         }
 
@@ -906,7 +908,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
-            Assert.Equal("tunnel-doh", doc.RootElement.GetProperty("dnsMode").GetString());
+            Assert.Equal("direct-doh", doc.RootElement.GetProperty("dnsMode").GetString());
         }
 
         // …a custom https URL is accepted…
@@ -922,7 +924,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("unknown DoH provider", await badProvider.Content.ReadAsStringAsync());
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
-            Assert.Equal("tunnel-doh", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing…
+            Assert.Equal("direct-doh", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing…
             Assert.Equal("https://dns.example/dns-query", doc.RootElement.GetProperty("dohProvider").GetString());
         }
     }
@@ -936,6 +938,28 @@ public class DesktopWebApiTests : IAsyncLifetime
         {
             Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString());
             Assert.Equal("cloudflare", doc.RootElement.GetProperty("dohProvider").GetString()); // the provider slot is untouched
+        }
+    }
+
+    [Fact]
+    public async Task Routing_Dns_Removed_Mode_Names_Get_A_400_With_The_Two_Name_Hint() // plan dns-two-mode-unification
+    {
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString()); // a fresh store: the default applies
+        }
+
+        var gateway = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"gateway"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, gateway.StatusCode);
+        Assert.Contains("unknown DNS mode 'gateway' — use direct-doh or system", await gateway.Content.ReadAsStringAsync());
+
+        var tunnelDoh = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"tunnel-doh"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, tunnelDoh.StatusCode);
+        Assert.Contains("use direct-doh or system", await tunnelDoh.Content.ReadAsStringAsync());
+
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing
         }
     }
 

@@ -44,7 +44,7 @@ export interface Store {
   advertisedSubnets: string[]; // plan exit-node-lan-access
   exitEnabled: boolean; // master switch; a pre-toggle file reads as on
   observeDns: boolean; // capture flag (plan exit-node-domain-capture)
-  dnsMode: string; // machine-wide DNS egress (plan client-dns-modes)
+  dnsMode: string; // machine-wide DNS egress (plan dns-two-mode-unification)
   dohProvider: string; // preset name or custom https URL
   fullTunnel: boolean; // the Connection page's "Full tunnel" checkbox (plan mesh-only-mode) — off = mesh only; a pre-feature file reads as on
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
@@ -101,7 +101,7 @@ export function initStore(): Store {
     advertisedSubnets: [],
     exitEnabled: true,
     observeDns: false,
-    dnsMode: "direct-doh",
+    dnsMode: "system",
     dohProvider: "cloudflare",
     fullTunnel: true, // full tunnel is the historical behavior — the default until /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
