@@ -4,7 +4,7 @@ title: Public downloads endpoint (server artifact hosting)
 description: The server's one public HTTP surface — a static-only /downloads app on its own port serving client artifacts + manifest.json; releases are published and rolled back from the loopback admin UI (the /api/downloads write routes over ReleasePublisher) with last-3-version retention.
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-12T09:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T20:45:00Z }
 sources:
   - id: endpoint
     resource: src/IdNet.Server/Web/Downloads.cs
@@ -35,7 +35,7 @@ sources:
     title: Flag/env resolution (--dl, --dl-dir), holder + announcement wiring
   - id: deploy
     resource: scripts/deploy-server.sh
-    title: Local release staging via --publish-clients DIR (remote rsync publish removed)
+    title: Release staging (--publish-clients DIR, local-only) + default remote publish into the target's <dl-dir> on every server deploy
 ---
 
 # Purpose
@@ -88,7 +88,7 @@ Platform keys: `linux-x64 | linux-arm64 | osx-arm64 | win-x64 | android`. The sh
 
 # Publishing & retention (through the server API, from the admin UI)
 
-Releases are published **in-process from the loopback admin UI** (plan release-upload-web-ui): the operator builds locally with `scripts/build.sh` (or `scripts/deploy-server.sh --publish-clients DIR`, which stages + publishes to a LOCAL dir for offline/CI verification), then uploads the staged release folder in the Downloads card. Three Bearer-gated write routes (`src/IdNet.Server/Web/DownloadsEndpoints.cs`) drive one ASP.NET-free kernel (`src/IdNet.Server/Web/ReleasePublisher.cs`, temp-dir testable like the catalog):
+The **admin-UI publishing path** (plan release-upload-web-ui) publishes **in-process from the loopback admin UI**: the operator builds locally with `scripts/build.sh` (or `scripts/deploy-server.sh --publish-clients DIR`, which stages + publishes to a LOCAL dir for offline/CI verification), then uploads the staged release folder in the Downloads card. Three Bearer-gated write routes (`src/IdNet.Server/Web/DownloadsEndpoints.cs`) drive one ASP.NET-free kernel (`src/IdNet.Server/Web/ReleasePublisher.cs`, temp-dir testable like the catalog):
 
 1. **Stage** — `PUT /api/downloads/artifact/{version}/{name}` streams one artifact body into `<dl-dir>/.staging-<version>/`, SHA-256 computed chunk-by-chunk on the fly (nothing buffered; the only cap is Kestrel's global 100 MB request-body limit in `WebServer.cs`). `version` must be a release stamp (`YYYY.MM.DD.HHMMSS`) passing the shape regex AND `DownloadsCatalog.IsSafeName`; `name` must be on the artifact whitelist (`idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe | idnet-android.apk`, with the script's `platform_of` mapping ported verbatim) — anything else is rejected with `400` BEFORE any disk touch, so a hostile path never reaches `Path.Combine`.
 2. **Publish** — `POST /api/downloads/publish {version, manifest?}` finalizes a staged release: when `manifest` carries the staged folder's own `manifest.json`, every staged artifact is cross-checked against it (both directions; a mismatch is `400`, staging cleaned); the staging dir then moves atomically into `<dl-dir>/<version>/` (staging lives INSIDE the dl dir, so `Directory.Move` never crosses a filesystem boundary), version dirs are pruned to the newest **3** by ordinal stamp sort (the `prune_sh` port — never the fresh one), and the root `manifest.json` is rewritten 1:1 with the script's old jq merge: `{latest: <published version>, versions: [new entry + retained older entries whose dirs survived]}`, newest-first, written atomically (temp + `File.Move(overwrite)`). Single-flight like `BackupService`: a concurrent second publish → `409`, re-publishing an already-published version → `409`. A failed publish leaves catalog, manifest and `<dl-dir>` byte-identical.
@@ -96,7 +96,16 @@ Releases are published **in-process from the loopback admin UI** (plan release-u
 
 After every successful publish/delete the kernel fires its `onChanged` hook: `DownloadsState.Reload()` swaps the catalog snapshot (public endpoint + card + announcement see it immediately — no restart) and the holder's `Changed` event surfaces on `GET /api/events` as a `downloads` SSE record so an open card refetches (contract: [web-api-contract.md](../../server/web-api-contract.md)). All three write routes answer `503` until a `ReleasePublisher` is wired (the shipped server always wires it when `--dl` is on).
 
-**Legacy rsync publish — REMOVED:** the old `scripts/deploy-server.sh` remote-publish path (build + rsync of artifacts into the target's `<dl-dir>` with a jq-merged manifest) no longer exists, along with its flags; a plain `deploy-server.sh <host>` deploys the server binary only. The admin UI is now the single publishing surface: releases are staged locally by `scripts/build.sh` or `deploy-server.sh --publish-clients DIR` and uploaded through the Downloads card.
+**Two publishing surfaces:** (1) **`deploy-server.sh <host>` publishes by default** — it stages all desktop
+artifacts under one release stamp locally (the same build passes as `--publish-clients`; staging happens before the
+server deploy, and a clean tree lets the deploy step reuse the staged linux-x64 `idnet-server` instead of compiling
+twice), then, after the server is up, rsyncs the staged artifacts into `<dl-dir>/<stamp>/` on the target, prunes to
+the newest **3** via the script's `prune_sh` port (never the fresh stamp) and rewrites the root `manifest.json` with
+the same jq merge shape the publisher uses — the running server hot-reloads the new catalog. `--no-clients` skips
+staging + publishing; `--remove` / `--restore` never touch client artifacts. (2) **The admin web UI's Downloads
+card** (loopback `PUT` + `POST publish`, cross-checked against the staged folder's own manifest): releases staged
+locally by `scripts/build.sh` or `deploy-server.sh --publish-clients DIR` (local-only staging mode) are uploaded
+through the card — useful for publishing from a machine that is not the deploy machine.
 
 **Rollback & retention:** the newest 3 version dirs survive a publish (name order = chronological; a re-deployed older stamp still survives, exactly like the script), so an older release stays listed on the index page and served from its direct URL — rolling back is the card's **delete** on the bad release (or publishing the older folder again). Remember clients never downgrade: only a stamp strictly newer than their own triggers an update offer, so already-updated clients ignore older announcements.
 

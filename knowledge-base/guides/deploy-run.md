@@ -4,7 +4,7 @@ title: Deploy and run
 description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, backups/restore, update/rollback, migrating the legacy container deploys in place.
 tags: [deployment, operations, guide, systemd, sudo]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T20:45:00Z }
 ---
 
 # Deploy and run
@@ -52,11 +52,29 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
 (`idnet-server.service`) with the state in the host dir `/var/lib/idnet`, starts it and waits for the web port.
 
 ```bash
-./scripts/deploy-server.sh root@1.2.3.4                      # plain server (web UI on 127.0.0.1:8787); client-artifact publishing is OFF by default
+./scripts/deploy-server.sh root@1.2.3.4                      # server + desktop clients, one command (web UI on 127.0.0.1:8787)
+./scripts/deploy-server.sh root@1.2.3.4 --no-clients         # server only (skip the client staging + publish)
 ./scripts/deploy-server.sh vps --firewall                    # also open the ports on ufw/firewalld (incl. the downloads port)
 ```
 
-- **Server deploys never publish client artifacts**: a plain `deploy-server.sh <host>` deploys the server binary only and the target keeps serving whatever is already in its downloads dir. Releases are published from the **admin web UI's Downloads card** (reach it via `ssh -L 8787:127.0.0.1:8787 <host>`): pick the release folder produced by `scripts/build.sh` or by `deploy-server.sh --publish-clients DIR`, upload its whitelisted artifacts, and the server writes `<dl-dir>/<version>/`, merges + prunes `manifest.json`, and hot-reloads the catalog — no restart. `--publish-clients DIR` is a local-only staging mode (all desktop builds under ONE release stamp into the dir you pick, newest-3 retention + merged manifest there; `jq` required locally; `CLIENT_RIDS` narrows the RID set) — it never touches the server. `--dl [PORT]` / `--dl-dir DIR` set the endpoint port/dir forwarded to the installer; the unit gets `IDNET_DL=1 IDNET_DL_PORT=<port> IDNET_DL_DIR=<dir>` and serves artifacts publicly at `http://<host>:8789/downloads/` — **open `<dl-port>/tcp` in your cloud provider's firewall too** (`--firewall` covers local ufw/firewalld only). The newest 3 version dirs are kept; rollback = delete a release from the card (or publish an older retained folder again) — clients never auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md), [client self-update](../features/client-updates/client-self-update.md).
+- **Server deploys publish desktop clients by default**: a plain `deploy-server.sh <host>` stages all desktop
+  artifacts under ONE release stamp (same `build.sh` passes as `--publish-clients`; `jq` required locally;
+  `CLIENT_RIDS` narrows the RID set), deploys the server, then publishes the staged release into the target's
+  downloads dir (`<dl-dir>/<stamp>/`, newest-3 retention + merged `manifest.json` written over ssh) — one command
+  ships server + clients. `--no-clients` skips staging + publishing (the target keeps serving whatever is already
+  there); `--remove` / `--restore` never touch client artifacts. Staging happens BEFORE the server deploy, so a
+  failed client build never touches a running server, and the staged linux-x64 `idnet-server` is reused by the
+  deploy step on a clean tree (nothing compiles twice). Alternatively, releases can still be published from the
+  **admin web UI's Downloads card** (reach it via `ssh -L 8787:127.0.0.1:8787 <host>`): pick a release folder
+  (`scripts/build.sh` output or `deploy-server.sh --publish-clients DIR`), upload its whitelisted artifacts, and
+  the server writes `<dl-dir>/<version>/`, merges + prunes `manifest.json`, and hot-reloads the catalog — no
+  restart. `--publish-clients DIR` remains a local-only staging mode (staging into the dir you pick, newest-3
+  retention + merged manifest there) — it never touches the server. `--dl [PORT]` / `--dl-dir DIR` set the
+  endpoint port/dir forwarded to the installer; the unit gets `IDNET_DL=1 IDNET_DL_PORT=<port> IDNET_DL_DIR=<dir>`
+  and serves artifacts publicly at `http://<host>:8789/downloads/` — **open `<dl-port>/tcp` in your cloud
+  provider's firewall too** (`--firewall` covers local ufw/firewalld only). The newest 3 version dirs are kept;
+  rollback = delete a release from the card (or publish an older retained folder again) — clients never
+  auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md), [client self-update](../features/client-updates/client-self-update.md).
 
 Or locally on the VPS: `sudo scripts/install-service-linux.sh server` (`-n/--dry-run` previews; re-running updates in
 place, and rewriting `/etc/sysctl.d/90-idnet.conf` is idempotent). The unit runs as a dedicated **`idnet`** system user
