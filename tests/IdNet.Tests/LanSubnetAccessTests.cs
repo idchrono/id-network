@@ -138,7 +138,7 @@ public class LanSubnetAccessTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using var fx = MeshServerFixture.Create(Psk);
 
-        // Raw register with a MINTED identity (the server admits per-client records only): gateway=false but a LAN list attached — the server must strip it (same authority rule as ServesDns). The connection stays open until AFTER the directory assertion: closing it evicts the member.
+        // Raw register with a MINTED identity (the server admits per-client records only): gateway=false but a LAN list attached — the server must strip it (the same server-side authority rule that gates gateway advertisement). The connection stays open until AFTER the directory assertion: closing it evicts the member.
         var (cfg, kp) = fx.Mint();
         var nodeId = Identity.Display(kp.Id);
         var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network, "plain-device", cts.Token, gateway: false, lanSubnets: ["192.168.50.0/24"]);

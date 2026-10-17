@@ -29,7 +29,11 @@ public sealed class MainActivity : Activity
     private TextView _updateText = null!;
     private Button _installBtn = null!;
     private CheckBox _fullTunnelCb = null!;
-    private CheckBox _dnsSteerCb = null!;
+    private CheckBox _dnsDohCb = null!;
+    private LinearLayout _dohProviderRow = null!;
+    private Spinner _dohProviderSpinner = null!;
+    private EditText _dohUrlEdit = null!;
+    private bool _switchingDohProvider;
     private CheckBox _tcpTransportCb = null!;
     private TextView _appsLabel = null!;
     private List<string> _selectedApps = [];
@@ -67,14 +71,33 @@ public sealed class MainActivity : Activity
             ProfileStore.SaveConnectionSettings(this, settings with { FullTunnel = e.IsChecked });
         };
 
-        // DNS mode (plan client-dns-system-mode): off = "system", lookups stay on the phone's resolvers — takes effect on the next connect.
-        _dnsSteerCb = new CheckBox(this) { Text = "DNS through the exit node (off = phone's own resolvers, not forwarded)" };
-        form.AddView(_dnsSteerCb, Lp(LinearLayout.LayoutParams.MatchParent));
-        _dnsSteerCb.CheckedChange += (_, e) =>
+        // DNS mode (plan dns-two-mode-unification): checked = direct-doh — the phone's DNS is answered on the tunnel fd
+        // (zone names from the peer list, foreign names over DoH from the phone's own connection); off = system, the
+        // phone's resolvers untouched. Takes effect on the next connect.
+        _dnsDohCb = new CheckBox(this) { Text = "Resolve names over DoH (direct — from this phone's own connection). Off = system DNS (don't touch)" };
+        form.AddView(_dnsDohCb, Lp(LinearLayout.LayoutParams.MatchParent));
+        _dnsDohCb.CheckedChange += (_, e) =>
         {
             var settings = ProfileStore.LoadConnectionSettings(this);
-            ProfileStore.SaveConnectionSettings(this, settings with { DnsMode = e.IsChecked ? "gateway" : "system" });
+            ProfileStore.SaveConnectionSettings(this, settings with { DnsMode = e.IsChecked ? "direct-doh" : "system" });
+            UpdateDohProviderVisibility();
         };
+
+        // The direct-doh provider editor: preset spinner + a free-text URL field for the custom slot (IdNet.Core.DohProviders).
+        _dohProviderRow = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        var providerLabel = new TextView(this) { TextSize = 12f }; providerLabel.Text = "DoH provider";
+        _dohProviderRow.AddView(providerLabel, Lp(LinearLayout.LayoutParams.MatchParent));
+        _dohProviderSpinner = new Spinner(this);
+        _dohProviderRow.AddView(_dohProviderSpinner, Lp(LinearLayout.LayoutParams.MatchParent));
+        var dohAdapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, DohProviderChoices());
+        dohAdapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+        _dohProviderSpinner.Adapter = dohAdapter;
+        _dohProviderSpinner.ItemSelected += OnDohProviderSelected;
+        _dohUrlEdit = new EditText(this) { Hint = "DoH endpoint: absolute http(s) URL" };
+        _dohProviderRow.AddView(_dohUrlEdit, Lp(LinearLayout.LayoutParams.MatchParent));
+        _dohUrlEdit.TextChanged += (_, _) => { if (CustomProviderSelected) PersistCustomDohUrl(); };
+        var dohLp = Lp(LinearLayout.LayoutParams.MatchParent); dohLp.TopMargin = 4;
+        form.AddView(_dohProviderRow, dohLp);
 
         // Data-plane transport (plan tcp-data-transport): a manual "UDP is bad here" switch — takes effect on the next connect.
         _tcpTransportCb = new CheckBox(this) { Text = "TCP transport (relay all traffic over TCP; for networks where UDP is lossy or blocked)" };
@@ -146,8 +169,9 @@ public sealed class MainActivity : Activity
         ReloadItems();
         var settings = ProfileStore.LoadConnectionSettings(this);
         _fullTunnelCb.Checked = settings.FullTunnel;
-        _dnsSteerCb.Checked = settings.SteerDns;
+        _dnsDohCb.Checked = settings.DohEnabled;
         _tcpTransportCb.Checked = settings.EffectiveTransport == IdNet.Core.Mesh.DataTransport.Tcp;
+        LoadDohProviderUi(settings);
         _selectedApps = [.. settings.AllowedApps];
         UpdateAppsLabel();
         UpdateUi();
@@ -316,7 +340,56 @@ public sealed class MainActivity : Activity
         }
     }
 
-    private bool? _lastShown;
+    // ---- DoH provider editor (plan dns-two-mode-unification) -------------------------------------------------
+
+private static List<string> DohProviderChoices() => [.. IdNet.Core.Dns.DohProviders.PresetNames, "custom"];
+
+// "custom" is the slot right after the presets.
+private bool CustomProviderSelected => _dohProviderSpinner.SelectedItemPosition == IdNet.Core.Dns.DohProviders.PresetNames.Count;
+
+private void OnDohProviderSelected(object? sender, AdapterView.ItemSelectedEventArgs e)
+{
+    // Swapping the adapter / resume-sync posts an async ItemSelected; ignore stale events (same guard pattern as the other spinners).
+    if (_switchingDohProvider || _dohProviderSpinner.SelectedItemPosition != e.Position) return;
+    UpdateDohProviderVisibility();
+    var settings = ProfileStore.LoadConnectionSettings(this);
+    if (e.Position >= 0 && e.Position < IdNet.Core.Dns.DohProviders.PresetNames.Count)
+        ProfileStore.SaveConnectionSettings(this, settings with { DohProvider = IdNet.Core.Dns.DohProviders.PresetNames[e.Position] });
+    else
+        ProfileStore.SaveConnectionSettings(this, settings with { DohProvider = _dohUrlEdit.Text?.ToString()?.Trim() });
+}
+
+private void PersistCustomDohUrl()
+{
+    if (!CustomProviderSelected) return; // a preset selection owns the stored value — typing is only persisted for the custom slot
+    var settings = ProfileStore.LoadConnectionSettings(this);
+    ProfileStore.SaveConnectionSettings(this, settings with { DohProvider = _dohUrlEdit.Text?.ToString()?.Trim() });
+}
+
+private void UpdateDohProviderVisibility()
+{
+    _dohProviderRow.Visibility = _dnsDohCb.Checked ? ViewStates.Visible : ViewStates.Gone;
+    _dohUrlEdit.Visibility = CustomProviderSelected ? ViewStates.Visible : ViewStates.Gone;
+}
+
+private void LoadDohProviderUi(ConnectionSettings settings)
+{
+    var value = settings.DohProvider?.Trim();
+    var idx = -1;
+    if (value is not null)
+        for (var i = 0; i < IdNet.Core.Dns.DohProviders.PresetNames.Count; i++)
+            if (string.Equals(IdNet.Core.Dns.DohProviders.PresetNames[i], value, StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
+    _switchingDohProvider = true;
+    try
+    {
+        _dohProviderSpinner.SetSelection(idx >= 0 ? idx : IdNet.Core.Dns.DohProviders.PresetNames.Count); // a stored URL or junk → the custom slot
+        _dohUrlEdit.Text = idx >= 0 ? "" : value ?? "";
+        UpdateDohProviderVisibility();
+    }
+    finally { _switchingDohProvider = false; }
+}
+
+private bool? _lastShown;
     private bool WasConnecting;
 
     private void Connect()
@@ -331,10 +404,15 @@ public sealed class MainActivity : Activity
         { Fail($"profile '{p.Name}': missing node key or network — import a fresh config in ⚙ Settings"); return; }
 
         var gs = ProfileStore.LoadConnectionSettings(this);
+        // Connect-time validation mirrors the desktop rules (plan dns-two-mode-unification): a CUSTOM provider must be
+        // an absolute http(s) URL — a bad value fails the connect instead of silently degrading.
+        if (gs.DohEnabled && IdNet.Core.Dns.DohProviders.Resolve(gs.DohProvider) is null)
+        { Fail($"profile's DoH provider '{gs.DohProvider}' is not a preset or absolute http(s) URL — fix it in the DNS block"); return; }
+
         var cfg = new ConnectionConfig(
             new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, gs.FullTunnel, AllowedApps: [.. gs.AllowedApps], Stealth: p.Stealth,
             NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, PreferredExitNodeId: gs.PreferredExitNodeId, LocalSubnets: [.. gs.LocalSubnets],
-            Transport: gs.EffectiveTransport, SteerDns: gs.SteerDns);
+            Transport: gs.EffectiveTransport, DohUrl: gs.DohEnabled ? IdNet.Core.Dns.DohProviders.Resolve(gs.DohProvider) : null);
 
         IdNetVpnService.PendingConfig = cfg;
 

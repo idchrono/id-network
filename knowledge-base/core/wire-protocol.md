@@ -4,7 +4,7 @@ title: Wire protocol
 description: UDP data-plane envelope and TCP control-plane framing with all message types, fields, and membership MAC.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 sources:
   - id: wire
     resource: src/IdNet.Core/Protocol/Wire.cs
@@ -96,15 +96,14 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
-| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `LanSubnets?` (CIDRs of the physical LAN behind this gateway, advertised for subnet-aware exit selection + into-tunnel rules — plan lan-subnet-access; absent = none, old clients omit it; server strips it from non-gateways and drops malformed entries), `Dns?` (this gateway serves mesh DNS on its overlay IP with DoH egress — plan gateway-doh-dns; absent = false, old clients omit it), `ClientVersion?` (app build stamp for server-side diagnostics; old clients omit it), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below) |
-| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `Dns?` (`DnsEndpoint` — the network's DNS endpoint; absent on old servers / while no gateway is registered), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or `--dl` is off, old clients ignore it. The per-platform SHA-256 map travels only here while files come from the unauthenticated `BaseUrl` — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape; `DataToken?` (lowercase hex of 32 random bytes, fresh per registration) — present only when the server accepts [TCP data-links](#tcp-data-link-optional-data-plane-carrier); its absence is the "no support" signal (old servers), old clients ignore it |
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `LanSubnets?` (CIDRs of the physical LAN behind this gateway, advertised for subnet-aware exit selection + into-tunnel rules — plan lan-subnet-access; absent = none, old clients omit it; server strips it from non-gateways and drops malformed entries), `ClientVersion?` (app build stamp for server-side diagnostics; old clients omit it), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below). The removed `Dns` capability bit (plan dns-two-mode-unification) parses harmlessly from old peers — unknown fields are ignored |
+| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or `--dl` is off, old clients ignore it. The per-platform SHA-256 map travels only here while files come from the unauthenticated `BaseUrl` — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape; `DataToken?` (lowercase hex of 32 random bytes, fresh per registration) — present only when the server accepts [TCP data-links](#tcp-data-link-optional-data-plane-carrier); its absence is the "no support" signal (old servers), old clients ignore it. The removed `Dns` endpoint field (plan dns-two-mode-unification) parses harmlessly from old servers — unknown fields are ignored |
 | `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
 | `punch-req` | `PunchRequest` | node → server | `ToNodeIdHex` — "I want to reach this peer" |
 | `punch-hint` | `PunchHint` | server → target node | `FromNodeIdHex`, `Endpoints[]` (requester's observed addresses) |
-| `dns-policy` | `DnsPolicy` | server → node | `Dns?` (`DnsEndpoint`) — pushed to a network's members when the served DNS endpoint changes (gateway (re)registration, leave, or a web-UI change); also sent **per client** in reply to `select-gateway`, pointing at that client's chosen exit-node; `null` = the server no longer serves DNS for that network (clients fall back to their normal DNS) |
-| `select-gateway` | `SelectGateway` | node → server | `NodeIdHex?` — this client's preferred exit-node gateway (`null`/absent = clear, auto-pick). The server stores it on the member and answers with a per-client `DnsPolicy` for that gateway's overlay IP (falling back to the network-wide endpoint when cleared or unknown) so DNS follows the selected exit |
+| `select-gateway` | `SelectGateway` | node → server | `NodeIdHex?` — this client's preferred exit-node gateway (`null`/absent = clear, auto-pick). The server stores it on the member; no reply is sent and no DNS follows the selection (each client's DNS mode is its own choice) |
 | `data-link` | `DataLinkHello` | node → server | `NodeIdHex`, `Token` (the current `Registered.DataToken`) — valid ONLY as the first frame of a separate TCP connection to the control port; turns that connection into the node's data-link. Any other position → the server closes the connection |
 | `data-link-ok` | `DataLinkAccepted` | server → node | no fields — hello accepted; the next bytes in both directions are binary `[u16 len][datagram]` frames (a refusal is a plain close, no message) |
 
@@ -121,18 +120,11 @@ serialized (it has no wire discriminator).
 { "nodeIdHex": "...", "pubKeyHex": "...", "overlayIp": "100.64.x.y", "endpoints": ["ip:port", ...],
   "gateway": true,        // peer advertises internet exit (an exit node in the mesh)
   "lanSubnets": ["192.168.50.0/24"],   // physical LANs behind this gateway — subnet-aware pick + into-tunnel rules; absent = none (plan lan-subnet-access); server strips it from non-gateways, drops malformed entries
-  "dns": false,           // gateway serves mesh DNS on its overlay IP with DoH egress (plan gateway-doh-dns); absent = false
   "clientVersion": "2026.09.18.120000" }
 ```
 
-### `DnsEndpoint` (in `Registered.Dns` / `DnsPolicy.Dns`)
-```jsonc
-{ "ip": "100.64.0.1", "port": 53 }
-```
-The network's DNS endpoint (plan server-controlled-dns): the **gateway's** overlay IP + the server's DNS listen
-port, present only while a gateway is registered (default network). Clients point their resolver at it — the Linux
-desktop forwards a local resolver there, Android passes the IP to `VpnService.Builder` (UDP/53). Absent/`null`
-means "no mesh DNS right now" (old servers, DNS disabled, or no gateway): members keep their normal DNS.
+The removed `dns` capability field (plan dns-two-mode-unification) parses harmlessly from old peers — unknown
+fields are ignored.
 
 ### Membership authentication (`Membership`)
 Joining is gated by a shared network **PSK** AND a **per-client record**. A node proves its network membership by MAC-ing

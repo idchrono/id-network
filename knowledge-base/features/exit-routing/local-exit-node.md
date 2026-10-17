@@ -4,7 +4,7 @@ title: Local exit node (direct-internet gateway)
 description: '"local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine''s own internet instead of the mesh, driven by DNS observation.'
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 sources:
   - id: plan
     resource: plans/archive/features/local-exit-node.md
@@ -48,7 +48,7 @@ Make "this machine's own internet" a selectable exit destination, on equal footi
 # How it works
 
 1. **Base install at connect.** The Engine picks the base from the effective default (`Engine.PumpAsync`): LOCAL-default → `SetupLocalExitBase` (full tunnel MINUS the global rule — Linux: table 200 + fwmark escape only, no catch-all; macOS: nothing, since without the /1 split everything is already direct). Unsupported platforms degrade to full tunnel with a visible log line instead of dead-ending the host's internet.
-2. **The router.** `LocalExitRouter` (one per session) recomputes desired sets from live policy + observation and applies only the DELTA — every change source funnels into one marshalled `Apply()`: map `Changed` events (subscribed in its constructor, unsubscribed on dispose), gateway picks (`SelectGateway`, which accepts the sentinel without a gateway check and keeps it OFF the server via `SetPreferredGateway(notifyServer: false)` — sending "local" to the server would make it push a bogus DnsPolicy), policy hot-reload (`OnExitRoutingChanged`), and connect. An IP whose route add failed stays out of "applied" and is retried on the next change; removes are best-effort by platform contract (a stale route dies with cleanup-routing).
+2. **The router.** `LocalExitRouter` (one per session) recomputes desired sets from live policy + observation and applies only the DELTA — every change source funnels into one marshalled `Apply()`: map `Changed` events (subscribed in its constructor, unsubscribed on dispose), gateway picks (`SelectGateway`, which accepts the sentinel without a gateway check and keeps it OFF the server via `SetPreferredGateway(notifyServer: false)` — the server stores only real exit-node preferences), policy hot-reload (`OnExitRoutingChanged`), and connect. An IP whose route add failed stays out of "applied" and is retried on the next change; removes are best-effort by platform contract (a stale route dies with cleanup-routing).
 3. **Per-destination routes** — the dynamic counterpart of each platform's full-tunnel mechanics:
    - Linux (`NetConfig`): bypass = `ip rule add to <ip>/32 priority 98 lookup main` (the LAN-bypass slot, first match beats the catch-all at prio 100); into-tunnel = `… priority 100 lookup table 200`.
     - macOS (`MacNetConfig`): both are plain host routes — out via the captured physical gateway, in via the utun's overlay address (macOS 26 route(8) takes addresses as gateways). The platform captures `_physicalGw/_serverIp/_overlayIp/_localSubnets` at setup while they are still resolvable; a live LOCAL→TUN switch installs LAN-bypass routes WITH the /1s, in `FullTunnelCommands` order.

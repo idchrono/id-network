@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Item | Description | Blockers |
+|------|-------------|----------|
+| [DNS: two modes on every client (direct-doh \| system), mesh-DNS machinery removed](features/dns-two-mode-unification.md) | Shrink "DNS for foreign names" to direct-doh + system (default system) on desktop and Android, degrade DoH failures to system, and delete the tunnel-doh/gateway modes with the entire mesh-DNS serving stack (GatewayDns, ServesDns, DnsPolicy, steering, --doh-url). | Implementation complete (uncommitted); deployment-time manual checks remain: Android on-device DoH, per-platform WAN captures, Windows busy-:53 degrade, old-gateway-build fallback, live-browser DNS card |
 
 ## Tasks
 

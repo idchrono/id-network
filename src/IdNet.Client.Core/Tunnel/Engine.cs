@@ -17,12 +17,9 @@ public enum TunnelState { Idle, Connecting, Connected }
 
 /// <summary>Everything needed to join a mesh, resolved from a profile (or a one-time config): the same inputs the
 /// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.
-/// The server still delivers the mesh DNS endpoint at registration (plan server-controlled-dns); <see cref="DnsMode"/> only
-/// decides where THIS client's foreign-name lookups go (plan client-dns-modes). Its default here is
-/// <see cref="ClientDnsMode.Gateway"/> — the pre-feature path — so callers that never choose keep today's behavior; the
-/// desktop app passes the machine's routing-settings choice (Routing → DNS), whose own default is direct DoH.
-/// <see cref="ClientDnsMode.System"/> (plan client-dns-system-mode) leaves system DNS entirely alone: no pin, no redirect,
-/// no :53 steering.</summary>
+/// <see cref="DnsMode"/> decides where THIS client's foreign-name lookups go (plan dns-two-mode-unification: direct-doh
+/// | system, default system — don't touch system DNS unless the user opted into DoH).
+/// <see cref="ClientDnsMode.System"/> (plan client-dns-system-mode) leaves system DNS entirely alone: no pin, no redirect.</summary>
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
@@ -33,13 +30,10 @@ public sealed record ConnectParams(
     // change takes effect on the next (re)connect/re-registration (v1).
     IReadOnlyList<string>? AdvertisedLanSubnets = null,
     string? PreferredExitNodeId = null,
-    // Gateway DNS (plan gateway-doh-dns): the exit role serves mesh DNS on <overlay IP>:53 with DoH egress when this is
-    // set AND port 53 proves bindable before registration; MeshDohUrl overrides the configured provider endpoint.
-    bool ServeMeshDns = false, string? MeshDohUrl = null,
-    // Client DNS egress (plan client-dns-modes): the machine's routing-settings mode and DoH provider (preset name or URL; null = Cloudflare).
-    // System (plan client-dns-system-mode) = don't touch system DNS: the provider is ignored, nothing is pinned, redirected or steered.
+    // Client DNS egress (plan dns-two-mode-unification): the machine's routing-settings mode and DoH provider (preset name or URL; null = Cloudflare).
+    // System (plan client-dns-system-mode) = don't touch system DNS: the provider is ignored, nothing is pinned or redirected.
     // Ignored for an exit-node session (it never full-tunnels itself — decision 6).
-    ClientDnsMode DnsMode = ClientDnsMode.Gateway, string? DohProvider = null,
+    ClientDnsMode DnsMode = ClientDnsMode.System, string? DohProvider = null,
     // Plan mesh-only-mode: zero host footprint mode — joins the mesh and makes peers reachable by their overlay IPs ONLY:
     // no default route, no per-destination carve-ins, no system-DNS redirection. Stored exit-routing values (rules,
     // observation wishes, advertised subnets, DoH provider routes) are ignored, exactly like an exit-node session ignores
@@ -62,23 +56,18 @@ public sealed class Engine
         public required CancellationTokenSource Cts;
         public required ConnectParams Params;
         public required IPAddress ServerIp; // the resolved control endpoint — the platform carves it back out of a full tunnel
-        public DnsServer? Dns;    // local resolver (plan server-controlled-dns) on loopback <see cref="LocalDnsPort"/>, stopped before the node
-        public GatewayDns? GwDns;  // exit-node mesh DNS service (plan gateway-doh-dns) bound to <overlay IP>:53, stopped with the session
-        public bool GwDnsEnabled;   // what registration advertised: port-53 pre-check passed for this session's params
-        public DnsEndpoint? DnsEp; // the policy endpoint the resolver is currently configured for (hot-swap marker)
-        public Action<DnsEndpoint?>? DnsPolicyHandler; // the exact DnsPolicyChanged delegate — unsubscribed on teardown
+        public DnsServer? Dns;    // local resolver on loopback <see cref="LocalDnsPort"/>, stopped before the node
         public Action? SubnetRoutesHandler; // plan exit-node-lan-access: the exact AdvertisedSubnetRoutesChanged delegate — unsubscribed on teardown
         public Action<UpdateAnnouncement?>? UpdateHandler; // plan client-auto-update: the exact UpdateChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
 
-        // Per-domain exit routing (plan exit-node-domain-rules): the session's IP→domain observation, the upstreams its
-        // forwarding resolver asks when rules are active, and whether this session installed the system-DNS redirection.
+        // Per-domain exit routing (plan exit-node-domain-rules): the session's IP→domain observation and whether this
+        // session installed the system-DNS redirection.
         public IpDomainMap? Domains;
         /// <summary>The capture registry's disk mirror for one-shot CLI readers (plan exit-node-domain-capture): debounced ≤1 write/s while resolving, final flush at teardown.</summary>
         public DomainCaptureLog? Capture;
-        public IReadOnlyList<IPEndPoint>? DnsUpstreams;
         public ResolverKind DnsKind;       // what the CURRENT local resolver is built as (hot-swap marker)
         public bool DnsRedirectInstalled;
 
@@ -99,15 +88,15 @@ public sealed class Engine
         public string? DnsInertReason;
         public bool DnsInertLogged;
 
-        // Client DNS egress (plan client-dns-modes): the EFFECTIVE mode (starts as the profile's, degrades to Gateway for this
-        // session only when pre-resolution, the resolver bind or the redirection fails), the provider endpoint, the provider
-        // addresses pinned at connect (recursion guard — never resolved through our own resolver) and their route owner.
+        // Client DNS egress (plan dns-two-mode-unification): the EFFECTIVE mode (starts as the profile's, degrades to System
+        // for this session only when pre-resolution, the resolver bind or the redirection fails), the provider endpoint, the
+        // provider addresses pinned at connect (recursion guard — never resolved through our own resolver) and their route owner.
         public ClientDnsMode DnsMode;
         public string? DohUrl;
         public IReadOnlyList<IPAddress>? DohPins;
         public DohClient? Doh;              // the current resolver's DoH client (owned + disposed by s.Dns) — stats + re-pin
         public DohProviderRoutes? ProviderRoutes;
-        public bool DnsRoutingReady;        // routing is set up and upstreams captured: the doh/forwarding kinds may go live (the registration seed fires earlier)
+        public bool DnsRoutingReady;        // routing is set up: the doh kind may go live (the registration seed fires earlier)
 
         /// <summary>The per-destination local-exit router (plan local-exit-node): owns this session's bypass/into-tunnel routes. Disposed before TeardownFullTunnel.</summary>
         public LocalExitRouter? LocalExit;
@@ -116,12 +105,12 @@ public sealed class Engine
         public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets);
     }
 
-    /// <summary>What the session's loopback resolver is built as: zone-only (foreign names REFUSED), forwarding to the captured
-    /// plain upstreams (gateway-mode observation), or DoH (plan client-dns-modes — no plain upstreams, SERVFAIL on failure).</summary>
-    internal enum ResolverKind { ZoneOnly, Forwarding, Doh }
+    /// <summary>What the session's loopback resolver is built as: zone-only (foreign names REFUSED) or DoH
+    /// (plan dns-two-mode-unification — no plain upstreams, SERVFAIL on failure).</summary>
+    internal enum ResolverKind { ZoneOnly, Doh }
 
     private readonly object _gate = new();
-    private readonly object _dnsGate = new(); // serializes local-resolver (re)builds: pump thread vs DnsPolicyChanged hot-swaps
+    private readonly object _dnsGate = new(); // serializes local-resolver (re)builds: pump thread vs OnExitRoutingChanged re-applies
     private readonly IClientPlatform _platform;
     private Session? _session;
 
@@ -201,19 +190,14 @@ public sealed class Engine
     /// exercises the selection-failure degrade path.</summary>
     internal Func<int, WinResolverBind.Selection>? ResolverBindSelector { get; set; }
 
-    /// <summary>The machine-local gateway DNS settings (plan gateway-doh-dns): which DoH provider an exit-node session's
-    /// mesh-DNS listener forwards to. Set by the host app before connecting; null = read from disk once (tests that never
-    /// run an exit node don't touch it at all).</summary>
-    public GatewayDnsSettings? GatewayDnsConfig { get; set; }
-
-    // ---- client DNS egress seams (plan client-dns-modes) — production keeps the defaults; tests script them -------------
+    // ---- client DNS egress seams (plan dns-two-mode-unification) — production keeps the defaults; tests script them -------
 
     /// <summary>Pre-resolves the DoH provider host at connect time (before any TUN/routing/redirection exists). Null = plain
     /// system DNS, IPv4 only, bounded by <see cref="ProviderResolveTimeout"/>. Throws on failure.</summary>
     internal Func<string, IReadOnlyList<IPAddress>>? ProviderHostResolver { get; set; }
 
-    /// <summary>Builds the session's DoH client (url, route, pinned addresses, diag). Null = the production client.</summary>
-    internal Func<string, DohRoute, IReadOnlyList<IPAddress>, Action<string>?, DohClient>? DohClientFactory { get; set; }
+    /// <summary>Builds the session's DoH client (url, pinned addresses, diag). Null = the production client.</summary>
+    internal Func<string, IReadOnlyList<IPAddress>, Action<string>?, DohClient>? DohClientFactory { get; set; }
 
     /// <summary>Whether a Direct-route DoH socket escapes the full tunnel by itself (Linux SO_MARK). False on macOS/Windows:
     /// the session then installs a host route per pinned provider IP instead (decision 7). Tests flip it to exercise both.</summary>
@@ -223,19 +207,16 @@ public sealed class Engine
     internal TimeSpan DohRepinInterval { get; set; } = TimeSpan.FromMinutes(30);
 
     /// <summary>Where the DoH provider routes are mirrored for <c>cleanup-routing</c>. Null = the client state directory.</summary>
-    internal string? DohRoutesStatePath { get; set; }
+    internal string? DohProviderRoutesStatePath { get; set; }
 
     /// <summary>Where the local-exit router mirrors its routes (plan local-exit-node). Null = the client state directory; tests isolate it.</summary>
     internal string? LocalExitStatePath { get; set; }
 
     internal static readonly TimeSpan ProviderResolveTimeout = TimeSpan.FromSeconds(5);
 
-    private static readonly Lazy<GatewayDnsSettings> _defaultGwConfig = new(() => new GatewayDnsSettings()); // one disk read per process, only when needed
-    private GatewayDnsSettings GwConfig => GatewayDnsConfig ?? _defaultGwConfig.Value;
-
     /// <summary>The per-domain exit-node routing policy (plan exit-node-domain-rules): shared with every session this
     /// engine starts — the TUN path reads it on every packet, so a hot reload takes effect without reconnect. A change
-    /// that crosses the "rules present" boundary also re-applies the live session's DNS plumbing (forwarding resolver +
+    /// that crosses the "rules present" boundary also re-applies the live session's DNS plumbing (DoH resolver +
     /// system-DNS redirection) in place.</summary>
     public ExitRoutingPolicy? ExitRouting
     {
@@ -254,7 +235,7 @@ public sealed class Engine
     }
 
     /// <summary>A live edit of the exit-node settings landed (hot reload): re-apply this session's DNS plumbing so a
-    /// rules-present boundary crossing installs/removes the forwarding resolver + redirection without reconnect. The pick
+    /// rules-present boundary crossing installs/removes the DoH resolver + redirection without reconnect. The pick
     /// path needs no help — it reads the shared policy on every packet.</summary>
     private void OnExitRoutingChanged()
     {
@@ -270,7 +251,7 @@ public sealed class Engine
         }
 
         AppLog.Add("exit routing: settings changed mid-session — re-applying local DNS plumbing");
-        _ = Task.Run(() => { try { EnsureLocalDns(s, s.Node.Dns); if (s.LocalExit is { } le) { le.Apply(); FireStateChanged(); /* plan local-exit-node: the default may have crossed the local boundary — report the new active gateway once applied */ } } catch (Exception e) { AppLog.Add($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
+        _ = Task.Run(() => { try { EnsureLocalDns(s); if (s.LocalExit is { } le) { le.Apply(); FireStateChanged(); /* plan local-exit-node: the default may have crossed the local boundary — report the new active gateway once applied */ } } catch (Exception e) { AppLog.Add($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
     }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
@@ -329,17 +310,17 @@ public sealed class Engine
     }
 
     /// <summary>Live DNS-observation status for verification (plan exit-node-domain-rules): whether the local resolver is
-    /// forwarding, whether system DNS was actually redirected through it, which upstreams it asks, how many answers have
-    /// flowed in so far, what names were observed most recently, and whether all of that adds up to observation the exit
-    /// rules can actually use (<see cref="DnsObservationStatus.ObservationActive"/>). Null when idle or no resolver runs.</summary>
+    /// a DoH one, whether system DNS was actually redirected through it, how many answers have flowed in so far, what
+    /// names were observed most recently, and whether all of that adds up to observation the exit rules can actually use
+    /// (<see cref="DnsObservationStatus.ObservationActive"/>). Null when idle or no resolver runs.</summary>
     public sealed record DnsObservationStatus(
-        int Port, string Mode, bool RedirectInstalled, IReadOnlyList<string> Upstreams,
+        int Port, string Mode, bool RedirectInstalled,
         long ForwardedQueries, long FailedForwards, long AnsweredLocal,
         int MappedNames, IReadOnlyList<IpDomainMap.Observation> Recent,
         int CapturedDomainCount,
-        // Client DNS egress (plan client-dns-modes): the session's EFFECTIVE mode ("direct-doh" | "tunnel-doh" | "gateway" | "system" —
-        // a degraded session reports gateway; system never degrades), the DoH provider, its pinned addresses and the provider's error-only stats.
-        string DnsMode = ClientDnsModes.Gateway, string? DohProvider = null, IReadOnlyList<string>? DohPinned = null, DohStats? DoH = null,
+        // Client DNS egress (plan dns-two-mode-unification): the session's EFFECTIVE mode ("direct-doh" | "system" —
+        // a degraded session reports system), the DoH provider, its pinned addresses and the provider's error-only stats.
+        string DnsMode = ClientDnsModes.System, string? DohProvider = null, IReadOnlyList<string>? DohPinned = null, DohStats? DoH = null,
         // Observation health (plan windows-exit-rules-dns-observation): whether resolved names are actually reaching the
         // per-domain exit rules, and — when they are not while rules want them — the very reason the one-per-apply
         // "exit-rules inert" log line quoted. Both optional + defaulted, so the wire shape only ever grows.
@@ -365,9 +346,8 @@ public sealed class Engine
             var c = dns.Counters;
             return new DnsObservationStatus(
                 Port: dns.Port,
-                Mode: s.DnsKind switch { ResolverKind.Doh => "doh", ResolverKind.Forwarding => "forwarding", _ => "zone-only" },
+                Mode: s.DnsKind == ResolverKind.Doh ? "doh" : "zone-only",
                 RedirectInstalled: s.DnsRedirectInstalled,
-                Upstreams: s.DnsKind == ResolverKind.Doh ? [s.DohUrl ?? ""] : (s.DnsUpstreams ?? []).Select(e => e.ToString()).ToList(), // a DoH resolver asks exactly one "upstream": the provider
                 ForwardedQueries: c.Forwarded,
                 FailedForwards: c.Failed,
                 AnsweredLocal: c.AnsweredLocal,
@@ -378,41 +358,11 @@ public sealed class Engine
                 DohProvider: s.DnsMode.IsDoh() ? s.DohUrl : null,
                 DohPinned: !s.DnsMode.IsDoh() ? [] : (s.DohPins ?? []).Select(ip => ip.ToString()).ToList(),
                 DoH: s.DnsKind == ResolverKind.Doh ? s.Doh?.Stats : null,
-                // A DoH or forwarding resolver behind a LIVE redirection IS observation; a zone-only resolver (nothing to
-                // forward to) or a missing redirection is not. The reason is the one this apply's "exit-rules inert" line
-                // quoted — null when no rule asked to observe, so a deliberately zone-only session reports no fault.
+                // A DoH resolver behind a LIVE redirection IS observation; a zone-only resolver (nothing to forward to) or
+                // a missing redirection is not. The reason is the one this apply's "exit-rules inert" line quoted — null
+                // when no rule asked to observe, so a deliberately zone-only session reports no fault.
                 ObservationActive: s.DnsKind != ResolverKind.ZoneOnly && s.DnsRedirectInstalled,
                 ObservationInertReason: s.DnsInertReason);
-        }
-    }
-
-    /// <summary>The live status of the exit node's mesh DNS service (plan gateway-doh-dns): where it listens, which DoH
-    /// provider foreign names go to, and its query/error counters. Null when idle or not serving.</summary>
-    public sealed record GatewayDnsStatus(
-        string Endpoint, // "<overlay IP>:53" — the address full-tunnel clients steer :53 toward
-        string ProviderUrl, // the DoH provider endpoint foreign names are forwarded to
-        long Queries, long AnsweredLocal, long Forwarded, long Failed, // resolver counters since session start
-        DohStats? DoH); // error-only provider stats (null while it has not failed)
-
-    /// <summary>The live gateway DNS status (null when idle or the listener is not running) — feeds /api/state and the 1 Hz
-    /// stats frame so the UI can show "is mesh DNS actually serving, and is its DoH path healthy?".</summary>
-    public GatewayDnsStatus? GwDnsStatus
-    {
-        get
-        {
-            Session? s;
-            lock (_gate)
-            {
-                s = _session;
-            }
-
-            if (s is null || s.TornDown || s.GwDns is not { } gw || !gw.Running)
-            {
-                return null;
-            }
-
-            var c = gw.Counters ?? default; // Running implies a live server — the tuple exists
-            return new GatewayDnsStatus($"{gw.BindAddress}:{gw.Port}", gw.ProviderUrl, c.Queries, c.AnsweredLocal, c.Forwarded, c.Failed, gw.DoH);
         }
     }
 
@@ -554,18 +504,19 @@ public sealed class Engine
         }
         catch (Exception ex) { return $"bad key material: {ex.Message} — import a fresh config from the server's web ui"; }
 
-        // Client DNS egress (plan client-dns-modes, decision 2): pin the DoH provider NOW — before the TUN, routing or any
+        // Client DNS egress (plan dns-two-mode-unification, decision 2): pin the DoH provider NOW — before the TUN, routing or any
         // system-DNS redirection exists, so plain system DNS still answers. Once the redirection is live the provider host
         // must never be resolved through it (the lookup would re-enter the resolver waiting on it). A failure degrades THIS
-        // session to gateway-served DNS, so names keep resolving through the mesh. Every (re)connect starts here — an
-        // auto-reconnect's teardown has already removed the redirection, so a reconnect re-pins from a clean system resolver.
+        // session to system DNS (names resolve as ordinary tunnel traffic), so nothing ever dead-ends. Every (re)connect
+        // starts here — an auto-reconnect's teardown has already removed the redirection, so a reconnect re-pins from a
+        // clean system resolver.
         // Decision 6: an exit node never full-tunnels itself. Plan mesh-only-mode: a mesh-only session forces zone-only —
         // the stored mode is ignored (no provider pin, no re-pin loop, no redirection to install), so its EFFECTIVE mode is
-        // gateway exactly like an exit-node session's, and the pre-resolution below never runs for it.
-        var dnsMode = p.ExitNode || p.MeshOnly ? ClientDnsMode.Gateway : p.DnsMode;
+        // system exactly like an exit-node session's, and the pre-resolution below never runs for it.
+        var dnsMode = p.ExitNode || p.MeshOnly ? ClientDnsMode.System : p.DnsMode;
         string? dohUrl = null;
         IReadOnlyList<IPAddress>? dohPins = null;
-        if (dnsMode.IsDoh()) // gateway and system (plan client-dns-system-mode) pin nothing
+        if (dnsMode.IsDoh()) // system pins nothing
         {
             dohUrl = DohProviders.Resolve(p.DohProvider) ?? DohProviders.DefaultUrl;
             var host = Uri.TryCreate(dohUrl, UriKind.Absolute, out var u) ? u.IdnHost : dohUrl;
@@ -581,8 +532,8 @@ public sealed class Engine
             }
             catch (Exception ex)
             {
-                AppLog.Add($"dns: could not pre-resolve the DoH provider {host} ({ex.Message}) — this session falls back to gateway-served DNS (system DNS rides the tunnel to a Dns-capable exit node); reconnect to retry {dnsMode.ToWire()}");
-                dnsMode = ClientDnsMode.Gateway; dohUrl = null; dohPins = null;
+                AppLog.Add($"dns: could not pre-resolve the DoH provider {host} ({ex.Message}) — this session falls back to system DNS (names resolve as ordinary tunnel traffic); reconnect to retry {dnsMode.ToWire()}");
+                dnsMode = ClientDnsMode.System; dohUrl = null; dohPins = null;
             }
         }
 
@@ -593,16 +544,6 @@ public sealed class Engine
         try
         {
             var cts = new CancellationTokenSource();
-
-            // Gateway DNS capability decision (plan gateway-doh-dns, plan decision 4): the exit role serves mesh DNS on
-            // <overlay IP>:53 only when configured AND port 53 is actually bindable — a probe now decides what we ADVERTISE
-            // at registration. If the real bind still fails later in PumpAsync (a race), it degrades and re-advertises without it.
-            var serveMeshDns = false;
-            if (p.ExitNode && p.ServeMeshDns)
-            {
-                try { using var probe = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Any, 53)); serveMeshDns = true; } // released here — the real bind happens after registration
-                catch (Exception ex) { AppLog.Add($"gateway dns: port 53 is not bindable ({ex.Message}) — registering WITHOUT the DNS capability (clients keep legacy :53 egress through this node's NAT until it can serve)"); }
-            }
 
             // Per-domain exit routing (plan exit-node-domain-rules): this session's IP→domain map plus a closure that reads
             // the SHARED policy live — hot reloads and auto-reconnects both keep working without reseeding anything. A null
@@ -616,32 +557,28 @@ public sealed class Engine
             Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
             // Plan rules-override-gateway-pick: matched rules outrank the Connection-page selection — consulted before it, per destination.
             Func<IPAddress?, IReadOnlyList<string>>? ruleGatewaysFor = ExitRouting is { } rulePolicy ? ip => ip is null ? [] : rulePolicy.MatchingRuleGateways(domains.DomainsFor(ip)) : null;
-            // No DnsServers: the server is the DNS authority (plan server-controlled-dns) — the delivered endpoint
-            // is the gateway's overlay IP, already a peer in the mesh's ip→node map. Full-tunnel clients' :53 packets are
-            // steered to that same address by the core routing rule when the picked gateway serves it with DoH egress (plan gateway-doh-dns).
+            // No DnsServers: the session's local resolver handles mesh names + foreign lookups per the chosen mode
+            // (plan dns-two-mode-unification).
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
                 tcpEp, udpEp,
-                AdvertiseGateway: p.ExitNode, ServeDns: serveMeshDns, // plan gateway-doh-dns: advertise the capability only while we can actually listen on :53
+                AdvertiseGateway: p.ExitNode, // the exit role still advertises the gateway capability — only its DNS serving is gone (plan dns-two-mode-unification)
                 LanSubnets: p.AdvertisedLanSubnets, // plan exit-node-lan-access: advertised in Register only while AdvertiseGateway is on (the node gates it)
                                                     // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
-                FullTunnel: !p.ExitNode && !p.MeshOnly, Stealth: p.Stealth, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves, and mesh-only (plan mesh-only-mode): the node then skips the SO_MARK loop-avoidance and the :53 gateway-DNS steering, and direct sends bypass the TUN — peers stay reachable purely through the interface's overlay-subnet route
+                FullTunnel: !p.ExitNode && !p.MeshOnly, Stealth: p.Stealth, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves, and mesh-only (plan mesh-only-mode): the node then skips the SO_MARK loop-avoidance, and direct sends bypass the TUN — peers stay reachable purely through the interface's overlay-subnet route
                 Diag: m => AppLog.Add($"[diag] {m}"),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
                 Access: Access, // per-peer access rules (plan mesh-inter-device-access); null = allow all
                 GatewayCandidatesFor: candidatesFor, // per-domain exit routing; null = no opinion
                 RuleGatewaysFor: ruleGatewaysFor, // matched rules beat the selection; null = legacy pick order
-                Transport: p.Transport, // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
-                SteerDns: dnsMode != ClientDnsMode.System)); // plan client-dns-system-mode: 'system' = :53 rides the tunnel as ordinary packets, never rewritten to the exit node; exit-node and mesh-only sessions already have FullTunnel=false, so steering is off for them anyway
-            // One handler instance, kept on the session: the DnsPolicyChanged event must be unsubscribed with the
+                Transport: p.Transport)); // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
+            // One handler instance, kept on the session: events must be unsubscribed with the
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
-            Action<DnsEndpoint?> dnsPolicyHandler = ep => OnDnsPolicyChanged(node, ep);
             Action subnetRoutesHandler = () => OnAdvertisedSubnetsChanged(node); // plan exit-node-lan-access: the directory's advertised LANs moved — re-apply local-exit rules off the control thread
             Action<UpdateAnnouncement?> updateHandler = a => ForwardUpdateAnnouncement(node, a); // plan client-auto-update: registration seed of the artifact announcement (null when the server publishes none)
             node.PeerPresenceChanged += ForwardPresence;
             node.LinkLost += ForwardLinkLost;
             node.LinkRestored += ForwardLinkRestored;
-            node.DnsPolicyChanged += dnsPolicyHandler; // runtime DNS policy (registration seed + DnsPolicy frames)
             node.AdvertisedSubnetRoutesChanged += subnetRoutesHandler;
             node.UpdateChanged += updateHandler;
 
@@ -653,13 +590,12 @@ public sealed class Engine
                     node.PeerPresenceChanged -= ForwardPresence; // lost a race: tear down below
                     node.LinkLost -= ForwardLinkLost;
                     node.LinkRestored -= ForwardLinkRestored;
-                    node.DnsPolicyChanged -= dnsPolicyHandler;
                     node.AdvertisedSubnetRoutesChanged -= subnetRoutesHandler;
-                    node.UpdateChanged -= updateHandler; // plan client-auto-update: same exact-delegate rule as the DNS policy handler
+                    node.UpdateChanged -= updateHandler; // plan client-auto-update: same exact-delegate rule as the other handlers
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, DnsPolicyHandler = dnsPolicyHandler, SubnetRoutesHandler = subnetRoutesHandler, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, GwDnsEnabled = serveMeshDns, DnsMode = dnsMode, DohUrl = dohUrl, DohPins = dohPins };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, SubnetRoutesHandler = subnetRoutesHandler, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohUrl = dohUrl, DohPins = dohPins };
                     _session = session;
                 }
             }
@@ -760,33 +696,6 @@ public sealed class Engine
         LinkRestored?.Invoke(d);
     }
 
-    /// <summary>A DNS policy change arrived (from the control thread): the registration seed or a
-    /// <see cref="DnsPolicy"/> frame. Applies it to the live session on a worker thread (binding/disposing the
-    /// resolver is not for the control thread). A no-op when the node no longer owns a session.</summary>
-    private void OnDnsPolicyChanged(MeshNode node, DnsEndpoint? endpoint)
-    {
-        Session? s;
-        lock (_gate)
-        {
-            s = _session;
-        }
-
-        if (s is null || !ReferenceEquals(s.Node, node))
-        {
-            return;
-        }
-
-        ApplyDnsPolicy(s, endpoint);
-    }
-
-    private void ApplyDnsPolicy(Session s, DnsEndpoint? endpoint)
-    {
-        AppLog.Add(endpoint is null
-            ? "dns policy: the server no longer serves DNS for this network — system redirection off, resolver zone-only"
-            : $"dns policy: the server now serves DNS at {endpoint.Ip}:{endpoint.Port} — rerouting the local resolver");
-        _ = Task.Run(() => EnsureLocalDns(s, endpoint));
-    }
-
     /// <summary>Advertised LAN subnets changed in the directory (plan exit-node-lan-access) — a gateway joined/left/was demoted or its list moved: re-apply the local-exit router on a worker thread so into-tunnel subnet rules track it. No-op when this session has no router (TUN-default-only platforms).</summary>
     private void OnAdvertisedSubnetsChanged(MeshNode node)
     {
@@ -828,39 +737,32 @@ public sealed class Engine
     }
 
     /// <summary>(Re)builds the session's local DNS resolver and its system-DNS redirection — desired state, not steps. The
-    /// matrix (plan client-dns-modes, decision 1):
+    /// matrix (plan dns-two-mode-unification):
     /// <list type="bullet">
-    /// <item><b>direct-doh / tunnel-doh</b> (full-tunnel sessions with a pinned provider): a <see cref="DnsServer.ForwardMode.Doh"/>
+    /// <item><b>direct-doh</b> (full-tunnel sessions with a pinned provider): a <see cref="DnsServer.ForwardMode.Doh"/>
     /// resolver with NO plain upstreams — a provider failure is SERVFAIL, never a plaintext fallback — and the platform
-    /// redirection installed unconditionally, so :53 never enters the TUN and the gateway steering rule never fires for this
-    /// client. When the exit-routing policy wishes observation, its answers also feed <c>s.Domains</c> (decision 4).</item>
-    /// <item><b>gateway</b>: exactly the pre-feature behavior — zone-only (foreign names REFUSED, no kernel changes) unless
-    /// observation is wished (≥1 rule or observe-only capture): then a FORWARDING resolver asks the machine's own captured
-    /// upstreams through a marked socket that escapes both the full-tunnel table and the redirect, its answers feed
-    /// <c>s.Domains</c>, and the platform redirection makes system DNS flow through it (plan exit-node-domain-rules).</item>
+    /// redirection installed unconditionally, so :53 never enters the TUN. When the exit-routing policy wishes observation,
+    /// its answers also feed <c>s.Domains</c> (decision 4).</item>
     /// <item><b>system</b> (plan client-dns-system-mode): zone-only, never redirected, observation forced off — system DNS
-    /// stays byte-identical to disconnected and the MeshNode never steers :53; ≥1 exit rule is reported inert.</item>
-    /// <item><b>exit node</b>: zone-only, never redirected (decision 6).</item>
-    /// <item><b>mesh-only</b>: zone-only, never redirected (plan mesh-only-mode) — zero host footprint: stored rules,
-    /// observation wishes and the DNS mode are all ignored, exactly like an exit node ignores them for its own flows.</item>
+    /// stays byte-identical to disconnected and the MeshNode never steers :53; ≥1 exit rule is reported inert. Also the
+    /// effective mode of exit-node and mesh-only sessions.</item>
     /// </list>
     /// A doh-mode resolver that cannot bind, or whose redirection cannot be installed after retries, degrades THIS session to
-    /// gateway mode with a log line instead of leaving system DNS pointed at nothing. Best effort throughout: any failure logs
+    /// system with a log line instead of leaving system DNS pointed at nothing. Best effort throughout: any failure logs
     /// and continues, never taking the tunnel down. A FAILED redirection install is not converged state — every later call
-    /// retries it (in place with a short backoff first, then on each policy change) without rebuilding an already-healthy
+    /// retries it (in place with a short backoff first, then on each later apply) without rebuilding an already-healthy
     /// resolver, so one transient kernel fault at session start cannot leave system DNS unredirected for the whole session.
     /// An apply that leaves ≥1 exit rule unable to match anything says so plainly — once per apply — and stashes the reason
     /// on <see cref="DnsStatus"/> (plan windows-exit-rules-dns-observation): "the rules do nothing" is never the whole story.
-    /// Called from the pump thread at session start, from
-    /// <see cref="OnDnsPolicyChanged"/> (hot-swap) and from <see cref="OnExitRoutingChanged"/>; <c>_dnsGate</c> serializes them.</summary>
-    private void EnsureLocalDns(Session s, DnsEndpoint? ep)
+    /// Called from the pump thread at session start and from <see cref="OnExitRoutingChanged"/>; <c>_dnsGate</c> serializes them.</summary>
+    private void EnsureLocalDns(Session s)
     {
         lock (_dnsGate)
         {
             s.DnsInertLogged = false; // the "exit-rules inert" line is once per APPLY: a degrade re-runs the matrix below, and a redirection install retries in place
-            for (var pass = 0; pass < 2; pass++) // a degrade-to-gateway re-runs the matrix once with the session's new mode
+            for (var pass = 0; pass < 2; pass++) // a degrade-to-system re-runs the matrix once with the session's new mode
             {
-                if (!EnsureLocalDnsLocked(s, ep))
+                if (!EnsureLocalDnsLocked(s))
                 {
                     break;
                 }
@@ -871,8 +773,8 @@ public sealed class Engine
     }
 
     /// <summary>One pass of <see cref="EnsureLocalDns"/> (caller holds <c>_dnsGate</c>). True when it degraded the session to
-    /// gateway mode and the matrix must be re-applied.</summary>
-    private bool EnsureLocalDnsLocked(Session s, DnsEndpoint? ep)
+    /// system mode and the matrix must be re-applied.</summary>
+    private bool EnsureLocalDnsLocked(Session s)
     {
         if (s.Cts.IsCancellationRequested)
         {
@@ -883,39 +785,35 @@ public sealed class Engine
         // routing does not apply to its local flows and the resolver stays zone-only. A mesh-only session (plan
         // mesh-only-mode) mirrors that gating exactly: zero host footprint means system DNS stays byte-identical to
         // disconnected, so stored rules, observation wishes and the DNS mode are ALL ignored — observe/useDoh stay off,
-        // the resolver is forced zone-only and wantRedirect follows from the kind. Observation follows the policy's
-        // WISH (plan exit-node-domain-capture): ≥1 rule as before, OR observe-on with zero rules — which installs the same
-        // plumbing while expressing no routing opinion at all (empty candidates = byte-identical pick path). The doh and
-        // forwarding kinds wait for DnsRoutingReady: the registration seed arrives before routing/upstream capture exist.
+        // the resolver is forced zone-only and wantRedirect follows from the kind. Observation follows the routing
+        // wish (plan exit-node-domain-capture): ≥1 rule as before, OR observe-on with zero rules — which keeps the same
+        // plumbing while expressing no routing opinion at all (empty candidates = byte-identical pick path). The doh
+        // kind waits for DnsRoutingReady: nothing is redirected before routing exists.
         // Plan client-dns-system-mode: a 'system' session touches no DNS at all — observation is forced off (zone-only,
-        // nothing redirected), while the policy's wish still feeds the inert diagnosis below.
+        // nothing redirected), while the routing wish still feeds the inert diagnosis below.
         var wished = !s.Params.ExitNode && !s.Params.MeshOnly && ExitRouting is { WantsObservation: true };
         var systemMode = s.DnsMode == ClientDnsMode.System;
         var observe = wished && !systemMode;
         var useDoh = !s.Params.ExitNode && !s.Params.MeshOnly && s.DnsMode.IsDoh() && s.DohPins is { Count: > 0 } && s.DnsRoutingReady;
-        var kind = useDoh ? ResolverKind.Doh
-            : observe && s.DnsUpstreams is { Count: > 0 } ? ResolverKind.Forwarding
-            : ResolverKind.ZoneOnly;
+        var kind = useDoh ? ResolverKind.Doh : ResolverKind.ZoneOnly;
         var observeOnly = observe && ExitRouting is { RuleCount: 0 }; // capture mode: recording names, none of them steers anything yet
         var wantRedirect = kind != ResolverKind.ZoneOnly;
         // Plan windows-exit-rules-dns-observation (step 5): rules that can never match must not be silent. "Inert" = the
         // policy WISHES observation for ≥1 rule, yet this apply ends without a resolver that observes anything — zone-only
-        // (no upstreams captured to forward to), a resolver that could not bind, or a redirecting resolver nothing was
-        // redirected to. Observe-only capture (zero rules) is deliberately excluded: nothing there steers traffic, so a
-        // zone-only resolver is the intended state rather than a fault worth warning about.
-        // Gated on DnsRoutingReady exactly like the doh/forwarding kinds above: until routing is up and this machine's
-        // upstreams are captured the resolver's shape is provisional, and a provisional shape must not cry "inert" — the
-        // apply right after the capture (still within the same connect) is the one that decides.
+        // ('system', or a session whose doh resolver could not be built), a resolver that could not bind, or a redirecting
+        // resolver nothing was redirected to. Observe-only capture (zero rules) is deliberately excluded: nothing there
+        // steers traffic, so a zone-only resolver is the intended state rather than a fault worth warning about.
+        // Gated on DnsRoutingReady exactly like the doh kind above: until routing is up the resolver's shape is
+        // provisional, and a provisional shape must not cry "inert" — the apply right after routing exists (still within
+        // the same connect) is the one that decides.
         var rulesInert = wished && s.DnsRoutingReady && ExitRouting is { RuleCount: > 0 };
         // Zone-only while rules want observation means either the user chose 'system' (nothing is forwarded by design) or
-        // the upstream capture came back empty (a doh session takes the Doh kind, a forwarding one needs upstreams) — the
-        // bind and install failures are discovered further down.
+        // the doh session degraded (the bind and install failures are discovered further down).
         var inertReason = !rulesInert ? null
             : systemMode ? SystemModeInertReason
-            : kind == ResolverKind.ZoneOnly ? NoUpstreamsInertReason
             : null;
 
-        var resolverMatches = Equals(s.DnsEp, ep) && s.Dns is not null && s.DnsKind == kind;
+        var resolverMatches = s.Dns is not null && s.DnsKind == kind;
         if (resolverMatches && !(wantRedirect && !s.DnsRedirectInstalled))
         {
             // The steady state counts as an apply too: a rule that keeps not matching keeps being explained, once per apply.
@@ -923,7 +821,7 @@ public sealed class Engine
             return false; // nothing to do — except a redirection that still needs installing or retrying after an earlier failure
         }
 
-        // Windows' system-DNS redirection is an ADAPTER DNS override — and an interface's DNS server list has no per-server port: apps always ask <server>:53. So whenever the override will be live (any doh mode, or gateway-mode observation), this resolver must sit at loopback:53 (the elevated client binds it; a busy port fails the build below — a doh session then degrades to gateway mode). Every other platform keeps LocalDnsPort. A test-set DnsBindPort wins so the suite never needs port 53.
+        // Windows' system-DNS redirection is an ADAPTER DNS override — and an interface's DNS server list has no per-server port: apps always ask <server>:53. So whenever the override will be live (direct-doh), this resolver must sit at loopback:53 (the elevated client binds it; a busy port fails the build below — a doh session then degrades to system). Every other platform keeps LocalDnsPort. A test-set DnsBindPort wins so the suite never needs port 53.
         var overridePort = OperatingSystem.IsWindows() && wantRedirect && DnsBindPort == LocalDnsPort;
         var dnsPort = overridePort ? WinDnsOverride.OverridePort : DnsBindPort;
         // Loopback :53 is commonly squatted (ICS svchost on 0.0.0.0:53, Win11's dnscache stub on 127.0.0.53:53) — plan
@@ -943,9 +841,9 @@ public sealed class Engine
                 if (needBindSelect && s.DnsBindAddress is null)
                 {
                     // Runs AFTER the old resolver is disposed (its socket must not falsify the probes) and INSIDE the try:
-                    // a selection failure throws into the existing failure paths below — doh ⇒ degrade to gateway,
-                    // forwarding ⇒ log + continue without redirection. The selection survives on the Session: rebuilt
-                    // resolvers reuse it (the alias, once added, is this session's address until teardown).
+                    // a selection failure throws into the existing failure path below — doh ⇒ degrade to system. The
+                    // selection survives on the Session: rebuilt resolvers reuse it (the alias, once added, is this
+                    // session's address until teardown).
                     var selection = (ResolverBindSelector ?? WinResolverBind.Select)(dnsPort);
                     s.DnsBindAddress = selection.Address;
                     s.DnsBindReuse = selection.ReuseAddress;
@@ -955,7 +853,7 @@ public sealed class Engine
                     }
                 }
 
-                // The redirecting kinds bind the chain's pick; zone-only never redirects and keeps plain loopback.
+                // The redirecting kind binds the chain's pick; zone-only never redirects and keeps plain loopback.
                 var dnsBind = kind == ResolverKind.ZoneOnly ? IPAddress.Loopback : s.DnsBindAddress ?? IPAddress.Loopback;
                 // plan resolver-self-name-nxdomain: the zone also answers THIS node's own name (the peer list never contains self) — read LIVE from the session, so an overlay-IP reassignment is reflected without a rebuild and there is no answer to lie about before registration. The lambda captures only s.
                 var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), () => (name: s.Node.RegisteredName, ip: s.Node.OverlayIp));
@@ -963,25 +861,18 @@ public sealed class Engine
                 DohClient? doh = null;
                 if (kind == ResolverKind.Doh)
                 {
-                    // Plan client-dns-modes: foreign names over DoH to the pinned provider — direct-doh escapes the full tunnel (Linux:
-                    // SO_MARK; macOS/Windows: the provider host routes installed at routing setup), tunnel-doh rides it (mark 0 →
-                    // catch-all / split, or the into-tunnel provider routes in LOCAL-default). upstreams: [] — ForwardQueryAsync then
-                    // has nothing to fall back to: a provider outage is SERVFAIL, never plaintext :53 on the WAN.
-                    var route = s.DnsMode == ClientDnsMode.TunnelDoh ? DohRoute.Tunnel : DohRoute.Direct;
+                    // Plan dns-two-mode-unification: foreign names over DoH to the pinned provider — direct-doh escapes the
+                    // full tunnel (Linux: SO_MARK; macOS/Windows: the provider host routes installed at routing setup).
+                    // ForwardQueryAsync has nothing to fall back to: a provider outage is SERVFAIL, never plaintext :53 on the WAN.
                     Action<string> dohDiag = m => AppLog.Add($"[dns] {m}");
-                    doh = DohClientFactory is { } f ? f(s.DohUrl!, route, s.DohPins!, dohDiag)
-                        : new DohClient(s.DohUrl!, TimeSpan.FromSeconds(5), retries: 1, useSocketMark: OperatingSystem.IsLinux(), dohDiag, route: route, pinnedAddresses: s.DohPins);
+                    doh = DohClientFactory is { } f ? f(s.DohUrl!, s.DohPins!, dohDiag)
+                        : new DohClient(s.DohUrl!, TimeSpan.FromSeconds(5), retries: 1, useSocketMark: OperatingSystem.IsLinux(), dohDiag, pinnedAddresses: s.DohPins);
                     try
                     {
-                        dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: [], DnsServer.ForwardMode.Doh, doh: doh, bind: dnsBind,
+                        dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), DnsServer.ForwardMode.Doh, doh: doh, bind: dnsBind,
                             onForwardedAnswer: (name, ips, ttl) => { if (ExitRouting is { WantsObservation: true }) { s.Domains?.Record(name, ips, ttl); } }, reuseAddress: s.DnsBindReuse); // decision 4: observation reads the live wish — no rebuild when it flips
                     }
                     catch { doh.Dispose(); throw; } // a failed bind must not leak the client (the server owns it only once constructed)
-                }
-                else if (kind == ResolverKind.Forwarding)
-                {
-                    // Marked upstream socket (Linux): escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN). On macOS there is no SO_MARK — the dedicated 127.0.0.2 source plays that role in the pf rule instead. Either way a foreign query never loops back into this resolver; answers feed the session's IP→domain map.
-                    dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), upstreams: s.DnsUpstreams!, DnsServer.ForwardMode.Direct, socketMark: MeshNode.SocketMark, bind: dnsBind, onForwardedAnswer: (name, ips, ttl) => s.Domains?.Record(name, ips, ttl), upstreamBind: OperatingSystem.IsMacOS() ? DnsServer.UpstreamSource : null, reuseAddress: s.DnsBindReuse);
                 }
                 else
                 {
@@ -991,14 +882,10 @@ public sealed class Engine
                 dns.Start();
                 s.Dns = dns;
                 s.Doh = doh;
-                s.DnsEp = ep;
                 s.DnsKind = kind;
                 AppLog.Add(kind switch
                 {
-                    ResolverKind.Doh => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh, foreign names via DoH to {s.DohUrl} ({(s.DnsMode == ClientDnsMode.TunnelDoh ? "through the mesh" : "straight out this machine's own connection")}; no plain-UDP fallback)" + (observe ? " · answers feed per-domain exit routing" : ""),
-                    // Plan exit-node-domain-capture: same plumbing as rule mode, but nothing is routed by it yet — say so.
-                    ResolverKind.Forwarding when observeOnly => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh, foreign names forwarded to {string.Join(", ", s.DnsUpstreams!)} (observe-only capture for rule creation — no rules active)",
-                    ResolverKind.Forwarding => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh, foreign names forwarded to {string.Join(", ", s.DnsUpstreams!)} (answers feed per-domain exit routing)",
+                    ResolverKind.Doh => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh, foreign names via DoH to {s.DohUrl} (straight out this machine's own connection; no plain-UDP fallback)" + (observe ? observeOnly ? " · observe-only capture for rule creation — no rules active" : " · answers feed per-domain exit routing" : ""),
                     _ when systemMode => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh only, nothing points at it; system DNS untouched (mode system)",
                     _ => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh only (foreign names REFUSED, system DNS unchanged)",
                 });
@@ -1011,33 +898,30 @@ public sealed class Engine
             if (kind == ResolverKind.Doh)
             {
                 RemoveRedirect(s, "dns: system DNS redirection removed (the DoH resolver is gone)");
-                return DegradeToGateway(s, $"the DoH resolver could not bind {s.DnsBindAddress ?? IPAddress.Loopback}:{dnsPort} ({ex.Message})"); // always re-runs the matrix — the second pass reports the inert verdict for the state that actually ended up live
+                return DegradeToSystem(s, $"the DoH resolver could not bind {s.DnsBindAddress ?? IPAddress.Loopback}:{dnsPort} ({ex.Message})"); // always re-runs the matrix — the second pass reports the inert verdict for the state that actually ended up live
             }
-            // Gateway-mode forwarding (or the Windows bind-fallback chain itself) threw: no resolver observes anything now.
+
+            // The Windows bind-fallback chain itself threw on a session that is not a doh session: no resolver observes anything now.
             // The chain's own message names every candidate it tried, so quoting it is the whole diagnosis.
             inertReason = rulesInert ? $"the local resolver could not bind: {ex.Message}" : null;
-            AppLog.Add($"local dns: could not apply the DNS policy: {ex.Message} — continuing without it (the tunnel stays up)");
+            AppLog.Add($"local dns: could not apply the local DNS plumbing: {ex.Message} — continuing without it (the tunnel stays up)");
         }
 
         // The redirection follows the resolver's actual state, in reverse on teardown. Only installed while a live
-        // DoH/forwarding resolver exists to receive into; removed again when it goes away or the session ends. A failed install is
+        // DoH resolver exists to receive into; removed again when it goes away or the session ends. A failed install is
         // NOT converged: retry it here (bounded backoff — this method runs off the control path) and again on every later call, so
         // one transient kernel fault cannot leave system DNS unredirected for the whole session.
         if (wantRedirect && s.Dns is { } liveDns && !s.DnsRedirectInstalled)
         {
-            // Stub upstreams (systemd-resolved / mDNSResponder at 127.0.0.53): that daemon also sends udp/53 toward real DNS — let those escape, or it loops into us forever. A doh session derives the same flag from the upstreams when it has them.
-            var escapeNonLocal = s.DnsUpstreams is { Count: > 0 } ups && ups.All(u => IPAddress.IsLoopback(u.Address));
             const int maxAttempts = 3; // a kernel not ready yet (nft at boot) heals within seconds — cover that in place…
             Exception? lastError = null;
             for (var attempt = 1; attempt <= maxAttempts && !s.DnsRedirectInstalled && !s.Cts.IsCancellationRequested; attempt++)
             {
                 try
                 {
-                    _platform.SetupDnsRedirect(liveDns.Port, escapeNonLocal, s.DnsBindAddress);
+                    _platform.SetupDnsRedirect(liveDns.Port, s.DnsBindAddress);
                     s.DnsRedirectInstalled = true;
-                    AppLog.Add(attempt > 1 ? $"dns: system DNS redirection installed on retry (attempt {attempt}) — an earlier attempt failed" : kind == ResolverKind.Doh ? $"dns: system DNS redirected through the local DoH resolver ({s.DnsMode.ToWire()})"
-                        : observeOnly ? "dns: system DNS redirected through the local resolver — capturing domains for rule creation (no rules active yet)"
-                        : "dns: system DNS redirected through the local resolver — per-domain exit routing is observing");
+                    AppLog.Add(attempt > 1 ? $"dns: system DNS redirection installed on retry (attempt {attempt}) — an earlier attempt failed" : $"dns: system DNS redirected through the local DoH resolver ({s.DnsMode.ToWire()})");
                 }
                 catch (Exception ex) { lastError = ex; }
 
@@ -1057,27 +941,18 @@ public sealed class Engine
             {
                 if (kind == ResolverKind.Doh)
                 {
-                    return DegradeToGateway(s, $"system DNS could not be redirected through the local resolver after {maxAttempts} attempts ({lastError!.Message})"); // nothing points at the DoH resolver — gateway steering is the working path; reconnect retries
+                    return DegradeToSystem(s, $"system DNS could not be redirected through the local resolver after {maxAttempts} attempts ({lastError!.Message})"); // nothing points at the DoH resolver — system DNS is the working path; reconnect retries
                 }
-
-                // The resolver forwards, but nothing was pointed at it — the rules see no answers either way.
-                inertReason = rulesInert ? $"system DNS redirection could not be installed after {maxAttempts} attempts: {lastError!.Message}" : null;
-                AppLog.Add($"dns: could not install system-DNS redirection after {maxAttempts} attempts: {lastError.Message} — will retry on the next policy change; only names this machine resolves through {s.DnsBindAddress ?? IPAddress.Loopback}:{liveDns.Port} are observed meanwhile");
             }
         }
         else if (!wantRedirect)
         {
-            RemoveRedirect(s, "dns: system DNS redirection removed (no exit-routing rules active)");
+            RemoveRedirect(s, "dns: system DNS redirection removed (direct-doh is not active)");
         }
 
         NoteObservationInert(s, rulesInert, inertReason);
         return false;
     }
-
-    /// <summary>The inert reason when this machine's upstream capture came back empty (plan
-    /// windows-exit-rules-dns-observation): a forwarding resolver has nothing to ask, so it stays zone-only and no answer
-    /// is ever observed — the incident shape behind that plan (DHCP-assigned servers no v1 capture could read).</summary>
-    private const string NoUpstreamsInertReason = "no upstream DNS servers were captured, so the local resolver stays zone-only";
 
     /// <summary>The inert reason for a session in <see cref="ClientDnsMode.System"/> (plan client-dns-system-mode): the user
     /// chose to leave system DNS alone, so no answer is ever observed and per-domain rules cannot match.</summary>
@@ -1116,17 +991,17 @@ public sealed class Engine
         s.DnsBindReuse = false;
     }
 
-    /// <summary>Flips THIS session to gateway-served DNS (plan client-dns-modes): logs why, drops the provider routes (handing
+    /// <summary>Flips THIS session to system DNS (plan dns-two-mode-unification): logs why, drops the provider routes (handing
     /// their IPs back to the local-exit router) and asks the caller to re-run the matrix. Caller holds <c>_dnsGate</c>.</summary>
-    private bool DegradeToGateway(Session s, string why)
+    private bool DegradeToSystem(Session s, string why)
     {
         if (!s.DnsMode.IsDoh())
         {
-            return false; // gateway: already there; system (plan client-dns-system-mode): nothing to degrade from
+            return false; // system: nothing to degrade from
         }
 
-        AppLog.Add($"dns: {s.DnsMode.ToWire()} unavailable — {why}; this session falls back to gateway-served DNS (system DNS rides the tunnel to a Dns-capable exit node). Reconnect to retry.");
-        s.DnsMode = ClientDnsMode.Gateway;
+        AppLog.Add($"dns: {s.DnsMode.ToWire()} unavailable — {why}; this session falls back to system DNS (names resolve as ordinary tunnel traffic, nothing is redirected). Reconnect to retry.");
+        s.DnsMode = ClientDnsMode.System;
         if (s.ProviderRoutes is { } r)
         {
             s.ProviderRoutes = null;
@@ -1243,30 +1118,6 @@ public sealed class Engine
                 {
                     AppLog.Add($"exit-node: NAT/forwarding setup failed: {ex.Message} (needs root/CAP_NET_ADMIN — exit egress will not work until fixed)");
                 }
-
-                // Gateway DNS (plan gateway-doh-dns): the registration already advertised the capability (the pre-check in
-                // ConnectCore passed), so bind for real now that we have an overlay IP. A failure here is a race against the
-                // probe — degrade per plan decision 4: keep serving exit egress, stop advertising DNS and re-register without it.
-                if (s.GwDnsEnabled)
-                {
-                    try
-                    {
-                        // CLI --doh-url (preset name or URL) overrides the machine-local file; both resolve through one place.
-                        var provider = GatewayDnsSettings.Resolve(s.Params.MeshDohUrl) ?? GwConfig.ProviderUrl;
-                        // plan resolver-self-name-nxdomain: same live self-provider as the local resolver above — read from s at query time, never captured values (gw.Start(ip)/rebind already follow IP changes).
-                        var gw = new GatewayDns(provider, () => s.Node.GetPeers(), m => AppLog.Add(m), self: () => (name: s.Node.RegisteredName, ip: s.Node.OverlayIp));
-                        gw.Start(ip);
-                        s.GwDns = gw;
-                        AppLog.Add($"gateway dns ON: serving mesh DNS at {ip}:53 — *.idnet from the directory, foreign names via DoH to {gw.ProviderUrl}");
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLog.Add($"gateway dns: could not bind {ip}:53 ({ex.Message}) — continuing WITHOUT mesh DNS; re-advertising the registration without the capability so clients fall back to legacy :53 egress");
-                        s.GwDnsEnabled = false; // no retry within this session (the port is taken or we lack permission)
-                        s.Node.SetServeDns(false);
-                        s.Node.ForceReconnect(); // re-register: the directory must reflect Dns=false, not a dead listener
-                    }
-                }
             }
             var peers = s.Node.GetPeers();
             AppLog.Add(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}): " +
@@ -1308,15 +1159,14 @@ public sealed class Engine
                         AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
                     }
 
-                    // Plan client-dns-modes (decisions 5, 7): the DoH provider routes — created BEFORE the local-exit router so its
-                    // exclusion set is live from its first apply. direct-doh needs host routes only where the socket cannot escape
-                    // by itself (macOS/Windows); tunnel-doh needs into-tunnel routes only in LOCAL-default, which only exists where
-                    // per-destination routing does. Installed here — after routing setup, before the resolver goes live.
-                    if (s.DnsMode.IsDoh() && s.DohPins is { Count: > 0 } pins
-                        && (s.DnsMode == ClientDnsMode.DirectDoh ? !SocketMarkEscapes : _platform.LocalExitUnsupported is null))
+                    // Plan dns-two-mode-unification (decision 7): the DoH provider routes — created BEFORE the local-exit
+                    // router so its exclusion set is live from its first apply. Direct-doh needs host routes only where the
+                    // socket cannot escape by itself (macOS/Windows); Linux needs none (SO_MARK). Installed here — after
+                    // routing setup, before the resolver goes live.
+                    if (s.DnsMode == ClientDnsMode.DirectDoh && s.DohPins is { Count: > 0 } pins && !SocketMarkEscapes)
                     {
-                        s.ProviderRoutes = new DohProviderRoutes(_platform, direct: s.DnsMode == ClientDnsMode.DirectDoh, localDefault: wantLocalBase,
-                            DohRoutesStatePath ?? ConfigPaths.File(DohProviderRoutes.StateFileName), m => AppLog.Add($"dns: {m}"));
+                        s.ProviderRoutes = new DohProviderRoutes(_platform,
+                            DohProviderRoutesStatePath ?? ConfigPaths.File(DohProviderRoutes.StateFileName), m => AppLog.Add($"dns: {m}"));
                         s.ProviderRoutes.SetPins(pins);
                     }
 
@@ -1326,7 +1176,6 @@ public sealed class Engine
                         s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Add($"local-exit: {m}"), LocalExitStatePath ?? ConfigPaths.File("local-exit-routes.json"), wantLocalBase,
                             excluded: ip => s.ProviderRoutes?.Owns(ip) == true, // plan client-dns-modes: pinned provider IPs belong to the provider routes — never both owners on one route
                             advertisedSubnetsProvider: () => s.Node.AdvertisedSubnetRoutes.Select(r => r.Cidr).ToList()); // plan exit-node-lan-access: the directory's LANs, read live at every apply (the node's event re-applies when they move)
-                        s.LocalExit.ModeChanged += local => s.ProviderRoutes?.SetLocalDefault(local); // tunnel-doh routes follow the base live
                     }
 
                     try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Add($"local-exit: initial apply failed: {e.Message} — the next observation change retries"); } // idempotent; a failure here must not kill an otherwise-good connect
@@ -1339,15 +1188,13 @@ public sealed class Engine
                 }
             }
 
-            // Per-domain exit routing (plan exit-node-domain-rules): capture this machine's own upstreams ONCE per session —
-            // mid-session resolv.conf churn applies on the next reconnect. Null elsewhere / when unreadable → zone-only, as before.
-            s.DnsUpstreams = SystemNameservers.Capture();
+            // Per-domain exit routing (plan exit-node-domain-rules): routing is up — the doh resolver and its redirection may go live now.
             s.DnsRoutingReady = true; // plan client-dns-modes: routing + provider routes exist — the doh resolver and its redirection may go live now
 
-            EnsureLocalDns(s, s.Node.Dns);
-            if (s.DnsMode.IsDoh()) // plan mesh-only-mode: a mesh-only session's effective mode is ALWAYS gateway (no provider pin exists), so the re-pin loop below can never start for it
+            EnsureLocalDns(s);
+            if (s.DnsMode.IsDoh()) // plan mesh-only-mode: a mesh-only session's effective mode is ALWAYS system (no provider pin exists), so the re-pin loop below can never start for it
             {
-                _ = Task.Run(() => RepinLoopAsync(s, ct)); // decision 2: periodic provider re-pin over DoH (ends with the session or a degrade) // the registration already seeded the policy (null = zone-only resolver) — forwarding + redirection only while rules are active
+                _ = Task.Run(() => RepinLoopAsync(s, ct)); // decision 2: periodic provider re-pin over DoH (ends with the session or a degrade)
             }
 
             _reconAttempts = 0; // plan auto-reconnect: only a session that reached Connected resets the re-establishment budget — sessions that die before this cannot mint fresh windows
@@ -1371,20 +1218,6 @@ public sealed class Engine
                     _platform.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet);
                     s.ConfiguredIp = cur;
                     AppLog.Add($"overlay IP reassigned: {s.Tun.Name} = {cur}/{NetConfig.Prefix(s.Node.OverlaySubnet)}");
-
-                    // Plan gateway-doh-dns: the mesh-DNS listener must follow its address — re-bind to the new overlay IP,
-                    // or clients steering :53 at the old one hit a dead port until this happens.
-                    if (s.GwDnsEnabled && s.GwDns is { } gw)
-                    {
-                        try { gw.Start(cur); AppLog.Add($"gateway dns: rebound to {cur}:53 after the overlay-IP change"); }
-                        catch (Exception e2)
-                        {
-                            AppLog.Add($"gateway dns: could not rebind to {cur} ({e2.Message}) — mesh DNS down for this session; re-advertising without it so clients fall back to legacy :53 egress");
-                            s.GwDnsEnabled = false; // no further retries within the session
-                            s.Node.SetServeDns(false);
-                            s.Node.ForceReconnect();
-                        }
-                    }
 
                     if (State == TunnelState.Connected) { Status = $"connected — {cur}"; FireStateChanged(); }
                 }
@@ -1622,7 +1455,7 @@ public sealed class Engine
         try
         {
             s.Cts.Cancel();
-            // Synchronously, under _dnsGate: an in-flight policy hot-swap (OnDnsPolicyChanged / OnExitRoutingChanged ->
+            // Synchronously, under _dnsGate: an in-flight re-apply (OnExitRoutingChanged ->
             // EnsureLocalDns) must not rebuild the resolver or reinstall the redirection after teardown — and both removals
             // happen here so they cannot race a re-apply. The cancellation above is what makes a racing EnsureLocalDns bail out.
             lock (_dnsGate)
@@ -1640,10 +1473,6 @@ public sealed class Engine
                 if (s.ProviderRoutes is { } pr) { s.ProviderRoutes = null; try { pr.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan client-dns-modes: provider routes go with the resolver, before the global routing flush
             }
             try { s.LocalExit?.Dispose(); s.LocalExit = null; } catch { /* already gone */ } // per-destination routes go BEFORE the global rule/table flush (plan local-exit-node) — and it unsubscribes from the map first, so a racing Record cannot re-apply mid-teardown
-            if (s.GwDns is { } gwDns)
-            {
-                try { await gwDns.DisposeAsync(); s.GwDns = null; } catch { /* already gone */ } // plan gateway-doh-dns: release :53 before the node (and its directory view) goes away
-            }
 
             try { s.Capture?.FlushNow(); } catch { /* best effort */ } // plan exit-node-domain-capture: final snapshot of this round for CLI readers BEFORE the registry goes away…
             try { s.Capture?.Dispose(); s.Capture = null; } catch { /* already gone */ }  // …then stop mirroring (unsubscribes from the map)
@@ -1653,14 +1482,9 @@ public sealed class Engine
             {
                 s.Node.LinkLost -= ForwardLinkLost;
                 s.Node.LinkRestored -= ForwardLinkRestored;
-                if (s.DnsPolicyHandler is { } h)
-                {
-                    s.Node.DnsPolicyChanged -= h;
-                }
-
                 if (s.SubnetRoutesHandler is { } sh)
                 {
-                    s.Node.AdvertisedSubnetRoutesChanged -= sh; // plan exit-node-lan-access: same exact-delegate rule as the DNS policy handler
+                    s.Node.AdvertisedSubnetRoutesChanged -= sh; // plan exit-node-lan-access: same exact-delegate rule as the other handlers
                 }
 
                 if (s.UpdateHandler is { } uh)

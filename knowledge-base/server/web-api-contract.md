@@ -4,7 +4,7 @@ title: Web management API contract
 description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, and the embedded exit node's merged status fields.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-16T00:16:46Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 sources:
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
@@ -28,9 +28,8 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 ## Auth & transport
 
 - Plain HTTP (no TLS), bound to **127.0.0.1** — and, once the embedded exit node is registered, also to the
-  **exit node's overlay IP** (reachable by mesh members over the overlay; the exit node's `:53` on the same IP is a
-  different service — mesh DNS, not admin). It is never bound to a public interface (the bind address is not
-  configurable); the token still guards it.
+  **exit node's overlay IP** (reachable by mesh members over the overlay). It is never bound to a public interface
+  (the bind address is not configurable); the token still guards it.
 - Every request must send `Authorization: Bearer <admin-token>` when a token is configured (serve flag/env — T3).
   Missing/bad token → `401`. **SSE exception:** `EventSource` cannot set headers, so `GET /api/events` also accepts
   `?token=<admin-token>` (checked in constant time); the Bearer header still works there too.
@@ -184,14 +183,13 @@ Marks the record revoked and evicts the live session (the server closes the cont
 `PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
 (re)registration is refused with `client revoked`.
 
-### The /api/dns area — REMOVED
+### The /api/dns area — REMOVED (fully; plan dns-two-mode-unification)
 
-The mesh's DNS moved into the embedded exit node ([server.md](server.md#embedded-exit-node-embeddedexitnode)): its
-zone + DoH forwarding serve members on the exit node's overlay IP:53, the endpoint rides `Registered`/`DnsPolicy`,
-and the only configuration is the server's `--doh-url` / `IDNET_DOH_URL` provider override (a preset name or https
-URL; invalid values are refused at startup). The former listener-management endpoints (`GET/PUT /api/dns`,
-`<data>/dns.json`) are gone — `404`/`405` like the networks area; the mesh status (`GET /api/server/mesh`) and the
-exit node's `Dns` capability bit are where DNS health is read now.
+The server no longer serves or configures DNS at all: the mesh's names are resolved client-side (each client
+answers `*.idnet` from its own directory view and, in the `direct-doh` mode, forwards foreign names over DoH from
+its own connection — [client DNS modes](../features/system-dns/client-dns-modes.md)). Both the former
+listener-management endpoints (`GET/PUT /api/dns`, `<data>/dns.json`) and the successor state are gone — `404`/`405`
+like the networks area; the `Dns` capability bit and every DNS field/push left the wire too.
 
 ### Backups — the in-server backup service (plan container-deploy)
 
@@ -350,17 +348,18 @@ a toast meanwhile).
 | GET /join/{token}, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use) + revocation check via `IClientAdmin` |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
 | GET /api/server/mesh | `ExitNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
-| GET/PUT /api/dns | REMOVED — mesh DNS is the embedded exit node's `GatewayDns` (config = `--doh-url`/`IDNET_DOH_URL` only); the endpoint is derived per registration/push via `GatewayEndpointFor` |
+| GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} | `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |
 | GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `DownloadsState.Changed` |
 
-## Mesh DNS (served by the embedded exit node — rewritten by plan server-embedded-exit-node)
+## Mesh DNS — resolved client-side (plan dns-two-mode-unification)
 
-The zone + forwarding resolver is the embedded exit node's `GatewayDns` service ([server.md](server.md#embedded-exit-node-embeddedexitnode)):
-it binds the exit node's overlay IP:53 (traffic rides the tunnel — no new public ports) and consumes
-`IDeviceDirectory.TryResolve(deviceName)` for the zone. Semantics:
+There is no server-side mesh DNS anymore: the embedded exit node binds no `:53`, the `Dns` capability bit and every
+`DnsPolicy` push left the wire, and `--doh-url` / `IDNET_DOH_URL` are gone. What survives is the naming convention
+the clients now resolve themselves: every member answers `*.idnet` from its own directory view (zone-only resolver
+on the desktop, in-tunnel responder on Android), with the same name semantics the server once applied:
 
 - Case-insensitive on both the device name and the network label; the device-name part may be dotted
   (`alice.pc.work.idnet` finds the registered `alice-pc`) — both sides match through the same normalization
@@ -370,9 +369,7 @@ it binds the exit node's overlay IP:53 (traffic rides the tunnel — no new publ
 - **Collisions**: the server suffixes the later joiner's directory name with a short node id at registration
   (`dual`, `dual-a1b2c3`) — both stay resolvable, and the web UI shows the resolvable label.
 - **Offline = NXDOMAIN** (the lease may already be reused).
-- Names outside `*.idnet` are **forwarded over DoH** (default preset, overridable with `--doh-url`/`IDNET_DOH_URL`;
-  no plain-UDP upstream) — the exit node is a full resolver, not just a zone.
-- The **endpoint** (what members' resolvers are pointed at) is the exit node's overlay IP + 53, derived through
-  `GatewayEndpointFor` and delivered in `Registered.Dns` / network-wide `DnsPolicy` pushes (`GatewayPresenceChanged`);
-  it exists only while the exit node is registered with its DNS capability — a `:53` bind failure re-registers it
-  without the bit and the resolved endpoint becomes null (consumers fall back to local DoH).
+- Foreign names never touch the server: they are forwarded over DoH by the client's own resolver in the
+  `direct-doh` mode (pinned provider; no plain-UDP upstream) — see
+  [client DNS modes](../features/system-dns/client-dns-modes.md) and
+  [server.md](server.md#embedded-exit-node-embeddedexitnode).

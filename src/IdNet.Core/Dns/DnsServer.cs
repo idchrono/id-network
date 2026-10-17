@@ -331,15 +331,14 @@ public static class DnsWire
 }
 
 /// <summary>The embedded DNS resolver for the mesh (plan T6): answers <c>&lt;device&gt;.&lt;network&gt;.idnet</c>
-/// A-queries from the live member directory, so mesh nodes reach each other by name. When upstream resolvers are
-/// configured, queries outside <c>*.idnet</c> are forwarded instead of REFUSED — three modes: <c>direct</c> sends
-/// UDP straight to the upstream (needs SO_MARK to escape a full-tunnel), <c>tunnel</c> hands the query to the
-/// local MeshNode which ships it through an exit gateway (DNS stays inside the encrypted mesh), and <c>doh</c>
-/// (plan dns-over-https) posts the query to a DoH provider over HTTPS first and falls back to the direct-UDP
-/// path. The desktop client runs one bound to loopback per session; without upstreams
-/// the old REFUSED behaviour is preserved. Device names are matched through <see cref="NormalizeName"/>, the same
-/// normalization the server applies at registration, so a hostname like "Alice Laptop" resolves as "alice-laptop".
-/// TTL is short on purpose: overlay IPs are leases and move on re-registration.</summary>
+/// A-queries from the live member directory, so mesh nodes reach each other by name. With a DoH client attached
+/// (plan dns-over-https) queries outside <c>*.idnet</c> are forwarded over HTTPS to the provider; without one the
+/// old REFUSED behaviour is preserved — and a DoH failure is SERVFAIL, never plaintext :53 on the WAN
+/// (plan dns-two-mode-unification: the plain-upstream forwarding paths died with the gateway modes). The desktop
+/// client runs one bound to loopback per session. Device names are matched
+/// through <see cref="NormalizeName"/>, the same normalization the server applies at registration, so a hostname
+/// like "Alice Laptop" resolves as "alice-laptop". TTL is short on purpose: overlay IPs are leases and move on
+/// re-registration.</summary>
 public sealed class DnsServer : IAsyncDisposable
 {
     /// <summary>The zone this server is authoritative for: <c>&lt;device&gt;.&lt;network&gt;.idnet</c>.</summary>
@@ -349,9 +348,9 @@ public sealed class DnsServer : IAsyncDisposable
     /// right after it leaves; long because re-resolving on every lookup is pointless.</summary>
     public const int TtlSeconds = 5;
 
-    /// <summary>How foreign-name queries are forwarded to upstream resolvers. <see cref="Doh"/> tries the
-    /// <see cref="DohClient"/> first and falls back to plain UDP (the Direct path) before giving up with SERVFAIL.</summary>
-    public enum ForwardMode { Direct, Tunnel, Doh }
+    /// <summary>What foreign-name queries get: <see cref="Doh"/> forwards them over the attached <see cref="DohClient"/>,
+    /// <see cref="Direct"/> (the default) answers the zone only and REFUSES everything else.</summary>
+    public enum ForwardMode { Direct, Doh }
 
     private readonly IDeviceDirectory _directory;
     private readonly UdpClient _udp;
@@ -359,12 +358,7 @@ public sealed class DnsServer : IAsyncDisposable
     private readonly Action<string>? _diag;
     private int _started;
 
-    private readonly IReadOnlyList<IPEndPoint> _upstreams;
     private readonly ForwardMode _forwardMode;
-    private readonly Func<byte[], Task<byte[]?>>? _tunnelForwarder;
-    private readonly int _socketMark; // stamped on each direct-mode upstream socket (one per query — see NewUpstreamClient)
-    private readonly IPAddress? _upstreamBind; // dedicated source for the same sockets where SO_MARK is unavailable (see UpstreamSource)
-    private readonly TimeSpan _forwardTimeout;
     private readonly DohClient? _doh;
     private readonly Action<string, IReadOnlyList<IPAddress>, int>? _onForwardedAnswer;
 
@@ -376,11 +370,6 @@ public sealed class DnsServer : IAsyncDisposable
     /// <summary>Actual bound port (the real value when constructed with port 0 — tests use that).</summary>
     public int Port { get; }
 
-    /// <summary>The dedicated loopback source address for direct-mode upstream sockets on platforms WITHOUT SO_MARK
-    /// (macOS): the system-DNS redirection there is a pf rule, and it excludes exactly this sender so our own forwards
-    /// to the stub resolver are never re-redirected into us. Apps' queries arrive from 127.0.0.1 — distinct by design.</summary>
-    public static readonly IPAddress UpstreamSource = IPAddress.Parse("127.0.0.2");
-
     /// <summary>Query counters since start: <see cref="Queries"/> = parsed queries received,
     /// <see cref="AnsweredLocal"/> = answered from the <c>*.idnet</c> zone (hits and NXDOMAIN alike),
     /// <see cref="Forwarded"/> = successfully forwarded to an upstream, <see cref="Failed"/> = answered SERVFAIL
@@ -391,39 +380,26 @@ public sealed class DnsServer : IAsyncDisposable
     /// <param name="directory">Live name→IP source: the CoordinationServer itself (or InMemoryNetworkRegistry in tests).</param>
     /// <param name="port">UDP port to bind (0 = ephemeral). Port 53 needs root — a non-privileged serve picks a
     /// high port and the client points its resolver at host:port.</param>
-    /// <param name="upstreams">Upstream DNS resolvers for foreign-name forwarding. Empty/null = REFUSED (legacy).</param>
-    /// <param name="forwardMode">Direct: plain UDP to upstreams (stamp SO_MARK yourself). Tunnel: hand to the mesh.</param>
-    /// <param name="tunnelForwarder">Required when <paramref name="forwardMode"/> is Tunnel. Sends a raw DNS query
-    /// through the mesh and returns the response (null on timeout/failure). The caller owns retry/failover policy.</param>
-    /// <param name="socketMark">SO_MARK stamped on the direct-mode upstream socket so ip rules route it out the
-    /// real gateway instead of looping back into the TUN. Ignored in tunnel mode and on non-Linux.</param>
-    /// <param name="forwardTimeout">Per-upstream timeout for direct-mode queries (default 5s).</param>
+    /// <param name="forwardMode">Doh forwards foreign names over the attached client; Direct (default) is zone-only.</param>
     /// <param name="doh">The DNS-over-HTTPS client (plan dns-over-https) — required for <see cref="ForwardMode.Doh"/>;
     /// this server disposes it on <see cref="DisposeAsync"/>.</param>
     /// <param name="bind">Interface to listen on (null = any). Clients pass loopback so the local resolver is not
     /// reachable from the LAN; the server keeps the default.</param>
-    /// <param name="onForwardedAnswer">Optional observer for successful forwards that carry A records: question name,
+    /// <param name="onForwardedAnswer">Optional observer for successful DoH forwards that carry A records: question name,
     /// answered IPs and their TTL in seconds (plan exit-node-domain-rules — feeds the host's IP→domain map). Zone answers
     /// and NXDOMAIN/SERVFAIL never fire it. Null = no observation.</param>
-    /// <param name="upstreamBind">Source address for direct-mode upstream sockets (null = let the OS pick, as before).
-    /// macOS passes <see cref="UpstreamSource"/>: without SO_MARK its pf redirection can only tell our forwards apart by sender.</param>
     /// <param name="reuseAddress">Bind the listening socket with SO_REUSEADDR (plan windows-exit-rules-dns-observation):
     /// lets the resolver share a port with a wildcard holder that did not exclude reuse (ICS' svchost on 0.0.0.0:53) —
     /// Windows delivers each datagram to the most specific match, so our loopback bind wins. Must only be set when
     /// <see cref="WinResolverBind.Select"/> picked the reuse step: the option changes bind-conflict semantics, and
     /// every other caller keeps the default exclusive-of-conflicts shape.</param>
     public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null,
-        IReadOnlyList<IPEndPoint>? upstreams = null, ForwardMode forwardMode = ForwardMode.Direct,
-        Func<byte[], Task<byte[]?>>? tunnelForwarder = null, int socketMark = 0,
-        TimeSpan? forwardTimeout = null, DohClient? doh = null, IPAddress? bind = null,
-        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null, IPAddress? upstreamBind = null,
-        bool reuseAddress = false)
+        ForwardMode forwardMode = ForwardMode.Direct, DohClient? doh = null, IPAddress? bind = null,
+        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null, bool reuseAddress = false)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _diag = diag;
-        _upstreams = upstreams ?? [];
         _forwardMode = forwardMode;
-        _tunnelForwarder = tunnelForwarder;
         _doh = doh;
         _onForwardedAnswer = onForwardedAnswer;
         if (forwardMode == ForwardMode.Doh && doh is null)
@@ -431,7 +407,6 @@ public sealed class DnsServer : IAsyncDisposable
             throw new ArgumentNullException(nameof(doh), "ForwardMode.Doh needs a DohClient");
         }
 
-        _forwardTimeout = forwardTimeout ?? TimeSpan.FromSeconds(5);
         if (reuseAddress)
         {
             // SO_REUSEADDR must be set BEFORE the bind — the UdpClient(IPEndPoint) ctor binds immediately, so the reuse
@@ -448,25 +423,6 @@ public sealed class DnsServer : IAsyncDisposable
         }
 
         Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
-
-        if (forwardMode is ForwardMode.Direct or ForwardMode.Doh)
-        {
-            _socketMark = socketMark; // stamped per query in NewUpstreamClient — a shared upstream socket would let concurrent forwards steal each other's responses
-            _upstreamBind = upstreamBind; // same sockets, dedicated source where SO_MARK cannot be (macOS pf exclusion — see UpstreamSource)
-        }
-    }
-
-    /// <summary>A fresh, marked UDP client for one direct-mode forward. One socket PER QUERY: with several queries in flight at once (the receive loop handles them concurrently), a single shared socket's receive queue would hand any arriving answer to whichever waiter happened to be registered — pairing answers to the wrong question.</summary>
-    private UdpClient NewUpstreamClient()
-    {
-        var client = new UdpClient(AddressFamily.InterNetwork);
-        client.Client.Bind(new IPEndPoint(_upstreamBind ?? IPAddress.Any, 0));
-        if (_socketMark != 0 && OperatingSystem.IsLinux())
-        {
-            SocketMarking.TryMark(client.Client, _socketMark, _diag); // escapes the full-tunnel table AND the IDNETDNS redirect (-m mark RETURN)
-        }
-
-        return client;
     }
 
     public void Start()
@@ -556,8 +512,7 @@ public sealed class DnsServer : IAsyncDisposable
         // Parsed names carry no trailing dot, so the zone match is on the bare zone label.
         if (!name.EndsWith(Zone, StringComparison.OrdinalIgnoreCase))
         {
-            // Doh mode counts as having an upstream: the provider is one even when no plain-UDP upstreams are configured.
-            if (_upstreams.Count > 0 || _forwardMode == ForwardMode.Doh)
+            if (_forwardMode == ForwardMode.Doh)
             {
                 var forwarded = await ForwardQueryAsync(r.Buffer).ConfigureAwait(false);
                 if (forwarded is not null)
@@ -662,19 +617,11 @@ public sealed class DnsServer : IAsyncDisposable
         catch { /* observer fault — reply delivery goes on */ }
     }
 
-    /// <summary>Forward a raw DNS query to an upstream resolver. Direct mode: round-robin over configured
-    /// endpoints with a per-query timeout and bounded retry for transient failures. Tunnel mode: hand the bytes
-    /// to the mesh forwarder (which ships them through an exit gateway). Doh mode: the <see cref="DohClient"/>
-    /// first, falling back to the direct-UDP path before giving up. Returns null when every attempt fails —
-    /// caller maps that to SERVFAIL.</summary>
+    /// <summary>Forward a raw DNS query to the DoH provider (the only forwarding path left — plan
+    /// dns-two-mode-unification). Returns null when the provider fails — caller maps that to SERVFAIL,
+    /// never a plaintext :53 fallback.</summary>
     private async Task<byte[]?> ForwardQueryAsync(byte[] query)
     {
-        if (_forwardMode == ForwardMode.Tunnel && _tunnelForwarder is not null)
-        {
-            try { return await _tunnelForwarder(query).ConfigureAwait(false); }
-            catch (Exception ex) { _diag?.Invoke($"dns: tunnel forward failed: {ex.Message}"); return null; }
-        }
-
         if (_forwardMode == ForwardMode.Doh && _doh is not null)
         {
             try
@@ -686,49 +633,11 @@ public sealed class DnsServer : IAsyncDisposable
                 }
             }
             catch (Exception ex) { _diag?.Invoke($"dns: DoH forward failed: {ex.Message}"); }
-            // No plain upstreams (GatewayDns, a client's doh modes — plan client-dns-modes): SERVFAIL, never a plaintext leak.
-            _diag?.Invoke(_upstreams.Count > 0 ? "dns: DoH failed — falling back to direct UDP" : "dns: DoH failed — no plain upstreams configured, answering SERVFAIL");
+            // No plain upstreams anywhere since the gateway modes died (plan dns-two-mode-unification):
+            // a provider failure is a SERVFAIL, never a plaintext leak.
+            _diag?.Invoke("dns: DoH failed — no plain upstreams configured, answering SERVFAIL");
         }
 
-        if (_upstreams.Count == 0)
-        {
-            return null;
-        }
-
-        const int maxRetries = 2;
-        using var timeout = new CancellationTokenSource(_forwardTimeout);
-        using var upstreamClient = NewUpstreamClient(); // one socket per query — concurrent forwards can't steal each other's answers (see method docs)
-        foreach (var upstream in _upstreams)
-        {
-            for (var attempt = 0; attempt <= maxRetries; attempt++)
-            {
-                if (attempt > 0)
-                {
-                    var backoff = TimeSpan.FromMilliseconds(100 * (1 << (attempt - 1)));
-                    try { await Task.Delay(backoff, timeout.Token).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { return null; }
-                }
-                try
-                {
-                    await upstreamClient.SendAsync(query, upstream, timeout.Token).ConfigureAwait(false);
-                    var receiveTask = upstreamClient.ReceiveAsync(timeout.Token).AsTask();
-                    var completed = await Task.WhenAny(receiveTask, Task.Delay(Timeout.Infinite, timeout.Token)).ConfigureAwait(false);
-                    if (completed == receiveTask)
-                    {
-                        var buf = receiveTask.Result.Buffer;
-                        if (DnsWire.TryParseResponse(buf, out _, out var rcode, out _, out _) && rcode == DnsWire.RcodeServFail && attempt < maxRetries)
-                        {
-                            continue;
-                        }
-
-                        return buf;
-                    }
-                }
-                catch (OperationCanceledException) { return null; }
-                catch (SocketException) when (attempt < maxRetries) { continue; }
-                catch (Exception ex) { _diag?.Invoke($"dns: upstream {upstream} error: {ex.Message}"); break; }
-            }
-        }
         return null;
     }
 
@@ -751,7 +660,7 @@ public sealed class DnsServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _cts.CancelAsync().ConfigureAwait(false);
-        try { _udp.Dispose(); } catch { /* already gone */ } // per-query upstream sockets are disposed by their own forward (using) or die with the process
+        try { _udp.Dispose(); } catch { /* already gone */ }
         try { _doh?.Dispose(); } catch { /* already gone — DohClient.Dispose is idempotent */ }
     }
 }

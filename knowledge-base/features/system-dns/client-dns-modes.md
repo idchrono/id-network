@@ -1,71 +1,59 @@
 ---
 type: Domain
-title: Client DNS egress modes (direct-doh / tunnel-doh / gateway / system)
-description: Machine-wide choice of where a full-tunnel desktop client's foreign-name lookups go — DoH from the machine itself (default), DoH through the mesh, gateway-served DNS, or `system` (DNS forwarding off, the OS resolvers untouched) — with the DoH provider pinned at connect as recursion guard and no plaintext fallback.
+title: Client DNS modes (direct-doh / system)
+description: The two machine-wide choices for where a full-tunnel client's foreign-name lookups go — `system` (default; DNS forwarding off, the OS resolvers untouched) and `direct-doh` (DoH out the machine's own connection) — with the DoH provider pinned at connect as recursion guard, no plaintext fallback, and every DoH failure degrading this session to `system`.
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-16T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 sources:
-  - id: system-plan
-    resource: plans/features/client-dns-system-mode.md
-    title: Feature plan (fourth mode `system` — DNS forwarding off; MeshNode.Options.SteerDns; Android checkbox)
   - id: plan
-    resource: plans/archive/features/client-dns-modes.md
-    title: Feature plan (decisions 1–7, acceptance criteria)
-  - id: win-plan
-    resource: plans/bugs/windows-exit-rules-dns-observation.md
-    title: Bug plan (Windows :53 bind chain, multi-adapter override, inert diagnostics)
+    resource: plans/features/dns-two-mode-unification.md
+    title: Feature plan (two modes everywhere, mesh-DNS machinery removed; decision record)
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
-    title: Connect-time pinning, EnsureLocalDns mode matrix, degrade-to-gateway, re-pin loop, DnsStatus
+    title: Connect-time pinning, EnsureLocalDns mode matrix, DegradeToSystem, re-pin loop, DnsStatus
   - id: mode
     resource: src/IdNet.Client.Core/Tunnel/ClientDnsMode.cs
-    title: ClientDnsMode enum + wire names (ClientDnsModes)
+    title: ClientDnsMode enum + wire names (ClientDnsModes) — DirectDoh | System, Default = System
   - id: routes
     resource: src/IdNet.Client.Core/Tunnel/DohProviderRoutes.cs
-    title: Provider route owner (host / into-tunnel routes, state file, CleanupLeftovers)
-  - id: localexit
-    resource: src/IdNet.Client.Core/Tunnel/LocalExitRouter.cs
-    title: Exclusion predicate + ModeChanged event
+    title: Provider route owner (direct host routes, state file, CleanupLeftovers)
   - id: doh
     resource: src/IdNet.Core/Dns/DohClient.cs
-    title: Pinned-endpoint seam, UpdatePinnedAddresses, ResolveAddressesAsync (re-pin over DoH)
+    title: Pinned-endpoint seam, protectSocket (Android), UpdatePinnedAddresses, ResolveAddressesAsync (re-pin over DoH)
   - id: dnsserver
     resource: src/IdNet.Core/Dns/DnsServer.cs
-    title: ForwardMode.Doh without upstreams = SERVFAIL (no plaintext fallback)
+    title: ForwardMode.Doh without upstreams = SERVFAIL (no plaintext fallback); ForwardMode.Direct = zone-only
   - id: bind
     resource: src/IdNet.Core/Net/WinResolverBind.cs
     title: Windows :53 bind-fallback chain (plain → SO_REUSEADDR → marker alias)
   - id: providers
     resource: src/IdNet.Client.Core/Storage/DohProviders.cs
-    title: Provider preset table shared with the exit role (GatewayDnsSettings delegates)
+    title: DoH provider preset table (cloudflare / google / adguard / https URL)
   - id: routing
     resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
     title: RoutingSettings.DnsMode / DohProvider, SetDns, SeedFromLegacyProfiles migration
   - id: api
     resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
-    title: dnsMode / dohProvider slots on GET/PUT /api/routing
-  - id: ui-conn
-    resource: src/IdNet.Client.Core/Web/ui/src/pages/ConnectionPage.tsx
-    title: Connection-page DNS card, Connection-card dns line (React SPA sources; built into Web/static/index.html)
-  - id: ui-routing
-    resource: src/IdNet.Client.Core/Web/ui/src/pages/RoutingPage.tsx
-    title: Routing-page doh-aware observation panel
-  - id: meshnode
-    resource: src/IdNet.Core/Mesh/MeshNode.cs
-    title: Options.SteerDns gating the full-tunnel :53 steering rule in OnTunPacketAsync
+    title: dnsMode / dohProvider slots on GET/PUT /api/routing (strict PUT, removed names 400)
   - id: ui-dns-card
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/DnsCard.tsx
-    title: DNS card mode selector (4 items), provider box hidden for gateway/system
+    title: DNS card mode selector (2 items, system marked default), provider box shown for direct-doh only
   - id: ui-utils
     resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
-    title: dnsModeLineView — the Connection card's dns line labels
+    title: dnsModeLineView — the Connection card's dns line labels (two entries)
+  - id: tunresponder
+    resource: src/IdNet.Core/Dns/TunDnsResponder.cs
+    title: TunDnsResponder/TunIp — Android's in-tunnel DNS responder (zone from the peer list, protected DoH, no UDP fallback)
   - id: droid
     resource: src/IdNet.Client.Droid/ProfileStore.cs
-    title: Android ConnectionSettings.DnsMode / SteerDns (the "DNS through the exit node" checkbox)
+    title: Android ConnectionSettings.DnsMode / DohProvider (EffectiveDnsMode, SafeDohProvider)
+  - id: droidsvc
+    resource: src/IdNet.Client.Droid/IdNetVpnService.cs
+    title: AddDnsServer(127.0.0.1) + responder wiring; provider pre-resolved before Establish()
   - id: tests
     resource: tests/IdNet.Tests/ClientDnsModesTests.cs
-    title: Pinning, no-fallback, provider routes, exclusion, engine mode matrix (settings store covered by RoutingSettingsTests)
+    title: Pinning, no-fallback, provider routes, exclusion, engine mode matrix, degrade-to-system (settings store covered by RoutingSettingsTests)
 ---
 
 # Purpose
@@ -76,83 +64,87 @@ what happens to every other name, and whether system DNS is redirected through t
 
 | mode | local resolver | system DNS | foreign-name egress | provider sees |
 |---|---|---|---|---|
-| `direct-doh` (default) | `ForwardMode.Doh`, **no plain upstreams** | redirected (always) | DoH out this machine's own connection | this machine's IP |
-| `tunnel-doh` | same | redirected (always) | DoH through the mesh, leaving from the exit gateway | the gateway's IP |
-| `gateway` | zone-only, or forwarding to the captured upstreams while observation is wished | redirected only for observation | :53 rides the TUN; `MeshNode` steers it to a Dns-capable exit node ([gateway-served DNS](../../../README.md#dns-exit-node-served)) | the exit node's IP (its own provider choice) |
-| `system` | zone-only, and nothing points at it (observation forced off) | untouched — byte-identical to disconnected | the OS resolvers' own plain :53, as ordinary traffic: through the exit node (NATed out) in TUN-default, direct in LOCAL-default, a LAN resolver stays on the LAN through the bypass; never steered | the OS resolver (whoever it is) — idnet observes nothing |
+| `system` **(default)** | zone-only, and nothing points at it (observation forced off) | untouched — byte-identical to disconnected | the OS resolvers' own plain :53, as ordinary traffic: through the exit node (NATed out) in TUN-default, direct in LOCAL-default, a LAN resolver stays on the LAN through the bypass | the OS resolver (whoever it is) — idnet observes nothing |
+| `direct-doh` | `ForwardMode.Doh`, **no plain upstreams** | redirected (always) | DoH out this machine's own connection | this machine's IP |
 
-An exit-node session never full-tunnels itself: zone-only resolver, no redirection, the mode is ignored. A **mesh-only**
-session ([mesh-only mode](../exit-routing/mesh-only-mode.md) — the Connection page's "Full tunnel" checkbox off) forces
-the exact same shape regardless of the stored mode: effective `gateway` (reported as such by `DnsStatus.DnsMode`), no
-provider pre-resolution or pin at connect, no re-pin loop, zone-only resolver, no redirection. No protocol or
-server changes — the choice is purely client-side machine state and the wire format is untouched. `system` (plan
-[client-dns-system-mode](../../../plans/features/client-dns-system-mode.md)) is the "keep idnet out of name resolution"
-choice without giving up the tunnel; exit-node and mesh-only sessions ignore it like every other mode. Android has no
-mode selector — only the `gateway`/`system` pair, as the main screen's "DNS through the exit node" checkbox
-([Android client](../../clients/android-client.md#connection-settings-global-not-per-profile)).
+`system` is the deliberate default (plan dns-two-mode-unification reversed the earlier `direct-doh` default): don't
+touch system DNS unless the user opted into DoH. The trade-off is accepted and stated in the UI: `*.idnet` names do not
+resolve system-wide in `system` mode — reach peers by overlay IP (a desktop's loopback resolver still answers if you
+query it directly), and per-domain exit rules go inert (nothing is observed). An exit-node session never full-tunnels
+itself: zone-only resolver, no redirection — the stored mode is ignored. A **mesh-only** session
+([mesh-only mode](../exit-routing/mesh-only-mode.md) — the Connection page's "Full tunnel" checkbox off) forces the
+exact same shape regardless of the stored mode: effective `system` (reported as such by `DnsStatus.DnsMode`), no
+provider pre-resolution or pin at connect, no re-pin loop, zone-only resolver, no redirection. No protocol or server
+changes — the choice is purely client-side machine state. Android carries the same two modes in its global connection
+settings ([Android client](../../clients/android-client.md#connection-settings-global-not-per-profile)), answered by
+the in-tunnel [TunDnsResponder](#android-the-same-two-modes-through-tundnsresponder) in `direct-doh` mode.
+
+**Removed modes.** The former `tunnel-doh` (DoH through the tunnel) and `gateway` (system DNS steered to a
+Dns-capable exit node) are gone along with all of their machinery — the exit-node DoH serving stack, the directory DNS
+capability bit, the `DnsPolicy` push and the :53 steering rule ([wire protocol](../../core/wire-protocol.md)). A stored
+removed name reads as `system` (the tolerant parse) and is rewritten on the next save; the strict API rejects it
+([settings](#settings--api)).
 
 # Settings & API
 
-- **Routing settings, not profile fields** — `RoutingSettings.DnsMode` (`"direct-doh"` | `"tunnel-doh"` | `"gateway"` |
-  `"system"`; missing/unknown → `direct-doh`, so an older client reading `"system"` falls back to `direct-doh`) and `RoutingSettings.DohProvider` (preset `cloudflare` | `google` | `adguard` or an
-  http(s) URL; default `cloudflare`), stored as the `DnsMode`/`DohProvider` keys of `~/.config/idnet/routing.json`
+- **Routing settings, not profile fields** — `RoutingSettings.DnsMode` (`"direct-doh"` | `"system"`; missing/unknown →
+  `system`, so a removed name such as a stored `"tunnel-doh"`/`"gateway"` reads as `system` until the next save rewrites
+  it) and `RoutingSettings.DohProvider` (preset `cloudflare` | `google` | `adguard` or an http(s) URL; default
+  `cloudflare`; only meaningful in `direct-doh` — `system` keeps whatever is stored), stored as the
+  `DnsMode`/`DohProvider` keys of `~/.config/idnet/routing.json`
   ([store](../exit-routing/routing-settings.md)). DNS egress shapes every connection this device makes and has no
   server-side meaning, so it lives with the LAN-bypass subnets, not in a saved *server* configuration. Never-set keys
   are omitted from the file (pre-move shape kept). The brief per-profile shape this feature first landed in (`24f9267`)
   moved here 2026-10-08: `SeedFromLegacyProfiles` migrates the ACTIVE profile's choice (else the first profile carrying
-  the keys) into routing.json once and never overwrites a configured value; profiles.json `DnsMode`/`DohProvider` keys
-  are ignored on load and dropped on the next save, as are the legacy `Dns`/`Doh*` keys of the archived dns-over-https
-  profiles.
-- **Provider table** — `DohProviders.Resolve(urlOrPreset)` (AdGuard = the *unfiltered* endpoint); `GatewayDnsSettings`
-  (the exit role's `dns.json` / `--doh-url`) delegates to it, so both roles accept the same values.
-- **Wire names** — `ClientDnsModes.DirectDoh` / `TunnelDoh` / `Gateway` / `System` (`"system"`); `TryParse` (strict,
-  the `SetDns`/API validation), `ParseOrDefault` (tolerant, stored files), `ToWire()`. `system` needs no provider —
-  whatever is stored is kept, as for `gateway`.
-- **API** — `GET/PUT /api/routing` carry the `dnsMode` + `dohProvider` slots: present sets, absent keeps, an unknown
-  mode or unresolvable provider is a 400 (validated before anything is written). `POST/PUT /api/profiles` no longer
-  accept them — a pre-move UI's keys stay ignored.
-- **Engine input** — `ConnectParams.DnsMode` / `DohProvider`. `ConnectParams.DnsMode` defaults to `Gateway` so callers that
-  never choose keep the pre-feature path; `DesktopApp.RequestConnect` passes `Routing.DnsMode`/`Routing.DohProvider`.
+  the keys) into routing.json once and never overwrites a configured value; a per-profile value that is a removed name
+  migrates as `system`; profiles.json `DnsMode`/`DohProvider` keys are ignored on load and dropped on the next save.
+- **Provider table** — `DohProviders.Resolve(urlOrPreset)` (AdGuard = the *unfiltered* endpoint); the Android
+  provider picker and the desktop DNS card share it, so both accept the same values.
+- **Wire names** — `ClientDnsModes.DirectDoh` / `System` (`"system"`); `TryParse` (strict, the API validation —
+  anything else is null), `ParseOrDefault` (tolerant, stored files — removed names read as the default), `ToWire()`.
+- **API** — `GET/PUT /api/routing` carry the `dnsMode` + `dohProvider` slots: present sets, absent keeps. A removed or
+  unknown mode is a 400 (`unknown DNS mode '<name>' — use direct-doh or system`); an unresolvable provider is a 400 too
+  (validated before anything is written). `POST/PUT /api/profiles` do not accept them.
+- **Engine input** — `ConnectParams.DnsMode` / `DohProvider`. `ConnectParams.DnsMode` defaults to `System` — callers
+  that never choose keep the system's DNS untouched; `DesktopApp.RequestConnect` passes
+  `Routing.DnsMode`/`Routing.DohProvider`.
 - **Applied at connect time** — no mid-session hot-swap; save on the Connection page (DNS card) and reconnect.
 
 # Lifecycle
 
-1. **Pin at connect** (`Engine.ConnectCore`, before the TUN exists): the provider host is resolved with plain system DNS —
-   IPv4 only (an IPv6 address would bypass both the tunnel and the IPv4 host routes), bounded by `ProviderResolveTimeout`
-   (5 s). Failure → the session runs `gateway` with a log line; the connect itself never fails on it.
-2. **Provider routes** (`DohProviderRoutes`, created in `PumpAsync` after routing setup and BEFORE the `LocalExitRouter`, so
-   its exclusion set is live from the router's first apply):
-   - `direct-doh` on macOS/Windows: a host route per pinned IP out the physical interface (`AddDirectRoute`), in either
-     base. On Linux no route — the DoH socket carries `SO_MARK` 0x4944 and the fwmark rule sends it to the main table
-     (`Engine.SocketMarkEscapes`); the helper is not created there.
-   - `tunnel-doh` in LOCAL-default ([local exit node](../exit-routing/local-exit-node.md)): an into-tunnel route per pinned
-     IP (`AddTunnelRoute`), following `LocalExitRouter.ModeChanged` live; none in TUN-default (mark 0 → catch-all / the
-     /1 split). Only in LOCAL-default on purpose: Linux' `Install/RemoveGlobalTunnelDefault` delete "the" rule at priority
-     100 without a selector, which could hit a provider /32 rule sitting at the same priority.
-   - Pinned IPs are excluded from `LocalExitRouter`'s per-IP sets for the whole session (independent of the base), so the
-     two owners never add or remove the same route (Windows deletes host routes by destination alone).
-   - The applied set is mirrored to `doh-provider-routes.json` (deleted when empty); `cleanup-routing` on every platform
-     calls `DohProviderRoutes.CleanupLeftovers`. A failed add stays out of the applied set and is retried on the next re-pin
-     or base switch.
-3. **Resolver + redirection** (`EnsureLocalDns`; the doh/forwarding kinds wait for `DnsRoutingReady`, because the
-   registration's DNS-policy seed arrives before routing exists):
-   - The DoH resolver is built with `upstreams: []`, so `DnsServer.ForwardQueryAsync` has nothing to fall back to — a
+1. **Pin at connect** (`Engine.ConnectCore`, before the TUN exists; only in `direct-doh`): the provider host is resolved
+   with plain system DNS — IPv4 only (an IPv6 address would bypass both the tunnel and the IPv4 host routes), bounded by
+   `ProviderResolveTimeout` (5 s). Failure → the session runs `system` with a loud log line (names keep resolving as
+   ordinary tunnel traffic); the connect itself never fails on it.
+2. **Provider routes** (`DohProviderRoutes`, created in `PumpAsync` after routing setup and BEFORE the `LocalExitRouter`,
+   so its exclusion set is live from the router's first apply) — direct-only now: on macOS/Windows a host route per
+   pinned IP out the physical interface (`AddDirectRoute`), in either base. On Linux no route — the DoH socket carries
+   `SO_MARK` 0x4944 and the fwmark rule sends it to the main table (`Engine.SocketMarkEscapes`); the helper is not
+   created there. The into-tunnel route kind (the former tunnel-doh path) is gone. Pinned IPs are excluded from
+   `LocalExitRouter`'s per-IP sets for the whole session (independent of the base), so the two owners never add or
+   remove the same route (Windows deletes host routes by destination alone). The applied set is mirrored to
+   `doh-provider-routes.json` (deleted when empty); `cleanup-routing` on every platform calls
+   `DohProviderRoutes.CleanupLeftovers`. A failed add stays out of the applied set and is retried on the next re-pin or
+   base switch.
+3. **Resolver + redirection** (`EnsureLocalDns`; the DoH kind waits for `DnsRoutingReady`):
+   - The DoH resolver is built with no upstreams, so `DnsServer.ForwardQueryAsync` has nothing to fall back to — a
      provider outage is SERVFAIL ("no plain upstreams configured, answering SERVFAIL" in the log), never plaintext :53.
-   - Redirection: Linux [IDNETDNS chain](dns-redirect.md), macOS [pf anchor](pf-dns-redirect.md), Windows
-     [adapter-DNS override](win-dns-override.md). The stub-escape flag is still derived from the captured upstreams when
-      present. On Windows the resolver binds loopback:53 whenever the override is wanted (adapter DNS has no port) — at the
-      address `WinResolverBind`'s fallback chain could actually hold (plain → SO_REUSEADDR → a `127.0.0.54..58` marker alias,
-      never the dnscache stub's `127.0.0.53`), and the override points the adapters at exactly that address.
-    - **Failed redirection installs are retried**: a failed `SetupDnsRedirect` is NOT converged state — it retries in place with
-      a short backoff (3 attempts × 2 s), then again on every later policy change, without rebuilding an already-healthy resolver;
-      one transient kernel fault at session start cannot leave system DNS unredirected for the whole session. A DoH resolver that
-      cannot bind, or whose redirection still fails after those retries, flips THIS session to `gateway` — the provider routes are
-      disposed, their IPs handed back to the local-exit router, and the matrix re-runs once (`EnsureLocalDns` loops at most two
-      passes). Reconnect to retry.
+   - Redirection (direct-doh only): Linux [IDNETDNS chain](dns-redirect.md), macOS [pf anchor](pf-dns-redirect.md),
+     Windows [adapter-DNS override](win-dns-override.md). On Windows the resolver binds loopback:53 whenever the
+     override is wanted (adapter DNS has no port) — at the address `WinResolverBind`'s fallback chain could actually
+     hold (plain → SO_REUSEADDR → a `127.0.0.54..58` marker alias, never the dnscache stub's `127.0.0.53`), and the
+     override points the adapters at exactly that address.
+   - **Failed redirection installs are retried**: a failed `SetupDnsRedirect` is NOT converged state — it retries in place
+     with a short backoff (3 attempts × 2 s), then again on every later policy change, without rebuilding an
+     already-healthy resolver; one transient kernel fault at session start cannot leave system DNS unredirected for the
+     whole session. A DoH resolver that cannot bind, or whose redirection still fails after those retries, flips THIS
+     session to `system` (`DegradeToSystem`) — the provider routes are disposed, their IPs handed back to the local-exit
+     router, and the matrix re-runs once (`EnsureLocalDns` loops at most two passes). Reconnect to retry direct-doh.
 4. **Observation composes** ([exit routing](../exit-routing/exit-node-domain-routing.md),
    [capture mode](../exit-routing/domain-capture-mode.md)): the DoH resolver's `onForwardedAnswer` feeds `s.Domains`
    whenever the policy wishes observation — read live, so flipping rules/capture needs no rebuild and no second resolver.
-   The marked-UDP forwarding resolver survives only for `gateway`-mode observation.
+   Observation is **DoH-fed only** now: the former gateway-mode forwarding resolver (and its captured upstreams) is gone,
+   so observing what this machine resolves requires `direct-doh`.
 5. **Re-pin** every `DohRepinInterval` (30 min): the provider's own hostname is resolved **over DoH through the current pin**
    (`DohClient.ResolveAddressesAsync`) — never through system DNS, which points at us. A new set moves routes first (stale
    out → `LocalExitRouter.Apply()` releases its own routes for the new IPs → ours in), then
@@ -162,26 +154,44 @@ mode selector — only the `gateway`/`system` pair, as the main screen's "DNS th
 6. **`system`** short-circuits every step above: `ClientDnsModes.IsDoh()` is false, so no pre-resolution or pin (step 1),
    no `DohProviderRoutes` (step 2), no re-pin loop (step 5); `EnsureLocalDns` forces observation off, so the resolver is
    zone-only on plain loopback and `SetupDnsRedirect` is never called (local-dns log line: "system DNS untouched (mode
-   system)"); `ConnectCore` builds `MeshNode.Options` with `SteerDns: false`, so `OnTunPacketAsync` never rewrites :53
-   (`TrafficStats.DnsSteered` stays 0). `DegradeToGateway` returns early — nothing in the mode can fail into a degrade.
-   The connect log line says `dns system`.
+   system)"). `DegradeToSystem` returns early — nothing in the mode can fail into a degrade. The connect log line says
+   `dns system`.
 7. **Teardown** (under `_dnsGate`): resolver (and its DoH client) disposed, redirection removed, provider routes disposed —
    all before the local-exit routes and the global routing flush.
+
+# Android: the same two modes through TunDnsResponder
+
+Android has no desktop-style redirect — its `direct-doh` is answered inside the tunnel
+([Android client](../../clients/android-client.md)):
+
+- The per-device choice lives in the global connection settings (`ConnectionSettings.DnsMode` = `"direct-doh"` |
+  `"system"`, default `system`; a stored `"gateway"` or anything else reads as `system`), with a per-device DoH provider
+  (`ConnectionSettings.DohProvider`, the same preset table).
+- `direct-doh`: the provider host is **pre-resolved over the ordinary network before `Establish()`** (the VPN is not up
+  yet), `builder.AddDnsServer("127.0.0.1")` points the phone's resolver at the tunnel, and a `TunDnsResponder`
+  (`src/IdNet.Core/Dns/TunDnsResponder.cs`, with the `TunIp` IPv4/UDP codec) consumes the device's DNS packets off the
+  tunnel fd: `<device>.<network>.idnet` from the live member directory, the pinned provider host from the
+  pre-resolved cache (recursion guard), and foreign names over `DohClient` on **protected sockets**
+  (`VpnService.protect` — direct egress outside the VPN). **No plain-UDP fallback** — a DoH failure answers SERVFAIL,
+  the same posture as the desktop resolver.
+- `system`: no `AddDnsServer`, no responder — the phone's resolvers stay exactly as they are and their :53 rides the
+  tunnel as ordinary traffic.
+- Android never steers: the former `SteerDns` option and the :53 steering rule are gone from Core.
 
 # Interface (new / changed members)
 
 | type | member | notes |
 |---|---|---|
-| `DohClient` (Core) | ctor `route`, `pinnedAddresses` (optional) | pinned → `ConnectCallback` uses the pin for the URL's host and the handler sets `UseProxy = false`; unpinned = the exit role's self-resolving path, unchanged |
+| `ClientDnsModes` | `Default = System`, `IsDoh(this ClientDnsMode)` | `IsDoh` = direct-doh only — every "a DoH mode" branch in the Engine (pinning, routes, re-pin, degrade, `DnsStatus` provider/pins) uses it, so `System` can never fall into one |
+| `DohClient` (Core) | ctor `protectSocket`, `pinnedAddresses` (optional) | pinned → `ConnectCallback` uses the pin for the URL's host and the handler sets `UseProxy = false`; Android passes `protectSocket` for direct egress (desktop Linux uses SO_MARK via `useSocketMark`) |
 | | `PinnedAddresses`, `Host`, `UpdatePinnedAddresses(list)` | empty list ignored (keep the last good pin); same set keeps the warm pool |
-| | `UpdateUrl(url)` | a host change drops the pin (the caller re-pins) |
-| | `ResolveAddressesAsync(host, ct)` | A records over DoH; null on failure / no A |
-| `DohProviderRoutes` | `SetPins`, `Apply`, `SetLocalDefault`, `Owns`, `Applied`, `Dispose`, `CleanupLeftovers` | `SetPins` only removes stale routes — adds wait for `Apply`, after the local-exit router released its own |
-| `LocalExitRouter` | ctor `excluded` predicate, `ModeChanged` event | the event fires after the pass converged, under the router's lock — handlers must not call back into it |
-| `Engine` | `DnsObservationStatus.DnsMode` / `DohProvider` / `DohPinned` / `DoH` | effective mode (a degraded session reports `gateway`); `Mode` gains `"doh"`; `Upstreams` = `[provider URL]` for a DoH resolver |
-| `Engine` | `DnsObservationStatus.ObservationActive` / `ObservationInertReason` | observation health (plan windows-exit-rules-dns-observation): whether resolved names are actually reaching the exit rules, and — when rules want them but nothing observes — the very reason the once-per-apply `exit-rules inert: …` log line quoted (Routing page's amber label); both optional + defaulted, so the wire shape only grows |
-| `ClientDnsModes` | `System` (`"system"`), `IsDoh(this ClientDnsMode)` | `IsDoh` = direct-doh or tunnel-doh — every "a DoH mode" branch in the Engine (pinning, routes, re-pin, degrade, `DnsStatus` provider/pins) uses it, so `System` can never fall into one |
-| `MeshNode.Options` (Core) | `SteerDns` (default `true`) | gates the full-tunnel :53 steering rule; false = queries ride the tunnel as ordinary packets to the exit peer. The desktop engine passes `dnsMode != System`; Android passes `ConnectionConfig.SteerDns`. No effect outside full tunnel |
+| | `UpdateUrl(url)`, `ResolveAddressesAsync(host, ct)` | a host change drops the pin (the caller re-pins); A records over DoH, null on failure / no A |
+| `DohProviderRoutes` | `SetPins`, `Apply`, `Owns`, `Applied`, `Dispose`, `CleanupLeftovers` | direct host routes only; `SetPins` only removes stale routes — adds wait for `Apply`, after the local-exit router released its own |
+| `LocalExitRouter` | ctor `excluded` predicate | pinned provider IPs stay out of the router's per-IP sets for the whole session |
+| `DnsServer` (Core) | `ForwardMode { Direct, Doh }` | `Doh` forwards foreign names over the attached client (no upstreams = SERVFAIL); `Direct` (the default) answers the zone only and REFUSES everything else. The forwarding/`Tunnel` kinds and the plain-upstream path are gone |
+| `TunDnsResponder` (Core) | `Consume(byte[] ipPacket)` | Android's tunnel-fd DNS answering (zone + pinned host + protected DoH; true = consumed) |
+| `Engine` | `DnsObservationStatus.DnsMode` / `DohProvider` / `DohPinned` / `DoH` | effective mode (`"direct-doh"` | `"system"` — a degraded session reports `system`); `Mode` is `"doh"` or `"zone-only"` |
+| `Engine` | `DnsObservationStatus.ObservationActive` / `ObservationInertReason` | observation health: whether resolved names are actually reaching the exit rules, and — when rules want them but nothing observes — the reason the once-per-apply `exit-rules inert: …` log line quoted (Routing page's amber label) |
 | `Engine` (internal test seams) | `ProviderHostResolver`, `DohClientFactory`, `SocketMarkEscapes`, `DohRepinInterval`, `DohRoutesStatePath`, `LocalExitStatePath` | production keeps the defaults |
 
 # Status / UI
@@ -189,48 +199,50 @@ mode selector — only the `gateway`/`system` pair, as the main screen's "DNS th
 The 1 Hz stats frame's `dns` object carries the fields above (`doH` = error-only DoH stats: count, last time, last
 message). The Connection card shows a `dns:` line (effective mode, provider, pinned IPs, resolver port, DoH errors —
 highlighted for a minute after the last one) and its **DNS** card holds the mode selector and the provider presets /
-custom URL (hidden for `gateway` and `system`) — one machine-wide choice for every profile. The selector's 4th item is
-"Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide)"; a `system` session reports
-`dnsMode: "system"`, `dohProvider: null`, `dohPinned: []`, and its dns line reads `dns: system DNS (not forwarded)` with
-no provider/port suffix (`dnsModeLineView` adds the suffix only for the two DoH modes). The Routing page's observation panel
-(in the Exit nodes section) understands the `doh` resolver.
+custom URL (shown for `direct-doh` only) — one machine-wide choice for every profile. The selector offers exactly two
+items: "Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)" and "DoH, direct — from
+this machine's own connection". A `system` session reports `dnsMode: "system"`, `dohProvider: null`, `dohPinned: []`,
+and its dns line reads `dns: system DNS (not forwarded)` with no provider/port suffix (`dnsModeLineView` adds the
+suffix only for direct-doh). The Routing page's observation panel understands the `doh` resolver.
 
 # Verification
 
-Automated (`ClientDnsModesTests`, recording platform + real `CoordinationServer`, no root): strict/tolerant mode parsing,
-shared preset table, SERVFAIL without upstreams, pinned connect to an unresolvable host over real sockets, re-pin
-semantics, provider-route add/remove/retry/crash cleanup, local-exit exclusion + `ModeChanged`, and the engine matrix
-(direct-doh with host routes, Linux direct/tunnel without routes, gateway = no redirect and no pre-resolution, degrade
-on pre-resolution and on redirect failure, observation fed by DoH answers, re-pin over DoH moving routes, and `system`:
-no pin/routes/redirect + zone-only, the dedicated inert reason with rules, never degrades). `SteerDns: false` not
-steering even to a Dns-capable gateway is covered in `GatewayDohDnsTests`; the `system` settings/API roundtrip in
-`RoutingSettingsTests` / `DesktopWebApiTests`. The settings
-surface lives in `RoutingSettingsTests` (defaults, `SetDns` validation/merge, file shape, garbage tolerance, the
-legacy-profiles migration incl. the DesktopApp first-start path) plus the `/api/routing` slot roundtrip in
-`DesktopWebApiTests` and the drop-the-ignored-keys coverage in `DesktopProfileTests`/`ClientDnsModesTests`. Still manual
-(plan acceptance criteria): WAN captures per platform, `tunnel-doh` in both bases, `cleanup-routing` after a killed
-client, Windows busy :53 on a live ICS/dnscache host (the bind chain itself is automated on faked probes/exec in
-`WinDnsOverrideTests` — plan windows-exit-rules-dns-observation).
+Automated (`ClientDnsModesTests`, recording platform + real `CoordinationServer`, no root): strict/tolerant mode parsing
+(removed names read as the default), shared preset table, SERVFAIL without upstreams, pinned connect to an
+unresolvable host over real sockets, re-pin semantics, provider-route add/remove/retry/crash cleanup, local-exit
+exclusion, and the engine matrix (direct-doh with host routes, Linux direct without routes, system = no redirect and no
+pre-resolution, degrade to system on pre-resolution and on redirect failure, observation fed by DoH answers, re-pin over
+DoH moving routes, and `system`: no pin/routes/redirect + zone-only, the dedicated inert reason with rules, never
+degrades). The settings surface lives in `RoutingSettingsTests` (defaults, `SetDns` validation/merge incl. removed-name
+rejection, file shape, garbage tolerance, the legacy-profiles migration) plus the `/api/routing` slot roundtrip and the
+removed-name 400 in `DesktopWebApiTests`; the protocol side (a current reader skipping a legacy `DnsPolicy` frame) in
+`ProtocolVectorsTests`; Android's responder in `TunDnsResponderTests` (codec/checksums, zone/NXDOMAIN/DoH/SERVFAIL,
+pinned-host recursion guard). Still manual (plan acceptance criteria): WAN captures per platform, `cleanup-routing`
+after a killed client, Windows busy :53 on a live ICS/dnscache host (the bind chain itself is automated on faked
+probes/exec in `WinDnsOverrideTests`), on-device Android VPN+DoH.
 
 # Caveats
 
-- **Upgrade behavior change**: machines without a stored choice become `direct-doh` — lookups are attributed to the
-  client's own IP at the provider; the ISP sees TLS to a public DoH endpoint. One-click `gateway` on the Connection page
-  restores the old path. A 24f9267-era install keeps the ACTIVE profile's explicit choice through the one-time
-  migration; profiles that disagreed lose their individual choices (one machine, one DNS egress).
-- **Provider outage** = SERVFAIL for foreign names until it recovers (zone answers unaffected) — no plain-UDP fallback in v1.
-- **Bootstrap**: system DNS broken at connect → `gateway`, which needs a live Dns-capable exit node.
+- **Upgrade behavior change**: the default flips from direct-doh to system — fresh installs and unparseable stored
+  values stop redirecting system DNS, so `*.idnet` no longer resolves system-wide and per-domain exit rules stay inert
+  until the user picks direct-doh. Existing explicit `direct-doh` choices survive; a stored `tunnel-doh`/`gateway` reads
+  as `system` and is rewritten on the next save.
+- **Old builds in a mixed mesh**: an old desktop/Android gateway client loses steering against a new server (the
+  steering gate checks a directory Dns capability that no longer exists, the gate fails) — its :53 rides the tunnel as
+  ordinary NATed traffic and names keep resolving; only the DoH-at-exit is lost. Old tunnel-doh clients are unaffected
+  (their DoH rides their own tunnel). A new client against an old server skips the legacy `DnsPolicy` frames.
+- **Provider outage** = SERVFAIL for foreign names until it recovers (zone answers unaffected) — no plain-UDP fallback.
+- **Bootstrap**: system DNS broken at connect → the session degrades to `system`, whose lookups are the OS resolvers'
+  own (ordinary tunnel traffic) — never a dead end.
 - macOS/Windows host routes cover ALL traffic to a pinned provider IP (e.g. a browser's own DoH to the same address).
-- macOS redirection still requires a stub-resolver host ([pf-dns-redirect](pf-dns-redirect.md)); a non-stub host degrades
-  to `gateway`.
+- macOS redirection (the [pf anchor](pf-dns-redirect.md)) works on any host now — the resolver forwards nothing to
+  :53, so the old stub-host loop concern (and its refusal) is gone with the forwarding resolver.
 - Windows: a busy loopback:53 runs the bind-fallback chain (plain → SO_REUSEADDR → a `127.0.0.54..58` marker alias);
-  only when EVERY step fails does a DoH session degrade to `gateway`. The former one-adapter limitation is gone — the
-  override covers every UP DNS-carrying adapter ([win-dns-override](win-dns-override.md)).
+  only when EVERY step fails does a DoH session degrade to `system`. The override covers every UP DNS-carrying adapter
+  ([win-dns-override](win-dns-override.md)).
 - **`system` trade-offs** (accepted by the plan): `*.idnet` names do not resolve system-wide (no split-DNS / NRPT /
   `/etc/resolver/idnet`) — reach peers by overlay IP; per-domain exit rules go inert with the dedicated reason
   `DNS mode 'system' — this machine's lookups are not forwarded or observed` (once-per-apply `exit-rules inert: …` line,
   `ObservationInertReason`, the Routing page's amber label; observe-only capture with zero rules stays silent); lookups
   are the OS resolvers' plaintext :53 — encrypted to the exit node inside the tunnel in TUN-default, but in the clear
   from there (or from this machine in LOCAL-default).
-- `gateway` in LOCAL-default is unchanged from before: :53 leaves directly (or via observation upstreams), not through the
-  gateway.

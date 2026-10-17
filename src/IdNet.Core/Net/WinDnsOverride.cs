@@ -59,7 +59,7 @@ public static class WinDnsOverride
 
     /// <summary>Test hook: replaces the ifindex→GUID conversion (null in production, where the documented IP Helper
     /// conversion below runs) so fakes drive the primary registry-key path — and the null that forces the InterfaceIdx
-    /// scan fallback — off-Windows. Same posture as SystemNameservers.UpstreamSourceOverride.</summary>
+    /// scan fallback — off-Windows. Same posture as the other override hooks on this class.</summary>
     internal static Func<uint, string?>? GuidResolverOverride;
 
     /// <summary>Test hook: replaces the GetAdaptersAddresses walk (null in production). The production contract: one entry
@@ -244,7 +244,7 @@ public static class WinDnsOverride
         try
         {
             // Both dispatches degenerate to empty/null off-Windows (their real implementations are OS-gated) → null,
-            // the old explicit OS gate's answer; SystemNameservers gates on OS before calling anyway.
+            // which the caller already treats as "nothing to capture".
             return UnionUpstreams(EnumerateAdapterDns(), DefaultRouteIfIndex());
         }
         catch { return null; } // best effort: zone-only rather than a failed session start (adapter gone mid-session, table unreadable…)

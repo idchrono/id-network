@@ -479,10 +479,10 @@ export type DnsModeLineView = { text: string; warn: boolean } | null;
 // The Connection card's DNS line: the session's EFFECTIVE mode, the DoH provider and its pinned addresses, and the provider's error-only stats when it has failed. Ported from renderDnsModeLine.
 export function dnsModeLineView(d: { dnsMode?: string | null; dohProvider?: string | null; dohPinned?: string[] | null; port?: number | null; doH?: { errorCount?: number | null; lastErrorMessage?: string | null; lastErrorAtUtc?: string | null } | null } | null | undefined): DnsModeLineView {
   if (!d || !d.dnsMode) return null; // hidden — no session / resolver not reporting its mode yet
-  const label: Record<string, string> = { "direct-doh": "DoH direct (this machine's connection)", "tunnel-doh": "DoH through the mesh", gateway: "served by the exit gateway", system: "system DNS (not forwarded)" };
+  const label: Record<string, string> = { "direct-doh": "DoH direct (this machine's connection)", system: "system DNS (not forwarded)" };
   let text = `dns: ${label[d.dnsMode] || d.dnsMode}`;
-  if ((d.dnsMode === "direct-doh" || d.dnsMode === "tunnel-doh") && d.dohProvider) {
-    // the provider suffix belongs to the DoH modes only — gateway/system carry no provider
+  if (d.dnsMode === "direct-doh" && d.dohProvider) {
+    // the provider suffix belongs to direct-doh only — system carries no provider
     text += ` · ${d.dohProvider}` + ((d.dohPinned || []).length ? ` (${(d.dohPinned || []).join(", ")})` : "") + ` · resolver :${d.port}`;
     if (d.doH && (d.doH.errorCount || 0) > 0)
       text += ` · ${d.doH.errorCount} DoH error(s), last: ${d.doH.lastErrorMessage || "?"}`;

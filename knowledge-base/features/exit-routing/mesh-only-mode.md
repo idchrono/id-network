@@ -4,7 +4,7 @@ title: Mesh-only mode ("Full tunnel" checkbox)
 description: Machine-wide opt-out of full tunnel — the session joins the mesh with zero host footprint, peers reachable by overlay IP only; stored exit rules, DNS mode and observation wishes are ignored, and the choice applies at connect time only.
 tags: [client, tunnel, routing, dns, linux, macos, windows]
 status: stable
-generated: { by: agent/opencode-qwen3.8-max, at: 2026-10-14T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 sources:
   - id: plan
     resource: plans/features/mesh-only-mode.md
@@ -55,10 +55,11 @@ pre-feature `routing.json` reads as checked.
   converge over nothing).
 - **MeshNode runs the split data plane.** The node is built with `FullTunnel: false` (the same option value an
   exit-node session uses — see [node-agent](../../core/node-agent.md#exit-node--full-tunnel)): it skips the SO_MARK
-  loop-avoidance and the :53 gateway-DNS steering, and direct sends bypass the TUN.
+  loop-avoidance, and direct sends bypass the TUN. There is no :53 steering anywhere anymore ([node-agent](../../core/node-agent.md)) — DNS rides the tunnel as ordinary packets.
 - **DNS is forced zone-only.** The stored `DnsMode`/`DohProvider` are ignored: the effective mode is forced to
-  `gateway` (no provider pre-resolution at connect, no pin, no re-pin loop), the resolver runs zone-only and NO
-  [redirection](../system-dns/dns-redirect.md) is ever installed ([client DNS modes](../system-dns/client-dns-modes.md)).
+  `system` ([client DNS modes](../system-dns/client-dns-modes.md) — no provider pre-resolution at connect, no pin, no
+  re-pin loop, reported as `dnsMode: "system"`), the resolver runs zone-only and NO
+  [redirection](../system-dns/dns-redirect.md) is ever installed.
   `*.idnet` still answers if you query the loopback resolver directly, but nothing points the system at it — mesh names
   do not resolve for host applications, by design: access is overlay-IP only.
 - **Exit routing is ignored.** The stored default, rules, groups and the observation wish never apply — exactly like an

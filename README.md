@@ -2,8 +2,9 @@
 
 A minimal, dependency-light overlay network that joins several devices into one (or several) private
 IPv4 mesh(es) (`100.64.0.0/16` per network), with end-to-end encryption and NAT traversal via a small
-self-hosted coordination + relay server, plus an embedded web admin UI. The mesh's DNS — the by-name zone plus
-DoH egress for foreign names — is served by any registered exit node on its overlay IP (see [DNS](#dns-exit-node-served)).
+self-hosted coordination + relay server, plus an embedded web admin UI. DNS is per-client: every client
+answers the `<name>.<network>.idnet` zone from its own local resolver, and each machine picks one of two
+foreign-name modes — DoH straight out its own connection, or untouched system DNS (the default) — see [DNS](#dns).
 Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 
 ```
@@ -37,7 +38,7 @@ Written in C# / .NET 10 for Linux nodes (plus Linux, macOS and Android clients).
 | `src/IdNet.Server` | **the server** — coordination+relay, embedded web admin UI (add/revoke clients), multi-network store. The standalone `idnet-server` binary runs as a systemd service (`scripts/install-service-linux.sh server`, or one-SSH via `scripts/deploy-server.sh`). It never joins the mesh — internet exit is a client role. |
 | `src/IdNet.Client.Core` | **the client application, OS-neutral** — profiles, the tunnel `Engine`, stats, per-peer access rules, the one-shot CLI and the embedded local web UI + SPA. Everything that differs per OS sits behind one seam, `IClientPlatform`, so the desktop clients cannot drift apart. |
 | `src/IdNet.Client.Linux` | **the Linux client** binary `idnet-client-linux` — `IdNet.Client.Core` plus the Linux layer: `/dev/net/tun`, `ip`/iptables routing, exit-node NAT. Every connection is full tunnel (all traffic via the mesh's advertised exit node). `idnet://` deep link + single instance. |
-| `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), `/etc/resolver/idnet` for mesh DNS, launchd service mode. No exit-node role (refused with a reason in the UI). See [knowledge-base/clients/macos-client.md](knowledge-base/clients/macos-client.md). |
+| `src/IdNet.Client.Mac` | **the macOS client** binary `idnet-client-mac` — the same core plus the Darwin layer: a `utun` TUN, `ifconfig`/`route` routing (full tunnel = the /1 default split), the pf DNS redirect + local loopback resolver (two client DNS modes), launchd service mode. No exit-node role (refused with a reason in the UI). See [knowledge-base/clients/macos-client.md](knowledge-base/clients/macos-client.md). |
 | `src/IdNet.Client.Droid`  | Android client reusing Core as-is (`VpnService`, socket protection, deferred-TUN bootstrap). Outside the solution — needs the android workload; see its README and [knowledge-base/clients/android-client.md](knowledge-base/clients/android-client.md). |
 
 All of them are self-contained single-file binaries (`scripts/build.sh`; the macOS one cross-compiles for
@@ -57,7 +58,7 @@ The integration test boots a server and two agents entirely in-process (loopback
 The server is the standalone **`idnet-server`** binary, installed as a systemd service. The web UI binds 127.0.0.1
 loopback only and never a public or mesh interface (admin access from outside goes through `ssh -L`). It needs
 **no shared PSK up front** — clients are minted in its admin UI, and a private PSK is generated for the implicit
-`default` network if none is supplied. Mesh DNS rides on exit nodes, not the server (see [DNS](#dns-exit-node-served)).
+`default` network if none is supplied. DNS is a client-side choice (see [DNS](#dns)) — the server serves none.
 
 ```bash
 ./scripts/build.sh                        # -> artifacts/idnet-server (+ idnet-client-linux, idnet-client-mac, + Android APK)
@@ -178,9 +179,9 @@ do, in full: [knowledge-base/clients/macos-client.md](knowledge-base/clients/mac
 - **Full tunnel** works. macOS has no `fwmark`, so instead of policy routing it installs the classic
   `0.0.0.0/1` + `128.0.0.0/1` pair via the utun plus a host route that keeps the client's own traffic to the
   server on the physical interface. `localSubnets` stay on the LAN as usual.
-- **Mesh DNS**: while connected, `*.idnet` resolves through the client's local resolver via
-  `/etc/resolver/idnet` (removed on disconnect). Other names keep the system's DNS path — macOS has no way to
-  redirect all of :53 to a non-53 port the way the Linux client's iptables chain does.
+- **DNS**: in `direct-doh` mode a marker block in `/etc/pf.conf` redirects apps' loopback-bound DNS through the
+  client's local resolver (removed on disconnect) — so `*.idnet` resolves system-wide and foreign names go over DoH.
+  In the default `system` mode the system's DNS path is untouched and mesh names are reached by overlay IP only.
 - **Not available**: `--exit-node` (no iptables MASQUERADE) — it is refused with a reason shown in the web UI's
   state payload (`platform.exitNodeReason`) instead of silently doing nothing.
 - **No `idnet://` deep link** (it needs a `.app` bundle) and no menu-bar item — use `--config URL` or the join
@@ -214,32 +215,21 @@ Bound to **127.0.0.1 by default**; the printed token guards the API (pin it with
 Exposing it on another interface (`--web-host`) is a deliberate operator choice — the token is the only guard.
 API contract: [knowledge-base/server/web-api-contract.md](./knowledge-base/server/web-api-contract.md).
 
-## DNS (exit-node served)
+## DNS (two client modes)
 
-The **exit node** is the mesh's DNS authority: while registered as a gateway it listens on its own overlay IP at port
-53 — answering `<name>.<network>.idnet` to members' overlay IPs from the live directory (TTL 5 s; offline members are
-NXDOMAIN, their lease may already be reused) and **forwarding foreign names over DoH** (TLS straight to the provider).
-The name is the device name from its config (the web UI's "Add device"), sanitized to a DNS label; if two devices in
-one network share a name the later one gets a short node-id suffix, so both stay resolvable.
+There is **no server-side or exit-node DNS**: the coordination server never serves or advertises DNS, and an exit
+node is just a NAT gateway. Every client resolves the mesh zone itself and picks — machine-wide on the desktops,
+per device on Android — what happens to **foreign** names:
+
+- **The zone.** A connected desktop runs a loopback resolver (`127.0.0.1:15353`) answering
+  `<name>.<network>.idnet` from the live peer directory (the name is the device name from its config, sanitized to a
+  DNS label; a name collision gets a short node-id suffix so both stay resolvable). Android's direct-doh mode answers
+  the same zone on the tunnel fd via its in-tunnel DNS responder.
 
 ```
-$ dig +short @100.65.1.2 office-phone.work.idnet   # from any mesh member — 100.65.1.2 is an exit node's overlay IP
+$ dig +short @127.0.0.1 -p 15353 office-pc.work.idnet   # a desktop's zone resolver — one loopback port, every session
 100.65.1.4
 ```
-
-In a client's `gateway` DNS mode (below), `MeshNode` steers its :53 packets at the selected Dns-capable exit
-node with the same routing rule as any other traffic, so lookups ride inside the encrypted session end-to-end (Noise in
-the mesh + TLS to the provider). The capability is a per-peer directory bit (`Register.Dns`, broadcast on every join) —
-set only while the node can actually bind :53 (a pre-registration probe; if the later real bind fails, it degrades and
-re-registers without the bit), so clients never steer at a listener that isn't there.
-
-Configuration lives **on the exit host**, not the server: `<config>/dns.json` (`enabled`, provider — Cloudflare /
-Google / AdGuard presets or any https URL for self-hosting) with start-up overrides `--no-dns` and
-`--doh-url PROVIDER`. DNS is on by default.
-
-Caveats: mesh DNS exists only while a **Dns-capable exit node is registered and online** — without one, full-tunnel
-members' :53 simply exits through the NAT as ordinary traffic (nothing breaks; foreign lookups just aren't DoH-encrypted).
-The exit node decrypts everything it exits — resolver queries included — so only trust gateways you control.
 
 ### Client DNS modes (machine-wide)
 
@@ -249,24 +239,38 @@ client's loopback resolver:
 
 | mode | foreign names | what sees what |
 |---|---|---|
-| `direct-doh` **(default)** | the local resolver → DoH straight out this machine's own connection | the provider sees this machine's IP; the ISP sees TLS to the provider only |
-| `tunnel-doh` | the same DoH, but the connections ride the mesh and leave from the exit gateway | the provider sees the gateway's IP |
-| `gateway` | system DNS rides the tunnel to a Dns-capable exit node (the section above) | the exit node's provider choice applies |
+| `system` **(default)** | the OS resolvers' own plain :53, as ordinary traffic: through the exit node (NATed out) in full tunnel, direct in LOCAL-default, a LAN resolver stays on the LAN through the bypass | the OS resolver (whoever it is) — idnet observes nothing |
+| `direct-doh` | the local resolver → DoH straight out this machine's own connection | the provider sees this machine's IP; the ISP sees TLS to the provider only |
 
-Set it in the web UI's **Routing → DNS** section (**DNS for foreign names** + **DoH provider**: Cloudflare / Google /
-AdGuard or any https URL); it applies on the next connect. It is machine-local state (`~/.config/idnet/routing.json`,
-next to the LAN-bypass subnets), not part of a profile: DNS egress shapes every connection this device makes and has
-no server-side meaning. In the doh modes system DNS is redirected through the local resolver (Linux
-IDNETDNS chain, macOS pf anchor, Windows adapter-DNS override — the resolver then sits on loopback:53) and the provider host
-is resolved **once at connect, before the tunnel exists**, then pinned (refreshed every 30 min over DoH itself) — it is never
-looked up through the resolver that is waiting on it. There is **no plain-UDP fallback**: a provider outage is SERVFAIL for
-foreign names until it recovers (visible as DoH errors on the Connection card). A session that cannot pre-resolve the provider,
-bind its resolver or install the redirection falls back to `gateway` for that session, with a log line saying why. On macOS and
-Windows `direct-doh` installs a host route per pinned provider IP — so *all* traffic to that address (e.g. a browser's own DoH
-to the same Cloudflare IP) leaves outside the tunnel; Linux escapes per socket (SO_MARK). Machines that never configured a
-mode read as `direct-doh` — pick `gateway` to keep the previous behavior; an install from the brief per-profile era (2026-10)
-keeps its active profile's explicit choice through a one-time migration into routing.json. Details:
+In `direct-doh` the provider host is resolved **once at connect, before the tunnel exists**, then pinned (refreshed
+every 30 min over DoH itself) — it is never looked up through the resolver that is waiting on it. There is **no
+plain-UDP fallback**: a provider outage is SERVFAIL for foreign names until it recovers (visible as DoH errors on the
+Connection card), while zone names and system mode never touch the provider. **Every DoH failure degrades to
+`system` for that session** — a provider the pre-resolve could not reach, a resolver that cannot bind, or a
+redirection that will not install after its retries — with a loud log line; names keep resolving as ordinary tunnel
+traffic and reconnecting retries direct-doh.
+
+Set it in the web UI's **Connection → DNS** card (**DNS for foreign names** + the **DoH provider**: Cloudflare /
+Google / AdGuard or any https URL, shown only for direct-doh); it applies on the next connect. It is machine-local
+state (`~/.config/idnet/routing.json`, next to the LAN-bypass subnets), not part of a profile: DNS egress shapes every
+connection this device makes and has no server-side meaning. In `direct-doh` system DNS is redirected through the
+local resolver (Linux IDNETDNS chain, macOS pf anchor, Windows adapter-DNS override — the resolver then sits on
+loopback:53). On macOS and Windows direct-doh installs a host route per pinned provider IP — so *all* traffic to that
+address (e.g. a browser's own DoH to the same Cloudflare IP) leaves outside the tunnel; Linux escapes per socket
+(SO_MARK). Machines that never configured a mode read as `system` — the safe default that touches nothing; an
+install from the brief per-profile era (2026-10) keeps its active profile's explicit choice through a one-time
+migration into routing.json. Android carries the same two modes per device (⚙ Settings: a "Resolve names over DoH"
+checkbox with the provider picker), answered by a DNS responder inside the tunnel (protected DoH sockets, provider
+pinned before the VPN comes up). Details:
 [knowledge-base/features/system-dns/client-dns-modes.md](knowledge-base/features/system-dns/client-dns-modes.md).
+
+**Compatibility with old builds.** A new client talking to an old server ignores the server's legacy DNS-policy
+frames (unknown control-frame types are skipped, never fatal). Old clients against a new server keep resolving names:
+the old `gateway`/steering mode gates on a Dns capability the directory no longer carries, the gate fails, and their
+:53 flows through the tunnel as ordinary NATed traffic to their resolvers — they only lose the DoH-at-exit they used
+to get; the old `tunnel-doh` mode is unaffected (its DoH rides the client's own tunnel). A `routing.json` (or Android
+setting) that still stores a removed mode name reads as `system`, and the next save rewrites it; the settings API
+rejects the removed names with a 400 (`use direct-doh or system`).
 
 ## Helper scripts (recommended)
 
@@ -311,7 +315,10 @@ sudo idnet-client-linux --config 'http://vps.example.com:8787/join/XyZ…'
 How it works & caveats:
 - The gateway just advertises a flag in the directory; when a full-tunnel member sends traffic to any non-mesh destination, `MeshNode` routes it over that peer's encrypted session. With `--exit-node`, forwarding + MASQUERADE are enabled automatically at startup (`net.ipv4.ip_forward=1` is persisted in `/etc/sysctl.d/90-idnet.conf`).
 - Full tunnel installs policy routing (a default route in table 200 via the TUN, plus an `fwmark` rule so idnet's **own** control/data-plane traffic escapes to the real gateway instead of looping). It never overwrites your main default; teardown runs on Ctrl+C and as a systemd `ExecStopPost`. Recover manually with `idnet-client-linux cleanup-routing`.
-- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. Mesh DNS rides the same model: a Dns-capable exit node serves it on its overlay IP and full-tunnel members' :53 is steered there by core routing, so resolver queries ride the tunnel to the exit node end-to-end encrypted (see [DNS](#dns-exit-node-served)) — in the `gateway` client DNS mode; the default `direct-doh` resolves foreign names over DoH from the client itself ([client DNS modes](#client-dns-modes-per-profile)). Experimental: validated at the app layer, not against every NAT/firewall setup.
+- The exit node sees the plaintext of tunneled internet traffic (it NATs it) — only trust gateways you control. DNS is
+  a client-side choice: the exit node serves no DNS — in the default `system` mode foreign lookups ride the tunnel as
+  ordinary traffic and are NATed out like everything else; `direct-doh` resolves them over DoH from the client itself
+  ([client DNS modes](#client-dns-modes-machine-wide)). Experimental: validated at the app layer, not against every NAT/firewall setup.
 
 ### Multiple exit nodes
 
@@ -331,7 +338,9 @@ in the client UIs' device list (badged `exit`) but carry no traffic while anothe
 ## Accessing mesh peers (SSH / RDP / any TCP or UDP)
 
 Members of a network reach each other directly — flat L3, no port forwarding, nothing to configure. Every member has
-an overlay IP and a DNS name `<name>.<network>.idnet` answered by any Dns-capable exit node ([DNS](#dns-exit-node-served)):
+an overlay IP and a DNS name `<name>.<network>.idnet` answered by each client's own local resolver from the live peer
+directory ([DNS](#dns)) — resolvable system-wide when the client's DNS mode is `direct-doh`; in the default `system`
+mode reach peers by overlay IP (a desktop's loopback resolver still answers if you query it directly):
 
 ```bash
 $ ssh user@office-pc.work.idnet        # from any connected member — split or full tunnel

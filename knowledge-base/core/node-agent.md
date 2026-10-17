@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-16T18:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 sources:
   - id: meshnode
     resource: src/IdNet.Core/Mesh/MeshNode.cs
@@ -137,7 +137,7 @@ The gateway advertises itself with `Register.Gateway=true`; the server stores it
 An exit node is **a mesh member in the gateway role**. The mesh ALWAYS has one: the coordination server runs an
 always-on **embedded exit node** (device `exit-node`, `AdvertiseGateway=true` — plan server-embedded-exit-node;
 see [server.md](../server/server.md#embedded-exit-node-embeddedexitnode) — its TUN `idnetE%d`, host shape via
-`GatewayIface`, `ExitNode.SetupNat()`, mesh DNS on its overlay IP:53). External exit clients work alongside it as
+`GatewayIface`, `ExitNode.SetupNat()`). External exit clients work alongside it as
 just another gateway: `idnet-client-linux --exit-node` advertises the gateway over the control channel like any
 other client (its config keypair + TUN). Remote members reach an external gateway by direct UDP or relay; at
 startup its host enables forwarding + MASQUERADE for the overlay space (`100.64.0.0/10`) using idempotent iptables
@@ -148,8 +148,9 @@ A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **con
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
 - **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP), data-plane (UDP) and — tcp transport — data-link (TCP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-client-linux cleanup-routing`) removes those rules without touching the main routing table.
 
-Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext — and, since the server delivers the exit's
-overlay IP as the mesh's DNS endpoint (plan server-controlled-dns), members' DNS queries ride the tunnel to it too.
+Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext — foreign-name DNS queries ride it too in the
+default `system` mode (ordinary :53 traffic through the tunnel; [client DNS
+modes](../features/system-dns/client-dns-modes.md)). The exit serves no DNS itself.
 With the embedded exit this decryption point IS the server process (see
 [security-and-limitations.md](security-and-limitations.md) for the accepted trust-model change); exit traffic also
 transits the server twice (public in → relay → loopback data-link out), so CPU per frame roughly doubles versus a
@@ -184,8 +185,8 @@ overlay IP alone.
 Full-tunnel clients choose which one to use: `PickExitPeer()` resolves *preferred* (set at connect time via
 `Options.PreferredGatewayNodeId`, or live via `SetPreferredGateway(nodeIdHex?)`) → anchored gateway (`_gatewayNodeId`,
 the first seen) → any available → none. A runtime switch needs no reconnect — the preference is re-evaluated for every
-outbound packet, and a `SelectGateway` control message tells the server to push this client a per-client DNS policy
-pointing at the chosen gateway (so DNS follows the exit-node). When the preferred gateway leaves (`PeerLeft`) its
+outbound packet, so the server stores the per-client preference. DNS does not follow the selection — foreign-name
+egress is each client's own DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). When the preferred gateway leaves (`PeerLeft`) its
 preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit Node" dropdown
 (`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
 

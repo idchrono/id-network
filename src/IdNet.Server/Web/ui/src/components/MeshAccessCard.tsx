@@ -48,7 +48,7 @@ export function MeshStatusView({ status, reason }: { status: MeshStatus | null; 
                 <p className="dim">full admin on the mesh — sign in with the same token as loopback.</p>
                 {/* the same node is the internet exit (plan server-embedded-exit-node step 2.3's wording, same overlayIp as the URL) */}
                 <p className="dim">
-                    internet exit: <span className="mono">{status.overlayIp}</span> — mesh dns (*.idnet + DoH) and natted egress from this server.
+                    internet exit: <span className="mono">{status.overlayIp}</span> — natted egress from this server.
                 </p>
             </>
         );

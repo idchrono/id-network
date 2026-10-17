@@ -42,7 +42,7 @@ public sealed class LinuxPlatform : IClientPlatform
     /// exclusion so idnet's own marked sockets escape it. Needs CAP_NET_ADMIN — throws on failure, as the interface says.
     /// <paramref name="serverAddress"/> (the Windows marker-alias pick) is ignored: the nft rules match on PORT, whatever
     /// loopback address the resolver bound.</summary>
-    public void SetupDnsRedirect(int localPort, bool escapeNonLocal = false, IPAddress? serverAddress = null) => DnsRedirect.Install(localPort, escapeNonLocal);
+    public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => DnsRedirect.Install(localPort);
 
     public void TeardownDnsRedirect() => DnsRedirect.Remove(); // best effort by contract; cleanup-routing covers crashes too
 
@@ -58,7 +58,7 @@ public sealed class LinuxPlatform : IClientPlatform
     public void RemoveTunnelRoute(IPAddress ip) => NetConfig.RemoveTunnelRoute(ip);
     public void RemoveTunnelSubnet(string cidr) => NetConfig.RemoveTunnelSubnet(cidr); // best effort by contract — destination-matched delete needs no stored state
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + tunnel-doh provider routes (plan client-dns-modes)
+    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + direct-doh provider routes (plan client-dns-modes)
 
     // ---- self-update install + restart (plan client-auto-update) --------------------------------------------------
 

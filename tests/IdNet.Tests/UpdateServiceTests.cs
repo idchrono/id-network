@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 
 /// <summary>Client self-update (plan client-auto-update, task 08): the UpdateService state machine + verified download
 /// pipeline against a local HttpListener fixture on an ephemeral port, and the MeshNode-side plumbing of the registration
-/// announcement — property + change event only on actual content change (mirrors DnsPolicyTests' "MeshNode side" pattern).</summary>
+/// announcement — property + change event only on actual content change.</summary>
 public class UpdateServiceTests
 {
     private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped

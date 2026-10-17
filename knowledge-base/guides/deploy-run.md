@@ -4,7 +4,7 @@ title: Deploy and run
 description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, backups/restore, update/rollback, migrating the legacy container deploys in place.
 tags: [deployment, operations, guide, systemd, sudo]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-15T13:30:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 ---
 
 # Deploy and run
@@ -21,7 +21,7 @@ secret.
 > "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
 > per-client record (the removed legacy shared-PSK/local-keypair form is refused by the server). The deployed server
 > IS the mesh's internet exit out of the box (embedded, always on) — one SSH trip gives you coordination, relay,
-> admin UI, mesh DNS and egress; no separate exit host is needed.
+> admin UI and egress; no separate exit host is needed.
 
 ## 0. Build (any dev machine)
 
@@ -63,7 +63,7 @@ place, and rewriting `/etc/sysctl.d/90-idnet.conf` is idempotent). The unit runs
 (non-root, no PSK file — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded exit node (the
 server's one mesh member). Internet
 exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — it NATs members' internet traffic
-out this host and serves mesh DNS on its overlay IP:53. No exit flags exist; an external exit-role client on another
+out this host. No exit flags exist; an external exit-role client on another
 host is optional ([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
 
 - **Exit boot persistence**: the installer writes `net.ipv4.ip_forward=1` to `/etc/sysctl.d/90-idnet.conf`, so a
@@ -170,27 +170,22 @@ The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0
   old `clients.json` rows (extra `network` field) deserialize-tolerated. See
   [security-and-limitations.md](../core/security-and-limitations.md) for what the single network changes in the trust model.
 
-### DNS (built-in exit node served)
+### DNS (client-side; plan dns-two-mode-unification)
 
-The **embedded exit node** (inside the server process) serves the mesh's DNS on its own overlay IP at port 53 while
-registered as a gateway:
+The server serves no DNS — there is no `:53` on the exit node, no `Register.Dns` capability, no DNS push on the
+wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS is a per-client choice made on each device
+([client DNS modes](../features/system-dns/client-dns-modes.md)):
 
-- The zone: `<name>.default.idnet` → member's overlay IP from the live directory (TTL 5 s; NXDOMAIN when offline).
-  **Foreign names are forwarded over DoH** — TLS to a provider, no plain-UDP leg. The exit node is a full resolver,
-  not just a zone.
+- **`system` (default)** — the client never touches the machine's DNS; `*.idnet` names do not resolve for
+  applications (peers stay reachable by overlay IP). Full-tunnel exit egress carries :53 like any other traffic.
+- **`direct-doh`** — the client runs a zone-only resolver (`*.idnet` → overlay IP from its live peer list; the
+  device-name conventions below still hold) plus DoH forwarding for foreign names from the client's own connection,
+  and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS pf block, Windows adapter
+  DNS override; Android points the VPN's resolver at the in-tunnel responder). Failures degrade to `system`
+  automatically.
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
   collision resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
   plain name is stable per device across restarts (re-claim, like IP leases).
-- **The capability is advertised only while it can actually listen**: the exit node registers with `Register.Dns`; a
-  later bind failure degrades it — it re-registers without the bit (exit egress keeps working) and the server's
-  network-wide DNS push resolves to null, so consumers fall back to local DoH. Full-tunnel members
-  need no DNS settings — core routing steers their :53 at the selected Dns-capable exit node, so lookups ride inside the
-  encrypted session end-to-end (Noise in the mesh + TLS to the provider). Without a capable gateway, :53 exits through
-  the NAT as ordinary traffic.
-- Configuration lives **on the server**: the DoH provider via `--doh-url PRESET|URL` / env `IDNET_DOH_URL`
-  (`cloudflare`, `google`, `adguard`, or any https URL; default cloudflare; invalid values fail fast at startup).
-  There is no DNS web-UI card and no client-side `<config>/dns.json` for this — the old server-side listener (its own
-  `:53` bind + dns.json) and the per-exit-host DNS files are gone; mesh DNS is a property of the embedded exit node.
 
 ## Legacy flow — REMOVED
 

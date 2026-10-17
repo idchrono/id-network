@@ -12,8 +12,8 @@ namespace IdNet.Client.Storage;
 /// server-side meaning — so it is deliberately NOT part of a profile (a saved *server* configuration) and can only be
 /// configured locally. Persisted as one JSON object at <c>~/.config/idnet/routing.json</c>, next to profiles.json: the
 /// LAN-bypass subnets (CIDRs that must stay on the physical interface even in full-tunnel mode — LAN, printer, NAS…),
-/// the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DohProvider"/>, plan client-dns-modes — one
-/// for every profile, applied at connect time), the full-tunnel/mesh-only connect choice (<see cref="FullTunnel"/>,
+/// the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DohProvider"/>, plan dns-two-mode-unification —
+/// one for every profile, applied at connect time), the full-tunnel/mesh-only connect choice (<see cref="FullTunnel"/>,
 /// plan mesh-only-mode — applied at connect time) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
 /// <see cref="DefaultExitNodeId"/>, plan exit-node-domain-rules). Hot-reloaded through a FileSystemWatcher when edited
 /// externally (the CLI's <c>exit-rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped
@@ -27,7 +27,7 @@ public sealed class RoutingSettings : IDisposable
     private List<string> _advertisedSubnets; // LAN CIDRs this device advertises as reachable through its exit node (plan exit-node-lan-access) — sent at registration only while the exit role is active
     private bool? _exitEnabled; // null = never set on this machine — treated as ON, so pre-toggle files keep working
     private bool? _observeDns;  // null = never set (pre-feature file) — treated as OFF: observation follows rule presence only
-    private string? _dnsMode;     // null = never set (pre-move file) — reads as direct-doh; wire name, normalized on load/save (plan client-dns-modes)
+    private string? _dnsMode;     // null = never set (pre-move file) — reads as system; wire name, normalized on load/save (plan dns-two-mode-unification)
     private string? _dohProvider; // null = never set — reads as the default preset; preset name or http(s) URL, validated on load/save
     private string? _defaultExitNode;
     private List<ExitNodeRule> _exitRules;
@@ -100,11 +100,11 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
-    /// <summary>Where this machine's foreign-name lookups go while connected (plan client-dns-modes): one machine-wide
-    /// choice for every profile, applied at connect time (no mid-session hot-swap — a live session keeps the mode it
-    /// connected with). A never-set key reads as the default (<see cref="ClientDnsModes.Default"/>); an unparseable
-    /// hand edit reads as the default too. Wire names: direct-doh | tunnel-doh | gateway | system (plan
-    /// client-dns-system-mode — the provider is not required for gateway/system; whatever is stored is kept).</summary>
+    /// <summary>Where this machine's foreign-name lookups go while connected (plan dns-two-mode-unification): one
+    /// machine-wide choice for every profile, applied at connect time (no mid-session hot-swap — a live session keeps
+    /// the mode it connected with). A never-set key reads as the default (<see cref="ClientDnsModes.Default"/>, system);
+    /// an unparseable hand edit — and a stored removed name (tunnel-doh/gateway) — reads as the default too. Wire
+    /// names: direct-doh | system (the provider is not required for system; whatever is stored is kept).</summary>
     public ClientDnsMode DnsMode { get { lock (_gate) { return ClientDnsModes.ParseOrDefault(_dnsMode); } } }
 
     /// <summary>The DoH provider for the doh modes: a preset name (<see cref="DohProviders.PresetNames"/>) or an http(s)
@@ -123,7 +123,7 @@ public sealed class RoutingSettings : IDisposable
             mode = ClientDnsModes.TryParse(dnsMode);
             if (mode is null)
             {
-                return $"unknown DNS mode '{dnsMode.Trim()}' — use direct-doh, tunnel-doh, gateway or system";
+                return $"unknown DNS mode '{dnsMode.Trim()}' — use direct-doh or system";
             }
         }
         string? provider = null;

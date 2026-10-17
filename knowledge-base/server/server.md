@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP — the server's ONE embedded mesh node), and data-dir backups.
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-16T00:16:46Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
 sources:
   - id: embedded-exit-node
     resource: src/IdNet.Server/EmbeddedExitNode.cs
@@ -19,7 +19,7 @@ sources:
 
 # Coordination server (`CoordinationServer`)
 
-Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI. It also runs ONE **embedded mesh node**: the always-on **exit node** (device `exit-node`) — the mesh's internet exit, which necessarily *decrypts the network's exit traffic* (and only that; see below), the mesh DNS, and the overlay IP the web admin UI also answers on. Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
+Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, help nodes discover endpoints, relay encrypted frames as a fallback, and (via the host) run the web admin UI. It also runs ONE **embedded mesh node**: the always-on **exit node** (device `exit-node`) — the mesh's internet exit, which necessarily *decrypts the network's exit traffic* (and only that; see below), and the overlay IP the web admin UI also answers on. DNS is none of the server's business — each client resolves the `idnet.` zone itself ([client DNS modes](../features/system-dns/client-dns-modes.md)). Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
 > **Single network (current):** the server hosts **exactly one** network — the implicit `default` (`100.64.0.0/16`, PSK persisted in `<data>/networks.json`). Network create/rename/delete are gone (`INetworkAdmin` deleted; `/api/networks*` answer 404/405), client routes are flat (`/api/clients`, [web-api-contract.md](web-api-contract.md)), and a `Register` naming anything but `default` is refused with `single-network server — re-import a config from the server web ui (network '…' is not hosted)`. An old `networks.json` with created rows still loads: the `default` row's PSK is used and the created rows are ignored with a logged warning (`networks file: ignored N created network row(s) …`) — restored old backups never crash the new build, but clients of a created network must re-import a config from the web UI (their PSK is no longer hosted). Everything below describes this one network's shape.
 
@@ -31,32 +31,20 @@ Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, help
 var store    = new NetworkStore(path /*null = in-memory*/, defaultPsk);
 var network  = store.Snapshot();                    // exactly one hosted network: 'default'
 var clients  = new ClientStore(clientsPath, network.Psk, tcpPort, udpPort);
-var server   = new CoordinationServer(network, tcpPort /*0=ephemeral*/, udpPort, clients.FindByNodeId,
-                                      dnsEndpoint: () => exitNode?.NodeIdHex is { } id ? server.GatewayEndpointFor(id) : null);
-server.GatewayPresenceChanged += () =>
-    server.SendDnsPolicy(dnsEndpoint?.Invoke());    // network-wide push on gateway join/leave (plain event, no network id)
+var server   = new CoordinationServer(network, tcpPort /*0=ephemeral*/, udpPort, clients.FindByNodeId);
 server.Start();                 // binds TCP listener + starts accept loop and UDP relay loop
 exitNode = EmbeddedExitNode.Launch(...); // always-on embedded exit node — the server's ONE mesh member:
-                                         // internet exit + mesh DNS + the overlay IP the web UI's mesh listener binds
+                                         // internet exit + the overlay IP the web UI's mesh listener binds
 // ... server.TcpPort / server.UdpPort expose the actual bound ports ...
 await exitNode.DisposeAsync();  // the exit leaves the mesh first (clean PeerLeft), then the rest
 await server.DisposeAsync();    // cancels loops, stops listeners
 ```
 
-The `dnsEndpoint` resolver stamps `Registered.Dns` at (re)registration — the endpoint (gateway overlay IP + port)
-is derived through **`GatewayEndpointFor`** keyed on the embedded exit node's id (the ONE derivation shared with
-`OnSelectGateway`'s per-client fallback) and exists only while that gateway is registered; `GatewayPresenceChanged`
-(a plain event now — there is no network dimension) fires when that state flips so the binary can push a
-`DnsPolicy` network-wide. A DNS bind-failure degrade on the exit node re-registers it without the capability, which
-resolves the endpoint to null the same way. Details: [web-api-contract.md](web-api-contract.md) and
-[deploy-run.md](../guides/deploy-run.md) (DNS section).
-
 **Per-client exit-node preference.** A client may send a `select-gateway` control message with its preferred
-exit-node's node id (or null to clear); the server stores it on that member (`Member.PreferredGatewayNodeId`) and
-answers **that one client** with a fresh `DnsPolicy` pointing at the chosen gateway's overlay IP — so each full-tunnel
-client can route traffic *and* DNS through whichever exit-node it picked, while every other member keeps the
-network-wide endpoint. The server stays stateless beyond that single field: no per-client routing happens here (the
-server never sees data-plane packets), and an unknown/cleared preference falls back to `dnsEndpoint`. See
+exit-node's node id (or null to clear); the server stores it on that member (`Member.PreferredGatewayNodeId`) so the
+preference survives reconnects and shows in the UI. No reply frame is sent and no DNS follows the selection — each
+client resolves names per its own [DNS mode](../features/system-dns/client-dns-modes.md). The server stays stateless
+beyond that single field: no per-client routing happens here (the server never sees data-plane packets). See
 [node-agent.md](../core/node-agent.md) for the client side of the switch.
 
 - **TCP** (control + [data-links](#tcp-data-links)): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`; a connection whose first frame is a `data-link` hello becomes that node's data-link instead of a control session (same port, no extra listener).
@@ -95,8 +83,8 @@ node → TUN → MASQUERADE → WAN; return traffic re-enters via conntrack.
   again) and the unused key file keeps being swept into backups — and the operator may delete both manually (no
   auto-cleanup: deliberate).
 - **Transport.** Relay-only **tcp data-link over loopback** (`DataTransport.Tcp`) — its endpoint
-  must never be direct-targetable, and loopback candidates are already skipped by peers. No new ports: `:53` rides
-  the tunnel. TUN name pattern `idnetE%d` (distinct from a same-host client's `idnet%d`).
+  must never be direct-targetable, and loopback candidates are already skipped by peers. No new ports: tunneled DNS
+  is just ordinary traffic (client-side [DNS modes](../features/system-dns/client-dns-modes.md)). TUN name pattern `idnetE%d` (distinct from a same-host client's `idnet%d`).
 - **Mesh listener.** Once registered, a second Kestrel host binds the SAME admin surface to the exit node's overlay
   IP (`WebServer.StartMeshListener`; the loopback host keeps its own bind) — any peer can open the admin UI at
   **`http://<exit-ip>:8787`** ([mesh-access](../guides/mesh-access.md)). An overlay-IP reassignment rebinds it (see
@@ -107,26 +95,25 @@ node → TUN → MASQUERADE → WAN; return traffic re-enters via conntrack.
   not fatal: exit egress is non-functional but the node stays registered (diagnosable). `ip_forward=1` is persisted
   at install time in `/etc/sysctl.d/90-idnet.conf` (`scripts/install-service-linux.sh server`), so a reboot restores
   forwarding; NAT re-applies at every startup.
-- **Mesh DNS.** The node serves `GatewayDns` on its overlay IP:53 — `*.idnet` from its directory view, foreign names
-  via DoH (default preset, overridable with `--doh-url`/`IDNET_DOH_URL`; a value that is neither is refused at
-  startup). A bind failure (port held, permission) **degrades**: the node re-registers without the DNS capability
-  (directory `Dns=false`) while keeping exit egress, and the network-wide `DnsPolicy` resolves to null so consumers
-  fall back to local DoH.
+- **No DNS.** The node serves no DNS — the mesh's names are resolved client-side (each client answers `*.idnet`
+  from its own directory view; plan dns-two-mode-unification removed the server-side resolver, the `Dns`
+  capability bit and every `DnsPolicy` push). Exit egress carries :53 like any other tunneled traffic in the
+  default `system` mode.
 - **Stealth.** The node holds the network PSK; under a stealth network the relay path opens/re-seals frames for the
   plain-on-loopback gateway, so it receives members' frames either way (pinned by a test: a stealth client reaches
   the embedded exit over the relay).
 - **IP reassignment.** The node watches `MeshNode.OverlayIp` (the client Engine's discipline): a (re)registration
-  that assigns a new address re-applies the host shape, re-binds `GatewayDns` and re-registers, so the directory
-  endpoint stays truthful, and raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
+  that assigns a new address re-applies the host shape and re-registers, so the directory stays truthful, and
+  raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
   (best-effort — a failed rebind logs and the loopback UI is unaffected). Restart re-registration gets the previous
   overlay IP back (lease persistence seeds the allocator).
 - **Status.** Read-only via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
   — the merged single-node view (`state`: up/starting/disabled, `overlayIp` while up, `port` while the mesh listener
   is bound, `reason` when disabled). No control surface exists.
-- **Never fatal.** Every failure path (no `/dev/net/tun`, refused join, registration timeout, NAT failure, `:53`
-  bind failure) logs an `[exit-node]` reason and leaves coordination running.
+- **Never fatal.** Every failure path (no `/dev/net/tun`, refused join, registration timeout, NAT failure) logs an
+  `[exit-node]` reason and leaves coordination running.
 - **Revocation consequence.** Revoking the `exit-node` device record evicts the live session and the mesh loses BOTH
-  the exit (egress + mesh DNS) AND mesh admin from inside the network — the UI's mesh listener has no overlay IP to
+  the exit (egress) AND mesh admin from inside the network — the UI's mesh listener has no overlay IP to
   bind — until the record is re-added (recovery re-uses the persisted keypair — same node id and IP). The server's
   own loopback admin keeps working throughout.
 - **Trust note.** Opening full-tunnel frames is the essence of the exit role: the server now decrypts the network's

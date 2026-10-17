@@ -8,11 +8,13 @@ namespace IdNet.Tests;
 public class PfDnsRedirectTests
 {
     [Fact]
-    public void Rule_Captures_Only_Loopback_Destinations_From_Non_Forwarder_Senders()
+    public void Rule_Captures_Only_Loopback_Destinations_On_Port_53()
     {
-        // udp/tcp 53, destination in the loopback space (apps → stub), sender NOT this client's dedicated forward source.
-        // Darwin pf grammar: explicit interface + family on standalone rdr ("on lo0 inet"), "!" negation — macOS' pfctl rejects both a missing iface and the word "not".
-        Assert.Equal("rdr pass on lo0 inet proto { udp, tcp } from ! 127.0.0.2 to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", PfDnsRedirect.RuleLine(15353));
+        // udp/tcp 53, destination in the loopback space (apps → stub). The local resolver answers from its own
+        // high port and forwards foreign names over DoH (plan dns-two-mode-unification) — nothing of ours re-enters
+        // port 53, so there is no sender exclusion. Darwin pf grammar: explicit interface + family on standalone
+        // rdr ("on lo0 inet") — macOS' pfctl rejects a missing iface.
+        Assert.Equal("rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", PfDnsRedirect.RuleLine(15353));
     }
 
     [Fact]
@@ -20,7 +22,7 @@ public class PfDnsRedirectTests
     {
         var block = PfDnsRedirect.Block(15353);
         Assert.StartsWith(PfDnsRedirect.MarkerBegin + "\n", block);
-        Assert.Contains("rdr pass on lo0 inet proto { udp, tcp } from ! 127.0.0.2 to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", block);
+        Assert.Contains("rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", block);
         Assert.EndsWith(PfDnsRedirect.MarkerEnd + "\n", block);
     }
 
@@ -68,16 +70,5 @@ public class PfDnsRedirectTests
     public void Install_Content_Into_An_Empty_File_Is_Just_The_Block()
     {
         Assert.Equal(PfDnsRedirect.Block(15353), PfDnsRedirect.BuildFileContent("", 15353));
-    }
-
-    [Fact]
-    public void Non_Stub_Upstreams_Are_Refused_By_Name_Stubs_Pass()
-    {
-        // Without SO_MARK a non-stub host cannot tell this client's forwards from apps' direct queries — refuse rather than loop.
-        var ex = Assert.Throws<Exception>(() => PfDnsRedirect.Validate(15353, escapeNonLocal: false));
-        Assert.Contains("stub", ex.Message);
-
-        // Stub hosts (macOS norm: mDNSResponder at 127.0.0.53) are the supported case — no throw. The OS gate lives in Install and is not exercised here.
-        PfDnsRedirect.Validate(15353, escapeNonLocal: true);
     }
 }

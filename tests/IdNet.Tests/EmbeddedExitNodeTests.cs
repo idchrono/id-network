@@ -3,7 +3,6 @@ using System.Net.Sockets;
 using System.Runtime.Versioning;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
-using IdNet.Core.Dns;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
@@ -14,10 +13,9 @@ namespace IdNet.Tests;
 
 /// <summary>The embedded exit node (plan server-embedded-exit-node step 2.2) against a real CoordinationServer on ephemeral
 /// ports, production store shape. Up path: the identity bootstrap (a real device record, 0600 key file), directory advertisement
-/// (Gateway=true) WITH the Dns capability, and the NAT seam probe. Degradation: missing tun / refused join / registration
-/// timeout land Disabled + reason while coordination keeps serving; a DNS bind failure withdraws the capability by
-/// re-registration while the exit stays up. Root-free throughout: every case passes the tun-factory override, which is by
-/// design also the "no host routing, no iptables, no port 53" switch.</summary>
+/// (Gateway=true) and the NAT seam probe. Degradation: missing tun / refused join / registration
+/// timeout land Disabled + reason while coordination keeps serving. Root-free throughout: every case passes the
+/// tun-factory override, which is by design also the "no host routing, no iptables" switch.</summary>
 public class EmbeddedExitNodeTests : IDisposable
 {
     private static readonly byte[] Psk = Convert.FromHexString(new string('7', 64)); // 32 bytes — the default network's shared PSK
@@ -57,20 +55,8 @@ public class EmbeddedExitNodeTests : IDisposable
         return a;
     }
 
-    /// <summary>Test gateway-dns builder the runner invokes instead of the production one: a test port (never 53) on loopback
-    /// with a scripted DoH client shape (no foreign name is ever queried in these tests — the provider is never contacted).</summary>
-    private static GatewayDns TestDns(int port) =>
-        new("https://doh.test/dns-query", () => [], port, dohFactory: (url, diag) =>
-            new DohClient(url, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag));
-
-    private static int TakeFreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)); // the ctor binds immediately
-        return ((IPEndPoint)probe.Client.LocalEndPoint!)!.Port; // released here — the component binds it moments later (the GatewayDohDnsTests idiom, test-only race window)
-    }
-
-    /// <summary>A silent viewer of the directory broadcasts: registered first, then every PeerJoined it hears (Gateway bit +
-    /// Dns capability per frame) — the wire-level directory the capability rides.</summary>
+    /// <summary>A silent viewer of the directory broadcasts: registered first, then every PeerJoined it hears (Gateway bit
+    /// per frame) — the wire-level directory the exit role rides.</summary>
     private static async Task<(TcpClient Conn, Func<Task<PeerEntry?>> NextPeerJoined)> WatchDirectoryAsync(CoordinationServer server, ClientStore clients, CancellationToken ct, Action<string>? log = null)
     {
         var kp = KeyPair.Generate();
@@ -97,7 +83,7 @@ public class EmbeddedExitNodeTests : IDisposable
 
     [Fact]
     [UnsupportedOSPlatform("windows")] // the key-file 0600 assertion below is Unix-only (CA1416 context) — xunit runs this on Linux/macOS runners, where it executes normally
-    public async Task Up_Path_Registers_The_Gateway_Advertises_The_Dns_Capability_And_Probes_NAT()
+    public async Task Up_Path_Registers_The_Gateway_And_Probes_NAT()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var lines = new List<string>();
@@ -110,9 +96,7 @@ public class EmbeddedExitNodeTests : IDisposable
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
             log: m => lines.Add(m),
             tunFactoryOverride: FakeTun,
-            natSetupOverride: () => Interlocked.Increment(ref natCalls),
-            dnsFactoryOverride: _ => TestDns(TakeFreeUdpPort()),
-            dnsBindOverride: () => IPAddress.Loopback);
+            natSetupOverride: () => Interlocked.Increment(ref natCalls));
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
 
         Assert.True(runner.State.Status == ExitNodeStatus.Up, $"exit node did not come up (status {runner.State.Status}, reason '{runner.State.Reason}') — diag: {string.Join(" | ", lines)}");
@@ -125,9 +109,9 @@ public class EmbeddedExitNodeTests : IDisposable
         Assert.True(exit!.Gateway, "the embedded exit node does not advertise the gateway role");
         Assert.Equal(ip!.ToString(), exit.OverlayIp);
 
-        // …and the wire directory (what full-tunnel clients steer by): Gateway=true WITH the Dns capability bit.
+        // …and the wire directory (what full-tunnel clients route by): Gateway=true.
         var entry = await nextPeer().WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
-        Assert.True(entry is { Gateway: true, Dns: true }, $"expected a PeerEntry carrying gateway+dns, got {entry?.ToString() ?? "null"}");
+        Assert.True(entry is { Gateway: true }, $"expected a PeerEntry carrying gateway, got {entry?.ToString() ?? "null"}");
 
         // The NAT seam fired exactly once, after the overlay IP was up (the AC: the seam is invoked).
         Assert.Equal(1, natCalls);
@@ -156,7 +140,7 @@ public class EmbeddedExitNodeTests : IDisposable
 
         await using var server1 = MakeServer(networks, clients);
         await using var first = EmbeddedExitNode.Launch(clients, _dataDir, networks, server1.TcpPort, server1.UdpPort,
-            tunFactoryOverride: FakeTun, dnsFactoryOverride: _ => TestDns(TakeFreeUdpPort()), dnsBindOverride: () => IPAddress.Loopback);
+            tunFactoryOverride: FakeTun);
         await first.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         var nodeId1 = server1.GetDevices().Single(d => d.Name == "exit-node").NodeIdHex;
         var ip1 = first.State.OverlayIp;
@@ -166,7 +150,7 @@ public class EmbeddedExitNodeTests : IDisposable
         // Simulated restart: everything re-built over the same data dir (clients.json + exit-node-key.json ride it).
         await using var server2 = MakeServer(networks, clients);
         await using var second = EmbeddedExitNode.Launch(clients, _dataDir, networks, server2.TcpPort, server2.UdpPort,
-            tunFactoryOverride: FakeTun, dnsFactoryOverride: _ => TestDns(TakeFreeUdpPort()), dnsBindOverride: () => IPAddress.Loopback);
+            tunFactoryOverride: FakeTun);
         await second.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
 
         // EnsureClient re-use: SAME node id (the persisted keypair), same served IP (persisted assignment), exactly one device record.
@@ -223,7 +207,7 @@ public class EmbeddedExitNodeTests : IDisposable
             $$"""{"nodeKeyHex":"{{kp.Private.ToHex()}}","name":"exit-node"}""" + "\n"); // the exact file shape the runner persists
 
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
-            log: lines.Add, tunFactoryOverride: FakeTun, dnsFactoryOverride: _ => TestDns(TakeFreeUdpPort()), dnsBindOverride: () => IPAddress.Loopback,
+            log: lines.Add, tunFactoryOverride: FakeTun,
             registrationTimeout: TimeSpan.FromSeconds(5));
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
 
@@ -265,7 +249,7 @@ public class EmbeddedExitNodeTests : IDisposable
         {
             var holePort = ((IPEndPoint)hole.LocalEndpoint).Port;
             await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, holePort, server.UdpPort,
-                log: lines.Add, tunFactoryOverride: FakeTun, dnsFactoryOverride: _ => TestDns(TakeFreeUdpPort()), dnsBindOverride: () => IPAddress.Loopback,
+                log: lines.Add, tunFactoryOverride: FakeTun,
                 registrationTimeout: TimeSpan.FromSeconds(2));
             await runner.Startup.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
 
@@ -283,58 +267,6 @@ public class EmbeddedExitNodeTests : IDisposable
     }
 
     [Fact]
-    public async Task Dns_Bind_Failure_Withdraws_The_Capability_Via_ReRegistration_And_Keeps_The_Exit()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var lines = new List<string>();
-        var networks = Networks();
-        var clients = Clients(networks);
-        await using var server = MakeServer(networks, clients);
-
-        // Hold the test port before the launch: the DNS bind then fails for REAL (no mock) — the degrade path runs.
-        using var blocker = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        var takenPort = ((IPEndPoint)blocker.Client.LocalEndPoint!)!.Port;
-
-        var (watcher, nextPeer) = await WatchDirectoryAsync(server, clients, cts.Token, lines.Add);
-        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
-            log: lines.Add,
-            tunFactoryOverride: FakeTun,
-            dnsFactoryOverride: _ => TestDns(takenPort),
-            dnsBindOverride: () => IPAddress.Loopback);
-        await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
-
-        // The failure is logged, the exit service itself is UP — the degrade keeps exit egress, only DNS leaves.
-        Assert.Contains(lines, l => l.Contains("[exit-node] could not bind mesh dns"));
-        Assert.True(runner.State.Status == ExitNodeStatus.Up, $"state dropped to {runner.State.Status} ('{runner.State.Reason}') — only the DNS capability may degrade"); // Up with the IP held
-        Assert.NotNull(runner.State.OverlayIp);
-
-        // The directory reflects the lifecycle: first registration advertises gateway+dns, the forced re-registration
-        // (SetServeDns(false) + ForceReconnect) withdraws the capability. Read the wire, bounded.
-        var first = await nextPeer().WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
-        Assert.True(first is { Gateway: true, Dns: true }, $"first advertisement should carry gateway+dns, got {first?.ToString() ?? "null"}");
-
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        PeerEntry? withdrawn = null;
-        while (withdrawn is null && DateTime.UtcNow < deadline && !cts.IsCancellationRequested)
-        {
-            var next = await nextPeer().WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
-            if (next is { Gateway: true, Dns: false })
-            {
-                withdrawn = next;
-            }
-        }
-
-        Assert.True(withdrawn is not null, $"the re-registration never arrived — diag: {string.Join(" | ", lines)}");
-
-        // Still a live gateway member after all of it — exit egress kept (the AC).
-        var exit = server.GetDevices().FirstOrDefault(d => d.Name == "exit-node" && d.Online);
-        Assert.NotNull(exit);
-        Assert.True(exit!.Gateway);
-
-        watcher.Dispose();
-    }
-
-    [Fact]
     public async Task Stealth_Client_Reaches_The_Plain_Embedded_Exit_Over_The_Relay() // the pinned stealth decision, exercised
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -345,7 +277,7 @@ public class EmbeddedExitNodeTests : IDisposable
         // The embedded exit: PLAIN (Stealth: false — the self-node's loopback decision; see the pin comment in EmbeddedExitNode).
         var (tunEx, obsEx) = LoopbackTun.CreatePair();
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
-            tunFactoryOverride: () => tunEx, dnsFactoryOverride: _ => TestDns(TakeFreeUdpPort()), dnsBindOverride: () => IPAddress.Loopback);
+            tunFactoryOverride: () => tunEx);
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.True(runner.State.Status == ExitNodeStatus.Up);
         var exitIp = runner.State.OverlayIp!;
@@ -384,7 +316,7 @@ public class EmbeddedExitNodeTests : IDisposable
         File.WriteAllText(path, "{ not json"); // torn/corrupt credential file: refuse rather than overwrite (recreating would orphan the device record)
 
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
-            log: lines.Add, tunFactoryOverride: FakeTun, dnsFactoryOverride: _ => TestDns(TakeFreeUdpPort()), dnsBindOverride: () => IPAddress.Loopback);
+            log: lines.Add, tunFactoryOverride: FakeTun);
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
 
         Assert.Equal(ExitNodeStatus.Disabled, runner.State.Status);
@@ -411,16 +343,15 @@ public class EmbeddedExitNodeTests : IDisposable
     }
 
     [Fact]
-    public async Task Dispose_Stops_An_Up_Node_And_Releases_The_Dns_Listener()
+    public async Task Dispose_Stops_An_Up_Node_And_Cleans_Up_The_Membership()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var networks = Networks();
         var clients = Clients(networks);
         await using var server = MakeServer(networks, clients);
 
-        var dnsPort = TakeFreeUdpPort();
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
-            tunFactoryOverride: FakeTun, dnsFactoryOverride: _ => TestDns(dnsPort), dnsBindOverride: () => IPAddress.Loopback);
+            tunFactoryOverride: FakeTun);
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.Equal(ExitNodeStatus.Up, runner.State.Status);
 
@@ -429,24 +360,6 @@ public class EmbeddedExitNodeTests : IDisposable
         // The server processes PeerLeft asynchronously — under full-suite load it can land after DisposeAsync returns, so wait for it instead of reading a mid-flight snapshot.
         await ControlClient.WaitUntilAsync(() => !server.GetDevices().Any(d => d.Name == "exit-node" && d.Online), cts.Token, 10_000);
         Assert.DoesNotContain(server.GetDevices(), d => d.Name == "exit-node" && d.Online); // clean PeerLeft, not a timeout eviction
-
-        // The blocked-test-port idiom round-trips: the DNS listener's socket is released asynchronously by DisposeAsync — wait for the port to actually free (bounded bind polling) instead of binding blind against a still-held socket.
-        UdpClient rebind;
-        var bindDeadline = DateTime.UtcNow.AddSeconds(10);
-        while (true)
-        {
-            try
-            {
-                rebind = new UdpClient(new IPEndPoint(IPAddress.Loopback, dnsPort));
-                break; // the released port accepts a fresh bind — teardown has landed
-            }
-            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse && DateTime.UtcNow < bindDeadline)
-            {
-                await Task.Delay(50, cts.Token); // still held: poll again; past the deadline the exception propagates and names the contention
-            }
-        }
-
-        using var _rebind = rebind; // held to end of test — a fresh bind on the released port succeeds once teardown lands (assertion strength unchanged)
     }
 
     [Fact]
@@ -459,7 +372,7 @@ public class EmbeddedExitNodeTests : IDisposable
 
         var server1 = MakeServer(networks, clients);
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server1.TcpPort, server1.UdpPort,
-            log: lines.Add, tunFactoryOverride: FakeTun, dnsFactoryOverride: _ => TestDns(TakeFreeUdpPort()), dnsBindOverride: () => IPAddress.Loopback);
+            log: lines.Add, tunFactoryOverride: FakeTun);
         var tcpPort = server1.TcpPort;
         var udpPort = server1.UdpPort;
         IPAddress ip1;

@@ -43,7 +43,6 @@ public sealed record StatsSnapshot(
     IReadOnlyList<StatsDrop> Drops,
     IReadOnlyList<StatsSessionRecord> Sessions,
     Engine.DnsObservationStatus? Dns = null, // live DNS-observation status (plan exit-node-domain-rules) — verification indicators at 1 Hz
-    Engine.GatewayDnsStatus? GatewayDns = null, // the exit node's mesh-DNS service + DoH health (plan gateway-doh-dns) — null unless serving
     Engine.ControlRttStatus? Ping = null); // the control-link RTT from the heartbeat pongs (plan client-web-ui-server-ping) — null while idle or before the first pong
 
 /// <summary>The desktop client's traffic/drop statistics: samples the active session's counters once per second,
@@ -64,7 +63,7 @@ public sealed class StatsStore : IDisposable
 
     private sealed record StatsFile(int Version, StatsCumulative Cumulative, List<StatsSessionRecord> Sessions, List<StatsDrop> Drops);
 
-    private static readonly TrafficStats Zero = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static readonly TrafficStats Zero = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     private readonly object _gate = new();
     private readonly string _path;
@@ -76,7 +75,6 @@ public sealed class StatsStore : IDisposable
 
     private Func<TrafficStats?>? _counters; // the active session's node (null when idle) — set via SetCounterSource
     private Func<Engine.DnsObservationStatus?>? _dns; // the live DNS-observation status (null when idle) — set via SetDnsSource
-    private Func<Engine.GatewayDnsStatus?>? _gwDns; // the exit node's mesh-DNS service status (plan gateway-doh-dns) — set via SetGwDnsSource
     private Func<Engine.ControlRttStatus?>? _ping; // the control-link heartbeat RTT (null when idle) — set via SetPingSource
 
     // The speed window: a ring of (txBytes, rxBytes, clockMs) — one sample per tick.
@@ -146,15 +144,6 @@ public sealed class StatsStore : IDisposable
         lock (_gate)
         {
             _dns = dns;
-        }
-    }
-
-    /// <summary>The exit node's mesh-DNS service status (plan gateway-doh-dns) — null unless this session serves it. Called on the sampler thread.</summary>
-    public void SetGwDnsSource(Func<Engine.GatewayDnsStatus?> gwDns)
-    {
-        lock (_gate)
-        {
-            _gwDns = gwDns;
         }
     }
 
@@ -345,9 +334,8 @@ public sealed class StatsStore : IDisposable
                     s.MeshOnly); // plan mesh-only-mode: the live frame reports the session's effective mode (Engine.SessionInfo), not the current checkbox — a mid-session flip never rewrites it
             }
             var dns = _dns?.Invoke(); // the active session's DNS-observation status (null when idle) — verification indicators at 1 Hz
-            var gwDns = _gwDns?.Invoke(); // the exit node's mesh-DNS service + DoH health (plan gateway-doh-dns; null unless serving)
             var ping = _ping?.Invoke(); // the control-link heartbeat RTT (plan client-web-ui-server-ping; null while idle/before the first pong)
-            return new StatsSnapshot(txBps, rxBps, live, CumulativeLocked(), _drops.ToList(), _sessions.ToList(), dns, gwDns, ping);
+            return new StatsSnapshot(txBps, rxBps, live, CumulativeLocked(), _drops.ToList(), _sessions.ToList(), dns, ping);
         }
     }
 

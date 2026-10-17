@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using IdNet.Core.Dns;
 
 namespace IdNet.Core.Net;
 
@@ -8,15 +7,7 @@ namespace IdNet.Core.Net;
 /// asking the OS stub resolver (<c>127.0.0.53</c>, what macOS always fronts) — to the local resolver instead, without any
 /// resolv.conf surgery (mDNSResponder regenerates that file on network churn; a pf rule survives it).
 /// <para/>
-/// Loop avoidance is by SENDER, not by socket mark: Darwin has no SO_MARK, so this client's own forwards would look like
-/// apps' queries — except the forwarding resolver sends them from <see cref="DnsServer.UpstreamSource"/> (127.0.0.2), and
-/// the rule excludes exactly that sender. The stub daemon's OWN upstream queries go to REAL DNS (non-loopback destinations)
-/// and never match a loopback-destination rule, so they escape without any extra clause — the same traffic split as Linux'
-/// <c>! -d 127/8 RETURN</c>, reached differently.
-/// <para/>
-/// Only STUB hosts are supported: when /etc/resolv.conf lists real servers directly there is no sender to exclude (apps and
-/// this client's forwards share the interface address), so such a host would loop — refused by name, like v1 was for all of macOS.
-/// Installed while per-domain exit-routing rules are active; removed on disconnect and by crash recovery (<c>cleanup-routing</c>).
+/// Installed while direct-doh is active; removed on disconnect and by crash recovery (<c>cleanup-routing</c>).
 /// The rule/block builders are pure data (testable off-macOS); execution needs root and shells out to <c>pfctl</c>, reusing
 /// <see cref="MacNetConfig"/>'s run helpers.</summary>
 public static class PfDnsRedirect
@@ -28,11 +19,12 @@ public static class PfDnsRedirect
     internal const string MarkerEnd = "# idnet dns redirect end";
 
     /// <summary>The single rdr line for a local resolver on <paramref name="localPort"/> (exposed for tests). Captures exactly:
-    /// udp/tcp 53, destination in the loopback space (apps → stub), sender NOT this client's dedicated forward source.
-    /// Darwin's pf parser demands an explicit interface and family on standalone rdr rules (<c>on lo0 inet</c>) and negates
-    /// addresses with <c>!</c>, not the word <c>not</c> — a bare "rdr pass out proto … from not X" is a syntax error there.</summary>
+    /// udp/tcp 53, destination in the loopback space (apps → stub). The local resolver answers from its own (high, redirected-rule-own)
+    /// port and forwards foreign names over DoH — nothing of ours ever re-enters port 53, so no sender exclusion is needed.
+    /// Darwin's pf parser demands an explicit interface and family on standalone rdr rules (<c>on lo0 inet</c>) — a bare
+    /// "rdr pass out proto …" is a syntax error there.</summary>
     internal static string RuleLine(int localPort) =>
-        $"rdr pass on lo0 inet proto {{ udp, tcp }} from ! {DnsServer.UpstreamSource} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}";
+        $"rdr pass on lo0 inet proto {{ udp, tcp }} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}";
 
     /// <summary>The marker-delimited block as written into the pf config (exposed for tests).</summary>
     internal static string Block(int localPort) => $"{MarkerBegin}\n{RuleLine(localPort)}\n{MarkerEnd}\n";
@@ -96,27 +88,14 @@ public static class PfDnsRedirect
         return content + block;
     }
 
-    /// <summary>Refused-by-name gate (pure, so it is testable off-macOS): observation needs the host's stub resolver as upstream.
-    /// On a non-stub host apps and this client's own forwards share one sender address — with no SO_MARK to exclude by, every
-    /// forwarded query would bounce back into us.</summary>
-    internal static void Validate(int localPort, bool escapeNonLocal)
-    {
-        if (!escapeNonLocal)
-        {
-            throw new Exception("macOS system-DNS observation needs the host's stub resolver as upstream (127/8 in /etc/resolv.conf): without SO_MARK there is no way to tell this client's own forwards from apps' direct queries, so a non-stub macOS host would loop — per-domain exit routing observes nothing there");
-        }
-    }
-
-    /// <summary>Install the redirection (macOS, needs root). Throws with the failing command's stderr or message — the caller logs
-    /// and continues (the mesh stays up, the host keeps its own DNS), exactly like <see cref="DnsRedirect.Install"/>.</summary>
-    public static void Install(int localPort, bool escapeNonLocal = false)
+    /// <summary>Install the redirection (macOS, needs root). Throws with the failing command's stderr or message — the caller
+    /// degrades the session to system DNS, exactly like <see cref="DnsRedirect.Install"/>.</summary>
+    public static void Install(int localPort)
     {
         if (!OperatingSystem.IsMacOS())
         {
             throw new PlatformNotSupportedException("system DNS redirection on macOS needs pf — run it on a Mac");
         }
-
-        Validate(localPort, escapeNonLocal);
 
         var existing = File.Exists(PfConfPath) ? File.ReadAllText(PfConfPath) : "";
         File.WriteAllText(PfConfPath, BuildFileContent(existing, localPort)); // strip-first: converges over a stale/crashed run

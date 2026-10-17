@@ -14,7 +14,7 @@ namespace IdNet.Core.Coordination;
 /// broadcasts, whoami/relay on the shared UDP port, and presence reaping — for the ONE hosted network
 /// (<see cref="NetworkInfo.DefaultNetworkId"/>). A register naming any other network is refused: old
 /// created-network clients must re-import a config from the server web ui.</summary>
-public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDeviceDirectory, ITrafficRegistry, IDnsPolicyBroadcaster
+public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDeviceDirectory, ITrafficRegistry
 {
     // The one hosted network: PSK + members + allocator + leases.
     private sealed class Net(HostedNetwork info)
@@ -73,7 +73,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     // Registry state. Guarded by _gate for mutations that must be atomic w.r.t. broadcasts.
     private readonly object _gate = new();
     private Action<DeviceEvent>? _registryPresence; // INetworkRegistry.PresenceChanged subscribers (explicit interface event)
-    private readonly Func<DnsEndpoint?>? _dnsEndpoint; // -> the served DNS endpoint or null (plan server-controlled-dns); null = server serves no DNS
     private readonly Func<UpdateAnnouncement?>? _updateAnnouncement; // published client artifacts for self-update (plan client-auto-update), resolved per registration; null = nothing to announce — Registered.Update is omitted entirely
 
     public int TcpPort { get; private set; }
@@ -109,8 +108,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     public event Action<RegistrationRefused>? RegistrationRefused;
 
     /// <summary>Raised whenever the GATEWAY presence changes: registration (incl. re-registration, where the
-    /// overlay IP may have moved) or departure. The server wiring uses it to push a <see cref="DnsPolicy"/> update —
-    /// the served DNS endpoint IS the gateway's overlay IP (plan server-controlled-dns).</summary>
+    /// overlay IP may have moved) or departure. Kept as the extension seam for gateway-lifecycle consumers —
+    /// currently no subscriber (plan dns-two-mode-unification removed the DNS-endpoint push).</summary>
     public event Action? GatewayPresenceChanged;
 
     /// <summary>A connected mesh member.</summary>
@@ -126,8 +125,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         /// <c><name>.<networkId>.idnet</c> resolves.</summary>
         public string DirectoryName = "";
         public bool IsGateway = gateway;        // advertises internet exit for full-tunnel clients
-        public volatile bool ServesDns;         // serves mesh DNS on its overlay IP with DoH egress (plan gateway-doh-dns) — broadcast in the directory
-        public List<string>? LanSubnets;        // physical LAN CIDRs this exit node reaches (plan exit-node-lan-access): sanitized at registration, same authority as ServesDns — null for non-gateways and old clients
+        public List<string>? LanSubnets;        // physical LAN CIDRs this exit node reaches (plan exit-node-lan-access): sanitized at registration, same authority as IsGateway — null for non-gateways and old clients
         public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
         public Stream? ControlStream; // the member's MODE-AWARE stream (crypto-wrapped when stealth) — never write raw to ControlConn.GetStream(): broadcasts leaked plaintext into sealed sessions
@@ -208,9 +206,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// parsing — plan auto-server-address): a client's datagram source is by definition the public endpoint it
     /// dials, which the server's PublicAddress detector consumes. Cheap by design — filtering and dedupe live in
     /// the consumer. null = no observer (tests, the pre-feature wiring).</param>
-    /// <param name="dnsEndpoint">(plan server-controlled-dns) Resolves the DNS endpoint served to registering
-    /// members, or null when there is none. Stamped into <see cref="Registered.Dns"/> so the client can point its
-    /// resolvers at the mesh with no config. null = this server serves no DNS.</param>
     /// <param name="updateAnnouncement">(plan client-auto-update) Resolves the published-artifact announcement stamped
     /// into every <see cref="Registered.Update"/> reply — version + download BaseUrl + per-platform SHA-256, so clients
     /// can self-update from this server's public /downloads endpoint. Evaluated at EACH registration (not once at
@@ -220,7 +215,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="enableDataLink">(plan tcp-data-transport) Accept TCP data-links: hand out a fresh
     /// <see cref="Registered.DataToken"/> per registration and honour <see cref="DataLinkHello"/>. false reproduces a
     /// server predating the feature (no token, hellos refused) — clients then stay on UDP.</param>
-    public CoordinationServer(HostedNetwork network, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<DnsEndpoint?>? dnsEndpoint = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, bool enableDataLink = true)
+    public CoordinationServer(HostedNetwork network, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, bool enableDataLink = true)
     {
         if (!NetworkInfo.IsSafeLabel(network.Id))
         {
@@ -231,7 +226,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _clientLookup = clientLookup;
         _persistAssignedIp = persistAssignedIp;
         _endpointObserved = endpointObserved;
-        _dnsEndpoint = dnsEndpoint;
         _updateAnnouncement = updateAnnouncement;
         _enableDataLink = enableDataLink;
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
@@ -459,7 +453,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
             wasGateway = member.IsGateway;                                              // gateway advertisement may change
             member.IsGateway = reg.Gateway;
-            member.ServesDns = reg.Dns && reg.Gateway;                                  // plan gateway-doh-dns: same authority as IsGateway — and meaningless without it (old clients omit -> false)
             member.LanSubnets = SanitizeLanSubnets(reg);                                // plan exit-node-lan-access: advertised only while the gateway role is active; malformed entries are dropped, never fatal to registration
             if (!string.IsNullOrEmpty(reg.ClientVersion))
             {
@@ -476,7 +469,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             snapshot = net.Members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList();
         }
 
-        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Dns = _dnsEndpoint?.Invoke(), Update = _updateAnnouncement?.Invoke(), DataToken = dataToken }, ct).ConfigureAwait(false);
+        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Update = _updateAnnouncement?.Invoke(), DataToken = dataToken }, ct).ConfigureAwait(false);
 
         // Tell everyone else about the newcomer.
         Broadcast(new PeerJoined { Peer = ToEntry(net.Members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
@@ -488,7 +481,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
         if (reg.Gateway || wasGateway)
         {
-            GatewayPresenceChanged?.Invoke(); // the served endpoint IS the gateway's overlay IP — push a DNS policy update whenever its presence changes
+            GatewayPresenceChanged?.Invoke(); // gateway lifecycle extension point (no in-repo subscriber since dns-two-mode-unification)
         }
 
         return member;
@@ -585,8 +578,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _ = SafeSendAsync(to, new PunchHint { FromNodeIdHex = fromNodeId, Endpoints = eps });
     }
 
-    /// <summary>A client selected a preferred exit-node gateway. Store the preference and push a per-client DNS
-    /// policy update pointing at the chosen gateway's overlay IP (so DNS routes through the selected exit).</summary>
+    /// <summary>A client selected a preferred exit-node gateway. Store the preference — exit routing consults it.</summary>
     private void OnSelectGateway(Member member, SelectGateway sg)
     {
         lock (_gate)
@@ -595,29 +587,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         _diag?.Invoke($"gateway: {member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)]} selected preferred exit-node: {sg.NodeIdHex ?? "(auto)"}");
-
-        var dnsEp = _dnsEndpoint?.Invoke() ?? GatewayEndpointFor(sg.NodeIdHex);
-        _ = SafeSendAsync(member, new DnsPolicy { Dns = dnsEp });
-    }
-
-    /// <summary>The DNS endpoint of one gateway member: its overlay IP:53 — the single derivation of "where mesh DNS
-    /// lives" (the OnSelectGateway fallback and the server wiring's endpoint push both resolve through this). Only a
-    /// member advertising the DNS capability yields an endpoint: a gateway that never served mesh DNS (old build) or
-    /// withdrew it (a bind-failure degrade re-registers with Dns=false) must not leave a dangling <c>overlayIp:53</c>
-    /// behind — the resolver then returns null and the pushed policy drops consumers back to their local DoH.</summary>
-    public DnsEndpoint? GatewayEndpointFor(string? gatewayNodeIdHex)
-    {
-        if (string.IsNullOrEmpty(gatewayNodeIdHex))
-        {
-            return null;
-        }
-
-        lock (_gate)
-        {
-            return _net.Members.TryGetValue(gatewayNodeIdHex, out var gw) && gw.IsGateway && gw.ServesDns
-                ? new DnsEndpoint(gw.OverlayIp, 53)
-                : null;
-        }
     }
 
     // ---- Data plane (UDP): whoami + relay -------------------------------------------
@@ -919,14 +888,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         OverlayIp = m.OverlayIp,
         Hostname = m.Hostname ?? "",
         Gateway = m.IsGateway,
-        Dns = m.ServesDns, // plan gateway-doh-dns: the capability bit rides every directory broadcast
         LanSubnets = m.LanSubnets is { Count: > 0 } l ? [.. l] : null,                   // plan exit-node-lan-access: the advertised LANs ride every directory broadcast too; omitted when empty so old peers keep their exact wire shape
         ClientVersion = string.IsNullOrEmpty(m.ClientVersion) ? null : m.ClientVersion, // omitted on the wire when unknown (old client)
         Endpoints = m.ObservedUdp is null ? [] : [FromEp(m.ObservedUdp)],
     };
 
     /// <summary>Plan exit-node-lan-access: sanitize a LAN advertisement before it is stored and broadcast — accepted only while the
-    /// gateway role is active (same authority rule as <c>ServesDns</c>: a non-gateway never advertises, even with a list), and each
+    /// gateway role is active (same authority rule as <c>IsGateway</c>: a non-gateway never advertises, even with a list), and each
     /// entry must be an acceptable IPv4 CIDR per <see cref="LanCidr"/>. Malformed entries are DROPPED rather than rejecting the whole
     /// registration (a typo in one subnet must not take the exit service down); duplicates collapse to their canonical form.</summary>
     private static List<string>? SanitizeLanSubnets(Register reg)
@@ -1043,7 +1011,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         RaiseRegistryPresence(false, gone);
         if (gone.IsGateway)
         {
-            GatewayPresenceChanged?.Invoke(); // the endpoint is gone — push a null policy so clients drop the mesh DNS
+            GatewayPresenceChanged?.Invoke(); // gateway lifecycle extension point (no in-repo subscriber since dns-two-mode-unification)
         }
     }
 
@@ -1059,14 +1027,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         link?.Close();
     }
 
-    /// <summary>Sends one control message to every connected member (optionally skipping one). The
-    /// server-side wiring uses it to push <see cref="DnsPolicy"/> updates after a DNS settings change or a gateway
-    /// presence change (plan server-controlled-dns).</summary>
+    /// <summary>Sends one control message to every connected member (optionally skipping one).</summary>
     public void SendToAll(ControlMessage msg, string? except = null) => Broadcast(msg, except);
-
-    /// <summary>IDnsPolicyBroadcaster: the web layer's seam for pushing a DNS policy change to members without
-    /// depending on this concrete class.</summary>
-    public void SendDnsPolicy(DnsEndpoint? endpoint) => SendToAll(new DnsPolicy { Dns = endpoint });
 
     /// <summary>Force-remove a live member (client revocation, plan SPLIT T2): the normal departure path (lease,
     /// PeerLeft, presence events) plus an immediate close of the control connection, so the evicted device observes

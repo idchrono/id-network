@@ -32,7 +32,6 @@ public class UpdateAnnouncementTests
         Peers = [new PeerEntry { NodeIdHex = "ab" + new string('c', 30), PubKeyHex = "dd" + new string('e', 62), OverlayIp = "100.64.9.3", Hostname = "exit-node" }],
         ServerVersion = "2026.10.08.090000",
         Subnet = "100.65.2.0/24",
-        Dns = new DnsEndpoint("100.65.2.9", 53),
         Update = Announcement,
     };
 
@@ -83,8 +82,6 @@ public class UpdateAnnouncementTests
         public string? ServerVersion { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Subnet { get; init; }
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public DnsEndpoint? Dns { get; init; }
     }
 
     [Fact]
@@ -103,7 +100,6 @@ public class UpdateAnnouncementTests
         Assert.Equal("exit-node", legacy.Peers[0].Hostname);
         Assert.Equal("2026.10.08.090000", legacy.ServerVersion);
         Assert.Equal("100.65.2.0/24", legacy.Subnet);
-        Assert.Equal(new DnsEndpoint("100.65.2.9", 53), legacy.Dns);
 
         // And the same frame still round-trips through this build's framing (the new-client side of the pair).
         var back = Assert.IsType<Registered>(await RoundTripAsync(WithUpdate));

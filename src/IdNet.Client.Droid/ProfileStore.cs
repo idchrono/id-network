@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Android.Content;
+using IdNet.Core.Dns;
 
 namespace IdNet.Client.Droid;
 
@@ -42,15 +43,33 @@ public sealed record Profile
 /// without a key deserialize to its default.</summary>
 /// <param name="Transport">Data-plane transport for the next connect (plan tcp-data-transport): "udp" (default) or
 /// "tcp". A missing key, null or any other value means udp — read it through <see cref="EffectiveTransport"/>.</param>
-/// <param name="DnsMode">DNS handling for the next connect (plan client-dns-system-mode): "gateway" (default) steers the
-/// full tunnel's :53 to a Dns-capable exit node; "system" leaves lookups on the phone's own resolvers, not forwarded.
-/// A missing key, null or any other value means gateway — read it through <see cref="SteerDns"/>.</param>
-public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps, string? PreferredExitNodeId = null, string Transport = "udp", string DnsMode = "gateway")
+/// <param name="DnsMode">DNS handling for the next connect (plan dns-two-mode-unification): "direct-doh" answers the
+/// phone's DNS on the tunnel fd (zone names from the peer list, foreign names over DoH from the phone's own
+/// connection); "system" (default) leaves the phone's resolvers untouched. Old stored values ("gateway", anything
+/// unrecognized) read as "system" — read the mode through <see cref="EffectiveDnsMode"/>.</param>
+/// <param name="DohProvider">The DoH provider for direct-doh mode: a preset name (<see cref="DohProviders.PresetNames"/>)
+/// or an absolute http(s) URL. A never-set key reads as <see cref="DohProviders.DefaultPreset"/> — read it through
+/// <see cref="SafeDohProvider"/>.</param>
+public sealed record ConnectionSettings(bool FullTunnel, List<string> AllowedApps, string? PreferredExitNodeId = null,
+    string Transport = "udp", string DnsMode = "system", string? DohProvider = null)
 {
-    /// <summary>Whether full-tunnel :53 is steered at the exit node: false only for <see cref="DnsMode"/> "system"
-    /// (case/whitespace-insensitive), else true. Not persisted.</summary>
+    /// <summary>The normalized DNS mode: "direct-doh" only for that wire name (case/whitespace-insensitive); every
+    /// other value — including a stored "gateway" from the steering era — reads as "system"
+    /// (plan dns-two-mode-unification). Not persisted.</summary>
     [JsonIgnore]
-    public bool SteerDns => !string.Equals(DnsMode?.Trim(), "system", StringComparison.OrdinalIgnoreCase);
+    public string EffectiveDnsMode =>
+        string.Equals(DnsMode?.Trim(), "direct-doh", StringComparison.OrdinalIgnoreCase) ? "direct-doh" : "system";
+
+    /// <summary>Whether foreign names resolve over DoH from the phone's own connection (direct-doh mode), and the
+    /// tunnel fd answers the phone's DNS; false = "system" mode, the phone's resolvers left as-is. Not persisted.</summary>
+    [JsonIgnore]
+    public bool DohEnabled => EffectiveDnsMode == "direct-doh";
+
+    /// <summary>The normalized DoH provider for direct-doh mode: a preset name or an absolute http(s) URL (validated
+    /// through <see cref="DohProviders.Resolve"/>); null/blank/invalid reads as <see cref="DohProviders.DefaultPreset"/>.
+    /// Connect-time validation of a CUSTOM url happens before use — the service never sees a bad one. Not persisted.</summary>
+    [JsonIgnore]
+    public string SafeDohProvider => DohProviders.Resolve(DohProvider) ?? DohProviders.DefaultPreset;
 
     /// <summary>The normalized <see cref="Transport"/>: <see cref="IdNet.Core.Mesh.DataTransport.Tcp"/> only for "tcp"
     /// (case/whitespace-insensitive), else <see cref="IdNet.Core.Mesh.DataTransport.Udp"/>. Not persisted.</summary>
