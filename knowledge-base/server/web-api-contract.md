@@ -4,7 +4,7 @@ title: Web management API contract
 description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, and the embedded exit node's merged status fields.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-16T00:16:46Z }
+generated: { by: agent/opencode, at: 2026-10-17T16:39:57Z }
 sources:
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
@@ -249,7 +249,8 @@ Deletes the manifest entry and the file (exact entry only, no traversal). Unknow
 
 The published-client-artifact catalog (plan client-auto-update, write surface plan release-upload-web-ui). The
 read route answers from the **CURRENT** catalog snapshot (the shared `DownloadsState` holder), so a publish made
-through the write routes appears here — and on the public `/downloads` endpoint and the registration announcement —
+through the write routes appears here — and on the public `/downloads` endpoint, the per-registration self-update
+announcement seed, and every live client's control channel (`update-notify` push) —
 **without a server restart**. All three write routes answer `503` `"publishing is not wired on this server"` until a
 `ReleasePublisher` is wired (it is whenever `--dl` is on). The public `/downloads` port maps NO write route and stays
 read-only; the admin UI reaching these routes is loopback-bound (`ssh -L 8787:127.0.0.1:8787`).
@@ -304,7 +305,8 @@ the single-flight gate. Every rejection leaves catalog, manifest and `<dl-dir>` 
 ### DELETE /api/downloads/{version} — roll back a release (write)
 
 Drops `<dl-dir>/<version>/` and its manifest entry; `latest` is left untouched so the catalog's newest-surviving
-fallback re-announces the next-newest version to new registrations (the UI confirm dialog names it). Response `204`
+fallback re-announces the next-newest version to new registrations **and** live members (an `update-notify` push on
+the control channel — plan update-push-on-publish) (the UI confirm dialog names it). Response `204`
 empty. Bad stamp → `400`; version not published → `404`; the delete would remove the ONLY published release → `409`
 (≥1 must survive, or none when the catalog is already empty).
 

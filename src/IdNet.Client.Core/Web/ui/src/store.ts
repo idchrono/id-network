@@ -66,6 +66,9 @@ export interface Store {
   // overlay, and whether the SSE link has dropped since — the overlay ends when it comes back live after that drop.
   restarting: string | null;
   restartSawDown: boolean;
+
+  updateRev: number; // bumped on every SSE "update" frame (plan update-push-on-publish) — the Updates card refetches /api/update
+  // on it instead of waiting for its 10 s poll (the routingRev counter precedent, kept apart because updates are machine-wide, not per-profile)
 }
 
 export const LOG_CAP = 400; // app.js kept the last 400 lines
@@ -114,6 +117,7 @@ export function initStore(): Store {
     accessRules: [],
     restarting: null,
     restartSawDown: false,
+    updateRev: 0,
   };
 }
 
@@ -163,7 +167,9 @@ export type Action =
   | { type: "access-rules"; rules: AccessRule[] }
   // self-update restart overlay
   | { type: "restart-begin"; version: string }
-  | { type: "restart-dismiss" };
+  | { type: "restart-dismiss" }
+  // SSE "update" frame (plan update-push-on-publish): the service's observable state moved — bump updateRev so UpdatesCard refetches now
+  | { type: "update-changed" };
 
 export function reducer(s: Store, a: Action): Store {
   switch (a.type) {
@@ -317,6 +323,9 @@ export function reducer(s: Store, a: Action): Store {
       return { ...s, restarting: a.version, restartSawDown: false };
     case "restart-dismiss":
       return s.restarting ? { ...s, restarting: null, restartSawDown: false } : s;
+
+    case "update-changed": // SSE "update" frame — the card's fetch effect refetches /api/update on the rev bump (routingRev precedent)
+      return { ...s, updateRev: s.updateRev + 1 };
   }
 }
 

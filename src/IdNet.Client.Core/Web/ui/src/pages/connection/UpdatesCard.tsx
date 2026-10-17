@@ -8,17 +8,20 @@
 import { useEffect, useState } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
 import { useClient } from "../../client";
+import { useStore } from "../../store";
 import type { UpdateResponse } from "../../types";
 import Hint from "../../components/Hint";
 
 export default function UpdatesCard() {
   const { d, api, toast } = useClient();
+  const updateRev = useStore((s) => s.updateRev); // SSE "update" frame bumps it — refetch immediately (plan update-push-on-publish)
   const [u, setU] = useState<UpdateResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [savingAuto, setSavingAuto] = useState(false);
 
   useEffect(() => {
-    // the announcement arrives with registration — poll while open (silent like the access-rules poll), plus a refetch after every run
+    // the announcement arrives with registration — poll while open (silent like the access-rules poll), plus a refetch after every run;
+    // updateRev makes an SSE "update" frame trigger that pull right away, and the interval stays as fallback while SSE is down
     let dead = false;
     const pull = () => api<UpdateResponse>("/api/update").then((d) => !dead && setU(d)).catch(() => {});
     void pull();
@@ -27,7 +30,7 @@ export default function UpdatesCard() {
       dead = true;
       clearInterval(t);
     };
-  }, [api]);
+  }, [api, updateRev]);
 
   const setAuto = async (on: boolean) => {
     setSavingAuto(true);

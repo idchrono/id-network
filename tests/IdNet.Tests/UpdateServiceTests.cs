@@ -315,6 +315,44 @@ public class UpdateServiceTests
     }
 
     [Fact]
+    public async Task MeshNode_Applies_UpdateNotify_Pushes_With_Change_Only_Events()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(updateAnnouncement: () => Announcement); // seed the registration like a downloads-on server (plan update-push-on-publish)
+
+        var (tun, _) = LoopbackTun.CreatePair();
+        await using var node = fx.Node(tun);
+        var seen = new List<UpdateAnnouncement?>();
+        node.UpdateChanged += a => { lock (seen) { seen.Add(a); } };
+        await node.StartAsync(cts.Token);
+
+        // The registration seeds the announcement — one event.
+        await ControlClient.WaitUntilAsync(() => SameAnnouncement(node.Update, Announcement), cts.Token);
+        lock (seen) { Assert.Single(seen); }
+
+        // A live push of a new version moves Update and fires exactly once more…
+        var v2 = MakeAnnouncement("2098.06.01.120000", ("linux-x64", "11223344"), ("osx-arm64", "55667788")); // distinct content: different stamp AND hashes
+        fx.Server.SendToAll(new UpdateNotify { Announcement = v2 });
+        await ControlClient.WaitUntilAsync(() => SameAnnouncement(node.Update, v2), cts.Token);
+
+        // …a content-equal repeat (freshly deserialized instance — dedup is by content, not reference) stays silent…
+        fx.Server.SendToAll(new UpdateNotify { Announcement = MakeAnnouncement("2098.06.01.120000", ("linux-x64", "11223344"), ("osx-arm64", "55667788")) });
+        await Task.Delay(200, cts.Token); // quiet window: a no-op must not fire an event
+
+        // …and null (downloads switched off / latest deleted with nothing left) resets — exactly one more event.
+        fx.Server.SendToAll(new UpdateNotify());
+        await ControlClient.WaitUntilAsync(() => node.Update is null, cts.Token);
+
+        lock (seen)
+        {
+            Assert.Equal(3, seen.Count); // seed → v2 → null; the equal repeat contributed nothing
+            Assert.True(SameAnnouncement(seen[0], Announcement));
+            Assert.True(SameAnnouncement(seen[1], v2));
+            Assert.Null(seen[2]);
+        }
+    }
+
+    [Fact]
     public async Task MeshNode_Without_Announcements_Stays_Null_And_Silent()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -330,5 +368,87 @@ public class UpdateServiceTests
         await ControlClient.WaitUntilAsync(() => node.OverlayIp is not null, cts.Token);
         Assert.Null(node.Update);
         lock (seen) { Assert.Empty(seen); }
+    }
+
+    // ---- StateChanged (plan update-push-on-publish task 03): fires exactly on real snapshot transitions --------------
+
+    [Fact]
+    public void StateChanged_Fires_On_Offer_Landing_And_Reset_But_Not_On_No_Ops()
+    {
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
+        int fired = 0; // subscribe BEFORE acting — the event is raised synchronously on the calling thread, outside _gate (subscribers push SSE frames from it)
+        svc.StateChanged += () => fired++;
+
+        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa"))); // offer lands — a real transition…
+        Assert.Equal(1, fired);
+
+        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa"))); // …content-equal repeat (fresh instance): silent, cf. MeshNode.SetUpdate's dedup discipline
+        Assert.Equal(1, fired);
+
+        svc.Reset();                                                      // an offer stood — clearing it is a real transition…
+        Assert.Equal(2, fired);
+
+        svc.OnAnnouncement(null);                                         // …but repeated nulls over an idle service are silent…
+        svc.Reset();                                                      // …and so are repeated resets from the initial state
+        Assert.Equal(2, fired);
+    }
+
+    [Fact]
+    public void StateChanged_Silent_For_Equal_Stamp_And_Missing_Rid_From_Idle_But_Not_When_An_Offer_Is_Cleared()
+    {
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
+        int fired = 0; // subscribe BEFORE acting (cf. above): the event is raised synchronously on the calling thread, outside _gate
+        svc.StateChanged += () => fired++;
+
+        svc.OnAnnouncement(MakeAnnouncement(Current, ("linux-x64", "bb"))); // equal stamp from idle: the observable snapshot never moves — no event…
+        svc.OnAnnouncement(MakeAnnouncement(Newer, ("osx-arm64", "cc")));   // …same for an announcement with nothing for THIS RID (the monotonic LatestVersion is not part of the card's state line)
+        Assert.Equal(0, fired);
+
+        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa")));   // a real offer lands → one event…
+        Assert.Equal(1, fired);
+        svc.OnAnnouncement(MakeAnnouncement(Current, ("linux-x64", "bb"))); // …then the equal stamp arrives: UpdateAvailable → silently up-to-date IS a visible transition (the card's line changes) → one more
+        Assert.Equal(2, fired);
+    }
+
+    [Fact]
+    public async Task StateChanged_Fires_When_An_Error_Lands_And_A_Recovering_Download_Clears_It()
+    {
+        var payload = Payload();
+        bool serve = false; // flipped after the first failed run so the retry succeeds — both directions of an Error transition are exercised… (the server 404s until then)
+        using var server = new DownloadServer(_ => serve ? (200, payload) : (404, null));
+
+        var tempDir = Directory.CreateTempSubdirectory("idnet-update-test").FullName;
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            int fired = 0; // subscribe BEFORE acting (cf. above): the event is raised synchronously on the calling thread, outside _gate
+            svc.StateChanged += () => fired++;
+
+            svc.OnAnnouncement(new UpdateAnnouncement { Version = Newer, BaseUrl = server.BaseUrl, Artifacts = new Dictionary<string, string> { ["linux-x64"] = Sha(payload) } }); // offer lands → 1…
+            Assert.Equal(1, fired);
+
+            Assert.Null(await svc.DownloadAsync());                       // the fetch 404s — Error state is a real transition → 2…
+            Assert.Equal(UpdateService.Status.Error, svc.State);          // (sanity: the run really failed)
+            Assert.Equal(2, fired);
+
+            serve = true;                                                 // …the retry verifies and lands, clearing the error line → 3…
+            var staged = await svc.DownloadAsync();
+            try { Assert.NotNull(staged); }
+            finally
+            {
+                if (staged is not null && File.Exists(staged))
+                {
+                    File.Delete(staged);
+                }
+            }
+
+            Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // …the offer stands again with the artifact staged…
+            Assert.Equal(3, fired);
+
+            svc.OnAnnouncement(null);                                     // …and switching downloads off resets → 4; a repeat of that null stays silent
+            svc.OnAnnouncement(null);
+            Assert.Equal(4, fired);
+        }
+        finally { Directory.Delete(tempDir, true); }
     }
 }

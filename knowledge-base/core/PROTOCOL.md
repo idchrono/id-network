@@ -4,17 +4,20 @@ title: Wire protocol (v1) normative spec
 description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors.
 tags: [protocol, wire-format, spec]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-15T12:00:00Z }
+generated: { by: agent/opencode, at: 2026-10-17T16:39:57Z }
 sources:
   - id: control
     resource: src/IdNet.Core/Protocol/Control.cs
-    title: control messages incl. DataLinkHello / DataLinkAccepted / Registered.DataToken
+    title: control messages incl. DataLinkHello / DataLinkAccepted / Registered.DataToken / UpdateNotify
   - id: datalink-framing
     resource: src/IdNet.Core/Protocol/DataLinkFraming.cs
     title: binary data-link framing [u16 len][datagram]
   - id: vectors
     resource: tests/IdNet.Tests/ProtocolVectorsTests.cs
     title: golden vectors
+  - id: notify-framing
+    resource: tests/IdNet.Tests/UpdateNotifyFramingTests.cs
+    title: update-notify round-trip (with/without Announcement) + unknown-discriminator skip on a live stream
 ---
 
 # idnet wire protocol (v1) — normative spec for second implementations
@@ -28,7 +31,7 @@ Everything here is implemented in `src/IdNet.Core` (`Wire.cs`, `Noise.cs`, `Cryp
 
 ## Control plane (TCP)
 
-Framing: `[4-byte big-endian length][UTF-8 JSON]`, one polymorphic object per frame, discriminator property `"t"` written **first**. Unknown types must be ignored, not fatal. Types: `register` / `registered` / `rejected` (`{"t":"rejected","reason":"..."}` — server refuses the register (bad membership MAC), then closes; clients must surface it, never hang) / `peer-joined` / `peer-left` / `punch-req` / `punch-hint` / `ping` (node→server keepalive) — server replies to ping with a Pong on the same stream; any received frame refreshes liveness. A client waiting for `registered` must apply its own response timeout (~10 s) against silent servers. Optional version fields (`register.clientVersion`, `registered.serverVersion`, peer-entry `clientVersion`) carry each side's build stamp and are omitted when null — old peers/clients interoperate unchanged. The optional `registered.Update` field (`{"Version","BaseUrl","Artifacts":{platform→sha256}}`) announces client artifacts published on the server's public download endpoint for self-update; it is a FIELD, not a new message type (no discriminator change), omitted when the server has no published artifacts or downloads are disabled — old clients ignore unknown fields. Integrity: the per-platform SHA-256 map travels only over this authenticated channel while files come from the unauthenticated `baseUrl`, so a MITM can swap files but cannot forge their hashes. The optional `registered.DataToken` field (lowercase hex of 32 random bytes) announces that the server accepts a TCP data-link (see [TCP data-link](#tcp-data-link-optional-data-plane-transport)); `data-link` / `data-link-ok` are the two message types that open one.
+Framing: `[4-byte big-endian length][UTF-8 JSON]`, one polymorphic object per frame, discriminator property `"t"` written **first**. Unknown types must be ignored, not fatal. Types: `register` / `registered` / `rejected` (`{"t":"rejected","reason":"..."}` — server refuses the register (bad membership MAC), then closes; clients must surface it, never hang) / `peer-joined` / `peer-left` / `punch-req` / `punch-hint` / `update-notify` / `ping` (node→server keepalive) — server replies to ping with a Pong on the same stream; any received frame refreshes liveness. A client waiting for `registered` must apply its own response timeout (~10 s) against silent servers. Optional version fields (`register.clientVersion`, `registered.serverVersion`, peer-entry `clientVersion`) carry each side's build stamp and are omitted when null — old peers/clients interoperate unchanged. The optional `registered.Update` field (`{"Version","BaseUrl","Artifacts":{platform→sha256}}`) announces client artifacts published on the server's public download endpoint for self-update; it is a FIELD, not a new message type (no discriminator change), omitted when the server has no published artifacts or downloads are disabled — old clients ignore unknown fields. Integrity: the per-platform SHA-256 map travels only over this authenticated channel while files come from the unauthenticated `baseUrl`, so a MITM can swap files but cannot forge their hashes. When that announcement changes during a live session — catalog publish/delete reload, or a public-address change re-stamping `BaseUrl` — the server broadcasts `update-notify` (`{"t":"update-notify","Announcement":{…}}`; `Announcement` has exactly the shape of `registered.Update`, omitted when null); clients apply it through the same value-deduped path as their registration seed, and a missing/null `Announcement` clears any standing offer. Old readers skip the frame by the unknown-type rule above. The optional `registered.DataToken` field (lowercase hex of 32 random bytes) announces that the server accepts a TCP data-link (see [TCP data-link](#tcp-data-link-optional-data-plane-transport)); `data-link` / `data-link-ok` are the two message types that open one.
 
 Liveness contract: node sends `"t":"ping"` every 15 s of silence and treats the link dead after 60 s without any inbound frame; server evicts members silent >45 s (authoritative presence). Server closes all control connections on shutdown so clients observe EOF immediately.
 

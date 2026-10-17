@@ -19,7 +19,9 @@ _None open._
 
 ## Bugs
 
-_None open._
+| Name | Description | Blockers |
+|------|-------------|----------|
+| [Client notices a new version only after reconnecting](bugs/update-push-on-publish.md) | Push the update announcement to live sessions via a new `UpdateNotify` control frame (publish/delete/address-change), plus instant SSE refresh of the desktop Updates card. | Implemented, uncommitted; manual checks: live publish→connected-client detection, browser instant-card check, old-build skip diag on real hardware |
 
 ## Archive
 
