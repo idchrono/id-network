@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Principal;
 using System.Text.Json;
 using IdNet.Client.App;
 using IdNet.Client.Platform;
@@ -115,6 +116,23 @@ public class WinPlatformTests
     [Fact]
     public void Teardown_Dns_Redirection_Is_A_No_Op_Off_Windows_And_Never_Throws() =>
         Platform.TeardownDnsRedirect(); // best-effort by contract: no state file → nothing to do, on any platform
+
+    [Fact]
+    public void Is_Elevated_Agrees_With_The_Token_Predicate_Authority()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // the check is a Win32 token query
+        }
+
+        // The authority for "elevated": LocalSystem, or the token carries the Administrators role (UAC-filtered
+        // tokens do not — that is the point of the check). IsElevated must agree — this is what catches it
+        // drifting off TokenElevation again (a wrong TOKEN_INFORMATION_CLASS answered with an unrelated DWORD).
+        using var identity = WindowsIdentity.GetCurrent();
+        var expected = identity.IsSystem || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+
+        Assert.Equal(expected, IdNet.Client.Windows.WinPlatform.IsElevated());
+    }
 
     // ---- the shared web UI asks the platform what it can do ------------------------------------
 

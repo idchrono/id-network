@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Client.Updates;
@@ -290,12 +291,15 @@ public sealed class WinPlatform : IClientPlatform
 
     // ---- elevation check ---------------------------------------------------------------------------
 
-    /// <summary>True when the current token carries the elevated flag. A failure to even query the token is treated
-    /// as "not elevated" — the real Wintun call would fail with its own message anyway.</summary>
+    /// <summary>True when the current token carries the elevated flag (or belongs to LocalSystem, whose service
+    /// tokens are elevated by definition). A failure to even query the token is treated as "not elevated" — the real
+    /// Wintun call would fail with its own message anyway.</summary>
     internal static bool IsElevated()
     {
+        if (WindowsIdentity.GetCurrent().IsSystem) { return true; } // LocalSystem service tokens are elevated by definition — never route them through the query below
+
         const uint TokenQuery = 0x0008;   // TOKEN_QUERY (winnt.h)
-        const int TokenElevationClass = 12; // TokenElevation (winternl.h)
+        const int TokenElevationClass = 20; // TokenElevation (winnt.h) — the enum starts at 1: 12 is TokenSessionId, whose nonzero session id masqueraded as "elevated" for every interactive process and refused every session-0 service
 
         if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out var token))
         {

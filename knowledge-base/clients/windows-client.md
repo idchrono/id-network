@@ -206,6 +206,14 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   wireguard-windows' Go type (`uint8`) is the reference for what it really is.
 - **.NET 10 changed `NetworkInterface.Id` to a string** — any name→ifindex/LUID lookup through managed networking stopped
   working in that upgrade; read identity off the open Wintun handle instead (see [The TUN device](#the-tun-device-wintun)).
+- **`TokenElevation` is TOKEN_INFORMATION_CLASS 20, not 12** (`WinPlatform.IsElevated`, hit in production): the enum starts
+  at 1 (`TokenUser=1`), so class 12 is **TokenSessionId** — the elevation check spent its whole life testing "session id ≠ 0":
+  every interactive process (session ≥ 1) passed and the LocalSystem service (session 0) read as "not elevated" and refused
+  to create the TUN. Surfaced only when service mode started working for real. `WinPlatformTests.Is_Elevated_Agrees_With_The_Token_Predicate_Authority`
+  pins the predicate against the authoritative `WindowsPrincipal`/`IsSystem` check (and `IsElevated` short-circuits `IsSystem` —
+  service tokens are elevated by definition). Generalizable: an elevation predicate written at a desktop console can be
+  silently wrong for services — verify it against a second authority (and mind the neighbours: TokenElevationType=18,
+  TokenLinkedToken=19).
 
 ## MVP limits
 
