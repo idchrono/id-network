@@ -1,11 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-17
 updated: 2026-10-17
 ---
 
 # Client notices a new version only after reconnecting (push the update announcement)
+
+## Status: Completed (2026-10-17 — 3a3bcc8)
 
 ## Summary
 
@@ -106,7 +108,7 @@ sequenceDiagram
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-17 · **Commit:** uncommitted
+**Status:** completed · **Date:** 2026-10-17 · **Commit:** 3a3bcc8
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|

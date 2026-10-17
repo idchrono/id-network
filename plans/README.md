@@ -19,14 +19,13 @@ _None open._
 
 ## Bugs
 
-| Name | Description | Blockers |
-|------|-------------|----------|
-| [Client notices a new version only after reconnecting](bugs/update-push-on-publish.md) | Push the update announcement to live sessions via a new `UpdateNotify` control frame (publish/delete/address-change), plus instant SSE refresh of the desktop Updates card. | Implemented, uncommitted; manual checks: live publish→connected-client detection, browser instant-card check, old-build skip diag on real hardware |
+_None open._
 
 ## Archive
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Client notices a new version only after reconnecting](archive/bugs/update-push-on-publish.md) | bug | 2026-10-17 (3a3bcc8; live publish→connected-client detection, browser instant-card check and old-build skip diag on real hardware remain as deployment-time verification) |
 | [Cleanup dead code and legacy scripts, stabilize the current state](archive/tasks/cleanup-and-stabilize.md) | task | 2026-10-17 (80a1dbb; no remaining manual checks — operator confirmed live-host verification complete) |
 | [Windows: per-domain exit rules silently inert (DNS observation dead)](archive/bugs/windows-exit-rules-dns-observation.md) | bug | 2026-10-17 (operator verification on incident host irbis complete; implementation in 1b70af3) |
 | [Web UI: ping to the server (control-link RTT in StatusHero)](archive/features/client-web-ui-server-ping.md) | feature | 2026-10-16 (f9e4b66; remaining manual checks remain as deployment-time verification: live-browser badge check against a real server, static/index.html pairing commit) |
