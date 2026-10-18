@@ -42,7 +42,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [System-DNS redirection (IDNETDNS, Linux)](features/system-dns/dns-redirect.md) — Named iptables nat chain redirecting the host's DNS to the local resolver while `direct-doh` is active, with mark + overlay loop avoidance
 * [macOS system-DNS redirection (pf)](features/system-dns/pf-dns-redirect.md) — One pf rdr rule in a managed /etc/pf.conf block, installed while `direct-doh` is active (no sender exclusions needed — the resolver's only egress is DoH)
 * [Windows adapter-DNS override](features/system-dns/win-dns-override.md) — Every UP DNS-carrying adapter's list pointed at the resolver's actual loopback address via powershell `Set-DnsClientServerAddress`, installed while `direct-doh` is active; per-adapter snapshot/restore + state-file crash recovery (upstream capture is retired)
-* [Client DNS modes](features/system-dns/client-dns-modes.md) — Machine-wide `direct-doh` / `system` choice (Connection page's DNS card, stored in routing.json; default `system`): zone-only `*.idnet` resolver always up, DoH foreign-name forwarding + system-DNS redirect + provider pinning only in `direct-doh`, degrade-to-system on failure; the old tunnel-doh/gateway names read as `system`
+* [Client DNS modes](features/system-dns/client-dns-modes.md) — Machine-wide `direct-doh` / `system` choice (the web UI's **DNS** page, stored in routing.json; default `system`): zone-only `*.idnet` resolver always up, DoH foreign-name forwarding + system-DNS redirect + provider pinning only in `direct-doh`, degrade-to-system on failure; the old tunnel-doh/gateway names read as `system`
 
 ## Feature: client updates (`features/client-updates/`)
 

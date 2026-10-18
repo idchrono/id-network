@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Name | Description | Blockers |
+|------|-------------|----------|
+| [Client Web UI: separate "DNS" and "Updates" pages out of Connection](features/web-ui-dns-updates-pages.md) | Move the DNS and Updates cards from the Connection page into their own nav tabs (mesh-only shows a warning instead of hiding); implemented — manual browser pass + final tab order confirmation remain |
 
 ## Tasks
 

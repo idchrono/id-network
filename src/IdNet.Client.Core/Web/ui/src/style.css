@@ -308,14 +308,14 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 #navbar .dirty-dot { color: var(--warn); margin-left: 4px; }
 button.primary.dirty { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--accent-dim); }
 
-/* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Routing/Logs/Statistics are not in any selector, so they never see the grid ---- */
+/* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Routing/DNS/Updates/Logs/Statistics are not in any selector, so they never see the grid ---- */
 @media (min-width: 1200px) {
   /* two card columns on Connection & Firewall; minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. max-width lifts the old 900px cap so each column is usable, still centred via margin:auto */
   #page-connection.single.page, #page-firewall.single.page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); max-width: 1480px; align-items: start; }
   /* the hero spans both columns (it is a .card-block too) */
   #page-connection > #status-hero { grid-column: 1 / -1; }
   /* Exit Node / DNS / Updates flow into column 2 stacked; the profiles+connect card auto-fills column 1. Hidden panels (.hidden display:none !important, unmounted ones alike) create no cells ---- */
-  #page-connection > :is(#gateway-panel, #dns-card, #updates-card) { grid-column: 2; }
+  #page-connection > #gateway-panel { grid-column: 2; } /* plan web-ui-dns-updates-pages: only the exit panel remains after DNS/Updates moved out */
   /* sticky Connect (hoisted variant): the sub-bar under the hero pins to the viewport top while scrolling — panel background + navbar-style hairline so content scrolls cleanly underneath. z-index stays below modals (40), toasts (50) and the restart overlay (60). The header/nav are not fixed, so any positive offset would leave a peek-through band of moving content above the pinned bar; top: 0 pins flush ---- */
   #connect-bar { grid-column: 1 / -1; position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
 }

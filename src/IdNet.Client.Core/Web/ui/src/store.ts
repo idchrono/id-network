@@ -74,7 +74,7 @@ export interface Store {
 
 export const LOG_CAP = 400; // app.js kept the last 400 lines
 
-export const PAGES: readonly PageName[] = ["connection", "routing", "firewall", "statistics", "logs"];
+export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "firewall", "statistics", "updates", "logs"]; // nav order — plan web-ui-dns-updates-pages split DNS and Updates out of Connection
 
 // The Routing page's sub-tabs (plan dashboard redesign): view-only, mirrored into the hash as "#/routing/<sub>".
 // A bare "#/routing" means rules; an unknown sub is invalid like an unknown page.

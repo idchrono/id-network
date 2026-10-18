@@ -1,7 +1,7 @@
 // Wire shapes of the local REST/SSE surface (/api/*) as consumed by this UI. Ported 1:1 from what app.js read;
 // the server (C# anonymous objects) is the source of truth and none of these fields may be renamed here without a reason.
 
-export type PageName = "connection" | "routing" | "firewall" | "statistics" | "logs";
+export type PageName = "connection" | "dns" | "routing" | "firewall" | "statistics" | "updates" | "logs";
 
 export interface Profile {
   id: string;

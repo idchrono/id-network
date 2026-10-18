@@ -1,5 +1,5 @@
-// The Connection page's Updates card (plan client-auto-update): mirrors GET /api/update — this build's stamp, the
-// server's latest announced one, and a state line. Update runs POST /api/update/run (download → verify against the
+// The Updates page's card (plan client-auto-update; moved onto its own tab by plan web-ui-dns-updates-pages): mirrors GET
+// /api/update — this build's stamp, the server's latest announced one, and a state line. Update runs POST /api/update/run (download → verify against the
 // authenticated announcement hash → replace + restart) and is enabled only while an offer stands; an error toasts, a
 // success hands over to the shell's restart overlay (store `restarting`) until the new build answers the SSE link.
 // The auto-update checkbox persists via POST /api/update/settings — it writes ONLY update-settings.json; a CLI/env

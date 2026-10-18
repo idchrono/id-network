@@ -37,9 +37,11 @@ const { renders, ctxSeen, wrap, wrapSelf } = vi.hoisted(() => {
 });
 
 vi.mock("../pages/ConnectionPage", async (orig) => wrap("connection", await orig()));
+vi.mock("../pages/DnsPage", async (orig) => wrap("dns", await orig())); // plan web-ui-dns-updates-pages: the moved cards keep their isolation coverage in their new homes
 vi.mock("../pages/RoutingPage", async (orig) => wrap("routing", await orig()));
 vi.mock("../pages/FirewallPage", async (orig) => wrap("firewall", await orig()));
 vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig()));
+vi.mock("../pages/UpdatesPage", async (orig) => wrap("updates", await orig()));
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
 vi.mock("../pages/routing/ExitRulesEditor", async (orig) => wrapSelf("exitRules", await orig()));
 vi.mock("../pages/routing/CaptureTable", async (orig) => wrapSelf("capture", await orig()));
@@ -74,6 +76,8 @@ describe("render isolation", () => {
     expect(count("statistics")).toBeGreaterThan(0); // sanity: the frame did land
     expect(count("logs")).toBe(0);
     expect(count("firewall")).toBe(0);
+    expect(count("dns")).toBe(0); // plan web-ui-dns-updates-pages: a stats frame must not commit the two new pages either
+    expect(count("updates")).toBe(0);
   });
 
   it("a stats frame re-renders neither the exit-rules editor nor the capture table", async () => {
@@ -144,6 +148,8 @@ describe("render isolation", () => {
     expect(count("routing")).toBe(0);
     expect(count("connection")).toBe(0);
     expect(count("firewall")).toBe(0);
+    expect(count("dns")).toBe(0); // …same for the pages split out in plan web-ui-dns-updates-pages
+    expect(count("updates")).toBe(0);
     expect([...view.container.querySelectorAll("#log .log-line")].map((l) => l.textContent)).toEqual(["first", "second", "third"]);
   });
 

@@ -4,7 +4,7 @@ title: Client DNS modes (direct-doh / system)
 description: The two machine-wide choices for where a full-tunnel client's foreign-name lookups go — `system` (default; DNS forwarding off, the OS resolvers untouched) and `direct-doh` (DoH out the machine's own connection) — with the DoH provider pinned at connect as recursion guard, no plaintext fallback, and every DoH failure degrading this session to `system`.
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/opencode, at: 2026-10-18T18:09:07Z }
 sources:
   - id: plan
     resource: plans/features/dns-two-mode-unification.md
@@ -37,8 +37,8 @@ sources:
     resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
     title: dnsMode / dohProvider slots on GET/PUT /api/routing (strict PUT, removed names 400)
   - id: ui-dns-card
-    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/DnsCard.tsx
-    title: DNS card mode selector (2 items, system marked default), provider box shown for direct-doh only
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/dns/DnsCard.tsx
+    title: DNS page's card (own nav tab since plan web-ui-dns-updates-pages) — mode selector (2 items, system marked default), provider box shown for direct-doh only; under mesh-only it stays visible with an in-card warning instead of hiding
   - id: ui-utils
     resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
     title: dnsModeLineView — the Connection card's dns line labels (two entries)
@@ -59,7 +59,7 @@ sources:
 # Purpose
 
 Every full-tunnel desktop session (Linux, macOS, Windows) runs a loopback resolver that answers `*.idnet` from the mesh
-directory. The machine-wide **DNS mode** — one choice for every profile, configured on the web UI's Connection page (its own card) — decides
+directory. The machine-wide **DNS mode** — one choice for every profile, configured on the web UI's dedicated **DNS** page (plan web-ui-dns-updates-pages) — decides
 what happens to every other name, and whether system DNS is redirected through that resolver at all:
 
 | mode | local resolver | system DNS | foreign-name egress | provider sees |
@@ -99,7 +99,7 @@ removed name reads as `system` (the tolerant parse) and is rewritten on the next
   the keys) into routing.json once and never overwrites a configured value; a per-profile value that is a removed name
   migrates as `system`; profiles.json `DnsMode`/`DohProvider` keys are ignored on load and dropped on the next save.
 - **Provider table** — `DohProviders.Resolve(urlOrPreset)` (AdGuard = the *unfiltered* endpoint); the Android
-  provider picker and the desktop DNS card share it, so both accept the same values.
+  provider picker and the desktop DNS page's card share it, so both accept the same values.
 - **Wire names** — `ClientDnsModes.DirectDoh` / `System` (`"system"`); `TryParse` (strict, the API validation —
   anything else is null), `ParseOrDefault` (tolerant, stored files — removed names read as the default), `ToWire()`.
 - **API** — `GET/PUT /api/routing` carry the `dnsMode` + `dohProvider` slots: present sets, absent keeps. A removed or
@@ -108,7 +108,7 @@ removed name reads as `system` (the tolerant parse) and is rewritten on the next
 - **Engine input** — `ConnectParams.DnsMode` / `DohProvider`. `ConnectParams.DnsMode` defaults to `System` — callers
   that never choose keep the system's DNS untouched; `DesktopApp.RequestConnect` passes
   `Routing.DnsMode`/`Routing.DohProvider`.
-- **Applied at connect time** — no mid-session hot-swap; save on the Connection page (DNS card) and reconnect.
+- **Applied at connect time** — no mid-session hot-swap; save on the web UI's **DNS** page and reconnect. Under mesh-only ([mesh-only mode](../exit-routing/mesh-only-mode.md)) the card stays editable but steering is off until a full-tunnel connect.
 
 # Lifecycle
 
@@ -198,8 +198,8 @@ Android has no desktop-style redirect — its `direct-doh` is answered inside th
 
 The 1 Hz stats frame's `dns` object carries the fields above (`doH` = error-only DoH stats: count, last time, last
 message). The Connection card shows a `dns:` line (effective mode, provider, pinned IPs, resolver port, DoH errors —
-highlighted for a minute after the last one) and its **DNS** card holds the mode selector and the provider presets /
-custom URL (shown for `direct-doh` only) — one machine-wide choice for every profile. The selector offers exactly two
+highlighted for a minute after the last one) and the dedicated **DNS** page's card holds the mode selector and the provider presets /
+custom URL (shown for `direct-doh` only) — one machine-wide choice for every profile; under mesh-only it stays visible with an in-card warning ("DNS steering is inactive while Mesh Only") instead of hiding. The selector offers exactly two
 items: "Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)" and "DoH, direct — from
 this machine's own connection". A `system` session reports `dnsMode: "system"`, `dohProvider: null`, `dohPinned: []`,
 and its dns line reads `dns: system DNS (not forwarded)` with no provider/port suffix (`dnsModeLineView` adds the

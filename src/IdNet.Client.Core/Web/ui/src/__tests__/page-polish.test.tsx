@@ -1,6 +1,6 @@
 // Page polish: the sparkline's rateHistory ring, the firewall peer search/chips/sort helpers (and their persistence), the
 // gateway-status helper moved out of the Exit Node panel, the self-update restart overlay's transitions (reducer, the
-// 60 s fallback, the real App flow), the updates card's collapsed state summary, profile-row selection by keyboard and mouse,
+// 60 s fallback, the real App flow), the updates card's collapsed state summary, the DNS page card's mesh-only warning (plan web-ui-dns-updates-pages), profile-row selection by keyboard and mouse,
 // and the ConnectionCard row split (primary action vs stacked setting lines).
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
@@ -230,6 +230,35 @@ describe("updates card disclosure", () => {
     const { view } = await renderAuthed();
     await settle();
     expect(view.container.querySelector("#updates-card summary")?.textContent).toBe("update available v2.0");
+  });
+});
+
+describe("dns card on its own page", () => {
+  it("stays visible while Mesh Only with a warn-text note, editable and saveable; cards left #page-connection (plan web-ui-dns-updates-pages)", async () => {
+    stubServer({ "/api/routing": { fullTunnel: false, localSubnets: [], exitNodes: { default: "", rules: [] } } });
+    const { view } = await renderAuthed();
+    const root = view.container;
+
+    // the move itself: neither card renders under #page-connection anymore — both live on their own always-mounted pages
+    expect(root.querySelector("#page-connection #dns-card")).toBeNull();
+    expect(root.querySelector("#page-connection #updates-card")).toBeNull();
+    expect(root.querySelector("#page-dns #dns-card")).not.toBeNull();
+    expect(root.querySelector("#page-updates #updates-card")).not.toBeNull();
+
+    act(() => (root.querySelector('[data-page="dns"]') as HTMLButtonElement).click()); // open the DNS tab — mesh-only no longer hides anything…
+    const card = root.querySelector<HTMLElement>("#dns-card")!;
+    expect(card.classList.contains("hidden")).toBe(false); // …the self-hiding .hidden class is gone from the section itself…
+    expect(card.closest(".hidden")).toBeNull(); // …and nothing above it (its page) hides either
+
+    const warn = card.querySelector("p.warn-text"); // instead an explicit in-card warning names Mesh Only
+    expect(warn?.textContent).toContain("Mesh Only");
+    expect((root.querySelector("#save-dns") as HTMLButtonElement).disabled).toBe(false); // controls stay enabled — the values apply at the next full-tunnel connect
+  });
+
+  it("with full tunnel (the default) no mesh-only warning is rendered", async () => {
+    stubServer(); // /api/routing without a fullTunnel key reads as ON, like routing.json itself
+    const { view } = await renderAuthed();
+    expect(view.container.querySelector("#dns-card p.warn-text")).toBeNull();
   });
 });
 

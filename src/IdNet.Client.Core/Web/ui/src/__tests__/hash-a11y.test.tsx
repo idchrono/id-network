@@ -21,12 +21,16 @@ describe("hash routing", () => {
     expect(pageFromHash("#/routing/rules")).toBe("routing"); // the sub form parses to its page…
     expect(pageFromHash("#/routing/capture")).toBe("routing");
     expect(pageFromHash("#/logs")).toBe("logs");
+    expect(pageFromHash("#/dns")).toBe("dns"); // plan web-ui-dns-updates-pages: the two tabs split out of Connection parse like any page…
+    expect(pageFromHash("#/updates")).toBe("updates");
     expect(pageFromHash("")).toBeNull();
     expect(pageFromHash("#routing")).toBeNull();
     expect(pageFromHash("#/nope")).toBeNull();
     expect(pageFromHash("#/routing/bogus")).toBeNull(); // an unknown sub falls back like an unknown page does…
     expect(routingSubFromHash("#/routing/bogus")).toBe("rules"); // …and the view lands on the defaults
     expect(pageFromHash("#/connection/rules")).toBeNull(); // subs belong to routing only
+    expect(pageFromHash("#/dns/rules")).toBeNull(); // — and never for dns/updates either (plan web-ui-dns-updates-pages)
+    expect(pageFromHash("#/updates/logs")).toBeNull();
   });
 
   it("parses Routing's sub-tab; a bare or other hash means rules", () => {
@@ -60,6 +64,30 @@ describe("hash routing", () => {
     act(() => nav(root, "statistics").click());
     expect(location.hash).toBe("#/statistics");
     expect(nav(root, "statistics").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("renders seven tabs; clicking DNS/Updates switches the page and mirrors #/<page> (plan web-ui-dns-updates-pages)", async () => {
+    stubServer();
+    const { view } = await renderAuthed();
+    const root = view.container;
+    expect([...root.querySelectorAll("#navbar button")].map((b) => b.getAttribute("data-page"))).toEqual([
+      "connection",
+      "dns",
+      "routing",
+      "firewall",
+      "statistics",
+      "updates",
+      "logs",
+    ]);
+
+    act(() => nav(root, "dns").click());
+    expect(location.hash).toBe("#/dns"); // the hash mirrors the new tab…
+    expect(visiblePage(root)).toEqual(["page-dns"]); // …and exactly that page is visible — every other one stays mounted-but-hidden
+    expect(nav(root, "dns").getAttribute("aria-current")).toBe("page");
+
+    act(() => nav(root, "updates").click());
+    expect(location.hash).toBe("#/updates");
+    expect(visiblePage(root)).toEqual(["page-updates"]);
   });
 
   it("Back/Forward (hashchange) switches the tab; an unknown hash falls back to connection", async () => {

@@ -4,7 +4,7 @@ title: Mesh-only mode ("Full tunnel" checkbox)
 description: Machine-wide opt-out of full tunnel — the session joins the mesh with zero host footprint, peers reachable by overlay IP only; stored exit rules, DNS mode and observation wishes are ignored, and the choice applies at connect time only.
 tags: [client, tunnel, routing, dns, linux, macos, windows]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/opencode, at: 2026-10-18T18:09:07Z }
 sources:
   - id: plan
     resource: plans/features/mesh-only-mode.md
@@ -26,7 +26,10 @@ sources:
     title: StatsSessionLive.MeshOnly (appended optional slot)
   - id: ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/ConnectionPage.tsx
-    title: The checkbox, the hidden Exit Node panel / DNS card, the mode-pending note
+    title: The checkbox, the hidden Exit Node panel + dim hint, the mode-pending note (DNS settings moved to their own page)
+  - id: ui-dns-card
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/dns/DnsCard.tsx
+    title: DNS card on its own tab — under mesh-only it stays VISIBLE with an in-card warning instead of hiding (plan web-ui-dns-updates-pages)
   - id: ui-routing
     resource: src/IdNet.Client.Core/Web/ui/src/pages/RoutingPage.tsx
     title: Exit-rules/groups/observation controls disabled while mesh-only
@@ -92,10 +95,8 @@ platform check, endpoint resolution and any TUN creation — with exactly `mesh 
 
 - Connection page: the checkbox (`#full-tunnel-cb`) sits as one of two stacked `.conn-settings` lines in the card below the hoisted connect bar — an optimistic flip persisted
   via `PUT /api/routing {fullTunnel}`, reverted on failure, with a toast saying it applies at the next connect.
-- While the setting is OFF: the Exit Node panel and the DNS card hide (`display:none` — the stored gateway pick and DNS
-  mode are untouched, no auto-clear) with the dim hint "mesh only — internet, DNS and exit routing are untouched" in
-  their place, and the Routing page's exit-rules/groups/observation/capture controls disable with an equivalent hint
-  ("rules are kept, not applied") — flipping the box back on restores exactly what was configured.
+- While the setting is OFF: the Exit Node panel hides (`display:none` — the stored gateway pick untouched, no auto-clear) with the dim hint "mesh only — internet, DNS and exit routing are untouched" in its place, and the Routing page's exit-rules/groups/observation/capture controls disable with an equivalent hint ("rules are kept, not applied") — flipping the box back on restores exactly what was configured.
+- The DNS settings no longer sit under this panel: since plan web-ui-dns-updates-pages they live on their own **DNS** tab (`pages/dns/DnsCard.tsx`) and do NOT hide there while mesh-only is set — the card stays visible and editable with an in-card warning "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections." (the stored mode likewise untouched, applying at the next full-tunnel connect).
 - While connected AND the checkbox disagrees with the live session's mode, a note (`#mode-pending-note`) explains that
   the session keeps the mode it connected with and the new one applies at the next connect.
 

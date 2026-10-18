@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-18T06:46:22Z }
+generated: { by: agent/opencode, at: 2026-10-18T18:09:07Z }
 sources:
   - id: web-events-sse
     resource: src/IdNet.Client.Core/Web/EventsEndpoint.cs
@@ -17,7 +17,7 @@ sources:
     title: app shell, stable ClientCtx thunks, SSE wiring, reconnect banner / unsaved dot / restart overlay
   - id: web-ui-cards
     resource: src/IdNet.Client.Core/Web/ui/src/pages
-    title: thin pages composed of self-subscribing cards (pages/connection/*, pages/routing/*)
+    title: thin pages composed of self-subscribing cards (pages/connection/*, pages/dns/DnsCard.tsx, pages/routing/*, pages/updates/UpdatesCard.tsx — DNS and Updates moved onto their own tabs, plan web-ui-dns-updates-pages)
   - id: web-ui-status-hero
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/StatusHero.tsx
     title: status hero (chip row #chip-server/#hero-transport/#chip-mode, overlay IP line, exit line) + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers)
@@ -184,15 +184,18 @@ The SPA is a **single generated file** — `Web/static/index.html`, a React 19 +
 by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web/ui/`; it replaced the hand-written vanilla
 `app.js` + `style.css` in 2026-10 (a 1-for-1 behavior port that keeps every element id). It is served from **embedded resources**
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
-query parameter, which the UI consumes on load. The page splits into five views behind a nav bar — **Connection** (the status hero; below it the hoisted connect bar with `#profile-select` + the big Connect toggle (`#toggle`), then the card carrying profiles plus two stacked machine-wide setting lines — "Full tunnel" checkbox off = [mesh-only mode](../features/exit-routing/mesh-only-mode.md), applied at the next connect, and the `#transport-select` UDP | TCP selector, also next-connect; below that the machine-wide DNS egress card, and the Exit Node panel while connected; while mesh-only is SET
-the last two hide with a dim hint and the Routing page's exit-rules/observation controls disable, stored values kept), **Routing** (collapsed local-subnets / advertised-LANs sections above Rules | DNS observation | Capture sub-tabs — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
+query parameter, which the UI consumes on load. The page splits into seven views behind a nav bar — **Connection**, **DNS**, **Routing**, **Firewall**, **Statistics**, **Updates**, **Logs** (`store.ts` `PAGES`; plan web-ui-dns-updates-pages split the DNS and Updates cards out of Connection onto their own tabs) —
+**Connection** (the status hero; below it the hoisted connect bar with `#profile-select` + the big Connect toggle (`#toggle`), then the card carrying profiles plus two stacked machine-wide setting lines — "Full tunnel" checkbox off = [mesh-only mode](../features/exit-routing/mesh-only-mode.md), applied at the next connect, and the `#transport-select` UDP | TCP selector, also next-connect; below that the Exit Node panel while connected; while mesh-only is SET
+it hides with a dim hint and the Routing page's exit-rules/observation controls disable, stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable), **Routing** (collapsed local-subnets / advertised-LANs sections above Rules | DNS observation | Capture sub-tabs — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
 checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md)),
 **Statistics** (live speed/traffic counters with an rx/tx sparkline, the drop
-history, plus a "clear" button that resets the persistent journal) and **Logs** (follow/pause on scroll, substring filter,
+history, plus a "clear" button that resets the persistent journal), **Updates** (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`,
+`#page-updates`: the self-update card on its own tab — version state + Update button; its 10 s `/api/update` poll and SSE refetch keep running while hidden)
+and **Logs** (follow/pause on scroll, substring filter,
 warn/err line colouring, copy-all and a `.log` download). All views share one SSE stream, so log lines, stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
-navigation. At ≥1200px Connection and Firewall lay out as a two-column grid — the hero and connect bar span both columns,
-Exit Node / DNS card / Updates stack in column 2 — while Routing, Logs and Statistics keep one centred column (below that
+navigation. At ≥1200px Connection and Firewall lay out as a two-column grid — the hero and connect bar span both columns and
+only `#gateway-panel` (the Exit Node panel) is pinned to column 2 — while DNS, Routing, Logs, Statistics and Updates keep one centred column (below that
 width everything is single-column; `style.css` media block).
 
 ### SPA architecture (`Web/ui/src`)
@@ -216,7 +219,8 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   stacked `.conn-settings` lines ("Full tunnel" checkbox, transport selector), each with its ApplyBadge; `ProfilesTable` — rows
   clickable/keyboard-selectable through `hooks/useSelectProfile.ts`, edit/delete row actions are icon glyphs whose `title` +
   `aria-label` keep the words;
-  `ExitNodePanel`, `DnsCard`, `UpdatesCard`, `ProfileModal`, `ImportModal`) and `pages/routing/` (`LocalSubnetsCard` and
+   `ExitNodePanel`, `ProfileModal`, `ImportModal`); the DNS page (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx` — machine-wide egress, mesh-only warns in-card instead of hiding)
+   and the Updates page (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`) are their own thin compositions (plan web-ui-dns-updates-pages); `pages/routing/` has `LocalSubnetsCard` and
   `AdvertisedLansCard` — collapsed-by-default `<details>` sections whose summary shows the current count, stacked above the sub-tabs;
   `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`, `DnsObservationPanel`, `CaptureTable`). Card heads are unified under one
   `.net-head` pattern (title left, actions right).
@@ -248,8 +252,8 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   the last edit and outlines rows with a server-side pattern error inline (save stays enabled — the PUT remains the
   authority); the "test domain" field (`#exit-test-domain`) shows which rule and gateway would win plus the candidate list.
   The capture table badges families/members already covered by a rule ("ruled") and sorts by last-seen or count.
-- **URL-hash tabs.** The open page is mirrored into `location.hash` as `#/<page>` (`connection`, `routing`, `firewall`,
-  `statistics`, `logs` — `store.ts` `PAGES`/`pageFromHash`/`pageHash`): a reload reopens the same tab, Back/Forward switch
+- **URL-hash tabs.** The open page is mirrored into `location.hash` as `#/<page>` (`connection`, `dns`, `routing`, `firewall`,
+  `statistics`, `updates`, `logs` — `store.ts` `PAGES`/`pageFromHash`/`pageHash`): a reload reopens the same tab, Back/Forward switch
   tabs (`hashchange`), an unknown hash falls back to Connection, and the `?token=` strip and a re-entry after a 401 keep the
   tab. The active nav button carries `aria-current="page"`. Routing mirrors its sub-tab too — Rules | DNS observation | Capture
   as `#/routing/<sub>` (store field `routingSub`, view-only): the canonical hash omits the default, so bare `#/routing` and

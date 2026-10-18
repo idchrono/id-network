@@ -4,7 +4,7 @@ title: Client self-update & auto update
 description: How desktop + Android clients check for, verify and atomically install new builds — hashes from the authenticated control channel, manual Update button vs opt-in autoUpdate (default off); the tunnel comes back on every restart via the persisted desired connection state.
 tags: [client, updates, security]
 status: stable
-generated: { by: agent/nordrouter-qwen-qwen3.8-max, at: 2026-10-18T13:27:03Z }
+generated: { by: agent/opencode, at: 2026-10-18T18:09:07Z }
 sources:
   - id: service
     resource: src/IdNet.Client.Core/Updates/UpdateService.cs
@@ -39,6 +39,9 @@ sources:
   - id: win-platform
     resource: src/IdNet.Client.Windows/WinPlatform.cs
     title: the Windows platform layer — install write retry, restart plan (recovery self-ensure + self-stop), ExitSelfGracefully
+  - id: ui-updates-card
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/updates/UpdatesCard.tsx
+    title: The Updates page's card (own nav tab since plan web-ui-dns-updates-pages) — polls GET /api/update, refetches on the SSE "update" frame
 ---
 
 # Purpose
@@ -58,7 +61,7 @@ Plan update-push-on-publish: registration is only the **seed** — an already-co
 
 With downloads disabled there is no announcement provider and `PushUpdate` returns early on every event (startup behavior unchanged). On the client, `MeshNode` routes the frame through **the same `SetUpdate` as the registration seed** — deduped (`UpdateChanged`, hence a fresh offer pipeline, fires only when the value actually changed) with identical semantics; an omitted/null `Announcement` clears the offer (downloads switched off mid-session). Old clients skip the unknown discriminator untouched.
 
-The desktop web UI rides this too: every observable move of `UpdateService` state (offer landed / error set-cleared / reset — its `StateChanged` event, silent on content-equal announcements) pushes a named SSE **`update`** frame carrying the current `GET /api/update` snapshot over `/api/events`; the Updates card bumps its store counter (`updateRev`) and refetches immediately instead of waiting for its 10 s poll — which stays as fallback while SSE is down.
+The desktop web UI rides this too: every observable move of `UpdateService` state (offer landed / error set-cleared / reset — its `StateChanged` event, silent on content-equal announcements) pushes a named SSE **`update`** frame carrying the current `GET /api/update` snapshot over `/api/events`; the Updates page's card bumps its store counter (`updateRev`) and refetches immediately instead of waiting for its 10 s poll — which stays as fallback while SSE is down.
 
 # Update flow (desktop)
 
@@ -71,7 +74,7 @@ The desktop web UI rides this too: every observable move of `UpdateService` stat
 
 # Manual vs auto
 
-- **Manual:** the Connection page's Updates card polls `GET /api/update` (10 s interval; an SSE `update` frame triggers an immediate refetch with the poll as fallback — [Live push](#live-push-update-notify)) → `{ currentVersion, latestVersion?, state: "up-to-date"|"update-available"|"error", version?, url?, error?, autoUpdate }`; the Update button (enabled only on update-available) POSTs `/api/update/run`, which runs download→verify→install under a one-at-a-time gate — a repeat call while running gets an immediate 409. After a real install the response may never arrive: the process restarts, and the SPA reconnects to the new build.
+- **Manual:** the web UI's dedicated **Updates** page (`pages/updates/UpdatesCard.tsx`) polls `GET /api/update` (10 s interval; an SSE `update` frame triggers an immediate refetch with the poll as fallback — [Live push](#live-push-update-notify)) → `{ currentVersion, latestVersion?, state: "up-to-date"|"update-available"|"error", version?, url?, error?, autoUpdate }`; the Update button (enabled only on update-available) POSTs `/api/update/run`, which runs download→verify→install under a one-at-a-time gate — a repeat call while running gets an immediate 409. After a real install the response may never arrive: the process restarts, and the SPA reconnects to the new build.
 - **Auto (opt-in):** `autoUpdate` persisted at `~/.config/idnet/update-settings.json`, shape `{ "autoUpdate": false }` — 0600 + atomic tmp+move like its sibling stores; corrupt/absent file or key reads as OFF. The web toggle (`POST /api/update/settings { "autoUpdate": bool }`) writes **only this file**. For service installs: `--auto-update on|off` and env `IDNET_AUTO_UPDATE`; precedence for the EFFECTIVE value is **CLI flag > env > file**, resolved once at start-up — a deploy-time override visibly outvotes the UI without losing the flip on disk.
 - With auto ON, an arriving announcement offering something newer triggers the pipeline unattended (also when flipping the toggle ON over a live offer); every step logs to AppLog (download start/url, bytes + hash-ok, install target — Linux/macOS log the exact restart command, the Windows service needs none: it stops itself and the SCM recovery restarts it) and any failure settles in Error state **without touching the tunnel/session or exiting**. Retries come with the next announcement — a live `update-notify` push or a re-registration.
 

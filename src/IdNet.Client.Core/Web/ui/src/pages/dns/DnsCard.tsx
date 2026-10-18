@@ -1,15 +1,13 @@
-// The Connection page's DNS card (plan dns-two-mode-unification; still stored via /api/routing): machine-wide DNS egress.
+// The DNS page's card — moved out of the Connection page onto its own tab (plan web-ui-dns-updates-pages;
+// still stored via /api/routing): machine-wide DNS egress.
 // Form values are card-local drafts — synced from the store whenever it was re-fetched (routingRev), exactly the moments
 // app.js called renderDnsSettings(); a failed save leaves the draft untouched. While mesh-only is set (plan
-// mesh-only-mode) the card hides (.hidden) with the dim hint — the control ids stay in the DOM and the stored mode/provider
-// are untouched (no auto-clear); a mesh-only session never redirects DNS anyway. The system mode switches DNS handling
-// off entirely — it has no DoH provider, so the box hides.
+// mesh-only-mode) the card stays VISIBLE with an in-card warning: steering is inactive for that session; values are machine-wide and apply at the next full-tunnel connect — controls stay enabled, saving works. The system mode switches DNS handling off entirely — it has no DoH provider, so the box hides.
 import { useEffect, useState } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
 import { useClient } from "../../client";
 import { useRoutingPut } from "../../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../../store";
-import { MESH_ONLY_HINT } from "./meshOnly";
 import Hint from "../../components/Hint";
 
 const DNS_PRESETS = ["cloudflare", "google", "adguard"];
@@ -44,7 +42,7 @@ export default function DnsCard() {
 
   return (
     <>
-      <section className={"card-block" + (meshOnly ? " hidden" : "")} id="dns-card">
+      <section className="card-block" id="dns-card">
         {/* card-head unification: the .net-head pattern — title left, save right via .spacer */}
         <div className="net-head">
           <h2>
@@ -59,6 +57,8 @@ export default function DnsCard() {
             save
           </button>
         </div>
+        {/* plan web-ui-dns-updates-pages: no more self-hiding under mesh-only — the card stays editable, this line says why nothing happens now */}
+        {meshOnly && <p className="warn-text hint">DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections.</p>}
         <div className="field">
           <label htmlFor="dns-mode">DNS for foreign names</label>
           <select id="dns-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
@@ -95,7 +95,6 @@ export default function DnsCard() {
           DoH: lookups are attributed to this machine's IP at the provider; your ISP only sees TLS to it.
         </Hint>
       </section>
-      {meshOnly && <p className="dim hint">{MESH_ONLY_HINT}</p>}
     </>
   );
 }

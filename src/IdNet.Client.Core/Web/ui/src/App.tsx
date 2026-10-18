@@ -11,9 +11,11 @@ import { createApi } from "./api";
 import { ClientContext, type ClientCtx } from "./client";
 import Gate from "./pages/Gate";
 import ConnectionPage from "./pages/ConnectionPage";
+import DnsPage from "./pages/DnsPage";
 import RoutingPage from "./pages/RoutingPage";
 import FirewallPage from "./pages/FirewallPage";
 import StatisticsPage from "./pages/StatisticsPage";
+import UpdatesPage from "./pages/UpdatesPage";
 import LogsPage from "./pages/LogsPage";
 import Toasts, { useToasts } from "./components/Toasts";
 import { ConfirmProvider } from "./components/Confirm";
@@ -37,9 +39,11 @@ import { ALL_NODES, LOCAL_EXIT, canonicalizeExitRules, capturedFamilies, firstEn
 
 const NAV: { page: PageName; label: string }[] = [
   { page: "connection", label: "Connection" },
+  { page: "dns", label: "DNS" }, // plan web-ui-dns-updates-pages: DNS and Updates moved out of Connection onto their own tabs
   { page: "routing", label: "Routing" },
   { page: "firewall", label: "Firewall" },
   { page: "statistics", label: "Statistics" },
+  { page: "updates", label: "Updates" },
   { page: "logs", label: "Logs" },
 ];
 
@@ -498,9 +502,11 @@ export default function App() {
               <ReconnectBanner />
 
               <ConnectionPage hidden={s.page !== "connection"} />
+              <DnsPage hidden={s.page !== "dns"} />
               <RoutingPage hidden={s.page !== "routing"} />
               <FirewallPage hidden={s.page !== "firewall"} />
               <StatisticsPage hidden={s.page !== "statistics"} />
+              <UpdatesPage hidden={s.page !== "updates"} />
               <LogsPage hidden={s.page !== "logs"} />
 
               <Toasts toasts={toasts} onDismiss={dismissToast} />
