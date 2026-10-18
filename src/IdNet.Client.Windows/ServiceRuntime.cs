@@ -31,7 +31,8 @@ public static class ServiceRuntime
     private const uint ServiceControlPreshutdown = 0x0000000F;  // SERVICE_CONTROL_PRESHUTDOWN
 
     private const uint ServiceAcceptStop = 0x00000001;        // SERVICE_ACCEPT_STOP
-    private const uint ServiceAcceptShutdown = 0x00000002;    // SERVICE_ACCEPT_SHUTDOWN
+    private const uint ServiceAcceptPauseContinue = 0x00000002; // SERVICE_ACCEPT_PAUSE_CONTINUE — never accepted by this service; the constant exists only so the wrong value below can't silently come back
+    private const uint ServiceAcceptShutdown = 0x00000004;    // SERVICE_ACCEPT_SHUTDOWN — was 0x2 (= PAUSE_CONTINUE) until the 2026-10-18 live capture: the SCM's sc-query showed "PAUSABLE" and no SHUTDOWN, exposing the constant
     private const uint ServiceAcceptPreshutdown = 0x00000100; // SERVICE_ACCEPT_PRESHUTDOWN
 
     private const uint NoError = 0;                        // NO_ERROR — the control handler's success return
