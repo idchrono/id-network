@@ -246,6 +246,19 @@ public sealed class WinPlatform : IClientPlatform
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) // a rename-aside failure lands here too — nothing was moved yet, nothing to roll back
             {
+                // A leftover `<exe>.old` from a PREVIOUS press is cleared when possible; when it cannot be deleted, it
+                // is the running image itself (Windows locks a running image against delete) — the previous press put
+                // its bytes in place but never restarted. If the staged artifact is exactly what already sits at the
+                // install path (File.Copy preserved its timestamp), re-copying is both impossible and pointless: the
+                // correct completion is the restart below, so skip the copy entirely (plan windows-service-self-update-
+                // restart follow-up — the 2026-10-18 press whose every retry died on the occupied .old).
+                if (OldLeftoverLocked(target) && StagedBytesAreAlreadyInstalled(target, stagedFile))
+                {
+                    try { File.Delete(stagedFile); } catch { /* best effort — the staged bytes are redundant from here on */ }
+                    AppLog.Add("self-update: the previous update is already in place (its binary still runs from the parked <exe>.old) — restarting to complete the install");
+                    break;
+                }
+
                 if (attempt >= (WriteAttempts?.Invoke() ?? WriteAttemptBudget))
                 {
                     return SelfInstall.CannotWriteError(target, ex); // the unchanged actionable error — only after the final attempt
@@ -256,13 +269,44 @@ public sealed class WinPlatform : IClientPlatform
         }
 
         AppLog.Add($"self-update installed at {target}");
-        var plan = PlanSelfRestart(target, SelfInstall.OwnArguments(), (ServiceRunningProbe ?? IsClientWinServiceRunning)());
+        // The restart-plan decision: a service process KNOWS it is the service (ServiceRuntime.IsServiceMode, set by
+        // the --service dispatch) — its answer wins outright and the restart takes the SCM self-stop branch. The
+        // `sc.exe` probe stays for interactive runs only: its child spawn can fail under AV pressure at the worst
+        // moment and read as "not running" (the 2026-10-18 press: a running service was sent down the interactive
+        // branch, whose console-less ctrlc "exit" turned out to be a silent no-op — the process stayed alive and the
+        // restart never happened).
+        var plan = PlanSelfRestart(target, SelfInstall.OwnArguments(), ServiceRuntime.IsServiceMode || (ServiceRunningProbe ?? IsClientWinServiceRunning)());
         return (RestartRunner ?? RunRestartPlan)(plan); // the old instance exits itself as part of this — nothing must follow a successful call
     }
 
     private static void RollBack(string target, string old)
     {
         try { File.Move(old, target); } catch { /* best effort — but never leave the install path empty */ } // roll back: the old binary comes home
+    }
+
+    /// <summary>Best-effort clearing of a leftover `<exe>.old` from a previous press (plan windows-service-self-update-
+    /// restart follow-up): deletable → cleared, so the next rename-aside proceeds cleanly; undeletable → the running
+    /// process itself still executes that file (Windows locks a running image against delete). Never throws; returns
+    /// whether the leftover exists AND could not be deleted (the running-image case).</summary>
+    private static bool OldLeftoverLocked(string target)
+    {
+        var old = OldPathFor(target);
+        if (!File.Exists(old)) { return false; }
+        try { File.Delete(old); return false; }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { return true; }
+    }
+
+    /// <summary>Whether the staged artifact's bytes are already what sits at the install path: File.Copy preserves the
+    /// staged file's LastWriteTimeUtc, so equal length + timestamp (2 s slack for filesystem granularity) identifies
+    /// the "already installed, not restarted" case without reading a 55 MB binary. A mismatch falls through to the
+    /// ordinary retry — the lock may be an AV's rather than the running image's, and then the copy must still happen.
+    /// internal so the off-Windows tests pin the decision.</summary>
+    internal static bool StagedBytesAreAlreadyInstalled(string target, string stagedFile)
+    {
+        var installed = new FileInfo(target);
+        var staged = new FileInfo(stagedFile);
+        return installed.Length == staged.Length
+            && Math.Abs((installed.LastWriteTimeUtc - staged.LastWriteTimeUtc).TotalSeconds) < 2;
     }
 
     private static Task DefaultWriteRetryPause() => Task.Delay(WriteRetryPauseMilliseconds); // the production pause between write attempts
@@ -293,7 +337,7 @@ public sealed class WinPlatform : IClientPlatform
             }
             catch (Exception ex) { return $"installed, but could not start the new binary ({plan.Executable}): {ex.Message} — start it manually"; }
 
-            ExitSelfGracefully(); // our own Ctrl+C handler does the graceful teardown + exit (ClientHost); a console-less session falls back to the immediate self-kill
+            ExitSelfGracefully(); // with a console, our own Ctrl+C handler does the graceful teardown + exit (ClientHost); console-less (where the ctrlc call lies about succeeding) or a failed signal → the immediate self-kill
             return null; // installed + restart triggered — the old instance exits itself as part of this
         }
 
@@ -361,18 +405,35 @@ public sealed class WinPlatform : IClientPlatform
     private const uint CtrlCEvent = 0; // CTRL_C_EVENT (wincon.h)
 
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GenerateConsoleCtrlEvent(uint dwCtrlType, uint dwProcessGroupId); // group 0 = our own process group only — the relaunched child has no console and is unaffected
+    [DllImport("kernel32.dll")] private static extern IntPtr GetConsoleWindow(); // null unless this process owns a console — the reliable presence check, because the ctrlc call's own return value lies (see ExitSelfGracefully)
 
-    /// <summary>The interactive reexec branch's exit (Windows has no SIGTERM): signal CTRL_C through our own console so
-    /// the CancelKeyPress handler (ClientHost) runs the full graceful teardown + exit. When there is NO console to
-    /// signal through (e.g. a console-less interactive run started by a scheduler), kill this process immediately —
-    /// TerminateProcess, no finalizer pass — instead of Environment.Exit, whose finalizer pass is exactly what hung the
-    /// session-0 service in the incident (plan windows-service-self-update-restart). The service branch never calls
-    /// this any more: it self-stops through <see cref="ServiceRuntime.RequestRestart"/>.</summary>
-    private static void ExitSelfGracefully()
+    // ExitSelfGracefully seams (static, like ServiceRuntime's — the method itself is static): production keeps the real
+    // console probe / signal / kill; tests record the decisions without touching consoles or killing anything.
+    internal static Func<bool>? ConsolePresent { get; set; } // whether this process HAS a console (production: GetConsoleWindow() != IntPtr.Zero)
+    internal static Func<bool>? ConsoleSignal { get; set; }  // the CTRL_C signal attempt (production: GenerateConsoleCtrlEvent); tests record it instead of signalling anything
+    internal static Action? SelfKiller { get; set; }         // the immediate self-kill (production: Process.GetCurrentProcess().Kill()); tests record it instead of dying
+
+    /// <summary>The interactive reexec branch's exit (Windows has no SIGTERM): with a console, signal CTRL_C through it
+    /// so the CancelKeyPress handler (ClientHost) runs the full graceful teardown + exit. The console PRESENCE gates
+    /// the call — GenerateConsoleCtrlEvent answers TRUE even for a console-less process (measured 2026-10-18: a
+    /// console-less service context got ret=True with the signal going nowhere), so trusting its return value left a
+    /// service "exited" that never exited and turned the update restart into a silent no-op. Without a console (or
+    /// when the signal fails): kill this process immediately — TerminateProcess, no finalizer pass — instead of
+    /// Environment.Exit, whose finalizer pass is exactly what hung the session-0 service in the incident (plan
+    /// windows-service-self-update-restart). The service branch never calls this: it self-stops through
+    /// <see cref="ServiceRuntime.RequestRestart"/>.</summary>
+    internal static void ExitSelfGracefully()
     {
-        if (GenerateConsoleCtrlEvent(CtrlCEvent, 0)) { return; }
-        Process.GetCurrentProcess().Kill(); // immediate self-kill: no finalizer pass, no hang — nothing can follow a failed console signal
+        if ((ConsolePresent?.Invoke() ?? (GetConsoleWindow() != IntPtr.Zero))
+            && (ConsoleSignal?.Invoke() ?? GenerateConsoleCtrlEvent(CtrlCEvent, 0)))
+        {
+            return; // the console's own Ctrl+C handler owns the exit now (graceful teardown + exit)
+        }
+
+        (SelfKiller ?? KillSelf)(); // no console / failed signal → immediate self-kill: no finalizer pass, no hang — nothing can follow
     }
+
+    private static void KillSelf() => Process.GetCurrentProcess().Kill();
 
     // ---- elevation check ---------------------------------------------------------------------------
 

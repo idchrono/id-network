@@ -500,4 +500,194 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.False(File.Exists(WinPlatform.OldPathFor(exe))); // nothing parked aside either
         Assert.Null(plan);                                      // no restart was planned for a failed install
     }
+
+    // ---- plan windows-service-self-update-restart follow-up: the three defects the live 2026-10-18 press exposed ----
+
+    [Fact]
+    public async Task Win_Service_Mode_Takes_The_Self_Stop_Branch_Even_When_The_Probe_Says_Not_Running() // the probe's child spawn can fail under AV pressure and read as "not running" — a service process knows it is one (ServiceRuntime.IsServiceMode), so its answer wins outright
+    {
+        var exe = Path.Combine(_dir, "idnet-client-win.exe");
+        File.WriteAllBytes(exe, new byte[] { 1 });
+        var staged = Path.Combine(_dir, "staged");
+        File.WriteAllBytes(staged, new byte[] { 2, 3 });
+
+        var requested = new List<int>();
+        var ensured = new List<string>();
+        var platform = new WinPlatform
+        {
+            ExecutablePathProvider = () => exe,
+            ServiceRunningProbe = () => false, // the lying probe (a failed sc.exe spawn) — must NOT decide the branch in service mode
+            RecoveryActionsRunner = service => { ensured.Add(service); return true; },
+            RestartRequester = code => { requested.Add(code); return null; },
+        };
+
+        ServiceRuntime.IsServiceMode = true;
+        try
+        {
+            var err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+
+            Assert.Null(err); // null = "installed; the service restarts itself through the SCM"
+            Assert.Equal([ServiceRuntime.UpdateRestartExitCode], requested); // the self-stop ran DESPITE the probe's "not running"
+            Assert.Equal([WinPlatform.ServiceName], ensured);                // the recovery self-ensure ran first, as always
+            Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe));       // the install itself was untouched by any of this
+        }
+        finally { ServiceRuntime.IsServiceMode = false; } // the static outlives the test — never leak the service-mode mark into other tests
+    }
+
+    [Fact]
+    public async Task Win_Interactive_Run_Still_Follows_The_Probe_When_Not_In_Service_Mode() // the mode short-circuit only wins in service mode — an interactive run keeps probing sc.exe (the reexec branch is a desktop run's normal restart)
+    {
+        var exe = Path.Combine(_dir, "idnet-client-win.exe");
+        File.WriteAllBytes(exe, new byte[] { 1 });
+        var staged = Path.Combine(_dir, "staged");
+        File.WriteAllBytes(staged, new byte[] { 2, 3 });
+
+        SelfRestart? plan = null;
+        var platform = new WinPlatform
+        {
+            ExecutablePathProvider = () => exe,
+            ServiceRunningProbe = () => false, // not running → interactive relaunch, exactly as before the follow-up
+            RestartRunner = p => { plan = p; return null; },
+        };
+
+        var err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+
+        Assert.Null(err);
+        Assert.NotNull(plan);
+        Assert.False(plan!.ViaService);                          // the probe decided — the reexec branch
+        Assert.Equal(SelfInstall.OwnArguments(), plan.Args);
+        Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe));
+    }
+
+    [Fact]
+    public async Task Win_Occupied_Old_With_Already_Installed_Staged_Skips_The_Copy_And_Restarts() // the 2026-10-18 second press: .old IS the running image and the previous press's bytes are already on disk — the retry must stop copying and restart instead of dying on "cannot write"
+    {
+        if (!OperatingSystem.IsWindows()) { return; } // the lock injection is a Windows share-mode lock (the mechanics are OS-neutral; the injection is not)
+
+        var exe = Path.Combine(_dir, "idnet-client-win.exe");
+        File.WriteAllBytes(exe, new byte[] { 9, 9 }); // the PREVIOUS press's staged artifact, already installed but never brought up
+        File.SetLastWriteTimeUtc(exe, new DateTime(2026, 10, 18, 4, 4, 30, DateTimeKind.Utc)); // File.Copy preserved the staged file's timestamp at install time
+
+        var staged = Path.Combine(_dir, "staged");
+        File.WriteAllBytes(staged, new byte[] { 9, 9 }); // the server still offers the same build — the same bytes again
+        File.SetLastWriteTimeUtc(staged, new DateTime(2026, 10, 18, 4, 4, 30, DateTimeKind.Utc));
+
+        var old = WinPlatform.OldPathFor(exe);
+        File.WriteAllBytes(old, new byte[] { 1 }); // the binary the RUNNING process still executes — locked below
+
+        SelfRestart? plan = null;
+        var platform = new WinPlatform
+        {
+            ExecutablePathProvider = () => exe,
+            ServiceRunningProbe = () => false,
+            RestartRunner = p => { plan = p; return null; },
+            WriteAttempts = () => 1, // one attempt: the occupied-.old decision must happen inside the first catch, not after retries
+            WriteRetryPause = () => Task.CompletedTask,
+        };
+
+        string? err;
+        using (File.Open(old, FileMode.Open, FileAccess.Read, FileShare.None)) // the running image's own lock — the rename-aside cannot overwrite it, and neither can the cleanup delete
+        {
+            err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+        }
+
+        Assert.Null(err);                                          // "restart to complete the install" — not a write failure
+        Assert.Equal(new byte[] { 9, 9 }, File.ReadAllBytes(exe)); // the install path was NOT touched — its bytes were already the right ones
+        Assert.True(File.Exists(old));                             // the running image stayed parked where it is (it cannot be deleted, and nothing needed to)
+        Assert.False(File.Exists(staged));                         // the now-redundant staged artifact was cleaned up
+        Assert.NotNull(plan);                                      // ...and the flow went on to plan the restart
+    }
+
+    [Fact]
+    public async Task Win_Occupied_Old_With_Unrelated_Bytes_Keeps_The_Ordinary_Retry_And_Error() // a locked .old that does NOT match the staged artifact (e.g. an AV's lock, not the running image) must NOT trigger the restart-instead-of-copy shortcut — the ordinary retry and its final error stay
+    {
+        if (!OperatingSystem.IsWindows()) { return; } // same lock injection as above
+
+        var exe = Path.Combine(_dir, "idnet-client-win.exe");
+        File.WriteAllBytes(exe, new byte[] { 1 }); // the RUNNING binary — NOT the staged build
+        var staged = Path.Combine(_dir, "staged");
+        File.WriteAllBytes(staged, new byte[] { 2, 3 }); // a genuinely new build — different length, different timestamp
+
+        var old = WinPlatform.OldPathFor(exe);
+        File.WriteAllBytes(old, new byte[] { 7 }); // locked below — but its contents have nothing to do with the staged bytes
+
+        var pauses = 0;
+        SelfRestart? plan = null;
+        var platform = new WinPlatform
+        {
+            ExecutablePathProvider = () => exe,
+            ServiceRunningProbe = () => false,
+            RestartRunner = p => { plan = p; return null; },
+            WriteAttempts = () => 1,
+            WriteRetryPause = () => { pauses++; return Task.CompletedTask; },
+        };
+
+        string? err;
+        using (File.Open(old, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+        }
+
+        Assert.NotNull(err);
+        Assert.Contains("cannot write", err!);                  // the ordinary CannotWriteError contract...
+        Assert.Contains("/downloads", err);                     // ...unchanged
+        Assert.Equal(0, pauses);                                // a single exhausted attempt never paused
+        Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(exe)); // the binary is untouched (the copy never happened — correctly)
+        Assert.True(File.Exists(old));                          // the locked leftover stayed (nothing could delete it)
+        Assert.Null(plan);                                      // no restart was planned for a failed install
+    }
+
+    [Fact]
+    public void Win_Console_Less_Self_Exit_Skips_The_Ctrlc_Lie_And_Kills() // GenerateConsoleCtrlEvent answers TRUE for a console-less process (measured 2026-10-18: ret=True with the signal going nowhere) — the console PRESENCE must gate the call, never its return value
+    {
+        var killed = 0;
+        var signalled = 0;
+        WinPlatform.ConsolePresent = () => false;
+        WinPlatform.ConsoleSignal = () => { signalled++; return true; }; // even a "successful" ctrlc must not be reached without a console
+        WinPlatform.SelfKiller = () => killed++;
+        try
+        {
+            WinPlatform.ExitSelfGracefully();
+        }
+        finally { WinPlatform.ConsolePresent = WinPlatform.ConsoleSignal = WinPlatform.SelfKiller = null; }
+
+        Assert.Equal(0, signalled); // the lie was never asked
+        Assert.Equal(1, killed);    // the process dies by TerminateProcess instead
+    }
+
+    [Fact]
+    public void Win_Console_Self_Exit_Signals_Ctrlc_And_Does_Not_Kill() // with a console the signal path is the graceful one — ClientHost's CancelKeyPress handler owns the teardown + exit
+    {
+        var killed = 0;
+        var signalled = 0;
+        WinPlatform.ConsolePresent = () => true;
+        WinPlatform.ConsoleSignal = () => { signalled++; return true; };
+        WinPlatform.SelfKiller = () => killed++;
+        try
+        {
+            WinPlatform.ExitSelfGracefully();
+        }
+        finally { WinPlatform.ConsolePresent = WinPlatform.ConsoleSignal = WinPlatform.SelfKiller = null; }
+
+        Assert.Equal(1, signalled);
+        Assert.Equal(0, killed); // the console handler owns the exit — no kill
+    }
+
+    [Fact]
+    public void Win_Failed_Ctrlc_Signal_Falls_Back_To_The_Self_Kill() // a console that exists but refuses the signal (GenerateConsoleCtrlEvent false) → kill, never a silent no-op
+    {
+        var killed = 0;
+        var signalled = 0;
+        WinPlatform.ConsolePresent = () => true;
+        WinPlatform.ConsoleSignal = () => { signalled++; return false; };
+        WinPlatform.SelfKiller = () => killed++;
+        try
+        {
+            WinPlatform.ExitSelfGracefully();
+        }
+        finally { WinPlatform.ConsolePresent = WinPlatform.ConsoleSignal = WinPlatform.SelfKiller = null; }
+
+        Assert.Equal(1, signalled);
+        Assert.Equal(1, killed);
+    }
 }

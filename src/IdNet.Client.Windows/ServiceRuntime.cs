@@ -68,6 +68,7 @@ public static class ServiceRuntime
     /// terminal) → no fallback behavior: the clear refusal line on stderr and exit 1.</summary>
     public static int Run(string[] rawArgs, string usage)
     {
+        IsServiceMode = true; // the process was routed here as the service — the self-update's restart-plan decision reads this instead of probing (see the property's docs)
         _usage = usage;
         var entry = new ServiceTableEntry { ServiceName = WinPlatform.ServiceName, ServiceMain = Marshal.GetFunctionPointerForDelegate(MainThunk) };
         // The native side walks the table until a NULL-terminated entry — the second, all-default entry is the required terminator.
@@ -208,6 +209,15 @@ public static class ServiceRuntime
     /// (1066, specific 1) STOPPED shape.</summary>
     internal const int UpdateRestartExitCode = ErrorServiceSpecificError;
 
+    /// <summary>plan windows-service-self-update-restart (follow-up): whether THIS process entered the service through
+    /// <see cref="Run"/> — i.e. it IS the SCM service. The self-update's restart-plan decision reads it: a service
+    /// process knows what it is, so its restart always takes the SCM self-stop branch there; the `sc.exe` probe stays
+    /// for interactive runs only, because the probe's child spawn can fail under AV pressure at the worst moment and
+    /// read as "not running" (the 2026-10-18 press: a running service was sent down the interactive branch, whose
+    /// console-less ctrlc "exit" turned out to be a silent no-op — the process stayed alive and the restart never
+    /// happened). Set once by <see cref="Run"/>; tests flip it directly and <see cref="ResetForTests"/> clears it.</summary>
+    internal static bool IsServiceMode { get; set; }
+
     /// <summary>plan windows-service-self-update-restart: the watchdog's arming seam — the off-Windows tests install
     /// a recorder here to pin WHO arms and WHEN, never touching real timers (house test-seam style, cf.
     /// ArgsPathProvider). Production (null) arms the real one-shot timer.</summary>
@@ -316,6 +326,7 @@ public static class ServiceRuntime
         StopCts = new CancellationTokenSource();
         _restartRequested = false;
         _requestedExitCode = 0;
+        IsServiceMode = false; // a test that flipped the service-mode mark must not leak it into the next test's restart-plan decision
         lock (WatchdogGate)
         {
             _watchdogEpoch++;
