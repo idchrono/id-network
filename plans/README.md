@@ -15,7 +15,9 @@ _None open._
 
 ## Tasks
 
-_None open._
+| Item | Kind | Description | Blockers |
+|------|------|-------------|----------|
+| [Client Web UI: dashboard redesign (de-overload, desktop-only)](tasks/client-web-ui-dashboard-redesign.md) | task | Content diet + design tokens + Routing sub-tabs / wide-screen grid to remove the overloaded feel of the client web UI. Implemented 2026-10-18 — manual browser pass remains. | Manual visual checks (see plan Implementation Result → Manual checks remaining) |
 
 ## Bugs
 

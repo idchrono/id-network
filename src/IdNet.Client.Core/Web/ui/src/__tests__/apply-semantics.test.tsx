@@ -183,7 +183,12 @@ describe("in the app", () => {
     expect(badgesIn(c.querySelector("#advertised-lans-card"))).toEqual(["re-register"]); // Advertised LANs
     expect(badgesIn(c.querySelector("#auto-update-toggle")?.closest("label"))).toEqual(["live"]); // auto-update
     expect(c.querySelectorAll(".apply-badge")).toHaveLength(9); // nothing else carries one
-    expect(c.querySelector('[data-apply="next-connect"]')?.textContent).toBe("next connect");
+    const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
+    for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
+      // icon-only badge: the kind words survive as the accessible name, not as a visible text chip
+      expect(b.getAttribute("aria-label")).toBe("applies: " + PHRASE[b.getAttribute("data-apply")!]);
+      expect(b.querySelector("svg")).not.toBeNull();
+    }
   });
 
   it("saving DNS while connected shows the banner on every page; a new session clears it", async () => {

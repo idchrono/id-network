@@ -1,14 +1,14 @@
-// The tab in location.hash (parse, initial load, nav writes, Back/Forward, ?token= stripping, re-entry keeps the tab),
-// plus the accessibility sweep: every form control on every page and in every modal has a label or aria-label, every
-// <table> sits in a TableWrap, and the active nav button carries aria-current="page".
+// The tab in location.hash (parse, initial load, nav writes, Back/Forward — Routing's sub-tabs included), the capture
+// poll's visibility keying, plus the accessibility sweep: every form control on every page and in every modal has a label or aria-label, every <table> sits in a TableWrap, and the active nav button carries aria-current="page".
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { initStore, pageFromHash } from "../store";
+import { initStore, pageFromHash, routingSubFromHash } from "../store";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   history.replaceState(null, "", "/");
 });
 
@@ -16,19 +16,36 @@ const visiblePage = (root: HTMLElement) => [...root.querySelectorAll(".page")].f
 const nav = (root: HTMLElement, page: string) => root.querySelector(`[data-page="${page}"]`) as HTMLButtonElement;
 
 describe("hash routing", () => {
-  it("parses #/<page> and rejects anything else", () => {
+  it("parses #/<page> and the optional Routing sub-tab, rejecting anything else", () => {
     expect(pageFromHash("#/routing")).toBe("routing");
+    expect(pageFromHash("#/routing/rules")).toBe("routing"); // the sub form parses to its page…
+    expect(pageFromHash("#/routing/capture")).toBe("routing");
     expect(pageFromHash("#/logs")).toBe("logs");
     expect(pageFromHash("")).toBeNull();
     expect(pageFromHash("#routing")).toBeNull();
     expect(pageFromHash("#/nope")).toBeNull();
+    expect(pageFromHash("#/routing/bogus")).toBeNull(); // an unknown sub falls back like an unknown page does…
+    expect(routingSubFromHash("#/routing/bogus")).toBe("rules"); // …and the view lands on the defaults
+    expect(pageFromHash("#/connection/rules")).toBeNull(); // subs belong to routing only
   });
 
-  it("initStore reads the hash, falling back to connection", () => {
+  it("parses Routing's sub-tab; a bare or other hash means rules", () => {
+    expect(routingSubFromHash("#/routing/capture")).toBe("capture");
+    expect(routingSubFromHash("#/routing/dns")).toBe("dns");
+    expect(routingSubFromHash("#/routing/rules")).toBe("rules");
+    expect(routingSubFromHash("#/routing")).toBe("rules"); // bare → default, no rewrite needed
+    expect(routingSubFromHash("#/connection")).toBe("rules");
+  });
+
+  it("initStore reads the hash (page and sub-tab), falling back to connection", () => {
     history.replaceState(null, "", "/#/firewall");
     expect(initStore().page).toBe("firewall");
     history.replaceState(null, "", "/#/bogus");
     expect(initStore().page).toBe("connection");
+    history.replaceState(null, "", "/#/routing/capture"); // a reload of the sub-tab URL reopens it (AC: Back/Forward + reload)
+    const s = initStore();
+    expect(s.page).toBe("routing");
+    expect(s.routingSub).toBe("capture");
   });
 
   it("a reload of #/routing opens Routing; nav writes the hash and marks aria-current", async () => {
@@ -87,6 +104,98 @@ describe("hash routing", () => {
     await waitFor(() => expect(root.querySelector("#app")).not.toBeNull());
     expect(visiblePage(root)).toEqual(["page-firewall"]);
   });
+
+  it("Routing sub-tabs: switching toggles .hidden on the panels, drafts survive, Back/Forward walks subs", async () => {
+    stubServer();
+    history.replaceState(null, "", "/#/routing"); // bare → rules is the default sub-tab…
+    const { view } = await renderAuthed();
+    const root = view.container;
+    expect(location.hash).toBe("#/routing"); // …and stays in that canonical form (no rewrite to "#/routing/rules")
+    const panel = (sub: string) => root.querySelector(`[data-routing-panel="${sub}"]`) as HTMLElement;
+    const tab = (sub: string) => root.querySelector<HTMLButtonElement>(`[data-routing-sub="${sub}"]`)!;
+    expect(panel("rules").classList.contains("hidden")).toBe(false); // exactly one visible surface at a time…
+    expect(panel("dns").classList.contains("hidden")).toBe(true); // …the others mounted-but-hidden, ids queryable
+    expect(panel("capture").classList.contains("hidden")).toBe(true);
+
+    act(() => tab("capture").click());
+    expect(location.hash).toBe("#/routing/capture"); // the hash mirrors the sub-tab (Back can walk it)
+    expect(panel("rules").classList.contains("hidden")).toBe(true);
+    expect(panel("dns").classList.contains("hidden")).toBe(true);
+    expect(panel("capture").classList.contains("hidden")).toBe(false);
+    expect(tab("capture").getAttribute("aria-selected")).toBe("true"); // segmented control semantics on the active tab
+
+    fireEvent.change(root.querySelector("#capture-filter")!, { target: { value: "example" } }); // a component-local draft…
+    act(() => tab("rules").click());
+    expect(location.hash).toBe("#/routing"); // leaving back to the default sub restores the bare form
+    act(() => (root.querySelector('[data-page="connection"]') as HTMLButtonElement).click()); // …and survives even a page switch — nothing unmounts
+    act(() => nav(root, "routing").click());
+    expect((root.querySelector("#capture-filter") as HTMLInputElement).value).toBe("example");
+
+    act(() => {
+      history.replaceState(null, "", "/#/routing/dns"); // Back/Forward (or a hand-edited hash) switches the sub-tab…
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(panel("dns").classList.contains("hidden")).toBe(false);
+    expect(tab("dns").getAttribute("aria-selected")).toBe("true");
+
+    act(() => {
+      history.replaceState(null, "", "/#/routing/bogus"); // …an unknown sub falls back like an unknown page does today
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(visiblePage(root)).toEqual(["page-connection"]);
+  });
+
+  it("a reload of #/routing/capture reopens Capture", async () => {
+    stubServer();
+    history.replaceState(null, "", "/#/routing/capture"); // initStore seeds page+routingSub from the hash…
+    const { view } = await renderAuthed();
+    expect(location.hash).toBe("#/routing/capture"); // …and the write-back effect agrees — no rewrite to rules
+    expect(view.container.querySelector('[data-routing-panel="capture"]')!.classList.contains("hidden")).toBe(false);
+  });
+
+  it("polls /api/domains only while routing+capture is visible", async () => {
+    const fetchMock = stubServer();
+    // timer bookkeeping so "stops when hidden" is proven without waiting for a real ~2 s tick: the poll's interval must
+    // be created on activation and cleared by the effect cleanup on leaving — call counts alone can't see that. The spy
+    // goes on globalThis (where module code resolves setInterval/clearInterval) so creation and clearing share handles.
+    const delays: Record<string, number> = {};
+    const cleared: string[] = [];
+    const realSet = setInterval; // captured before the spy — passthrough to the genuine timer for observation only
+    const realClear = clearInterval;
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: TimerHandler, ms?: number): number => {
+      const h = realSet(fn, ms);
+      delays[String(h)] = ms ?? 0;
+      return h;
+    }) as typeof globalThis.setInterval);
+    vi.spyOn(globalThis, "clearInterval").mockImplementation(((h?: ReturnType<typeof setInterval>) => {
+      if (h !== undefined) cleared.push(String(h));
+      realClear(h);
+    }) as typeof globalThis.clearInterval);
+
+    history.replaceState(null, "", "/#/routing"); // the rules sub-tab: capture is mounted but hidden…
+    const { view } = await renderAuthed();
+    const root = view.container;
+    const domainsCalls = () => fetchMock.mock.calls.filter(([path]) => path === "/api/domains").length;
+    const active2s = () => Object.keys(delays).filter((h) => delays[h] === 2000 && !cleared.includes(h));
+
+    expect(domainsCalls()).toBe(0); // …no fetch…
+    expect(active2s()).toEqual([]); // …and no interval armed either (the perf win of the re-keying)
+
+    act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="capture"]')!.click());
+    await settle();
+    expect(domainsCalls()).toBeGreaterThan(0); // Capture visible → immediate poll…
+    const handles = active2s();
+    expect(handles).toHaveLength(1); // …plus exactly one running ~2 s interval
+
+    act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="rules"]')!.click());
+    await settle();
+    for (const h of handles) expect(cleared).toContain(h); // leaving clears exactly that interval — no background polling
+
+    const before = domainsCalls();
+    act(() => nav(root, "connection").click());
+    await settle();
+    expect(domainsCalls()).toBe(before); // other pages fetch nothing either
+  });
 });
 
 describe("accessibility sweep", () => {
@@ -105,6 +214,9 @@ describe("accessibility sweep", () => {
     const { view } = await renderAuthed();
     const root = view.container;
     act(() => nav(root, "routing").click());
+    // the capture poll now keys off the Capture sub-tab (not just Routing), so open it to feed #capture-table — every id
+    // stays queryable regardless because all three panels remain mounted under .hidden
+    act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="capture"]')!.click());
     await settle();
     // sanity: the dynamic rows exist, so their controls are part of the sweep
     expect(root.querySelectorAll("#exit-rules .er-pattern").length).toBe(2);

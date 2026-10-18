@@ -44,11 +44,12 @@ export default function DnsCard() {
 
   return (
     <>
-      <section className={"card-block" + (meshOnly ? " hidden" : "")}>
-        <h2>
-          DNS <ApplyBadge kind="next-connect" />
-        </h2>
+      <section className={"card-block" + (meshOnly ? " hidden" : "")} id="dns-card">
+        {/* card-head unification: the .net-head pattern — title left, save right via .spacer */}
         <div className="net-head">
+          <h2>
+            DNS <ApplyBadge kind="next-connect" />
+          </h2>
           <span className="dim">
             Where foreign-name lookups go while connected — one machine-wide choice for every profile (<code>*.idnet</code>{" "}
             always resolves from the mesh)

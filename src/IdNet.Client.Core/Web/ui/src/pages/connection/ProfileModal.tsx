@@ -48,10 +48,9 @@ export default function ProfileModal({ existing, onClose }: { existing?: Profile
         <input id="f-name" value={name} onChange={(e) => setName(e.target.value)} />
       </div>
       <div className="field">
-        <label htmlFor="f-host">
-          server host <span className="dim">(IPv4 or DNS name)</span>
-        </label>
-        <input id="f-host" value={host} onChange={(e) => setHost(e.target.value)} />
+        {/* content diet: label parentheticals became placeholders — visible text stays a short label */}
+        <label htmlFor="f-host">server host</label>
+        <input id="f-host" placeholder="IPv4 address or DNS name" value={host} onChange={(e) => setHost(e.target.value)} />
       </div>
       <div className="field field-row">
         <div>
@@ -64,13 +63,11 @@ export default function ProfileModal({ existing, onClose }: { existing?: Profile
         </div>
       </div>
       <div className="field">
-        <label htmlFor="f-psk">
-          network PSK <span className="dim">(hex — from the server or an imported config)</span>
-        </label>
+        <label htmlFor="f-psk">network PSK</label>
         <input
           id="f-psk"
           value={psk}
-          placeholder={existing && existing.nodeKeyHex ? "(imported — unchanged)" : ""}
+          placeholder={existing && existing.nodeKeyHex ? "(imported — unchanged)" : "hex key copied from the server"}
           onChange={(e) => setPsk(e.target.value)}
         />
       </div>

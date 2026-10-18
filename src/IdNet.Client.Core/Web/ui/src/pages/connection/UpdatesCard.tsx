@@ -4,7 +4,8 @@
 // success hands over to the shell's restart overlay (store `restarting`) until the new build answers the SSE link.
 // The auto-update checkbox persists via POST /api/update/settings — it writes ONLY update-settings.json; a CLI/env
 // override (--auto-update / IDNET_AUTO_UPDATE, service installs) still wins at runtime, so the poll may show a value
-// different from the last flip while one stands (documented precedence: flag > env > file).
+// different from the last flip while one stands (documented precedence: flag > env > file). Content diet: the body is
+// collapsed behind a one-line state summary; the 10 s poll stays mounted regardless of open/closed.
 import { useEffect, useState } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
 import { useClient } from "../../client";
@@ -65,36 +66,46 @@ export default function UpdatesCard() {
     stateLine =
       u.state === "update-available" ? `update available — v${u.version}` : u.state === "error" ? u.error || "the last update run failed" : "up to date";
   }
+  // content diet: the collapsed <summary> shows just this plain-string state line (no nested markup) from the polled offer
+  const summaryLine = !u ? "updates: checking…" : available ? `update available v${u.version}` : u.state === "error" ? "updates: last run failed — open for details" : "updates: up to date";
 
   return (
     <section className="card-block" id="updates-card">
-      <h2>Updates</h2>
+      {/* card-head unification: the .net-head pattern (the collapsed body's own row below already splits info left / action right) */}
       <div className="net-head">
-        <span className="dim mono">
-          this build v{u?.currentVersion || "?"} · server latest {u?.latestVersion ? "v" + u.latestVersion : "unknown"}
-        </span>
+        <h2>Updates</h2>
         <span className="spacer"></span>
-        <button id="run-update" className="primary" disabled={!available || busy} onClick={() => void runUpdate()}>
-          {busy ? "updating…" : "update"}
-        </button>
       </div>
-      <p id="update-state" className={"mono" + (u?.state === "error" ? " warn-text" : " dim")}>
-        {stateLine}
-      </p>
-      <label htmlFor="auto-update-toggle">
-        <input
-          id="auto-update-toggle"
-          type="checkbox"
-          checked={!!u?.autoUpdate}
-          disabled={!u || savingAuto}
-          onChange={(e) => void setAuto(e.target.checked)}
-        />{" "}
-        auto-update — apply new versions without asking (off by default; --auto-update / IDNET_AUTO_UPDATE override this file){" "}
-        <ApplyBadge kind="live" />
-      </label>
-      <Hint>
-        Updates are announced over the authenticated control channel and downloaded from the server's public /downloads endpoint; every artifact is verified against its announcement SHA-256 before it replaces this binary, then the client restarts itself.
-      </Hint>
+      {/* content diet: the body collapses behind the state summary; a closed <details> keeps its children in the DOM, so every id below stays queryable and the poll effect above runs regardless of open/closed */}
+      <details>
+        <summary>{summaryLine}</summary>
+        <div className="net-head">
+          <span className="dim mono">
+            this build v{u?.currentVersion || "?"} · server latest {u?.latestVersion ? "v" + u.latestVersion : "unknown"}
+          </span>
+          <span className="spacer"></span>
+          <button id="run-update" className="primary" disabled={!available || busy} onClick={() => void runUpdate()}>
+            {busy ? "updating…" : "update"}
+          </button>
+        </div>
+        <p id="update-state" className={"mono" + (u?.state === "error" ? " warn-text" : " dim")}>
+          {stateLine}
+        </p>
+        <label htmlFor="auto-update-toggle">
+          <input
+            id="auto-update-toggle"
+            type="checkbox"
+            checked={!!u?.autoUpdate}
+            disabled={!u || savingAuto}
+            onChange={(e) => void setAuto(e.target.checked)}
+          />{" "}
+          auto-update — apply new versions without asking (off by default; --auto-update / IDNET_AUTO_UPDATE override this file){" "}
+          <ApplyBadge kind="live" />
+        </label>
+        <Hint>
+          Updates are announced over the authenticated control channel and downloaded from the server's public /downloads endpoint; every artifact is verified against its announcement SHA-256 before it replaces this binary, then the client restarts itself.
+        </Hint>
+      </details>
     </section>
   );
 }

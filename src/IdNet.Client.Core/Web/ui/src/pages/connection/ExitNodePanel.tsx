@@ -1,6 +1,7 @@
 // The Connection page's Exit Node panel: pick the exit-node that unmatched traffic follows — or this device itself
-// (plan local-exit-node). Shown only while connected.
+// (plan local-exit-node). Shown only while connected. The full explanation lives in a collapsed Hint, not inline.
 import { LocalExitOption } from "../../components/GatewayOptions";
+import Hint from "../../components/Hint";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import { LOCAL_EXIT, gatewayStatusLine, localExitSupported } from "../../utils";
@@ -27,12 +28,11 @@ export default function ExitNodePanel() {
           dim hint in its place — the stored exit-node pick is untouched */}
       {panelVisible && !meshOnlySet && (
         <section className="card-block" id="gateway-panel">
-          <h2>Exit Node</h2>
+          {/* card-head unification: the .net-head pattern — title left (was a legacy uppercase h2), actions right via .spacer */}
           <div className="net-head">
-            <span className="dim">
-              Select which exit-node to route traffic through — or this device itself (own internet). Per-domain rules take
-              precedence; unmatched traffic follows this pick
-            </span>
+            <h2>Exit Node</h2>
+            {/* content diet: one-line label; the full explanation moved into the Hint at the bottom of the card */}
+            <span className="dim">the exit unmatched traffic follows</span>
             <span className="spacer"></span>
           </div>
           <div className="conn-row">
@@ -63,6 +63,7 @@ export default function ExitNodePanel() {
               no exit-nodes in the mesh right now — traffic can still go out via this device's own internet.
             </p>
           )}
+          <Hint>Select which exit-node to route traffic through — or this device itself (own internet). Per-domain rules take precedence; unmatched traffic follows this pick.</Hint>
         </section>
       )}
       {meshOnlySet && <p className="dim hint">{MESH_ONLY_HINT}</p>}

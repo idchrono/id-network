@@ -39,34 +39,39 @@ export default function AdvertisedLansCard() {
   return (
     <section id="advertised-lans-card" className={"card-block" + (s.exitNode ? "" : " hidden")}>
       {/* a non-exit device never advertises — don't offer the field at all */}
-      <h2>
-        Advertised LANs <ApplyBadge kind="re-register" />
-      </h2>
-      <div className="net-head">
-        <span className="dim">
-          CIDRs this device's exit node can reach — other mesh devices route to them through here (plan:
-          exit-node-lan-access)
-        </span>
-        <span className="spacer"></span>
-        <button id="save-advertised-subnets" className="primary" onClick={() => void save()}>
-          save
-        </button>
-      </div>
-      <input
-        id="advertised-subnets"
-        aria-label="advertised LANs (comma-separated CIDRs)"
-        placeholder="192.168.50.0/24, 10.10.0.0/16"
-        spellCheck="false"
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-      />
-      <Hint>
-        Comma-separated CIDRs of the physical networks behind this machine (its LAN, a second NIC's network…). While
-        this device runs as an exit node they are announced in the mesh directory at registration, and peers send
-        traffic for those subnets here — longest prefix wins when several gateways advertise. A change takes effect on
-        the next re-registration; stored locally (<code>~/.config/idnet/routing.json</code>). Hosts inside them must be
-        addressed by IP (their DNS names do not resolve through the mesh in v1).
-      </Hint>
+      {/* collapsed by default: the summary shows the current state; a closed <details> keeps every id below queryable (UpdatesCard precedent) */}
+      <details>
+        <summary>{`advertised LANs: ${s.advertisedSubnets.length}`}</summary>
+        {/* card-head unification: the .net-head pattern — title left, save right via .spacer */}
+        <div className="net-head">
+          <h2>
+            Advertised LANs <ApplyBadge kind="re-register" />
+          </h2>
+          <span className="dim">
+            CIDRs this device's exit node can reach — other mesh devices route to them through here (plan:
+            exit-node-lan-access)
+          </span>
+          <span className="spacer"></span>
+          <button id="save-advertised-subnets" className="primary" onClick={() => void save()}>
+            save
+          </button>
+        </div>
+        <input
+          id="advertised-subnets"
+          aria-label="advertised LANs (comma-separated CIDRs)"
+          placeholder="192.168.50.0/24, 10.10.0.0/16"
+          spellCheck="false"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <Hint>
+          Comma-separated CIDRs of the physical networks behind this machine (its LAN, a second NIC's network…). While
+          this device runs as an exit node they are announced in the mesh directory at registration, and peers send
+          traffic for those subnets here — longest prefix wins when several gateways advertise. A change takes effect on
+          the next re-registration; stored locally (<code>~/.config/idnet/routing.json</code>). Hosts inside them must be
+          addressed by IP (their DNS names do not resolve through the mesh in v1).
+        </Hint>
+      </details>
     </section>
   );
 }

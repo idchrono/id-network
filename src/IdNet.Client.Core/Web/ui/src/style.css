@@ -10,14 +10,19 @@
   --accent-dim: #2c5c46;
   --warn: #e0b34c;
   --err: #e06c5c;
-  --err-dim: #6e3230; /* the active Disconnect button, the block badge's border */
-  --warn-dim: #6b5626; /* next-connect badge + reconnect banner borders */
+  --err-dim: #6e3230; /* the active Disconnect button */
+  --warn-dim: #6b5626; /* reconnect banner border (badges lost theirs in the calm palette pass) */
   --on-accent: #08130d; /* text on a filled accent background */
   --on-err: #140806; /* text on a filled err background */
   --tx: #5ca7e0; /* the sparkline's ↑ line (↓ uses --accent) */
   --backdrop: rgba(5, 8, 11, .7);
   --shadow: rgba(0, 0, 0, .4);
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  /* spacing / type / card metrics (plan client-web-ui-dashboard-redesign): scheme-independent — the light block below needs no mirror of these */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; /* spacing scale */
+  --fs-sm: 11px; --fs-md: 13px; --fs-lg: 15px; --fs-xl: 20px;            /* type ramp — today's 11/13/15/20 px usages */
+  --r-card: 8px;                                                          /* card corner radius (.card-block) */
 }
 
 /* the light theme: the same variables, so every rule below follows the OS setting */
@@ -93,23 +98,33 @@ input.check { width: auto; }
 /* ---- layout ---- */
 header {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--panel);
+  padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); background: var(--panel);
 }
-.header-right { display: flex; align-items: center; gap: 12px; }
+.header-right { display: flex; align-items: center; gap: var(--s3); }
 .conn { font-size: 12px; }
 .conn.ok { color: var(--accent); }
 .conn.bad { color: var(--warn); }
 
-#navbar { display: flex; gap: 2px; padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
-#navbar button { position: relative; border: none; border-radius: 0; background: transparent; color: var(--dim); font-size: 13px; padding: 9px 12px; }
+#navbar { display: flex; gap: var(--s1); padding: 0 var(--s4); background: var(--panel); border-bottom: 1px solid var(--line); }
+#navbar button { position: relative; border: none; border-radius: 0; background: transparent; color: var(--dim); font-size: var(--fs-md); padding: var(--s2) var(--s3); }
 #navbar button:hover { color: var(--text); }
 #navbar button.active { color: var(--accent); }
 #navbar button.active::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; background: var(--accent); }
 
-.single { display: flex; flex-direction: column; gap: 16px; padding: 18px; max-width: 900px; margin: 0 auto; }
-.card-block { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; min-width: 0; }
+/* Routing sub-tabs — segmented control inside the card, same visual language as #navbar buttons (active = accent + underline) */
+.subtabs { display: flex; gap: var(--s1); border-bottom: 1px solid var(--line); margin-bottom: var(--s3); }
+.subtabs button { position: relative; border: none; background: transparent; color: var(--dim); font-size: var(--fs-md); padding: var(--s2) var(--s3); }
+.subtabs button:hover { color: var(--text); }
+.subtabs button.active { color: var(--accent); }
+.subtabs button.active::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; background: var(--accent); }
 
-.conn-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+.single { display: flex; flex-direction: column; gap: 16px; padding: 18px; max-width: 900px; margin: 0 auto; }
+.card-block { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--s3) var(--s4); min-width: 0; }
+
+.conn-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; } /* still used by the Exit Node panel */
+.conn-primary { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); } /* THE primary action row: profile picker + big Connect toggle (sticky target) */
+.conn-settings { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s3); } /* machine-wide settings as stacked lines, below the primary row */
+.conn-setting { display: flex; align-items: center; gap: var(--s2); width: max-content; } /* one labelled setting line: control + text + ApplyBadge */
 .checkline { display: flex; align-items: center; gap: 7px; margin: 4px 0 10px; }
 #summary { margin: 2px 0; font-size: 12.5px; }
 #dns-provider-url { margin-top: 6px; }
@@ -129,14 +144,16 @@ details.hint[open] summary { margin-bottom: 4px; }
 .panel-box .toggle-line { margin-bottom: 10px; }
 
 /* ---- status hero (top of the Connection page) ---- */
-.hero-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.hero-head { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
 .hero-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; background: var(--dim); }
 .hero-dot.connected { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
 .hero-dot.connecting { background: var(--warn); }
 .hero-dot.error { background: var(--err); }
-.status.hero-state { font-size: 20px; font-weight: 600; margin: 0; }
-.hero-rates { font-size: 14px; }
-.hero-line { margin: 4px 0 0; font-size: 13px; }
+.status.hero-state { font-size: var(--fs-xl); font-weight: 600; margin: 0; }
+.hero-rates { font-size: 14px; } /* off the ramp (between --fs-md and --fs-lg) — left as-is */
+.hero-line { margin: var(--s1) 0 0; font-size: var(--fs-md); }
+/* fact chips under the hero head (server · transport · mode) — each its own element, replacing the old glued #summary string */
+.chips-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; margin-top: var(--s1); }
 button.small { font-size: 12px; padding: 2px 8px; }
 .sparkline { display: block; width: 100%; height: 40px; margin: 8px 0 12px; }
 .sparkline polyline { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
@@ -156,8 +173,10 @@ button.small { font-size: 12px; padding: 2px 8px; }
 .stat b { font-size: 13.5px; font-weight: 600; }
 #cum-line { font-size: 12.5px; margin: 0 0 8px; }
 
-.net-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-.net-head h2 { font-size: 15px; color: var(--text); text-transform: none; letter-spacing: 0; margin: 0; }
+/* the one card-head pattern: title left, actions right via .spacer — every section head uses it (.sub = a mid-card section needing top spacing) */
+.net-head { display: flex; align-items: baseline; gap: var(--s3); margin-bottom: var(--s3); flex-wrap: wrap; }
+.net-head.sub { margin-top: var(--s5); }
+.net-head h2 { font-size: var(--fs-lg); color: var(--text); text-transform: none; letter-spacing: 0; margin: 0; }
 .spacer { flex: 1; }
 
 /* form fields inside a page card (the DNS section) — mirroring the modal's .card rules */
@@ -174,11 +193,14 @@ tr:last-child td { border-bottom: none; }
 td.name { font-weight: 600; }
 td.name .ver { font-weight: 400; }
 td .mono, .mono { font-family: var(--mono); font-size: 12.5px; }
-.badge { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--dim); }
-.badge.key { color: var(--accent); border-color: var(--accent-dim); }
-.badge.err-badge { color: var(--err); border-color: var(--err-dim); }
+/* calm palette (plan dashboard-redesign): data badges are flat neutral/accent text chips — no borders; --err stays reserved for real problems (blocked rule, dry-run errors) */
+.badge { font-size: var(--fs-sm); border-radius: 4px; padding: 0 var(--s2); color: var(--dim); }
+.badge.key { color: var(--accent); }
+.badge.err-badge { color: var(--err); } /* a blocked access rule — the real problem it signals is why this keeps --err */
 .row-actions { text-align: right; }
-.row-actions button { font-size: 12px; }
+/* row-action icons (plan dashboard-redesign item 8): same button box, the glyph centred inside it — hover colours stay per the existing conventions (button:hover / button.danger:hover) */
+.icon { width: 14px; height: 14px; display: block; flex-shrink: 0; }
+.row-actions button { font-size: 12px; padding: var(--s1) var(--s2); display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; gap: var(--s1); }
 tr.active-prof td.name::after { content: " ●"; color: var(--accent); }
 /* a profile row is a button (click / Enter / Space picks it) */
 tr.prof-row { cursor: pointer; }
@@ -201,7 +223,7 @@ input.input-error, input.input-error:focus { border-color: var(--err); }
 .peer-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 #peer-search { flex: 1; min-width: 180px; width: auto; }
 .chips { display: inline-flex; gap: 4px; }
-button.chip { font-size: 12px; padding: 4px 10px; border-radius: 12px; background: transparent; color: var(--dim); }
+button.chip { font-size: 12px; padding: var(--s1) var(--s3); border-radius: 12px; background: transparent; color: var(--dim); } /* font off the ramp — left as-is */
 button.chip.active { color: var(--accent); border-color: var(--accent-dim); background: var(--panel-2); }
 
 /* captured-domain families (plan captured-domains-grouping): a band per registrable domain, its member names indented below */
@@ -271,18 +293,29 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 .btns { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
 .btns .error { flex: 1; margin: 0; }
 
-/* ---- apply semantics (when a setting takes effect) ---- */
-.badge.apply-badge { text-transform: none; letter-spacing: 0; font-weight: normal; vertical-align: middle; margin-left: 4px; white-space: nowrap; }
-.badge.apply-live { color: var(--accent); border-color: var(--accent-dim); }
-.badge.apply-next-connect { color: var(--warn); border-color: var(--warn-dim); }
-.badge.apply-on-save { color: var(--text); }
+/* ---- apply semantics (when a setting takes effect): one quiet icon per kind — no border, dim colour (--dim exists in both schemes), icon-sized; the apply-{kind} classes stay as hooks */
+.badge.apply-badge { display: inline-flex; align-items: center; vertical-align: middle; margin-left: var(--s1); padding: 0; border: none; background: transparent; color: var(--dim); }
+.badge.apply-badge svg { width: 13px; height: 13px; display: block; }
+.badge.apply-badge:hover { color: var(--text); }
 
-/* live data-plane transport (plan tcp-data-transport): the hero badge shows what is IN USE, not what was asked for */
-.badge.transport-tcp { color: var(--accent); border-color: var(--accent-dim); font-weight: 600; }
-.badge.transport-fallback { color: var(--warn); border-color: var(--warn-dim); font-weight: 600; }
+/* live data-plane transport (plan tcp-data-transport): the hero badge shows what is IN USE, not what was asked for — two-state colours kept, borders dropped with the rest of the badges */
+.badge.transport-tcp { color: var(--accent); font-weight: 600; }
+.badge.transport-fallback { color: var(--warn); font-weight: 600; } /* a silent TCP→UDP fallback is a real problem — --err reserved, this keeps warn */
 .reconnect-banner {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between;
   padding: 8px 18px; background: var(--panel-2); border-bottom: 1px solid var(--warn-dim); color: var(--warn); font-size: 13px;
 }
 #navbar .dirty-dot { color: var(--warn); margin-left: 4px; }
 button.primary.dirty { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--accent-dim); }
+
+/* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Routing/Logs/Statistics are not in any selector, so they never see the grid ---- */
+@media (min-width: 1200px) {
+  /* two card columns on Connection & Firewall; minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. max-width lifts the old 900px cap so each column is usable, still centred via margin:auto */
+  #page-connection.single.page, #page-firewall.single.page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); max-width: 1480px; align-items: start; }
+  /* the hero spans both columns (it is a .card-block too) */
+  #page-connection > #status-hero { grid-column: 1 / -1; }
+  /* Exit Node / DNS / Updates flow into column 2 stacked; the profiles+connect card auto-fills column 1. Hidden panels (.hidden display:none !important, unmounted ones alike) create no cells ---- */
+  #page-connection > :is(#gateway-panel, #dns-card, #updates-card) { grid-column: 2; }
+  /* sticky Connect (hoisted variant): the sub-bar under the hero pins to the viewport top while scrolling — panel background + navbar-style hairline so content scrolls cleanly underneath. z-index stays below modals (40), toasts (50) and the restart overlay (60). The header/nav are not fixed, so any positive offset would leave a peek-through band of moving content above the pinned bar; top: 0 pins flush ---- */
+  #connect-bar { grid-column: 1 / -1; position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
+}

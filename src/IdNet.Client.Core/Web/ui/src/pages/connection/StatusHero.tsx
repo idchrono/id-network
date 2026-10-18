@@ -1,7 +1,8 @@
-// The top of the Connection page: the session state at a glance — a coloured dot + the large #status text, the #summary
-// line (server · mode · overlay subnet), the overlay IP with a copy button, the exit-node line (the Exit Node panel's
-// gatewayStatusLine words), the live ↓/↑ rates + sparkline and the control-link ping badge. The hero itself never reads
-// stats: the rates, the sparkline and the ping badge are their own tiny subscribers, so a 1 Hz frame re-renders only them.
+// The top of the Connection page: the session state at a glance — a coloured dot + the large #status text, a chip row under it
+// (#chip-server · transport badge #hero-transport · #chip-mode), the overlay IP with a copy button, the exit-node line (the Exit
+// Node panel's gatewayStatusLine words), the live ↓/↑ rates + sparkline and the control-link ping badge. The hero itself never
+// reads stats: the rates, the sparkline and the ping badge are their own tiny subscribers — so is every chip, each selecting only
+// its st/profiles slice, so a 1 Hz frame re-renders nothing here unless that fact changed.
 import Sparkline from "../../components/Sparkline";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
@@ -36,35 +37,68 @@ function HeroPing() {
   );
 }
 
+// The active profile's server endpoint — the first fact of the old glued #summary string, now its own chip. A tiny subscriber on
+// profiles/activeId only: neither stats nor state frames touch it unless the selected profile changes.
+function ServerChip() {
+  const text = useStore((x) => {
+    const p = x.profiles.find((y) => y.id === x.activeId) || x.profiles[0]; // app.js's selectedProfile()
+    return p ? `${p.host}:${p.tcpPort}` : null;
+  });
+  if (!text) return null; // no profiles at all — nothing to name
+  return (
+    <span id="chip-server" className="badge mono chip" title="active profile's server">
+      {text}
+    </span>
+  );
+}
+
+// The data-plane chip: the old #hero-transport badge merged with its summary-string sibling. While connected it shows the LIVE
+// plane, not what was asked for — a session may have silently fallen back to UDP when its server advertised no TCP data-link
+// (plan tcp-data-transport), and that fallback keeps its warn colouring and title. Without a live transport it falls back to the
+// configured `udp <port>` wording of the old summary line. Selects only st/profiles slices — never stats.
+function TransportChip() {
+  const t = useStore(
+    (x) => {
+      const p = x.profiles.find((y) => y.id === x.activeId) || x.profiles[0];
+      if (!p) return null;
+      return {
+        udpPort: p.udpPort,
+        transport: x.st.state === "connected" ? (x.st.transport ?? null) : null,
+        tcpFallback:
+          x.st.state === "connected" && !!x.st.transport && x.st.transport !== "tcp" && x.st.requestedTransport === "tcp",
+      };
+    },
+    shallowEqual,
+  );
+  if (!t) return null; // no profiles — nothing to name
+  const live = t.transport != null;
+  return (
+    <span
+      id="hero-transport"
+      className={"badge chip " + (t.tcpFallback ? "transport-fallback" : t.transport === "tcp" ? "transport-tcp" : "")}
+      title={live ? (t.tcpFallback ? "TCP was requested but the server offers no data-link — this session runs on UDP" : `live data plane: ${t.transport}`) : undefined}
+    >
+      {live ? (t.tcpFallback ? "UDP ← TCP asked" : t.transport!.toUpperCase()) : `udp ${t.udpPort}`}
+    </span>
+  );
+}
+
+// Exit-node role + tunnel mode — the last two facts of the old summary string, one chip. The tunnel wording keys off the LIVE
+// session's mode (st.meshOnly), NOT the checkbox: a mid-session flip must not change what a connected session displays until
+// reconnect (plan mesh-only-mode). Selects only st slices — never stats.
+function ModeChip() {
+  const m = useStore((x) => ({ exit: !!x.st.exitNode, up: x.st.state === "connected", meshOnly: !!x.st.meshOnly }), shallowEqual);
+  if (!m.up && !m.exit) return null; // idle non-exit — no mode to show (as the old summary string left it out too)
+  const text = [(m.exit ? "EXIT NODE" : null), m.up ? (m.meshOnly ? "mesh only" : "full tunnel") : null].filter(Boolean).join(" · ");
+  return <span id="chip-mode" className="badge chip">{text}</span>;
+}
+
 export default function StatusHero() {
   const { copyText } = useClient();
-  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId }), shallowEqual);
+  const st = useStore((x) => x.st); // the hero body renders only state-derived text; every fact line is its own subscriber below
 
-  const st = s.st;
   const up = st.state === "connected";
   const kind = connStateKind(st);
-  const p = s.profiles.find((x) => x.id === s.activeId) || s.profiles[0]; // app.js's selectedProfile()
-
-  // plan tcp-data-transport: the LIVE data plane, not what was asked for — a connected session may have silently fallen
-  // back to UDP when its server advertised no TCP data-link (st.requestedTransport === "tcp" && st.transport !== "tcp").
-  const transport = up ? st.transport ?? null : null;
-  const tcpFallback = !!transport && transport !== "tcp" && st.requestedTransport === "tcp";
-
-  const summary = p
-    ? `${p.host}:${p.tcpPort} · ` +
-      (up && transport
-        ? tcpFallback
-          ? "udp — TCP requested, server lacks data-link"
-          : transport === "tcp"
-            ? "tcp data-link"
-            : `udp ${p.udpPort}`
-        : `udp ${p.udpPort}`) +
-      (st.exitNode ? " · EXIT NODE" : "") +
-      // plan mesh-only-mode: keys off the LIVE session's mode (st.meshOnly), NOT the checkbox — a mid-session flip
-      // must not change what a connected session displays until reconnect
-      (up ? (st.meshOnly ? " · mesh only" : " · full tunnel") : "") +
-      (st.overlayIp ? ` · ${st.overlayIp}/${(st.subnet || "").split("/")[1] || 16}` : "")
-    : "";
   const statusText = st.status || (up ? "connected" : "idle");
   const statusCls = "status hero-state " + (up ? "ok" : kind === "error" ? "err" : "");
   // the live session's exit: a mesh-only session has none; otherwise the Exit Node panel's own line
@@ -77,26 +111,15 @@ export default function StatusHero() {
         <p id="status" className={statusCls}>
           {statusText}
         </p>
-        {up && transport && (
-          <span
-            id="hero-transport"
-            className={"badge " + (tcpFallback ? "transport-fallback" : transport === "tcp" ? "transport-tcp" : "")}
-            title={
-              tcpFallback
-                ? "TCP was requested but the server offers no data-link — this session runs on UDP"
-                : `live data plane: ${transport}`
-            }
-          >
-            {tcpFallback ? "UDP ← TCP asked" : transport.toUpperCase()}
-          </span>
-        )}
         <span className="spacer"></span>
         <HeroRates />
         <HeroPing />
       </div>
-      <p id="summary" className="dim mono">
-        {summary}
-      </p>
+      <div className="chips-row">
+        <ServerChip />
+        <TransportChip />
+        <ModeChip />
+      </div>
       {up && st.overlayIp && (
         <p className="hero-line">
           <span className="dim">overlay IP</span> <b id="hero-ip" className="mono">{st.overlayIp}</b>{" "}

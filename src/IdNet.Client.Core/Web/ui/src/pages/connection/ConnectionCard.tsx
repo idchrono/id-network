@@ -1,23 +1,18 @@
-// The top of the Connection card: profile picker + connect toggle + the "Full tunnel" box, then the DNS line (the
-// summary/status lines live in the StatusHero above the card). A mid-session "Full tunnel" flip is announced by the shell's reconnect banner (reconnectReasons), not here. ConnectionPage renders it inside the card as a sibling of ProfilesTable, so the 1 Hz DNS-mode line never
+// The Connection card below the hoisted ConnectBar (plan dashboard-redesign item 13): a head row with import/new-profile, then two stacked
+// labelled setting lines (.conn-settings) — Full tunnel and Transport, each with its ApplyBadge; then the DNS line (the summary/status lines live in
+// the StatusHero above). A mid-session "Full tunnel" flip is announced by the shell's reconnect banner (reconnectReasons), not here. ConnectionPage renders it inside the card as a sibling of ProfilesTable, so the 1 Hz DNS-mode line never
 // re-renders the profile table.
 import ApplyBadge from "../../components/ApplyBadge";
 import { useClient } from "../../client";
 import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
-import { useSelectProfile } from "../../hooks/useSelectProfile";
 import { shallowEqual, useStore, type Transport } from "../../store";
 import { dnsModeLineView } from "../../utils";
 
 export default function ConnectionCard({ onImport, onNewProfile }: { onImport: () => void; onNewProfile: () => void }) {
-  const { d, api, toast, doConnect } = useClient();
-  const selectProfile = useSelectProfile();
-  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId, fullTunnel: x.fullTunnel, transport: x.transport }), shallowEqual);
+  const { d, api, toast } = useClient();
+  const s = useStore((x) => ({ fullTunnel: x.fullTunnel, transport: x.transport }), shallowEqual);
   // stats contributes just the DNS-mode line — selected as its rendered {text,warn}, so an unchanged line skips the render
   const dnsLine = useStore((x) => dnsModeLineView(x.stats?.dns), shallowEqual);
-
-  const st = s.st;
-  const up = st.state === "connected";
-  const busy = st.state === "connecting";
 
   // The "Full tunnel" checkbox (plan mesh-only-mode): optimistic flip, reverted on failure — the same hook the Routing
   // page's observe-only and master switches use. Persisted machine-wide via PUT /api/routing { fullTunnel }; a live
@@ -61,38 +56,17 @@ export default function ConnectionCard({ onImport, onNewProfile }: { onImport: (
           + new profile
         </button>
       </div>
-      <div className="conn-row">
-        <select
-          id="profile-select"
-          aria-label="profile"
-          title="profile"
-          value={s.activeId ?? ""}
-          onChange={(e) => selectProfile(e.target.value)}
-        >
-          {s.profiles.map((prof) => (
-            <option key={prof.id} value={prof.id}>
-              {prof.name}
-            </option>
-          ))}
-        </select>
-        <button
-          id="toggle"
-          className={"primary big" + (up || busy ? " active" : "")}
-          disabled={busy && !up}
-          onClick={() => {
-            if (st.state === "connected") api("/api/disconnect", { method: "POST" }).catch((e) => toast((e as Error).message, true));
-            else void doConnect();
-          }}
-        >
-          {up ? "Disconnect" : busy ? "Connecting…" : "Connect"}
-        </button>
+
+      {/* the two machine-wide settings as stacked labelled lines (the primary action lives in ConnectBar above the card) */}
+      <div className="conn-settings">
         {/* plan mesh-only-mode: label text is the Android checkbox's verbatim (MainActivity.cs:59) */}
-        <label htmlFor="full-tunnel-cb" title="machine-wide, stored in routing.json — applies at the next connect">
+        <label htmlFor="full-tunnel-cb" className="conn-setting" title="machine-wide, stored in routing.json — applies at the next connect">
           <input id="full-tunnel-cb" type="checkbox" checked={s.fullTunnel} onChange={(e) => void toggleFullTunnel(e.target.checked)} />{" "}
           Full tunnel (all traffic through the exit node) <ApplyBadge kind="next-connect" />
         </label>
         <label
           htmlFor="transport-select"
+          className="conn-setting"
           title="machine-wide, stored in routing.json — applies at the next connect. TCP sends all mesh traffic through the server over one TCP link: for networks where UDP is lossy or blocked (can be slower on generally lossy links)."
         >
           Transport{" "}

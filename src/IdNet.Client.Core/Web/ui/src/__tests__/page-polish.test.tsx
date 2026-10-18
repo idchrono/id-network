@@ -1,6 +1,7 @@
 // Page polish: the sparkline's rateHistory ring, the firewall peer search/chips/sort helpers (and their persistence), the
 // gateway-status helper moved out of the Exit Node panel, the self-update restart overlay's transitions (reducer, the
-// 60 s fallback, the real App flow) and profile-row selection by keyboard and mouse.
+// 60 s fallback, the real App flow), the updates card's collapsed state summary, profile-row selection by keyboard and mouse,
+// and the ConnectionCard row split (primary action vs stacked setting lines).
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -132,8 +133,29 @@ describe("gatewayStatusLine", () => {
     expect(root.querySelector("#gateway-status")?.textContent).toBe("routing via berlin (10.0.0.9)");
     expect(root.querySelector("#hero-exit")?.textContent).toBe("exit: routing via berlin (10.0.0.9)");
     expect(root.querySelector("#status-hero #status")?.textContent).toBe("connected"); // the ids moved into the hero
-    expect(root.querySelector("#status-hero #summary")?.textContent).toContain("h:1 · udp 2 · full tunnel · 10.0.0.5/16");
-    expect(root.querySelector("#hero-ip")?.textContent).toBe("10.0.0.5");
+    // the old glued #summary string is now individual chips: server · transport (configured wording, no live plane) · mode
+    expect(root.querySelector("#summary")).toBeNull();
+    expect(root.querySelector("#status-hero #chip-server")?.textContent).toBe("h:1");
+    expect(root.querySelector("#status-hero #hero-transport")?.textContent).toBe("udp 2");
+    expect(root.querySelector("#status-hero #chip-mode")?.textContent).toContain("full tunnel");
+    expect(root.querySelector("#hero-ip")?.textContent).toBe("10.0.0.5"); // the overlay IP stays on its own line, not in a chip
+  });
+});
+
+describe("status hero chips", () => {
+  it("renders exit state and tunnel mode as one chip built exactly like the old summary string did", async () => {
+    stubServer({ "/api/state": { state: "connected", status: "connected", peers: [], exitNode: true, meshOnly: false, appVersion: "1.0" } });
+    const { view } = await renderAuthed();
+    expect(view.container.querySelector("#chip-mode")?.textContent).toBe("EXIT NODE · full tunnel");
+  });
+
+  it("a TCP-fallback session keeps the warn-coloured transport chip with its text and title", async () => {
+    stubServer({ "/api/state": { state: "connected", status: "connected", peers: [], transport: "udp", requestedTransport: "tcp", appVersion: "1.0" } });
+    const { view } = await renderAuthed();
+    const chip = view.container.querySelector("#hero-transport");
+    expect(chip?.textContent).toBe("UDP ← TCP asked"); // the badge wording survives, now in the chip row
+    expect(chip?.className).toContain("transport-fallback");
+    expect(chip?.getAttribute("title")).toBe("TCP was requested but the server offers no data-link — this session runs on UDP");
   });
 });
 
@@ -190,6 +212,27 @@ describe("restart overlay", () => {
   });
 });
 
+describe("updates card disclosure", () => {
+  it("renders collapsed by default with a plain state summary; ids stay queryable inside the closed details", async () => {
+    stubServer({ "/api/update": { state: "up-to-date", currentVersion: "1.0", latestVersion: "1.0", autoUpdate: false } });
+    const { view } = await renderAuthed();
+    const root = view.container;
+    await settle();
+    const det = root.querySelector("#updates-card details") as HTMLDetailsElement;
+    expect(det).not.toBeNull();
+    expect(det.open).toBe(false); // collapsed by default (content diet)
+    expect(det.querySelector("summary")?.textContent).toBe("updates: up to date");
+    expect(root.querySelector("#auto-update-toggle")).not.toBeNull(); // closed <details> keeps children in the DOM
+  });
+
+  it("the summary shows an available update version", async () => {
+    stubServer({ "/api/update": { state: "update-available", version: "2.0", currentVersion: "1.0", latestVersion: "2.0", autoUpdate: false } });
+    const { view } = await renderAuthed();
+    await settle();
+    expect(view.container.querySelector("#updates-card summary")?.textContent).toBe("update available v2.0");
+  });
+});
+
 describe("profile rows", () => {
   const selections = (fetchMock: ReturnType<typeof stubServer>) =>
     fetchMock.mock.calls.filter(([p]) => p === "/api/selection").map(([, init]) => JSON.parse(String(init?.body)).profileId);
@@ -232,5 +275,22 @@ describe("profile rows", () => {
     act(() => (rows()[1].querySelector("td.name") as HTMLElement).click());
     expect(select()).toBe("p2");
     expect(selections(fetchMock)).toEqual(["p2", "p1", "p2"]);
+  });
+});
+
+describe("connection card rows", () => {
+  it("profile select + the big toggle share .conn-primary; Full tunnel and Transport are stacked setting lines outside it", async () => {
+    stubServer(); // a stored token signs in on load — renderAuthed needs the fetch/EventSource stubs first
+    const { view } = await renderAuthed();
+    const c = view.container;
+    const primary = c.querySelector(".conn-primary")!;
+    expect(primary.contains(c.querySelector("#profile-select"))).toBe(true);
+    expect(primary.contains(c.querySelector("#toggle"))).toBe(true);
+    for (const id of ["#full-tunnel-cb", "#transport-select"]) {
+      const el = c.querySelector(id)!;
+      expect(primary.contains(el)).toBe(false); // no four-controls-in-one-wrap anymore
+      expect(el.closest("label.conn-setting")?.parentElement).toBe(c.querySelector(".conn-settings"));
+    }
+    expect(c.querySelectorAll("#profile-select, #toggle, #full-tunnel-cb, #transport-select")).toHaveLength(4); // all ids present and unique
   });
 });
