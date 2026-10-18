@@ -200,7 +200,7 @@ public sealed class WinPlatform : IClientPlatform
     internal Func<bool>? ServiceRunningProbe { get; set; }         // whether the idnet-client-win service exists and is running (production: `sc.exe query`)
     internal Func<SelfRestart, string?>? RestartRunner { get; set; } // executes the restart plan and returns an optional error (tests record it instead of restarting anything)
     internal Func<int, string?>? RestartRequester { get; set; }    // the service's self-stop behind the update restart (production: ServiceRuntime.RequestRestart — the graceful self-stop); returns an optional error (tests record the exit code and return null — nothing stops)
-    internal Func<string, bool>? RecoveryActionsRunner { get; set; } // the recovery self-ensure for the named service (production: the redirect-and-drain `sc.exe failure` spawn); tests record the service name and answer true — the SCM is never touched from tests
+    internal Func<string, bool>? RecoveryActionsRunner { get; set; } // one recovery self-ensure sc.exe command, given its argument string (production: the redirect-and-drain sc.exe spawn); tests record the arguments and answer true — the SCM is never touched from tests
     internal Func<int>? WriteAttempts { get; set; }                // the write attempt budget (production: WriteAttemptBudget — three; the failure-path tests drive 1 so they stay fast)
     internal Func<Task>? WriteRetryPause { get; set; }             // the pause between write attempts (production: ~1.5 s Task.Delay; tests: an already-completed task)
 
@@ -383,33 +383,46 @@ public sealed class WinPlatform : IClientPlatform
     internal static string RecoveryFailureArguments(string serviceName) =>
         $"failure {serviceName} reset= 86400 actions= restart/5000/restart/5000/restart/5000";
 
-    /// <summary>plan windows-service-self-update-restart: unconditionally re-runs the installer's exact recovery line
-    /// (<see cref="RecoveryFailureArguments"/>) BEFORE the self-stop — the update restart's nonzero STOPPED report
-    /// counts against the recovery actions, so they are guaranteed to exist even where the installer's configuration
-    /// was lost or undone. Idempotent by construction: the command IS the action, no qfailure output is parsed or
-    /// compared. Best-effort: a failed spawn or a nonzero exit is logged and the restart proceeds anyway (the
-    /// installer configured the same actions; an unprivileged interactive run simply cannot change them — and never
-    /// reaches this branch).</summary>
+    /// <summary>The installer's failure-flag line as sc.exe's argument string: <c>failureflag … 1</c> makes the
+    /// recovery actions also fire when the service reports STOPPED with a nonzero exit code instead of crashing. The
+    /// update restart's (1066, specific 1) self-stop IS such a non-crash failure — with the flag off (the SCM default)
+    /// the restart/5000 actions are inert and the replaced binary stays stopped (live 2026-10-18 verification,
+    /// knowledge-base/features/client-updates/windows-service-self-update-restart-followup.md).</summary>
+    internal static string RecoveryFailureFlagArguments(string serviceName) => $"failureflag {serviceName} 1";
+
+    /// <summary>plan windows-service-self-update-restart: unconditionally re-runs the installer's exact recovery
+    /// lines — the actions (<see cref="RecoveryFailureArguments"/>) and the non-crash failure flag
+    /// (<see cref="RecoveryFailureFlagArguments"/>) — BEFORE the self-stop: the update restart's nonzero STOPPED report
+    /// only triggers the actions when both exist, so they are guaranteed even where the installer's configuration was
+    /// lost, undone or predates the flag. Idempotent by construction: each command IS the action, no qfailure output is
+    /// parsed or compared. Best-effort per command: a failed spawn or a nonzero exit is logged and the restart proceeds
+    /// anyway (an unprivileged interactive run simply cannot change them — and never reaches this branch).</summary>
     private void EnsureRecoveryActions(string serviceName)
+    {
+        AppLog.Add($"[diag] self-update: ensuring the recovery actions of {serviceName} (spawning sc.exe)"); // the spawns+waits are the only blocking steps between "installed" and the self-stop — their stall would look exactly like the 05:54 press
+        RunRecoveryCommand(RecoveryFailureArguments(serviceName));
+        RunRecoveryCommand(RecoveryFailureFlagArguments(serviceName));
+    }
+
+    private void RunRecoveryCommand(string arguments)
     {
         try
         {
-            AppLog.Add($"[diag] self-update: ensuring the recovery actions of {serviceName} (spawning sc.exe)"); // the spawn+wait is the only blocking step between "installed" and the self-stop — its stall would look exactly like the 05:54 press
-            if ((RecoveryActionsRunner ?? RunRecoveryActions)(serviceName)) { AppLog.Add("[diag] self-update: recovery actions ensured (sc.exe exited 0)"); return; }
-            AppLog.Add($"self-update: ensuring the recovery actions of {serviceName} failed (sc.exe nonzero exit) — the restart proceeds anyway (the installer configured the same actions)");
+            if ((RecoveryActionsRunner ?? RunScCommand)(arguments)) { AppLog.Add($"[diag] self-update: sc.exe {arguments} exited 0"); return; }
+            AppLog.Add($"self-update: sc.exe {arguments} failed (nonzero exit) — the restart proceeds anyway (the installer configured the same recovery)");
         }
         catch (Exception ex)
         {
-            AppLog.Add($"self-update: ensuring the recovery actions of {serviceName} failed ({ex.Message}) — the restart proceeds anyway (the installer configured the same actions)");
+            AppLog.Add($"self-update: sc.exe {arguments} failed ({ex.Message}) — the restart proceeds anyway (the installer configured the same recovery)");
         }
     }
 
     /// <summary>The redirect-and-drain sc.exe spawn (the class's existing child-process pattern, cf.
     /// <see cref="IsClientWinServiceRunning"/>): the output is drained so a full pipe can never stall us and is NOT
     /// parsed — the command itself is the idempotent action; only the exit code says whether it took.</summary>
-    private static bool RunRecoveryActions(string serviceName)
+    private static bool RunScCommand(string arguments)
     {
-        var psi = new ProcessStartInfo("sc.exe", RecoveryFailureArguments(serviceName)) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        var psi = new ProcessStartInfo("sc.exe", arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         using var p = Process.Start(psi)!;
         p.StandardOutput.ReadToEnd();
         p.StandardError.ReadToEnd(); // drain so a full buffer can't stall us — nothing is parsed, the command is the action

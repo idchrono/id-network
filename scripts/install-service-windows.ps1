@@ -173,6 +173,7 @@ Write-Host "-- binPath: $binPath"
 if ($DryRun) {
     Write-Host "+ New-Service '$serviceName' (LocalSystem, Automatic) ; Start-Service"
     Write-Host "+ sc.exe failure $serviceName reset= 86400 actions= restart/5000/restart/5000/restart/5000"
+    Write-Host "+ sc.exe failureflag $serviceName 1"
 }
 else {
     New-Service -Name $serviceName -BinaryPathName $binPath -StartupType Automatic `
@@ -180,6 +181,10 @@ else {
     # best-effort: auto-restart the tunnel after a client crash (reset= clears the failure counter after a day)
     sc.exe failure $serviceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Warning "sc.exe failure $serviceName failed (exit $LASTEXITCODE) — the service will not auto-restart after a crash." }
+    # best-effort: run the same actions when the service stops itself with an error (the self-update restart reports
+    # STOPPED with (1066, specific 1) — a non-crash failure the SCM ignores unless this flag is set)
+    sc.exe failureflag $serviceName 1 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Warning "sc.exe failureflag $serviceName failed (exit $LASTEXITCODE) — the service will not auto-restart after a self-update." }
     Start-Service -Name $serviceName
 }
 

@@ -1,7 +1,7 @@
 ---
 type: Domain
 title: Windows service self-update restart follow-up
-description: Live 2026-10-18 verification of the Windows service self-update restart — install and the (1066, specific 1) self-stop now work, but SCM recovery does not fire because FAILURE_ACTIONS_ON_NONCRASH_FAILURES is false; records the timeline, evidence and the required `sc failureflag` fix.
+description: Live 2026-10-18 verification of the Windows service self-update restart — install and the (1066, specific 1) self-stop now work, but SCM recovery did not fire because FAILURE_ACTIONS_ON_NONCRASH_FAILURES was false; records the timeline, evidence and the `sc failureflag` fix (implemented, live retest pending).
 tags: [windows, service, updates, scm, troubleshooting]
 status: draft
 generated: { by: agent/nordrouter-qwen-qwen3.8-max, at: 2026-10-18T13:27:03Z }
@@ -93,7 +93,14 @@ GC.KeepAlive(typeof(System.Diagnostics.Process));
 
 After `dccebd4`, the live update press installed and self-stopped correctly. The remaining problem is the SCM flag above.
 
-# Required fix
+# Fix (implemented — live retest pending)
+
+Status: items 1–3 are implemented — the installer runs `sc.exe failureflag $serviceName 1` after `sc.exe failure`, and
+`WinPlatform.EnsureRecoveryActions` runs both `RecoveryFailureArguments` and the new `RecoveryFailureFlagArguments`
+(`failureflag <service> 1`) through the `RecoveryActionsRunner` seam, each best-effort and logged independently.
+`SelfUpdateInstallTests` pins both argument strings and asserts the service branch records both commands in order and
+spawns no stop/start helper. Item 4 (live retest) is still open. Hosts installed before this fix get the flag on their
+next update press (the self-ensure runs before the self-stop) — or set it now with `sc.exe failureflag idnet-client-win 1`.
 
 1. **Installer** — after the existing recovery configuration, enable actions for stop-with-error:
 

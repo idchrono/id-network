@@ -411,7 +411,7 @@ public class SelfUpdateInstallTests : IDisposable
         {
             ExecutablePathProvider = () => exe,
             ServiceRunningProbe = () => true, // service running → the REAL service branch of RunRestartPlan runs (RestartRunner is deliberately NOT injected)
-            RecoveryActionsRunner = service => { ensured.Add(service); return true; }, // recorded, never run — no test ever touches the SCM
+            RecoveryActionsRunner = args => { ensured.Add(args); return true; }, // recorded, never run — no test ever touches the SCM
             RestartRequester = code => { requested.Add(code); return null; },          // the self-stop is recorded, never requested for real
         };
 
@@ -419,8 +419,9 @@ public class SelfUpdateInstallTests : IDisposable
 
         Assert.Null(err); // null = "installed; the service restarts itself through the SCM" — nothing else happens in-process
         Assert.Equal([ServiceRuntime.UpdateRestartExitCode], requested);                                // the self-stop carries the distinctive update-restart exit code (1066 — ServiceMain resolves it to the 1066/specific-1 shape)
-        Assert.Equal([WinPlatform.ServiceName], ensured);                                               // the recovery self-ensure ran BEFORE the self-stop, for the installed service...
-        Assert.Equal("failure idnet-client-win reset= 86400 actions= restart/5000/restart/5000/restart/5000", WinPlatform.RecoveryFailureArguments(WinPlatform.ServiceName)); // ...and its command line is the installer's exact recovery line
+        Assert.Equal(                                                                                   // the recovery self-ensure ran BEFORE the self-stop, for the installed service: the installer's exact actions line AND the non-crash failure flag (without it the (1066, specific 1) self-stop never triggers the actions)
+            ["failure idnet-client-win reset= 86400 actions= restart/5000/restart/5000/restart/5000", "failureflag idnet-client-win 1"],
+            ensured);
         Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe));                                      // the new binary is in place — the old instance will be restarted by the SCM, not by this process
         Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(WinPlatform.OldPathFor(exe)));                 // with the old one parked aside for next-start cleanup, as always
     }
@@ -428,6 +429,10 @@ public class SelfUpdateInstallTests : IDisposable
     [Fact]
     public void Recovery_Failure_Line_Is_The_Installer_Exact_Shape() =>
         Assert.Equal("failure idnet-client-win reset= 86400 actions= restart/5000/restart/5000/restart/5000", WinPlatform.RecoveryFailureArguments(WinPlatform.ServiceName)); // scripts/install-service-windows.ps1's line, verbatim: reset= clears the failure counter after a clean day, restart/5000 ×3 = restart after 5 s
+
+    [Fact]
+    public void Recovery_Failure_Flag_Line_Is_The_Installer_Exact_Shape() =>
+        Assert.Equal("failureflag idnet-client-win 1", WinPlatform.RecoveryFailureFlagArguments(WinPlatform.ServiceName)); // scripts/install-service-windows.ps1's line, verbatim: the recovery actions also fire on a STOPPED-with-error report, not only on a crash
 
     [Fact]
     public async Task Win_Write_Retries_A_Transient_Failure_And_Succeeds_On_A_Later_Attempt() // plan windows-service-self-update-restart: the incident's transient "cannot write" must not kill the update — fail twice, succeed on the third
@@ -517,7 +522,7 @@ public class SelfUpdateInstallTests : IDisposable
         {
             ExecutablePathProvider = () => exe,
             ServiceRunningProbe = () => false, // the lying probe (a failed sc.exe spawn) — must NOT decide the branch in service mode
-            RecoveryActionsRunner = service => { ensured.Add(service); return true; },
+            RecoveryActionsRunner = args => { ensured.Add(args); return true; },
             RestartRequester = code => { requested.Add(code); return null; },
         };
 
@@ -528,7 +533,7 @@ public class SelfUpdateInstallTests : IDisposable
 
             Assert.Null(err); // null = "installed; the service restarts itself through the SCM"
             Assert.Equal([ServiceRuntime.UpdateRestartExitCode], requested); // the self-stop ran DESPITE the probe's "not running"
-            Assert.Equal([WinPlatform.ServiceName], ensured);                // the recovery self-ensure ran first, as always
+            Assert.Equal([WinPlatform.RecoveryFailureArguments(WinPlatform.ServiceName), WinPlatform.RecoveryFailureFlagArguments(WinPlatform.ServiceName)], ensured); // the recovery self-ensure ran first, as always
             Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe));       // the install itself was untouched by any of this
         }
         finally { ServiceRuntime.IsServiceMode = false; } // the static outlives the test — never leak the service-mode mark into other tests
