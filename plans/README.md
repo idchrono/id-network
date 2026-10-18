@@ -15,9 +15,7 @@ _None open._
 
 ## Tasks
 
-| Item | Kind | Description | Blockers |
-|------|------|-------------|----------|
-| [Client Web UI: dashboard redesign (de-overload, desktop-only)](tasks/client-web-ui-dashboard-redesign.md) | task | Content diet + design tokens + Routing sub-tabs / wide-screen grid to remove the overloaded feel of the client web UI. Implemented 2026-10-18 — manual browser pass remains. | Manual visual checks (see plan Implementation Result → Manual checks remaining) |
+_None open._
 
 ## Bugs
 
@@ -27,6 +25,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Client Web UI: dashboard redesign (de-overload, desktop-only)](archive/tasks/client-web-ui-dashboard-redesign.md) | task | 2026-10-18 (a1d3160; remaining manual checks remain as deployment-time verification — browser pass at 1280/1440/1920px dark+light: two-column grid, sticky connect bar, keyboard/focus on new controls) |
 | [Windows service installer: reinstall fails while the service is running (+ installer hardening)](archive/bugs/windows-service-installer-fixes.md) | bug | 2026-10-17 (8980a1a; remaining manual checks remain as deployment-time verification) |
 | [Client notices a new version only after reconnecting](archive/bugs/update-push-on-publish.md) | bug | 2026-10-17 (3a3bcc8; live publish→connected-client detection, browser instant-card check and old-build skip diag on real hardware remain as deployment-time verification) |
 | [DNS: two modes on every client (direct-doh \| system), mesh-DNS machinery removed](archive/features/dns-two-mode-unification.md) | feature | 2026-10-17 (8b0cbaa; remaining manual checks remain as deployment-time verification: Android on-device VPN+DoH, per-platform WAN captures, Windows busy-:53 degrade, old-gateway-build fallback, live-browser DNS card) |

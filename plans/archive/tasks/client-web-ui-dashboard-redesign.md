@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-18
 updated: 2026-10-18
 ---
 
 # Client Web UI: dashboard redesign (de-overload, desktop-only)
+
+## Status: Completed (2026-10-18 — a1d3160)
 
 ## Summary
 
