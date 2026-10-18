@@ -84,6 +84,14 @@ internal static class UpdatesEndpoints
                 var installErr = await o.App.ApplyStagedUpdateAsync(staged); // installs + restarts via the platform (service manager or re-exec) — null = ok; non-null is actionable text surfaced verbatim (restart restoration is desired state's job, plan client-desired-state-reconnect)
                 return installErr is null ? ApiResults.Ok(ctx, new { ok = true }) : ApiResults.Err(ctx, installErr, StatusCodes.Status500InternalServerError);
             }
+            catch (Exception e)
+            {
+                // The 2026-10-18 06:01 press vanished between two log lines with no catch anywhere on the chain: the
+                // exception reached Kestrel's generic 500 and a service's stderr goes nowhere — undiagnosable. Log it
+                // into AppLog (the one place the live log captures) and answer with the same {error} contract.
+                AppLog.Add($"update: the press failed with {e.GetType().Name}: {e.Message} (at {e.StackTrace?.Split('\n').Skip(1).FirstOrDefault()?.Trim() ?? "unknown frame"})");
+                return ApiResults.Err(ctx, e.Message, StatusCodes.Status500InternalServerError);
+            }
             finally
             {
                 runGate.Release(); // a successful install restarts the process anyway; every other path frees the gate for a retry

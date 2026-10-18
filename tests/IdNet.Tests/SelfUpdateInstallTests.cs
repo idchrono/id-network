@@ -649,7 +649,7 @@ public class SelfUpdateInstallTests : IDisposable
         {
             WinPlatform.ExitSelfGracefully();
         }
-        finally { WinPlatform.ConsolePresent = WinPlatform.ConsoleSignal = WinPlatform.SelfKiller = null; }
+        finally { WinPlatform.ConsolePresent = null; WinPlatform.ConsoleSignal = null; WinPlatform.SelfKiller = null; }
 
         Assert.Equal(0, signalled); // the lie was never asked
         Assert.Equal(1, killed);    // the process dies by TerminateProcess instead
@@ -667,7 +667,7 @@ public class SelfUpdateInstallTests : IDisposable
         {
             WinPlatform.ExitSelfGracefully();
         }
-        finally { WinPlatform.ConsolePresent = WinPlatform.ConsoleSignal = WinPlatform.SelfKiller = null; }
+        finally { WinPlatform.ConsolePresent = null; WinPlatform.ConsoleSignal = null; WinPlatform.SelfKiller = null; }
 
         Assert.Equal(1, signalled);
         Assert.Equal(0, killed); // the console handler owns the exit — no kill
@@ -685,7 +685,7 @@ public class SelfUpdateInstallTests : IDisposable
         {
             WinPlatform.ExitSelfGracefully();
         }
-        finally { WinPlatform.ConsolePresent = WinPlatform.ConsoleSignal = WinPlatform.SelfKiller = null; }
+        finally { WinPlatform.ConsolePresent = null; WinPlatform.ConsoleSignal = null; WinPlatform.SelfKiller = null; }
 
         Assert.Equal(1, signalled);
         Assert.Equal(1, killed);

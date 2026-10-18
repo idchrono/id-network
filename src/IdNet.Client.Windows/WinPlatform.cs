@@ -297,17 +297,27 @@ public sealed class WinPlatform : IClientPlatform
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { return true; }
     }
 
-    /// <summary>Whether the staged artifact's bytes are already what sits at the install path: File.Copy preserves the
-    /// staged file's LastWriteTimeUtc, so equal length + timestamp (2 s slack for filesystem granularity) identifies
-    /// the "already installed, not restarted" case without reading a 55 MB binary. A mismatch falls through to the
-    /// ordinary retry — the lock may be an AV's rather than the running image's, and then the copy must still happen.
-    /// internal so the off-Windows tests pin the decision.</summary>
+    /// <summary>Whether the staged artifact's bytes are already what sits at the install path: equal length + equal
+    /// SHA-256 identifies the "already installed, not restarted" case exactly. The earlier timestamp comparison (2 s
+    /// slack) misfired on the 2026-10-18 06:03 repeat press of the SAME version: the first press's File.Copy stamped
+    /// the install path minutes before the repeat's fresh download, so equal bytes read as different and the press
+    /// died on CannotWriteError instead of restarting. Hashing two 55 MB files is ~0.2 s and runs only on the locked
+    /// path. A mismatch falls through to the ordinary retry — the lock may be an AV's rather than the running image's,
+    /// and then the copy must still happen. internal so the off-Windows tests pin the decision.</summary>
     internal static bool StagedBytesAreAlreadyInstalled(string target, string stagedFile)
     {
         var installed = new FileInfo(target);
         var staged = new FileInfo(stagedFile);
-        return installed.Length == staged.Length
-            && Math.Abs((installed.LastWriteTimeUtc - staged.LastWriteTimeUtc).TotalSeconds) < 2;
+        if (installed.Length != staged.Length) { return false; } // cheap short-circuit before the double hash
+
+        return Sha256Hex(target) == Sha256Hex(stagedFile);
+    }
+
+    private static string Sha256Hex(string path)
+    {
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(sha.ComputeHash(stream));
     }
 
     private static Task DefaultWriteRetryPause() => Task.Delay(WriteRetryPauseMilliseconds); // the production pause between write attempts
