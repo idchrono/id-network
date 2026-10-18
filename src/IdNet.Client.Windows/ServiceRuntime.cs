@@ -107,6 +107,16 @@ public static class ServiceRuntime
     {
         var args = ServiceArgs.Load(ArgsPath());
         Report(ServiceRunning, ServiceAcceptStop | ServiceAcceptShutdown | ServiceAcceptPreshutdown);
+        _ = Task.Run(async () => // [diag] the SCM-delivery probe: the reports channel is proven to work at start — this keeps re-asserting RUNNING+accepts every minute, both refreshing the SCM's accepted-controls record and marking the report channel alive mid-life
+        {
+            while (true)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(60), StopCts.Token); }
+                catch (OperationCanceledException) { return; }
+                Report(ServiceRunning, ServiceAcceptStop | ServiceAcceptShutdown | ServiceAcceptPreshutdown);
+                AppLog.Add("[diag] status re-report sent (RUNNING, stop/shutdown/preshutdown accepted)");
+            }
+        });
         return await ClientHost.RunAsync(args, new ClientHostOptions(WinPlatform.ServiceName, usage, new WinPlatform())
         {
             TokenFile = Path.Combine(AppContext.BaseDirectory, "web-token.txt"), // the operator retrieves the auto-generated web token from beside the exe (plan windows-client-real-service)
@@ -126,6 +136,7 @@ public static class ServiceRuntime
         }
 
         lock (StatusGate) { _statusHandle = handle; }
+        AppLog.Add($"--service: control handler registered (handle {handle})"); // the delivery investigation needs to know the registration itself took
 
         // START_PENDING while the payload comes up, with STOP/PRESHUTDOWN/SHUTDOWN accepted from the very start so a
         // stop during startup cancels the payload instead of timing out (checkpoint/waitHint per the plan).
@@ -186,6 +197,7 @@ public static class ServiceRuntime
                 return NoError;
 
             case ServiceControlInterrogate:
+                AppLog.Add("--service: SCM interrogate received"); // the no-rights probe: `sc control <name> interrogate` needs no admin and proves whether ANY control reaches this handler
                 lock (StatusGate) { SetServiceStatus(_statusHandle, ref _status); } // just re-report the current status
                 return NoError;
 
