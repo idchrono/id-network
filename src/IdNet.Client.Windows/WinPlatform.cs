@@ -269,6 +269,7 @@ public sealed class WinPlatform : IClientPlatform
         }
 
         AppLog.Add($"self-update installed at {target}");
+        AppLog.Add($"[diag] self-update: planning the restart (service mode = {ServiceRuntime.IsServiceMode})"); // the live 05:54 press stalled silently somewhere between this line and the self-stop — every step of the gap must announce itself
         // The restart-plan decision: a service process KNOWS it is the service (ServiceRuntime.IsServiceMode, set by
         // the --service dispatch) — its answer wins outright and the restart takes the SCM self-stop branch. The
         // `sc.exe` probe stays for interactive runs only: its child spawn can fail under AV pressure at the worst
@@ -369,7 +370,8 @@ public sealed class WinPlatform : IClientPlatform
     {
         try
         {
-            if ((RecoveryActionsRunner ?? RunRecoveryActions)(serviceName)) { return; }
+            AppLog.Add($"[diag] self-update: ensuring the recovery actions of {serviceName} (spawning sc.exe)"); // the spawn+wait is the only blocking step between "installed" and the self-stop — its stall would look exactly like the 05:54 press
+            if ((RecoveryActionsRunner ?? RunRecoveryActions)(serviceName)) { AppLog.Add("[diag] self-update: recovery actions ensured (sc.exe exited 0)"); return; }
             AppLog.Add($"self-update: ensuring the recovery actions of {serviceName} failed (sc.exe nonzero exit) — the restart proceeds anyway (the installer configured the same actions)");
         }
         catch (Exception ex)
@@ -398,6 +400,7 @@ public sealed class WinPlatform : IClientPlatform
     /// SCM" — nothing else happens in-process.</summary>
     private static string? RequestSelfRestart(int exitCode)
     {
+        AppLog.Add($"[diag] self-update: requesting the self-stop (code {exitCode})"); // the last line before the teardown — its presence + the missing "shutting down." would pin the cancel machinery itself
         ServiceRuntime.RequestRestart(exitCode);
         return null;
     }
