@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-18
 updated: 2026-10-18
 ---
 
 # Client Web UI: separate "DNS" and "Updates" pages out of Connection
+
+## Status: Completed (2026-10-18 — e7a255a)
 
 ## Summary
 

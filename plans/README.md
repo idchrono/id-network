@@ -11,9 +11,7 @@
 
 ## Features
 
-| Name | Description | Blockers |
-|------|-------------|----------|
-| [Client Web UI: separate "DNS" and "Updates" pages out of Connection](features/web-ui-dns-updates-pages.md) | Move the DNS and Updates cards from the Connection page into their own nav tabs (mesh-only shows a warning instead of hiding); implemented — manual browser pass + final tab order confirmation remain |
+_None open._
 
 ## Tasks
 
@@ -28,6 +26,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Client Web UI: separate "DNS" and "Updates" pages out of Connection](archive/features/web-ui-dns-updates-pages.md) | feature | 2026-10-18 (e7a255a; seven-tab browser pass at wide/narrow widths, `#/dns` + `#/updates` reload & Back/Forward and the live mesh-only DNS warning remain as deployment-time verification) |
 | [Windows service: make the self-update restart reliable (graceful self-stop + SCM recovery, no cmd/console)](archive/bugs/windows-service-self-update-restart.md) | bug | 2026-10-18 (983c504; live Update press through teardown + recovery restart, the watchdog's live path, and the recovery self-ensure on a pre-plan install remain as deployment-time verification) |
 | [Windows client: a real SCM service (exe dispatches, graceful stop, persistent auto-start)](archive/bugs/windows-client-real-service.md) | bug | 2026-10-18 (6d85acd; remaining manual checks remain as deployment-time verification: live Start-Service, boot persistence, graceful stop, kill→recovery, real-install ACLs/token file; HIGH detect-changes rating on the additive RunAsync seam stands until human review) |
 | [Client Web UI: dashboard redesign (de-overload, desktop-only)](archive/tasks/client-web-ui-dashboard-redesign.md) | task | 2026-10-18 (a1d3160; remaining manual checks remain as deployment-time verification — browser pass at 1280/1440/1920px dark+light: two-column grid, sticky connect bar, keyboard/focus on new controls) |
