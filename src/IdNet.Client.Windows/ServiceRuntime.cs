@@ -263,7 +263,10 @@ public static class ServiceRuntime
         Volatile.Write(ref _requestedExitCode, exitCode);
         _restartRequested = true; // raised after the code (a volatile write) — RequestedExitCode's readers see the pair atomically
         ArmWatchdog(WatchdogTimeout);
-        Task.Run(StopCts.Cancel);
+        // The cancel rides a DEDICATED thread, not the threadpool: the 2026-10-18 04:04 press died exactly because its
+        // queued Task.Run cancel never got a pool thread in a wedged process — a thread the pool forgot is a thread
+        // that never stops the service. Same immunity the watchdog thread has.
+        new Thread(() => StopCts.Cancel()) { IsBackground = true, Name = "idnet-stop-request" }.Start();
     }
 
     /// <summary>The exit code <see cref="RequestRestart"/> recorded, null when no self-stop was requested (the
