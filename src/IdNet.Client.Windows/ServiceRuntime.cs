@@ -51,7 +51,7 @@ public static class ServiceRuntime
     private static volatile bool _restartRequested;           // plan windows-service-self-update-restart: RequestRestart's "a self-stop was requested" mark — the update API's worker races ServiceMain's unwind, so visibility must not depend on luck
     private static int _requestedExitCode;                    // the exit code RequestRestart recorded — read through Volatile.Read only after the flag above was seen
     private static readonly object WatchdogGate = new();      // Handler (SCM threads), RequestRestart (the update API's worker) and ServiceMain (the SCM main thread) race the arm/disarm — one watchdog, always
-    private static Timer? _watchdog;                          // the production watchdog timer (null until first armed; the off-Windows tests route around it through the seams)
+    private static Thread? _watchdogThread;                   // the production watchdog: a DEDICATED thread, not a pool timer — its whole job is to fire when everything else (including the threadpool) is stuck
     private static int _watchdogEpoch;                        // bumped on every arm/disarm and once when a fire commits — a callback whose captured epoch went stale was disarmed mid-flight and must not FailFast a cleanly stopped service
     private static readonly ServiceMainProc MainThunk = ServiceMain;                       // rooted forever: the SCM keeps raw function pointers across threads long after the marshalled call returned — a collected delegate would be a corrupted SCM callback
     private static readonly ServiceControlHandlerProc HandlerThunk = Handler;
@@ -144,6 +144,7 @@ public static class ServiceRuntime
             _exitCode = 1;
         }
 
+        AppLog.Add($"--service: payload completed (exit {_exitCode})"); // the second fact of any stop investigation (after the control-arrival line): did the payload EVER unwind
         DisarmWatchdog(); // plan windows-service-self-update-restart: the payload completed — the FailFast fallback is no longer wanted (the STOPPED report is next)
 
         // plan windows-service-self-update-restart: a self-requested restart wins over the payload's own verdict —
@@ -176,8 +177,12 @@ public static class ServiceRuntime
                 // STOP_PENDING/STOPPED once the payload unwinds). plan windows-service-self-update-restart: the
                 // watchdog is armed here too — a teardown that never unwinds FailFasts the process so the recovery
                 // actions restart the service.
+                // The arrival log goes FIRST, before anything that could block: the live 2026-10-18 capture showed
+                // SCM stops that never produced a single in-process line — knowing whether the control ARRIVED at
+                // all is the first fact any stop investigation needs.
+                AppLog.Add($"--service: SCM stop control received (type {control})");
                 ArmWatchdog(WatchdogTimeout);
-                StopCts.Cancel();
+                StopCts.Cancel(); // the registered Shutdown() callback runs inline on this thread — its "shutting down…" log line is the confirmation it started
                 return NoError;
 
             case ServiceControlInterrogate:
@@ -185,6 +190,7 @@ public static class ServiceRuntime
                 return NoError;
 
             default:
+                AppLog.Add($"--service: unexpected SCM control {control} (ignored)"); // rare — but if the SCM ever sends one we were not told about, the log must say so
                 return ErrorCallNotImplemented;
         }
     }
@@ -269,7 +275,11 @@ public static class ServiceRuntime
 
     /// <summary>Arms (or restarts) the watchdog countdown — the Handler's stop cases and <see cref="RequestRestart"/>
     /// both call this. Through <see cref="WatchdogArmer"/> the off-Windows tests observe the decision; production
-    /// creates a fresh one-shot timer per arm under the gate (an in-flight stale callback is fenced by the epoch).</summary>
+    /// starts a fresh DEDICATED background thread per arm under the gate — never a threadpool timer, because the
+    /// watchdog's whole job is to fire when everything else is stuck: a pool-timer callback is queued behind exactly
+    /// the threads whose being stuck is what the watchdog exists for (the 2026-10-18 04:04 press: the timer never
+    /// ran in a process whose update had just wedged). An in-flight stale thread is fenced by the epoch: it sleeps
+    /// out its countdown, finds the epoch moved on, and exits without firing.</summary>
     internal static void ArmWatchdog(TimeSpan timeout)
     {
         var armer = WatchdogArmer;
@@ -278,15 +288,19 @@ public static class ServiceRuntime
         lock (WatchdogGate)
         {
             _watchdogEpoch++;
-            _watchdog?.Dispose();
             var epoch = _watchdogEpoch;
-            _watchdog = new Timer(_ => WatchdogFired(epoch), null, timeout, Timeout.InfiniteTimeSpan); // one-shot: fires once, a re-arm replaces the timer
+            _watchdogThread = new Thread(() => { Thread.Sleep(timeout); WatchdogFired(epoch); }) // one-shot: fires once, a re-arm replaces the thread (a stale one self-exits via the epoch)
+            {
+                IsBackground = true, // must never keep a dying process alive on its own account
+                Name = "idnet-stop-watchdog",
+            };
+            _watchdogThread.Start();
         }
     }
 
     /// <summary>Disarms the watchdog — ServiceMain calls it when the payload completed (a completed teardown needs no
     /// FailFast fallback). Through <see cref="WatchdogDisarmer"/> the off-Windows tests observe the decision;
-    /// production disposes the timer under the gate and bumps the epoch so an in-flight callback no-ops.</summary>
+    /// production bumps the epoch under the gate so an in-flight watchdog thread no-ops when it wakes.</summary>
     internal static void DisarmWatchdog()
     {
         var disarmer = WatchdogDisarmer;
@@ -295,8 +309,7 @@ public static class ServiceRuntime
         lock (WatchdogGate)
         {
             _watchdogEpoch++;
-            _watchdog?.Dispose();
-            _watchdog = null;
+            _watchdogThread = null;
         }
     }
 
@@ -329,9 +342,8 @@ public static class ServiceRuntime
         IsServiceMode = false; // a test that flipped the service-mode mark must not leak it into the next test's restart-plan decision
         lock (WatchdogGate)
         {
-            _watchdogEpoch++;
-            _watchdog?.Dispose();
-            _watchdog = null;
+            _watchdogEpoch++; // any watchdog thread still sleeping from a previous test wakes into a stale epoch and exits silently
+            _watchdogThread = null;
         }
     }
 
