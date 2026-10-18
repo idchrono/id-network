@@ -225,6 +225,8 @@ public sealed class WinPlatform : IClientPlatform
             return $"the staged update artifact '{stagedFile}' is missing — download it again, or fetch it manually from your idnet server's /downloads page";
         }
 
+        WarmProcessAssembly();
+
         // plan windows-service-self-update-restart: the write (rename-aside + copy) retries a bounded number of times.
         // Between attempts the old binary rolls back home — the install path is never left empty — and only the FINAL
         // failure answers with the unchanged CannotWriteError text. Cancellation stays honored before destructive steps
@@ -279,6 +281,17 @@ public sealed class WinPlatform : IClientPlatform
         var plan = PlanSelfRestart(target, SelfInstall.OwnArguments(), ServiceRuntime.IsServiceMode || (ServiceRunningProbe ?? IsClientWinServiceRunning)());
         return (RestartRunner ?? RunRestartPlan)(plan); // the old instance exits itself as part of this — nothing must follow a successful call
     }
+
+    /// <summary>Forces <c>System.Diagnostics.Process</c> into the loaded-assemblies set BEFORE the rename-aside.
+    /// The single-file bundle resolves some assemblies lazily, keyed to the running image's path — once the exe
+    /// is renamed to <c>&lt;exe&gt;.old</c> those loads fail. Measured 2026-10-18 06:35 press: the first-ever
+    /// Process use in a mesh-only session is inside <see cref="RunRestartPlan"/> (nothing spawns a child before
+    /// it), and the rename had already happened, so the load threw FileNotFoundException
+    /// ('System.Diagnostics.Process, Version=10.0.0.0 ...') and — with no catch on the chain — the press vanished
+    /// silently, process alive, restart never triggered. Loading the assembly while the exe still sits at its
+    /// original path makes every later use safe, for the service self-stop branch and the interactive reexec
+    /// branch alike.</summary>
+    private static void WarmProcessAssembly() => GC.KeepAlive(typeof(System.Diagnostics.Process));
 
     private static void RollBack(string target, string old)
     {
