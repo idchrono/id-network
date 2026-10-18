@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T22:25:24Z }
+generated: { by: agent/nordrouter-qwen-qwen3.8-max, at: 2026-10-18T13:27:03Z }
 sources:
   - id: install-service-windows
     resource: scripts/install-service-windows.ps1
@@ -172,9 +172,11 @@ crash is a real counted failure and the client auto-restarts ~5 s later (first t
 day) instead of lying down until a reboot or manual start. Payload failures count too — a bad `service-args.json` or engine
 crash reports STOPPED with a nonzero exit code — and so does the self-update's planned restart: the service re-runs the
 installer's exact recovery line itself (idempotent, best-effort) and then stops ITSELF with a distinctive
-(`ERROR_SERVICE_SPECIFIC_ERROR`, specific 1) STOPPED report, so the recovery actions bring the already-replaced binary back
+(`ERROR_SERVICE_SPECIFIC_ERROR`, specific 1) STOPPED report, so the recovery actions are intended to bring the already-replaced binary back
 ~5 s later — no `sc stop`/`sc start` helper child (plan windows-service-self-update-restart; see
-[client self-update](../features/client-updates/client-self-update.md)). `-Remove` stops and deletes the service (`-PurgeData` also removes
+[client self-update](../features/client-updates/client-self-update.md)). This planned self-stop is a **non-crash stop-with-error**, so automatic recovery also requires
+`sc.exe failureflag <service> 1` (`FAILURE_ACTIONS_ON_NONCRASH_FAILURES`); live verification on 2026-10-18 found the flag false, the service stopped correctly with event 7024, and SCM did not restart it until a manual `sc start`
+([restart follow-up](../features/client-updates/windows-service-self-update-restart-followup.md)). `-Remove` stops and deletes the service (`-PurgeData` also removes
 LocalSystem's state dir) and keeps `C:\Program Files\idnet` (exe, `service-args.json`, `web-token.txt`, `wintun.dll`) —
 delete the folder manually if unwanted. Its console output goes nowhere by default (no journal) — the web UI token is in
 `web-token.txt`, or pass `--web-token` to pin one. Service and interactive instances remain mutually exclusive through the
@@ -221,6 +223,11 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   service tokens are elevated by definition). Generalizable: an elevation predicate written at a desktop console can be
   silently wrong for services — verify it against a second authority (and mind the neighbours: TokenElevationType=18,
   TokenLinkedToken=19).
+- **`sc failure` alone does not recover the self-update's planned self-stop** (observed live 2026-10-18): the service reports STOPPED with
+  `(ERROR_SERVICE_SPECIFIC_ERROR 1066, specific 1)`, which SCM surfaces as event 7024, but `FAILURE_ACTIONS_ON_NONCRASH_FAILURES` was false
+  (`sc qfailureflag idnet-client-win`), so the configured `restart/5000` actions did not run. The installer and the update path's recovery
+  self-ensure must also set `sc.exe failureflag <service> 1`; until then the self-stop can leave the service down despite having valid
+  failure actions. See [Windows service self-update restart follow-up](../features/client-updates/windows-service-self-update-restart-followup.md).
 - **Never `Environment.Exit`/`GenerateConsoleCtrlEvent` inside a service process** (plan windows-service-self-update-restart,
   hit in production 2026-10-18): a session-0 service has no console — `GenerateConsoleCtrlEvent` fails, and the old
   `Environment.Exit(0)` fallback hung the process inside the CLR finalizer pass (live handles deadlock finalization in
