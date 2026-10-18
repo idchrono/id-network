@@ -78,7 +78,8 @@ describe("render isolation", () => {
 
   it("a stats frame re-renders neither the exit-rules editor nor the capture table", async () => {
     const { view, es } = await renderAuthed();
-    act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click()); // starts the capture poll
+    act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click()); // the poll needs Routing's Capture sub-tab now…
+    act(() => (view.container.querySelector('[data-routing-sub="capture"]') as HTMLButtonElement).click()); // …which starts it
     await settle();
     expect(view.container.querySelectorAll("#exit-rules .er-pattern")).toHaveLength(2); // sanity: the cards have content
     expect(view.container.querySelectorAll("#capture-table .cap-member")).toHaveLength(1);

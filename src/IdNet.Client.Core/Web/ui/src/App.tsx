@@ -21,7 +21,7 @@ import ReconnectBanner from "./components/ReconnectBanner";
 import RestartOverlay from "./components/RestartOverlay";
 import UnsavedDot from "./components/UnsavedDot";
 import { runReconnect } from "./reconnect";
-import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, shallowEqual, useStoreOf } from "./store";
+import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
 import type {
   AccessRule,
   CapturedDomain,
@@ -49,7 +49,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion }),
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion }),
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments
@@ -351,19 +351,21 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ---- tab <-> location.hash ---------------------------------------------------------------------
-  // A tab switch writes "#/<page>" (a new history entry, so Back returns to the previous tab); the very first write
-  // replaces instead, so a bare URL doesn't leave a hash-less entry behind.
+  // ---- tab (+ Routing sub-tab) <-> location.hash ---------------------------------------------------
+  // A tab switch writes "#/<page>" (or "#/routing/<sub>") as a new history entry, so Back returns to the previous view;
+  // the very first write replaces instead, so a bare URL doesn't leave a hash-less entry behind. The default sub keeps
+  // the bare "#/routing" form — rules never rewrites it into "#/routing/rules".
   useEffect(() => {
-    const h = pageHash(s.page);
+    const h = pageHash(s.page, s.routingSub);
     if (location.hash === h) return;
     if (pageFromHash(location.hash)) location.hash = h;
     else history.replaceState(null, "", location.pathname + location.search + h);
-  }, [s.page]);
+  }, [s.page, s.routingSub]);
 
-  // Back/Forward (or a hand-edited hash) switches the tab; an unknown hash falls back to connection.
+  // Back/Forward (or a hand-edited hash) switches the tab and Routing's sub-tab; an unknown hash — including an
+  // unknown routing sub — falls back to connection like any other unknown page.
   useEffect(() => {
-    const onHash = () => d({ type: "page", page: pageFromHash(location.hash) ?? "connection" });
+    const onHash = () => d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash) });
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, [d]);
@@ -404,13 +406,14 @@ export default function App() {
     return () => clearInterval(t);
   }, [s.authed, refreshAccessRules]);
 
-  // The capture table polls only while its page is visible (plan exit-node-domain-capture) — ~every 2 s.
+  // The capture table polls only while its sub-tab is visible (plan exit-node-domain-capture) — ~every 2 s. Routing's
+  // Rules/DNS tabs don't render the table, so they no longer pay for it; drafts survive in the mounted component either way.
   useEffect(() => {
-    if (!s.authed || s.page !== "routing") return;
+    if (!s.authed || s.page !== "routing" || s.routingSub !== "capture") return;
     void refreshCapturedDomains();
     const t = setInterval(() => void refreshCapturedDomains(), 2000);
     return () => clearInterval(t);
-  }, [s.authed, s.page, refreshCapturedDomains]);
+  }, [s.authed, s.page, s.routingSub, refreshCapturedDomains]);
 
   // Built only from stable members (the store's methods, the api/toast singletons, thunks whose deps are all stable) — the
   // value never changes after mount, so no context consumer re-renders through it.

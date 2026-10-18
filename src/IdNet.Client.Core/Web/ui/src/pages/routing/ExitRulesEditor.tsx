@@ -9,6 +9,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
 import { useConfirm } from "../../components/Confirm";
 import { LocalExitOption, gatewayOptions } from "../../components/GatewayOptions";
+import { ChevronDownIcon, ChevronUpIcon, TrashIcon } from "../../components/icons";
 import TableWrap from "../../components/TableWrap";
 import { useClient } from "../../client";
 import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
@@ -114,14 +115,15 @@ export default function ExitRulesEditor() {
             </td>
           )}
           <td className="row-actions">
-            <button className="ghost" aria-label="move rule up" disabled={meshOnly || first} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
-              ↑
+            {/* row icons (plan dashboard-redesign item 8): ↑/↓/delete became chevrons + trash — the aria-labels are unchanged, they ARE the accessible names */}
+            <button className="ghost" aria-label="move rule up" title="move rule up" disabled={meshOnly || first} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
+              <ChevronUpIcon />
             </button>
-            <button className="ghost" aria-label="move rule down" disabled={meshOnly || last} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}>
-              ↓
+            <button className="ghost" aria-label="move rule down" title="move rule down" disabled={meshOnly || last} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}>
+              <ChevronDownIcon />
             </button>
-            <button className="danger" disabled={meshOnly} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}>
-              delete
+            <button className="danger" aria-label="delete" title="delete this rule" disabled={meshOnly} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}>
+              <TrashIcon />
             </button>
           </td>
         </tr>
@@ -142,10 +144,11 @@ export default function ExitRulesEditor() {
 
   return (
     <>
-      <h2>
-        Exit nodes <ApplyBadge kind="on-save" />
-      </h2>
+      {/* card-head unification: the .net-head pattern — title left, actions right via .spacer */}
       <div className="net-head">
+        <h2>
+          Exit nodes <ApplyBadge kind="on-save" />
+        </h2>
         <span className="dim">
           Per-domain exit-node routing — regex rules + default (first matching rule wins; rules apply even while a node
           is selected on the Connection page)

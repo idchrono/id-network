@@ -30,6 +30,7 @@ export interface Store {
   authed: boolean; // gate passed — the app shell is visible (vanilla: #app without .hidden)
   gateError: string; // the gate's <p class="error"> — kept across logout like vanilla (showGate() without an arg leaves it)
   page: PageName;
+  routingSub: RoutingSub; // the Routing page's visible sub-tab (view-only, mirrored as "#/routing/<sub>") — also gates the capture poll
   connLive: "init" | "live" | "down"; // header indicator; empty text until the first SSE event, exactly like vanilla's #conn
 
   profiles: Profile[];
@@ -75,14 +76,33 @@ export const LOG_CAP = 400; // app.js kept the last 400 lines
 
 export const PAGES: readonly PageName[] = ["connection", "routing", "firewall", "statistics", "logs"];
 
-// The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it). Anything else — no hash, a
-// typo, an old bookmark — is null and the caller falls back to the connection page.
+// The Routing page's sub-tabs (plan dashboard redesign): view-only, mirrored into the hash as "#/routing/<sub>".
+// A bare "#/routing" means rules; an unknown sub is invalid like an unknown page.
+export type RoutingSub = "rules" | "dns" | "capture";
+
+export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "dns", "capture"];
+
+// The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it), and Routing carries its
+// sub-tab as "#/routing/<sub>". Anything else — no hash, a typo, an old bookmark, a bad or misplaced sub — is null
+// and the caller falls back to the connection page.
 export function pageFromHash(hash: string): PageName | null {
-  const m = /^#\/([a-z]+)$/.exec(hash);
-  return m && (PAGES as readonly string[]).includes(m[1]) ? (m[1] as PageName) : null;
+  const m = /^#\/([a-z]+)(?:\/([a-z]+))?$/.exec(hash);
+  if (!m || !(PAGES as readonly string[]).includes(m[1])) return null;
+  if (m[2] !== undefined && !(m[1] === "routing" && (ROUTING_SUBS as readonly string[]).includes(m[2]))) return null; // subs belong to routing only, and only the known ones parse
+  return m[1] as PageName;
 }
 
-export const pageHash = (page: PageName): string => "#/" + page;
+// The sub-tab a hash selects: its explicit "#/routing/<sub>" value when valid, else the default "rules" (a bare or
+// other page — callers pair this with pageFromHash, which already rejected any invalid second segment).
+export function routingSubFromHash(hash: string): RoutingSub {
+  const m = /^#\/([a-z]+)\/([a-z]+)$/.exec(hash);
+  return m && m[1] === "routing" && (ROUTING_SUBS as readonly string[]).includes(m[2]) ? (m[2] as RoutingSub) : "rules";
+}
+
+// The canonical hash for a view: the sub is written only when it differs from its default, so "#/routing/rules" and
+// bare "#/routing" round-trip to the same URL instead of rewriting each other.
+export const pageHash = (page: PageName, routingSub?: RoutingSub): string =>
+  page === "routing" && routingSub && routingSub !== "rules" ? `#/routing/${routingSub}` : "#/" + page;
 
 export function initStore(): Store {
   return {
@@ -90,6 +110,7 @@ export function initStore(): Store {
     authed: false,
     gateError: "",
     page: pageFromHash(location.hash) ?? "connection", // a reload of "#/routing" reopens Routing
+    routingSub: routingSubFromHash(location.hash), // …and "#/routing/capture" reopens its Capture sub-tab
     connLive: "init",
     profiles: [],
     activeId: null,
@@ -129,7 +150,7 @@ export type Action =
   | { type: "gate"; message: string } // 401 mid-session: back to the gate, token kept (exactly vanilla's showGate("token rejected …"))
   | { type: "logout" }
   | { type: "clear-gate-error" }
-  | { type: "page"; page: PageName }
+  | { type: "page"; page: PageName; routingSub?: RoutingSub } // the hash sync passes the parsed sub explicitly; a nav click omits it and keeps the last pick
   | { type: "conn-live"; live: boolean }
   // live state / stats / log
   | { type: "state-frame"; st: StateFrame }
@@ -185,8 +206,11 @@ export function reducer(s: Store, a: Action): Store {
       return { ...s, token: null, authed: false, connLive: "init", restarting: null, restartSawDown: false }; // timers + SSE die in their effects; the gate error text is kept, exactly like vanilla's showGate() without an arg
     case "clear-gate-error":
       return { ...s, gateError: "" };
-    case "page":
-      return a.page === s.page ? s : { ...s, page: a.page }; // same tab (e.g. the hashchange echo of our own write) is silent
+    case "page": {
+      // same tab AND sub (e.g. the hashchange echo of our own write) is silent; a nav click without an explicit sub keeps the last Routing pick
+      const routingSub = a.routingSub ?? s.routingSub;
+      return a.page === s.page && routingSub === s.routingSub ? s : { ...s, page: a.page, routingSub };
+    }
     case "conn-live":
       if (s.restarting && !a.live) return { ...s, connLive: "down", restartSawDown: true }; // the old process went away…
       if (s.restarting && s.restartSawDown && a.live) return { ...s, connLive: "live", restarting: null, restartSawDown: false }; // …and the new one answers

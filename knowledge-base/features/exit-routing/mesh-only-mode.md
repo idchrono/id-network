@@ -83,14 +83,14 @@ platform check, endpoint resolution and any TUN creation — with exactly `mesh 
   tri-state like every other: present sets, absent keeps, a non-bool value is a 400.
 - **Live reporting** — `DesktopApp.RequestConnect` reads `Routing.MeshOnly`; `/api/state.meshOnly` carries the LIVE
   session's mode (false while idle), the connect log prints `· mesh only · dns zone-only` (the EFFECTIVE resolver
-  shape, not the stored wish), and the summary line shows "· mesh only" instead of "· full tunnel".
+  shape, not the stored wish), and the hero's mode chip (`#chip-mode`) reads `mesh only` instead of `full tunnel`.
   `Engine.SessionInfo` gained a trailing optional `MeshOnly` carried into `StatsSessionLive.MeshOnly` — while
   `FullTunnel` keeps its historical "not an exit node" meaning (a mesh-only session records FullTunnel=true AND
   MeshOnly=true), so persisted stats rows never shift semantics.
 
 # UI (shared SPA, every desktop platform)
 
-- Connection page: the checkbox (`#full-tunnel-cb`) sits in the conn-row under Connect — an optimistic flip persisted
+- Connection page: the checkbox (`#full-tunnel-cb`) sits as one of two stacked `.conn-settings` lines in the card below the hoisted connect bar — an optimistic flip persisted
   via `PUT /api/routing {fullTunnel}`, reverted on failure, with a toast saying it applies at the next connect.
 - While the setting is OFF: the Exit Node panel and the DNS card hide (`display:none` — the stored gateway pick and DNS
   mode are untouched, no auto-clear) with the dim hint "mesh only — internet, DNS and exit routing are untouched" in

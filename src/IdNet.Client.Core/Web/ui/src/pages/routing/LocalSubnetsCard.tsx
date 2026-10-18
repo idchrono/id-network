@@ -27,29 +27,34 @@ export default function LocalSubnetsCard() {
 
   return (
     <section className="card-block">
-      <h2>
-        Local subnets <ApplyBadge kind="next-connect" />
-      </h2>
-      <div className="net-head">
-        <span className="dim">CIDRs that stay on the physical interface — LAN bypass in full-tunnel mode</span>
-        <span className="spacer"></span>
-        <button id="save-local-subnets" className="primary" onClick={() => void save()}>
-          save
-        </button>
-      </div>
-      <input
-        id="local-subnets"
-        aria-label="local subnets (comma-separated CIDRs)"
-        placeholder="192.168.1.0/24, 10.0.0.0/8"
-        spellCheck="false"
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-      />
-      <Hint>
-        Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations never enters the tunnel — it
-        stays on this machine's physical interface even in full-tunnel mode. Stored locally (
-        <code>~/.config/idnet/routing.json</code>) and applied at connect time.
-      </Hint>
+      {/* collapsed by default: the summary shows the current state; a closed <details> keeps every id below queryable (UpdatesCard precedent) */}
+      <details>
+        <summary>{`local subnets: ${s.localSubnets.length}`}</summary>
+        {/* card-head unification: the .net-head pattern — title left, save right via .spacer */}
+        <div className="net-head">
+          <h2>
+            Local subnets <ApplyBadge kind="next-connect" />
+          </h2>
+          <span className="dim">CIDRs that stay on the physical interface — LAN bypass in full-tunnel mode</span>
+          <span className="spacer"></span>
+          <button id="save-local-subnets" className="primary" onClick={() => void save()}>
+            save
+          </button>
+        </div>
+        <input
+          id="local-subnets"
+          aria-label="local subnets (comma-separated CIDRs)"
+          placeholder="192.168.1.0/24, 10.0.0.0/8"
+          spellCheck="false"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <Hint>
+          Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations never enters the tunnel — it
+          stays on this machine's physical interface even in full-tunnel mode. Stored locally (
+          <code>~/.config/idnet/routing.json</code>) and applied at connect time.
+        </Hint>
+      </details>
     </section>
   );
 }

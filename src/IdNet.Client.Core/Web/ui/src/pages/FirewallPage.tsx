@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { useConfirm } from "../components/Confirm";
 import Hint from "../components/Hint";
+import { CheckIcon, CopyIcon, ShieldOffIcon, TrashIcon } from "../components/icons";
 import Modal from "../components/Modal";
 import TableWrap from "../components/TableWrap";
 import { useClient } from "../client";
@@ -125,10 +126,15 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
             {warn}
           </p>
         )}
+      </section>
 
-        <h3>Access rules</h3>
+      {/* task 08: the access rules live in their own card so at ≥1200px they form the second column beside Devices */}
+      <section className="card-block">
+        {/* card-head unification: the .net-head pattern — title left, actions right via .spacer */}
         <div className="net-head">
-          <span className="dim">Per-peer or all-nodes allow/block for direct mesh traffic (default: allow all; a specific-node rule always outranks an all-nodes one)</span>
+          <h2>Access rules</h2>
+          {/* content diet: one-line label (rules are enforced on this machine, toward peers); the lost nuance lives in the Hint below */}
+          <span className="dim">allow/block direct traffic to each peer</span>
           <span className="spacer"></span>
           <button id="add-access-rule" className="ghost" onClick={() => setShowAddRule(true)}>
             + add rule
@@ -162,8 +168,8 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
                   </td>
                   <td className="mono dim">{fmtPorts(r.ports)}</td>
                   <td className="row-actions">
-                    <button className="danger" onClick={() => void onDeleteRule(r)}>
-                      delete
+                    <button className="danger" aria-label="delete" title="delete this access rule" onClick={() => void onDeleteRule(r)}>
+                      <TrashIcon />
                     </button>
                   </td>
                 </tr>
@@ -177,7 +183,7 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           </p>
         )}
         <Hint>
-          Rules apply to direct peer-to-peer traffic only (full-tunnel exit routing is unaffected). Blocked packets are
+          Default is allow-all; an exact-node rule always outranks an all-nodes one, regardless of action. Rules apply to direct peer-to-peer traffic only (full-tunnel exit routing is unaffected). Blocked packets are
           dropped silently and counted in Statistics as lost. Rules live on this machine (
           <code>~/.config/idnet/access-rules.json</code>) — the CLI's <code>access-rules</code> command edits the same
           file.
@@ -233,17 +239,18 @@ function PeerRow({
         )}
       </td>
       <td className="row-actions">
-        <button className={eff === "block" ? "" : "danger"} onClick={onToggle}>
-          {eff === "block" ? "unblock" : "block"}
+        {/* row icons (plan dashboard-redesign item 8): the old word labels live on as title + aria-label — block/unblock is stateful, so its name must say what the click does */}
+        <button className={eff === "block" ? "" : "danger"} aria-label={eff === "block" ? "unblock" : "block"} title={eff === "block" ? "unblock this peer" : "block this peer"} onClick={onToggle}>
+          {eff === "block" ? <CheckIcon /> : <ShieldOffIcon />}
         </button>
         {p.overlayIp ? (
-          <button title="copy overlay IP" onClick={() => void onCopy(p.overlayIp!)}>
-            ip
+          <button title="copy overlay IP" aria-label="ip" onClick={() => void onCopy(p.overlayIp!)}>
+            <CopyIcon />
           </button>
         ) : null}
         {sshTarget ? (
-          <button title="copy SSH command (replace 'user')" onClick={() => void onCopy("ssh user@" + sshTarget)}>
-            {p.dnsName ? "dns+ssh" : "ssh"}
+          <button title={"copy SSH command (replace 'user')"} aria-label={p.dnsName ? "dns+ssh" : "ssh"} onClick={() => void onCopy("ssh user@" + sshTarget)}>
+            <CopyIcon />
           </button>
         ) : null}
       </td>
@@ -287,16 +294,31 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
   return (
     <Modal title="Add access rule" onClose={onClose}>
       <div className="field">
+        {/* content diet: label parentheticals became tooltips/placeholders — the visible text stays a short label */}
         <label htmlFor="ar-all-nodes">
-          <input id="ar-all-nodes" type="checkbox" checked={allNodes} onChange={(e) => setAllNodes(e.target.checked)} />{" "}
-          all nodes — one rule for every mesh peer (a specific-node rule still outranks it)
+          <input
+            id="ar-all-nodes"
+            type="checkbox"
+            checked={allNodes}
+            title="one rule for every mesh peer, present and future; a specific-node rule still outranks it"
+            onChange={(e) => setAllNodes(e.target.checked)}
+          />{" "}
+          all nodes — one rule for every mesh peer
         </label>
       </div>
       <div className="field">
-        <label htmlFor="ar-node">
-          peer node id <span className="dim">(pick a connected device or paste its full hex id)</span>
-        </label>
-        <input id="ar-node" data-autofocus list="ar-peers" placeholder={peers[0]?.nodeId || ""} spellCheck="false" disabled={allNodes} value={nodeId} onChange={(e) => setNodeId(e.target.value)} />
+        <label htmlFor="ar-node">peer node id</label>
+        <input
+          id="ar-node"
+          data-autofocus
+          list="ar-peers"
+          title="pick a connected device or paste its full hex id"
+          placeholder={peers[0]?.nodeId || ""}
+          spellCheck="false"
+          disabled={allNodes}
+          value={nodeId}
+          onChange={(e) => setNodeId(e.target.value)}
+        />
         <datalist id="ar-peers">
           {peers.map((p) => (
             <option key={p.nodeId} value={p.nodeId}>
@@ -313,10 +335,9 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
         </select>
       </div>
       <div className="field">
-        <label htmlFor="ar-ports">
-          ports <span className="dim">(optional — comma-separated ports and ranges, e.g. 22, 80-90; empty = all)</span>
-        </label>
-        <input id="ar-ports" placeholder="all" value={ports} onChange={(e) => setPorts(e.target.value)} />
+        <label htmlFor="ar-ports">ports</label>
+        {/* the old label parenthetical now lives in the placeholder: format + "empty = all" */}
+        <input id="ar-ports" placeholder="optional — e.g. 22, 80-90 · empty = all ports" value={ports} onChange={(e) => setPorts(e.target.value)} />
       </div>
       <p className="dim hint">Applies to direct traffic from this machine to that peer{allNodes ? " — i.e. every mesh peer, now and later" : ""} only; full-tunnel exit routing is unaffected.</p>
       <div className="btns">

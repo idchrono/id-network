@@ -5,6 +5,7 @@ import type { KeyboardEvent, MouseEvent } from "react";
 import { useClient } from "../../client";
 import { useConfirm } from "../../components/Confirm";
 import Hint from "../../components/Hint";
+import { PencilIcon, TrashIcon } from "../../components/icons";
 import TableWrap from "../../components/TableWrap";
 import { useSelectProfile } from "../../hooks/useSelectProfile";
 import { shallowEqual, useStore } from "../../store";
@@ -72,9 +73,12 @@ export default function ProfilesTable({ onEdit }: { onEdit: (profile: Profile) =
                 <td>{prof.network ? <span className="badge">{prof.network}</span> : null}</td>
                 <td>{prof.nodeKeyHex ? <span className="badge key">device key</span> : <span className="badge">no key</span>}</td>
                 <td className="row-actions">
-                  <button onClick={() => onEdit(prof)}>edit</button>{" "}
-                  <button className="danger" onClick={() => void onDeleteProfile(prof)}>
-                    delete
+                  {/* row icons (plan dashboard-redesign item 8): edit/delete became glyphs — title + aria-label keep the old words as the accessible name */}
+                  <button aria-label="edit" title="edit this profile" onClick={() => onEdit(prof)}>
+                    <PencilIcon />
+                  </button>{" "}
+                  <button className="danger" aria-label="delete" title="delete this profile" onClick={() => void onDeleteProfile(prof)}>
+                    <TrashIcon />
                   </button>
                 </td>
               </tr>

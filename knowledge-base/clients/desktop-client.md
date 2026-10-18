@@ -4,14 +4,14 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-17T16:39:57Z }
+generated: { by: agent/opencode, at: 2026-10-18T06:46:22Z }
 sources:
   - id: web-events-sse
     resource: src/IdNet.Client.Core/Web/EventsEndpoint.cs
     title: GET /api/events SSE stream — state/presence/log/stats frames + the "update" frame from UpdateService.StateChanged
   - id: web-ui-store
     resource: src/IdNet.Client.Core/Web/ui/src/store.ts
-    title: selector store (createStore / useStore / shallowEqual), URL-hash tabs, reconnect + dirty-snapshot state, updateRev counter bumped by the SSE "update" frame
+    title: selector store (createStore / useStore / shallowEqual), URL-hash page + Routing sub-tab mirroring (pageFromHash / routingSubFromHash / pageHash), reconnect + dirty-snapshot state, updateRev counter bumped by the SSE "update" frame
   - id: web-ui-shell
     resource: src/IdNet.Client.Core/Web/ui/src/App.tsx
     title: app shell, stable ClientCtx thunks, SSE wiring, reconnect banner / unsaved dot / restart overlay
@@ -20,7 +20,16 @@ sources:
     title: thin pages composed of self-subscribing cards (pages/connection/*, pages/routing/*)
   - id: web-ui-status-hero
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/StatusHero.tsx
-    title: status hero + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers)
+    title: status hero (chip row #chip-server/#hero-transport/#chip-mode, overlay IP line, exit line) + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers)
+  - id: web-ui-connect-bar
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectBar.tsx
+    title: hoisted connect bar — #profile-select + #toggle outside the card, sticky at ≥1200px
+  - id: web-ui-routing-page
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/RoutingPage.tsx
+    title: Routing page composition — collapsed subnet <details> sections above Rules | DNS observation | Capture sub-tabs (all panels stay mounted)
+  - id: web-ui-style
+    resource: src/IdNet.Client.Core/Web/ui/src/style.css
+    title: design tokens (--s*/--fs*), unified .net-head card heads, wide-screen two-column grid + sticky connect bar (@media min-width:1200px; Routing/Logs/Statistics stay single column)
   - id: web-ui-types
     resource: src/IdNet.Client.Core/Web/ui/src/types.ts
     title: wire types (StateFrame, StatsFrame with the dns/ping live-source fields, …)
@@ -175,17 +184,16 @@ The SPA is a **single generated file** — `Web/static/index.html`, a React 19 +
 by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web/ui/`; it replaced the hand-written vanilla
 `app.js` + `style.css` in 2026-10 (a 1-for-1 behavior port that keeps every element id). It is served from **embedded resources**
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
-query parameter, which the UI consumes on load. The page splits into five views behind a nav bar — **Connection** (the connection
-card with profiles and the machine-wide "Full tunnel" checkbox — off = [mesh-only mode](../features/exit-routing/mesh-only-mode.md),
-applied at the next connect — the `#transport-select` UDP | TCP selector next to it, also next-connect — the machine-wide DNS egress card, and the Exit Node panel while connected; while mesh-only is SET
-the last two hide with a dim hint and the Routing page's exit-rules/observation controls disable, stored values kept), **Routing** (local subnets —
-the LAN bypass list), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
+query parameter, which the UI consumes on load. The page splits into five views behind a nav bar — **Connection** (the status hero; below it the hoisted connect bar with `#profile-select` + the big Connect toggle (`#toggle`), then the card carrying profiles plus two stacked machine-wide setting lines — "Full tunnel" checkbox off = [mesh-only mode](../features/exit-routing/mesh-only-mode.md), applied at the next connect, and the `#transport-select` UDP | TCP selector, also next-connect; below that the machine-wide DNS egress card, and the Exit Node panel while connected; while mesh-only is SET
+the last two hide with a dim hint and the Routing page's exit-rules/observation controls disable, stored values kept), **Routing** (collapsed local-subnets / advertised-LANs sections above Rules | DNS observation | Capture sub-tabs — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
 checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md)),
 **Statistics** (live speed/traffic counters with an rx/tx sparkline, the drop
 history, plus a "clear" button that resets the persistent journal) and **Logs** (follow/pause on scroll, substring filter,
 warn/err line colouring, copy-all and a `.log` download). All views share one SSE stream, so log lines, stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
-navigation.
+navigation. At ≥1200px Connection and Firewall lay out as a two-column grid — the hero and connect bar span both columns,
+Exit Node / DNS card / Updates stack in column 2 — while Routing, Logs and Statistics keep one centred column (below that
+width everything is single-column; `style.css` media block).
 
 ### SPA architecture (`Web/ui/src`)
 
@@ -200,10 +208,18 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   the thunks (`refreshRoutingSettings`, `saveExitNodes`, `doConnect`, `reconnect`, `copyText`, …) — so providing it never
   re-renders consumers; thunks read the current state through `getState()` at call time instead of closing over it.
 - **Page / card layout.** Each page file under `pages/` is a thin composition of self-subscribing cards:
-  `pages/connection/` (`StatusHero` — state dot, `#status`/`#summary`, overlay IP + copy, exit line, rates + sparkline
-  and the `#hero-ping` control-link RTT badge; `ConnectionCard` + `ProfilesTable` — rows clickable/keyboard-selectable through `hooks/useSelectProfile.ts`;
-  `ExitNodePanel`, `DnsCard`, `UpdatesCard`, `ProfileModal`, `ImportModal`) and `pages/routing/` (`LocalSubnetsCard`,
-  `AdvertisedLansCard`, `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`, `DnsObservationPanel`, `CaptureTable`).
+  `pages/connection/` (`StatusHero` — state dot, large `#status`, a chip row replacing the old glued summary string
+  (`ServerChip` `#chip-server` · `TransportChip` `#hero-transport`, which shows the LIVE plane and keeps warn colouring on a
+  TCP→UDP fallback · `ModeChip` `#chip-mode` with exit-role + tunnel wording), then its own overlay IP line (+ copy) and exit
+  line, rates + sparkline and the `#hero-ping` control-link RTT badge; `ConnectBar` — THE primary action hoisted out of the card:
+  `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px; `ConnectionCard` — head (import / new profile) plus two
+  stacked `.conn-settings` lines ("Full tunnel" checkbox, transport selector), each with its ApplyBadge; `ProfilesTable` — rows
+  clickable/keyboard-selectable through `hooks/useSelectProfile.ts`, edit/delete row actions are icon glyphs whose `title` +
+  `aria-label` keep the words;
+  `ExitNodePanel`, `DnsCard`, `UpdatesCard`, `ProfileModal`, `ImportModal`) and `pages/routing/` (`LocalSubnetsCard` and
+  `AdvertisedLansCard` — collapsed-by-default `<details>` sections whose summary shows the current count, stacked above the sub-tabs;
+  `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`, `DnsObservationPanel`, `CaptureTable`). Card heads are unified under one
+  `.net-head` pattern (title left, actions right).
   Shared pieces: `hooks/useRoutingPut.ts` (PUT `/api/routing` → patch → toast), `hooks/useOptimisticRoutingFlag.ts`
   (optimistic checkbox flips reverted on failure), `components/` (`Modal` — `role="dialog"`, focus trap, Escape, focus
   restore; `useConfirm()` from `Confirm.tsx` instead of `window.confirm`; deduped `Toasts` where errors stay until
@@ -218,9 +234,7 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   exist (≥2 heartbeat samples); the `title` tooltip reads "control-link round trip to the server — measured Ns ago"
   (the sample age). Renders nothing while idle or before the first pong — and since heartbeats fire only after 15 s of
   control silence, a session busy with constant traffic keeps showing the LAST measured value with its age (accepted).
-- **Apply semantics.** Every setting shows WHEN it takes effect with a `components/ApplyBadge.tsx` badge: `live` (exit-rules
-  master switch, DNS observation, auto-update), `next connect` (Full tunnel, transport, DNS card, local subnets), `on save · live` (the
-  exit-rules working set) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
+- **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from `components/ApplyBadge.tsx` — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers (`data-apply` + per-kind classes stay as CSS/test hooks): `live` (exit-rules master switch, DNS observation / observe-only capture, auto-update), `next connect` (Full tunnel, transport, DNS card, local subnets), `on save` (the exit-rules working set) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
   records a reconnect reason; `components/ReconnectBanner.tsx` then shows "settings changed — reconnect to apply (…)" listing
   the reasons (`DNS`, `local subnets`, `tunnel mode`, `transport`) under the nav with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →
   connect, ~20 s deadline). The `tunnel mode` reason is derived (live `meshOnly` vs the checkbox), so flipping it back
@@ -237,7 +251,10 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
 - **URL-hash tabs.** The open page is mirrored into `location.hash` as `#/<page>` (`connection`, `routing`, `firewall`,
   `statistics`, `logs` — `store.ts` `PAGES`/`pageFromHash`/`pageHash`): a reload reopens the same tab, Back/Forward switch
   tabs (`hashchange`), an unknown hash falls back to Connection, and the `?token=` strip and a re-entry after a 401 keep the
-  tab. The active nav button carries `aria-current="page"`.
+  tab. The active nav button carries `aria-current="page"`. Routing mirrors its sub-tab too — Rules | DNS observation | Capture
+  as `#/routing/<sub>` (store field `routingSub`, view-only): the canonical hash omits the default, so bare `#/routing` and
+  `#/routing/rules` round-trip to one URL; an unknown or misplaced second segment parses like an unknown page — back to
+  Connection. The sub also gates the capture poll (`/api/domains` ~2 s only while Routing is shown AND Capture active).
 
 **Developer workflow** (in `src/IdNet.Client.Core/Web/ui`, Node.js 20+, `npm ci` once): `npm test` runs the Vitest suite
 (jsdom; `src/__tests__/*.test.ts(x)` — reducer/utils units plus component tests against a fake fetch/EventSource in
