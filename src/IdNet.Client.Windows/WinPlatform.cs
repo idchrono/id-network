@@ -338,6 +338,7 @@ public sealed class WinPlatform : IClientPlatform
 
     private string? RunRestartPlan(SelfRestart plan) // production path — tests replace RestartRunner/RestartRequester so nothing here ever runs in CI
     {
+        AppLog.Add($"[diag] restart plan: viaService={plan.ViaService}, service={plan.ServiceName ?? "<none>"}, exe={plan.Executable}"); // the 06:15 press threw FileNotFoundException inside this method with the throw site hidden — every step must announce itself
         if (!plan.ViaService)
         {
             try

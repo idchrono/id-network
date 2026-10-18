@@ -88,8 +88,10 @@ internal static class UpdatesEndpoints
             {
                 // The 2026-10-18 06:01 press vanished between two log lines with no catch anywhere on the chain: the
                 // exception reached Kestrel's generic 500 and a service's stderr goes nowhere — undiagnosable. Log it
-                // into AppLog (the one place the live log captures) and answer with the same {error} contract.
-                AppLog.Add($"update: the press failed with {e.GetType().Name}: {e.Message} (at {e.StackTrace?.Split('\n').Skip(1).FirstOrDefault()?.Trim() ?? "unknown frame"})");
+                // into AppLog (the one place the live log captures) — full ToString: stack + inner exceptions, the
+                // 06:15 press's single-frame line still hid the true throw site.
+                AppLog.Add($"update: the press failed with {e}");
+                AppLog.Add($"update: the press failed (summary) with {e.GetType().Name}: {e.Message}");
                 return ApiResults.Err(ctx, e.Message, StatusCodes.Status500InternalServerError);
             }
             finally
