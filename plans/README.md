@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Name | Description | Blockers |
+|------|-------------|----------|
+| [Exit rules: collapsible groups + mandatory group membership](features/exit-rules-mandatory-groups-collapse.md) | Routing rules editor: group members hidden until the header is clicked; groups mandatory in UI, CLI (`--group`) and server validation; legacy ungrouped rules stay in the file but the engine stops applying them | None |
 
 ## Tasks
 

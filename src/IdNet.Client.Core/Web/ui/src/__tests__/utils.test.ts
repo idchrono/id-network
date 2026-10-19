@@ -9,6 +9,7 @@ import {
   capturedFamilies,
   fmtBytes,
   fmtDur,
+  groupRefResolves,
   parsePortSpecs,
   peerDefaultAction,
   visibleFamilies,
@@ -181,31 +182,44 @@ describe("fmtBytes / fmtDur", () => {
   });
 });
 
+describe("groupRefResolves", () => {
+  const groups = [grp("A"), grp("B")];
+
+  it("resolves case-insensitively and trims the group side only — null, empty and dangling refs do not resolve", () => {
+    expect(groupRefResolves("a", groups)).toBe(true); // ref is matched as-is (lowercased)…
+    expect(groupRefResolves("B ", groups)).toBe(false); // …but NOT trimmed: a hand-edited " B" stays ungrouped, exactly like the wire map's lookup key
+    expect(groupRefResolves(null, groups)).toBe(false);
+    expect(groupRefResolves("", groups)).toBe(false);
+    expect(groupRefResolves("Gone", groups)).toBe(false); // dangling ref from a hand edit
+  });
+
+  it("agrees with wireExitNodes' drop on every row of the check fixture below", () => {
+    const rules = [rule("g1x", "A"), rule("u1"), rule("z1", "Gone")];
+    expect(rules.filter((r) => groupRefResolves(r.group, groups)).map((r) => r.pattern)).toEqual(["g1x"]); // the same rows that survive to the wire — in order
+  });
+});
+
 describe("routing check (POST /api/routing/check)", () => {
   const groups: ExitGroup[] = [{ uid: "g1", name: " Video ", gateway: "gwV" }];
   const rules: ExitRule[] = [
     { uid: "r1", id: "x1", pattern: " yt\\.com ", gateway: "stale", group: "video" }, // grouped: the group's gateway wins, the ref is case-insensitive
-    { uid: "r2", id: "", pattern: "a\\.com", gateway: "gwA", group: null },
-    { uid: "r3", id: "", pattern: "b", gateway: "gwB", group: "Gone" }, // dangling ref: keeps its own gateway
+    { uid: "r2", id: "", pattern: "a\\.com", gateway: "gwA", group: null },          // legacy ungrouped row — stays in the file but never leaves the browser
+    { uid: "r3", id: "", pattern: "b", gateway: "gwB", group: "Gone" },              // dangling ref from a hand edit — dropped like an ungrouped one
   ];
 
-  it("wireExitNodes is the save mapping: trimmed, group gateway for members, no uid", () => {
+  it("wireExitNodes is the save mapping: trimmed, group gateway for members, no uid, and drops every row without a resolvable group", () => {
     const w = wireExitNodes(rules, groups);
     expect(w.groups).toEqual([{ name: "Video", gateway: "gwV" }]);
+    // r2 (null) and r3 ("Gone") are gone — the server now requires group membership on every rule it accepts, so they would 400 a save anyway; present rows stay intact in order
     expect(w.rules).toEqual([
       { id: "x1", pattern: "yt\\.com", gateway: "gwV", group: "Video" },
-      { id: "", pattern: "a\\.com", gateway: "gwA", group: null },
-      { id: "", pattern: "b", gateway: "gwB", group: null },
     ]);
   });
 
-  it("routingCheckBody sends the effective {pattern, gateway} list in table order, the default and the domain", () => {
+  it("routingCheckBody inherits the drop — legacy ungrouped rows never reach /api/routing/check either, while default and domain still ride along", () => {
     expect(routingCheckBody({ exitRules: rules, exitGroups: groups, exitDefault: "gwD", activeGateway: "gwLive" }, " www.yt.com ")).toEqual({
-      rules: [
-        { pattern: "yt\\.com", gateway: "gwV" },
-        { pattern: "a\\.com", gateway: "gwA" },
-        { pattern: "b", gateway: "gwB" },
-      ],
+      // exactly the wireExitNodes list (filtered) — no second copy of the rule list feeds the check endpoint
+      rules: [{ pattern: "yt\\.com", gateway: "gwV" }],
       default: "gwLive", // the live pick first, like the save
       domain: "www.yt.com",
     });

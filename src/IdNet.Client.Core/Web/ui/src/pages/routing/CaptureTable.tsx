@@ -4,25 +4,11 @@
 // suggested pattern is already a rule in the working set carries a "ruled" badge; the sort choice lives in localStorage.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
-import { LocalExitOption } from "../../components/GatewayOptions";
 import TableWrap from "../../components/TableWrap";
 import { useClient } from "../../client";
 import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { shallowEqual, useStore } from "../../store";
-import {
-  CAPTURE_RENDER_CAP,
-  CAPTURE_SORT_KEY,
-  type CaptureSort,
-  famCount,
-  famLastSeen,
-  firstEnabledGw,
-  fmtTime,
-  gatewayLabel,
-  isRuled,
-  rulePatternSet,
-  sortVisibleFamilies,
-  visibleFamilies,
-} from "../../utils";
+import { CAPTURE_RENDER_CAP, CAPTURE_SORT_KEY, type CaptureSort, famCount, famLastSeen, fmtTime, gatewayLabel, isRuled, rulePatternSet, sortVisibleFamilies, visibleFamilies } from "../../utils";
 import Hint from "../../components/Hint";
 
 const ruledBadge = <span className="badge" title="a rule with exactly this pattern is already in the table above">ruled</span>;
@@ -43,8 +29,6 @@ export default function CaptureTable() {
   const s = useStore(
     (x) => ({
       gateways: x.st.gateways,
-      platform: x.st.platform,
-      activeGateway: x.st.activeGateway,
       fullTunnel: x.fullTunnel,
       observeDns: x.observeDns,
       exitGroups: x.exitGroups,
@@ -59,7 +43,6 @@ export default function CaptureTable() {
   // Capture section local UI state — survives polls and page switches (the page stays mounted, just .hidden).
   const [filter, setFilter] = useState("");
   const [capGroup, setCapGroup] = useState("");
-  const [capGw, setCapGw] = useState("");
   const [sort, setSort] = useState<CaptureSort>(loadSort);
   const pickSort = (v: CaptureSort) => {
     setSort(v);
@@ -69,18 +52,15 @@ export default function CaptureTable() {
   const gateways = s.gateways || [];
   const meshOnly = !s.fullTunnel; // plan mesh-only-mode: observation and capture-adds are inert while mesh-only
 
-  // A deleted group's pick must not linger in the target selector (vanilla rebuilt the options and kept prev only if present).
-  const capGroupExists = !capGroup || s.exitGroups.some((g) => g.name === capGroup);
+  // The target is always an EXISTING group now (a group implies its own gateway — there is no separate picker): a deleted or
+  // renamed pick must not linger, and with nothing valid picked the selector falls back to the FIRST group, like the old
+  // uncontrolled select auto-showed its first option. Zero groups → "" stays selected and "add selected" will toast instead of appending anything.
   useEffect(() => {
-    if (!capGroupExists) setCapGroup("");
-  }, [capGroupExists]);
+    if (!capGroup || !s.exitGroups.some((g) => g.name === capGroup)) setCapGroup(s.exitGroups[0]?.name ?? "");
+  }, [capGroup, s.exitGroups]);
 
-  // syncCaptureTarget's prefill: nothing picked yet → the live Connection-page choice, exactly like before groups.
+  // the picked group's gateway for the "→ …" note next to the picker (its rules all leave through it)
   const targetGroup = capGroup ? s.exitGroups.find((g) => g.name === capGroup) : undefined;
-  useEffect(() => {
-    if (!targetGroup && capGw === "") setCapGw(s.activeGateway || "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [capGroup, capGw, s.activeGateway]);
 
   const clearCaptured = async () => {
     try {
@@ -208,8 +188,8 @@ export default function CaptureTable() {
           <option value="last">last seen ↓</option>
           <option value="count">count ↓</option>
         </select>
-        <select id="capture-group" aria-label="target rule group" title="target rule group for the new rules" value={capGroup} onChange={(e) => setCapGroup(e.target.value)}>
-          <option value="">(no group)</option>
+        {/* existing groups only — a rule can no longer be ungrouped, and the picked group's gateway applies to every new row */}
+        <select id="capture-group" aria-label="target rule group" title="target rule group for the new rules (its exit-node applies)" value={capGroup} onChange={(e) => setCapGroup(e.target.value)}>
           {s.exitGroups.map((g) => (
             <option key={g.uid} value={g.name}>
               {g.name}
@@ -219,28 +199,11 @@ export default function CaptureTable() {
         <span id="capture-target-note" className={"dim mono" + (targetGroup ? "" : " hidden")}>
           {targetGroup ? `→ ${gatewayLabel(targetGroup.gateway, gateways)}` : ""}
         </span>
-        {!targetGroup && (
-          // a group target implies its own gateway — this picker is only for new ungrouped rules
-          <select
-            id="capture-gateway"
-            aria-label="gateway for the new ungrouped rules"
-            title="gateway for the new ungrouped rules"
-            value={capGw || firstEnabledGw(s.platform, gateways)}
-            onChange={(e) => setCapGw(e.target.value)}
-          >
-            <LocalExitOption platform={s.platform} />
-            {gateways.map((g) => (
-              <option key={g.nodeId} value={g.nodeId}>
-                {g.name || g.nodeId?.slice(0, 8)}
-              </option>
-            ))}
-          </select>
-        )}
         <button
           id="capture-add"
           className="primary"
-          disabled={meshOnly} // plan mesh-only-mode: it writes + saves rules — the editor is inert while mesh-only
-          onClick={() => void addSelectedToRules({ groupName: capGroup, gateway: capGw })}
+          disabled={meshOnly} // plan mesh-only-mode: it writes + saves rules — the editor is inert while mesh-only; with zero groups a click toasts "create a group first" (App.addSelectedToRules) instead of appending anything
+          onClick={() => void addSelectedToRules({ groupName: capGroup })}
         >
           add selected to rules
         </button>
@@ -283,8 +246,8 @@ export default function CaptureTable() {
         <code>(?:^|\.)google\.com$</code> that routes the whole family — the domain and EVERY subdomain, including
         ones not captured yet; a checked <strong>member</strong> row becomes a narrow rule <code>(?:^|\.)domain$</code>{" "}
         for just that name and its own subdomains, never a parent. The header box selects all shown families only;
-        members stay individual picks. "add selected" inserts them into the chosen group (or as ungrouped rules for
-        the picked gateway) in the table above and saves through the normal path (applies live without reconnect).
+        members stay individual picks. "add selected" inserts them into the chosen group in the table above (its exit-node
+        applies to every new rule) and saves through the normal path (applies live without reconnect).
         The list is machine-local only (<code>~/.config/idnet/captured-domains.json</code>, 0600 — also read by{" "}
         <code>exit-rules add-from-capture</code>) and starts fresh on every connect.
       </Hint>

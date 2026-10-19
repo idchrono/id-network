@@ -4,9 +4,12 @@ title: Local exit node (direct-internet gateway)
 description: '"local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine''s own internet instead of the mesh, driven by DNS observation.'
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-19T12:00:00Z }
 sources:
   - id: plan
+    resource: plans/features/exit-rules-mandatory-groups-collapse.md
+    title: Feature plan (mandatory group membership + collapsible UI groups)
+  - id: local-plan
     resource: plans/archive/features/local-exit-node.md
     title: Feature plan (semantics + acceptance criteria)
   - id: override-plan
@@ -69,7 +72,7 @@ The router's second job ([LAN access through an exit node](lan-subnet-access.md)
 
 - UI: "this device (own internet)" entry in BOTH gateway selects (Connection picker + rule rows) and mirrored into the read-only Routing default; on unsupported OSes the entry stays visible but DISABLED with `platform.localExitReason` in its tooltip, and a stale local pick shows an explanatory status line instead of pretending. `/api/state.platform.{localExit,localExitReason}` carries the capability (same ask-don't-assume pattern as exit-node).
 - **Active-gateway reporting.** While the session's router actually runs LOCAL-default mode, `Engine.ActiveGatewayNodeId` reports the `"local"` sentinel itself — NOT a mesh node: it is gated on `LocalExitRouter.IsLocalDefault`, which flips only once the kernel has switched (a failed switch or an unsupported platform keeps reporting the real gateway, so `/api/state.activeGateway` never lies about where unmapped traffic leaves). A fresh state frame follows each async apply (`SelectGateway` live pick + policy hot-reload), so the Connection picker shows "this device" as selected as soon as the mode lands instead of reverting to a mesh node.
-- CLI: `exit-rules add local --pattern '…'` / `default set local` work on every platform (the file is shared); at connect time an unsupported OS logs its fallback instead of failing.
+- CLI: `exit-rules add local --pattern '…' --group <name>` / `default set local` work on every platform (the file is shared; `--group` is required on every add path and must name an existing group); at connect time an unsupported OS logs its fallback instead of failing.
 - All three desktop platforms support it (plan [desktop-platform-parity](../../../plans/archive/features/desktop-platform-parity.md)): Linux via ip-rules, macOS + Windows via per-/32 host routes. A platform without dynamic route management would refuse by name (`LocalExitUnsupported`) and the engine degrades to plain mesh routing instead of dead-ending the host's internet — no current desktop platform does.
 
 # Dependencies & scope

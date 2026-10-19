@@ -135,22 +135,33 @@ export function appendRulesToGroups(existing: ExitRule[], groups: ExitGroup[], t
   return out;
 }
 
+// Whether a rule's group ref names one of the given groups (case-insensitive; trimmed on the GROUP side — same resolution as
+// wireExitNodes' name map). The single test behind both that mapping's drop and useRoutingCheck's index → uid error mapping.
+export function groupRefResolves(ref: string | null | undefined, groups: ExitGroup[]): boolean {
+  const key = String(ref ?? "").toLowerCase();
+  return groups.some((g) => g.name.trim().toLowerCase() === key);
+}
+
 // The rules as the server sees them, in table order (== match priority, see canonicalizeExitRules): patterns trimmed,
 // grouped members carrying their group's gateway (first header wins for a duplicate name — the store rejects those with
-// a message anyway), the client uid never sent. The ONE mapping behind both the save PUT and the dry-run check.
+// a message anyway), the client uid never sent. Ungrouped and dangling-ref rows are DROPPED outright: they would be rejected by
+// server validation now that membership is mandatory, so keeping them out of every save/check body also keeps legacy file lines inert.
+// The ONE mapping behind both the save PUT and the dry-run check (which inherits this drop).
 export function wireExitNodes(rules: ExitRule[], groups: ExitGroup[]): { groups: { name: string; gateway: string }[]; rules: WireExitRule[] } {
   const wireGroups = groups.map((g) => ({ name: g.name.trim(), gateway: g.gateway }));
   const nameToGw = new Map<string, { name: string; gateway: string }>();
   for (const g of wireGroups) if (!nameToGw.has(g.name.toLowerCase())) nameToGw.set(g.name.toLowerCase(), g);
-  const wireRules = rules.map((r): WireExitRule => {
+  const wireRules: WireExitRule[] = [];
+  for (const r of rules) {
     const ref = nameToGw.get(String(r.group || "").toLowerCase());
-    return {
+    if (!ref) continue; // ungrouped / dangling-ref rows never leave the browser — see groupRefResolves
+    wireRules.push({
       id: r.id || "", // new rows carry no id — the store mints one on save
       pattern: r.pattern.trim(),
-      gateway: ref ? ref.gateway : (r.gateway ?? ""), // grouped members inherit the group's pick; ungrouped rows keep their own
-      group: ref ? ref.name : null,
-    };
-  });
+      gateway: ref.gateway, // grouped members inherit their group's pick (the row's own field is stale by design)
+      group: ref.name,
+    });
+  }
   return { groups: wireGroups, rules: wireRules };
 }
 

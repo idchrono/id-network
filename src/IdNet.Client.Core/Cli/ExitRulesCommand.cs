@@ -6,7 +6,7 @@ namespace IdNet.Client.Cli;
 /// <summary>The one-shot <c>exit-rules</c> command (plan exit-node-domain-rules): manages the per-domain exit-node rules and default in the shared routing file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms, so no reconnect is needed. Also owns observe-only capture (plan exit-node-domain-capture): <c>observe on|off</c> flips the flag that lets DNS observation run with zero rules, and <c>add-from-capture</c> turns a captured round into bulk rules in one validate+persist pass.</summary>
 internal static class ExitRulesCommand
 {
-    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear | enable|disable | observe on|off | add-from-capture <nodeId> [--all|--domain a,b]";
+    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' --group <name> [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear | enable|disable | observe on|off | add-from-capture <nodeId> --group <name> [--all|--domain a,b]";
 
     public static int Run(string[] args, string binary)
     {
@@ -25,30 +25,34 @@ internal static class ExitRulesCommand
                     Console.WriteLine($"default exit-node: {(store.DefaultExitNodeId is null ? "(auto-pick)" : store.DefaultExitNodeId)}");
                     var rules = store.ExitRules;
                     if (rules.Count == 0) { Console.WriteLine("no rules — all traffic uses the default."); return 0; }
-                    CliOutput.PrintTable(new[] { "ID", "PATTERN", "GATEWAY" },
-                        rules.Select(r => new[] { r.Id[..8], r.Pattern, r.Gateway }).ToArray());
+                    // Legacy ungrouped rows are listed but marked: they stay in the file, yet never apply.
+                    CliOutput.PrintTable(new[] { "ID", "PATTERN", "GATEWAY", "GROUP" },
+                        rules.Select(r => new[] { r.Id[..8], r.Pattern, r.Gateway, string.IsNullOrWhiteSpace(r.Group) ? "(ungrouped — not applied)" : r.Group }).ToArray());
                     return 0;
                 }
 
             case "add":
                 {
                     if (args.Length < 3) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
-                    string? pattern = null, beforeId = null;
+                    string? pattern = null, beforeId = null, group = null;
                     for (var i = 3; i < args.Length; i++)
                     {
                         switch (args[i])
                         {
                             case "--pattern" when ++i < args.Length: pattern = args[i]; break;
+                            case "--group" when ++i < args.Length: group = args[i]; break;
                             case "--before" when ++i < args.Length: beforeId = args[i]; break;
                             default: Console.Error.WriteLine($"error: unknown flag '{args[i]}'"); return 2;
                         }
                     }
 
                     if (string.IsNullOrWhiteSpace(pattern)) { Console.Error.WriteLine("error: --pattern is required (a regex matched against the destination domain)"); return 2; }
+                    if (string.IsNullOrWhiteSpace(group)) { Console.Error.WriteLine("error: --group <name> is required — rules without a group are not applied, and it must name an existing group"); return 2; }
 
-                    var err = store.AddExitRule(args[2], pattern, beforeId); // validates + persists; a running instance picks it up automatically ("local" is accepted too — plan local-exit-node)
+                    var err = store.AddExitRule(args[2], pattern, group, beforeId); // validates + persists (the ref against the stored groups included); a running instance picks it up automatically ("local" is accepted too — plan local-exit-node)
                     if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
-                    Console.WriteLine($"added rule for '{pattern}' → gateway {(args[2] == IdNet.Client.Tunnel.Gateway.Local ? "'local' (this machine's own internet)" : args[2])} — a running instance picks this up without reconnect");
+                    var gw = args[2] == IdNet.Client.Tunnel.Gateway.Local ? "'local' (this machine's own internet)" : args[2];
+                    Console.WriteLine($"added rule for '{pattern}' in group '{group.Trim()}' → gateway {gw} — a running instance picks this up without reconnect");
                     return 0;
                 }
 
@@ -117,18 +121,20 @@ internal static class ExitRulesCommand
 
             case "add-from-capture":
                 {
-                    if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} exit-rules add-from-capture <nodeId> [--all|--domain a,b]"); return 2; }
-                    bool all = false; string? domainList = null;
+                    if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} exit-rules add-from-capture <nodeId> --group <name> [--all|--domain a,b]"); return 2; }
+                    bool all = false; string? domainList = null, group = null;
                     for (var i = 3; i < args.Length; i++)
                     {
                         switch (args[i])
                         {
+                            case "--group" when ++i < args.Length: group = args[i]; break;
                             case "--all": all = true; break;
                             case "--domain" when ++i < args.Length: domainList = args[i]; break;
                             default: Console.Error.WriteLine($"error: unknown flag '{args[i]}'"); return 2;
                         }
                     }
 
+                    if (string.IsNullOrWhiteSpace(group)) { Console.Error.WriteLine("error: --group <name> is required — rules without a group are not applied, and it must name an existing group"); return 2; }
                     if (all == (domainList is not null)) { Console.Error.WriteLine("exactly one of --all or --domain a,b is required"); return 2; }
 
                     var captured = CapturedDomainsFile.Read(CapturedDomainsFile.DefaultPath); // the running instance mirrors its session's registry here
@@ -140,11 +146,11 @@ internal static class ExitRulesCommand
                     wanted = wanted.Where(d => { if (known.Contains(d)) { return true; } Console.Error.WriteLine($"warning: '{d}' is not in the capture list — skipped"); return false; }).ToList();
 
                     // The suggested pattern comes from the ONE shared generator, so UI, file and rules can never disagree.
-                    var res = store.AddExitRules(args[2], wanted.Select(DomainRulePatterns.For)); // validates all first, skips already-covered patterns, one persist — idempotent re-runs add nothing
+                    var res = store.AddExitRules(args[2], wanted.Select(DomainRulePatterns.For), group); // validates all first (the ref against stored groups included), skips already-covered patterns, one persist — idempotent re-runs add nothing
                     if (res.Error is not null) { Console.Error.WriteLine($"error: {res.Error}"); return 1; }
                     var gw = args[2] == Gateway.Local ? "'local' (this machine's own internet)" : args[2];
                     Console.WriteLine(res.Added > 0
-                        ? $"+{res.Added} rule(s) for gateway {gw}{(res.Skipped > 0 ? $", skipped {res.Skipped} already covered" : "")} — a running instance picks this up without reconnect"
+                        ? $"+{res.Added} rule(s) in group '{group.Trim()}' for gateway {gw}{(res.Skipped > 0 ? $", skipped {res.Skipped} already covered" : "")} — a running instance picks this up without reconnect"
                         : $"nothing to add — all ${res.Skipped} selected domain(s) already have a rule with the same pattern");
                     return 0; // an idempotent no-op re-run is still success: nothing was wrong, there was just nothing new
                 }

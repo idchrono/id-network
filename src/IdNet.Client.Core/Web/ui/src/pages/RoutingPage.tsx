@@ -58,7 +58,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
             mesh; unmatched traffic falls through to the default, then auto-pick. A gateway that is offline simply never
             matches — traffic continues via the next candidate. Rules can be collected into named groups (one name + ONE
             exit-node per group, e.g. "Youtube Video") — every pattern in the group leaves through that gateway and is
-            tried in table order like everything else; deleting a group keeps its rules as ungrouped ones. Stored locally (
+            tried in table order like everything else; deleting a group deletes its rules with it. Stored locally (
             <code>~/.config/idnet/routing.json</code>) and applied live without reconnect; the CLI's{" "}
             <code>exit-rules</code> command edits the same file.
           </Hint>

@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useClient } from "../client";
 import type { ExitGroup, ExitRule, WireExitRule } from "../types";
-import { routingCheckBody, wireExitNodes, type RoutingCheckMatch, type RoutingCheckResponse } from "../utils";
+import { groupRefResolves, routingCheckBody, wireExitNodes, type RoutingCheckMatch, type RoutingCheckResponse } from "../utils";
 
 export const CHECK_DEBOUNCE_MS = 300;
 
@@ -31,8 +31,9 @@ export function useRoutingCheck(exitRules: ExitRule[], exitGroups: ExitGroup[], 
   useEffect(() => {
     const my = ++seq.current;
     const timer = setTimeout(() => {
-      const uids = exitRules.map((r) => r.uid); // the index → uid map of exactly what is sent
       const body = routingCheckBody({ exitRules, exitGroups, exitDefault: def }, domain);
+      // the index → uid map of exactly what is sent — legacy ungrouped rows are dropped from that list (wireExitNodes), so mapping over ALL working-set uids would shift a message onto its neighbour on mixed files
+      const uids = exitRules.filter((r) => groupRefResolves(r.group, exitGroups)).map((r) => r.uid);
       void api<RoutingCheckResponse>("/api/routing/check", { method: "POST", body: JSON.stringify(body) })
         .then((res) => {
           if (my !== seq.current) return; // a newer edit already has its own request on the way

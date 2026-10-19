@@ -53,6 +53,13 @@ export const ChevronDownIcon = () => (
   </Svg>
 );
 
+// the disclosure pair for collapsible blocks: right while folded, down while open — the button's aria-expanded carries the state
+export const ChevronRightIcon = () => (
+  <Svg>
+    <polyline points="9 6 15 12 9 18" />
+  </Svg>
+);
+
 export const ChevronUpIcon = () => (
   <Svg>
     <polyline points="18 15 12 9 6 15" />

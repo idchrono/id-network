@@ -35,7 +35,7 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { ALL_NODES, LOCAL_EXIT, canonicalizeExitRules, capturedFamilies, firstEnabledGw, nextUid, peerDefaultAction, wireExitNodes } from "./utils";
+import { ALL_NODES, LOCAL_EXIT, canonicalizeExitRules, capturedFamilies, nextUid, peerDefaultAction, wireExitNodes } from "./utils";
 
 const NAV: { page: PageName; label: string }[] = [
   { page: "connection", label: "Connection" },
@@ -198,14 +198,13 @@ export default function App() {
   );
 
   const addSelectedToRules = useCallback(
-    async (target: { groupName: string; gateway: string }) => {
+    async (target: { groupName: string }) => {
+      // Group membership is mandatory now — the capture picker offers existing groups only, so a name that resolves to no group means there are none yet.
       const st0 = getState();
-      const targetGroup = st0.exitGroups.find((g) => g.name === target.groupName); // "" = ungrouped rules for the picked gateway, exactly like before groups
-      const gateway = targetGroup ? targetGroup.gateway : target.gateway || firstEnabledGw(st0.st.platform, st0.st.gateways);
-      if (!gateway) {
-        toast(targetGroup ? "the group has no exit-node yet — pick one in its row first" : "pick a gateway for the new rules first", true);
-        return;
-      }
+      if (!st0.exitGroups.some((g) => g.name === target.groupName)) { toast("create a group first", true); return; }
+      // the picked group implies its own gateway — the separate picker for ungrouped targets is gone with that path
+      const gateway = st0.exitGroups.find((g) => g.name === target.groupName)!.gateway;
+      if (!gateway) { toast("the group has no exit-node yet — pick one in its row first", true); return; }
       const families = capturedFamilies(st0.capturedDomains).filter((fam) => st0.captureGroupSelected[fam.key]); // everything selected, not just what the current filter shows
       const chosen = st0.capturedDomains.filter((dd) => st0.captureSelected[dd.domain]);
       if (families.length + chosen.length === 0) {
@@ -224,7 +223,7 @@ export default function App() {
           skipped++; // already ruled: re-clicking is idempotent, like add-from-capture on the CLI
           return;
         }
-        toAdd.push({ uid: nextUid(), id: "", pattern, gateway, group: targetGroup ? target.groupName : null }); // end of its block — table order stays == match priority
+        toAdd.push({ uid: nextUid(), id: "", pattern, gateway, group: target.groupName }); // end of its block — table order stays == match priority; rows are always grouped now (the empty-name branch went with ungrouped rules)
         existing.add(pattern);
         added++;
       };

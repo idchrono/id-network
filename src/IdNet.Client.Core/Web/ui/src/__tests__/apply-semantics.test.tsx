@@ -279,6 +279,8 @@ describe("in the app", () => {
     expect(unloadPrevented()).toBe(false);
 
     const pattern = () => c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!;
+    act(() => (c.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click()); // unfold G — member rows are hidden by default now, and the uid-keyed DOM below assumes they exist
+
     fireEvent.change(pattern(), { target: { value: "x\\.com" } });
     expect(dot()?.getAttribute("aria-label")).toBe("unsaved changes");
     expect(save().classList.contains("dirty")).toBe(true);
