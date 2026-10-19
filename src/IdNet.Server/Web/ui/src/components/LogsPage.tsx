@@ -1,15 +1,15 @@
-// Logs dialog (plan file-logging-incident-analysis task 06): GET /api/logs with a UTC window, level floor and substring
-// filter over the day files + live ring. Manual search only by design — no auto-refresh; opening runs one default-view
-// fetch (no params = newest ~500). The paste box takes the client's incident copy block (`from=`/`to=` lines per task 05)
-// or a single ISO timestamp and fills both fields from it. Auth flows through api() exactly like every other admin fetch:
-// a 401 bounces to the gate, a 400 renders the server's {error} text verbatim.
+// Logs page (plan file-logging-incident-analysis task 06, converted from a modal card to an inline tab): GET /api/logs with
+// a UTC window, level floor and substring filter over the day files + live ring. Manual search only by design — no auto-refresh;
+// mounting runs one default-view fetch (no params = newest ~500). The paste box takes the client's incident copy block
+// (`from=`/`to=` lines per task 05) or a single ISO timestamp and fills both fields from it. Auth flows through api() exactly
+// like every other admin fetch: a 401 bounces to the gate, a 400 renders the server's {error} text verbatim.
 import { useCallback, useEffect, useState } from "react";
 import type { LogEntryRow, LogsResponse } from "../types";
 import { logsQuery, parseLogPaste } from "../utils";
 import { useAdmin } from "../store";
 
-export default function LogsCard() {
-    const { api, closeModal } = useAdmin();
+export default function LogsPage() {
+    const { api } = useAdmin();
     // datetime-local fields are UTC wall-clock at second precision (the endpoint reads naive values as UTC; Z is appended on send).
     const [from, setFrom] = useState("");
     const [to, setTo] = useState("");
@@ -100,7 +100,7 @@ export default function LogsCard() {
                 <p className="dim" id="logs-paste-hint">{hint}</p>
             </div>
 
-            {/* btns order follows the backups card: action, close, inline error */}
+            {/* btns order follows the backups card: action, inline error */}
             <div className="btns">
                 <button
                     id="logs-search"
@@ -109,9 +109,6 @@ export default function LogsCard() {
                     onClick={() => void search(from, to, level, q)}
                 >
                     {loading ? "searching…" : "search"}
-                </button>
-                <button id="logs-close" className="ghost" onClick={closeModal}>
-                    close
                 </button>
                 <p className="error">{errText}</p>
             </div>

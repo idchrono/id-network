@@ -13,8 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-
-_None open._
+| [Server Web UI: Tabbed Navigation](features/server-web-ui-tabs.md) | Replace header buttons + modals with four inline tabs (devices, backups, downloads, logs) | Browser pass remaining |
 
 ## Tasks
 

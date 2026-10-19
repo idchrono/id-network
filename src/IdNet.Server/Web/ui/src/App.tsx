@@ -1,14 +1,17 @@
 // The app shell from index.html: the token gate (#gate) always mounted next to the authed view (#app), toggled with
-// .hidden exactly like vanilla's classList.add/remove — same ids/classes so style.css applies unchanged.
+// .hidden exactly like vanilla's classList.add/remove — same ids/classes so style.css applies unchanged. Tabbed UI:
+// the header keeps only title + connection indicator + logout; a TabBar below it switches between Devices / Backups /
+// Downloads / Logs pages rendered inline in <main>. ModalHost stays mounted for AddDeviceFlow.
 import { useEffect, useRef } from "react";
 import type { FormEvent } from "react";
 import { TOKEN_KEY, useAdmin } from "./store";
-import ClientsTable from "./components/ClientsTable";
-import { AddDeviceCard } from "./components/AddDeviceFlow";
-import MeshAccessCard from "./components/MeshAccessCard";
 import Toasts from "./components/Toasts";
 import ModalHost from "./components/ModalHost";
-import LogsCard from "./components/LogsModal";
+import TabBar from "./components/TabBar";
+import DevicesPage from "./components/DevicesPage";
+import BackupsPage from "./components/BackupsPage";
+import DownloadsPage from "./components/DownloadsPage";
+import LogsPage from "./components/LogsPage";
 
 export default function App() {
     const a = useAdmin();
@@ -73,42 +76,19 @@ export default function App() {
                         <span id="conn" className={"conn" + (store.connLive === "live" ? " ok" : store.connLive === "down" ? " bad" : "")}>
                             {connText}
                         </span>
-                        {/* app.js:468/:682 — header buttons open their modals via store.openBackups/openDownloads (GET first, toast on failure) */}
-                        <button id="backups" className="ghost" title="server data backups — schedule, retention, create now, download, delete (a full credential dump)" onClick={() => a.openBackups()}>
-                            backups
-                        </button>
-                        <button id="downloads" className="ghost" title="published client artifacts — versions and sha-256 (read-only; publishing happens by deploy)" onClick={() => a.openDownloads()}>
-                            downloads
-                        </button>
-                        {/* logs (plan file-logging-incident-analysis task 06): day files + live ring over GET /api/logs — UTC window, level floor, substring */}
-                        <button id="logs" className="ghost" title="server logs — newest ~500 lines; filter by UTC window, level floor or substring (accepts a client incident copy block)" onClick={() => a.openModal("logs", <LogsCard />)}>
-                            logs
-                        </button>
                         <button id="logout" className="ghost" title="forget the token and sign in again" onClick={() => a.showGate()}>
                             change token
                         </button>
                     </div>
                 </header>
 
+                <TabBar />
+
                 <main>
-                    <section>
-                        {/* the server hosts exactly one network — the per-network sidebar/head (vanilla's networks list,
-                            rename/delete) is gone; the devices area opens straight with its one action */}
-                        <div className="net-head">
-                            <h2>devices</h2>
-                            <span className="spacer"></span>
-                            <button
-                                id="add-device"
-                                className="primary"
-                                onClick={() => a.openModal("add-device", <AddDeviceCard />)}
-                            >
-                                + add device
-                            </button>
-                        </div>
-                        <ClientsTable />
-                        {/* plan server-mesh-web-ui task 04 — where the panel answers inside the mesh (compact, below the table) */}
-                        <MeshAccessCard />
-                    </section>
+                    {store.activeTab === "devices" && <DevicesPage />}
+                    {store.activeTab === "backups" && <BackupsPage />}
+                    {store.activeTab === "downloads" && <DownloadsPage />}
+                    {store.activeTab === "logs" && <LogsPage />}
                 </main>
 
                 <Toasts />

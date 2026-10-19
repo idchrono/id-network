@@ -54,10 +54,11 @@ describe("logs query-string helpers", () => {
     });
 });
 
-describe("logs modal", () => {
-    it("the header button opens the dialog and its mount GET asks for the default view — URL with zero params", async () => {
+describe("logs page", () => {
+    it("the Logs tab is rendered in the tab bar and clicking it mounts the page with a default-view GET — URL with zero params", async () => {
         const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false } });
-        expect(document.querySelector("#app #logs")).not.toBeNull(); // logs sits in the authed header next to backups/downloads
+        const tabs = [...document.querySelectorAll(".tab-bar .tab")];
+        expect(tabs.some((b) => b.textContent === "Logs")).toBe(true); // logs lives in the tab bar, not the header
 
         await openLogs();
         expect(logUrls(fetchMock)).toEqual(["/api/logs"]); // exactly one mount fetch, no query — endpoint default = newest ~500
@@ -156,7 +157,7 @@ describe("logs modal", () => {
         expect(document.querySelector("#logs-truncated")).toBeNull(); // …so this null is about the flag alone — no banner without truncation
     });
 
-    it("an empty result is friendly, and an endpoint error passes its text through into the card", async () => {
+    it("an empty result is friendly, and an endpoint error passes its text through into the page", async () => {
         const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false } }); // first run — settled empty answer…
         await openLogs();
         expect(document.querySelector("#logs-empty")).not.toBeNull(); // …renders the friendly hint instead of a blank box
@@ -173,12 +174,5 @@ describe("logs modal", () => {
 
         const err = document.querySelector(".btns .error");
         expect(err!.textContent).toContain("bad 'from' — expected a UTC ISO timestamp like 2026-10-19T12:33:05.123Z"); // passthrough, not "HTTP 400"
-    });
-
-    it("close returns to the app view", async () => {
-        await renderAuthed({ "/api/logs": { entries: [], truncated: false } });
-        await openLogs();
-        fireEvent.click(document.querySelector("#logs-close")!); // close is wired through closeModal like every other card…
-        expect(document.querySelector("#modal")?.className ?? "").toContain("hidden"); // …and the backdrop hides with no node mounted
     });
 });
