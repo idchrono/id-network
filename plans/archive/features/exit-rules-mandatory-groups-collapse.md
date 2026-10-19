@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-19
 updated: 2026-10-19
 ---
 
 # Exit rules: collapsible groups + mandatory group membership
+
+## Status: Completed (2026-10-19 — 2d38f36)
 
 ## Summary
 
