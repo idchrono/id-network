@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-19
 updated: 2026-10-19
 ---
 
 # Server Web UI: Tabbed Navigation (Devices / Backups / Downloads / Logs)
+
+## Status: Completed (2026-10-19 — 014dc70; remaining manual checks remain as deployment-time verification: browser pass at desktop width for tab switching, backups form save, downloads publish, logs search, add-device modal)
 
 ## Summary
 
