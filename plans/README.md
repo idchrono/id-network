@@ -11,9 +11,7 @@
 
 ## Features
 
-| Name | Description | Blockers |
-|------|-------------|----------|
-| [Port forwarding in the Firewall page (mesh → LAN relay)](features/port-forwarding.md) | Firewall-page card mapping one overlay-scoped listen port to one LAN `targetIp:port`; userspace TCP+UDP relay in the client process (Core component, desktops + Android), store/REST/CLI/UI. | Implemented 2026-10-19 (tests green incl. relay/store/API/CLI/UI facts; remaining manual checks are deployment-time verification) |
+_None open._
 
 ## Tasks
 
@@ -28,6 +26,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Port forwarding in the Firewall page (mesh → LAN relay)](archive/features/port-forwarding.md) | feature | 2026-10-19 (e139d00; live two-device TCP/UDP through a forwarded port, the browser check of the new Firewall card, Android on-device enforcement and the session-lifecycle behaviours (disconnect closes listeners, overlay-IP reassignment rebinds) remain as deployment-time verification) |
 | [Client Web UI: separate "DNS" and "Updates" pages out of Connection](archive/features/web-ui-dns-updates-pages.md) | feature | 2026-10-18 (e7a255a; seven-tab browser pass at wide/narrow widths, `#/dns` + `#/updates` reload & Back/Forward and the live mesh-only DNS warning remain as deployment-time verification) |
 | [Windows service: make the self-update restart reliable (graceful self-stop + SCM recovery, no cmd/console)](archive/bugs/windows-service-self-update-restart.md) | bug | 2026-10-18 (983c504; live Update press through teardown + recovery restart, the watchdog's live path, and the recovery self-ensure on a pre-plan install remain as deployment-time verification) |
 | [Windows client: a real SCM service (exe dispatches, graceful stop, persistent auto-start)](archive/bugs/windows-client-real-service.md) | bug | 2026-10-18 (6d85acd; remaining manual checks remain as deployment-time verification: live Start-Service, boot persistence, graceful stop, kill→recovery, real-install ACLs/token file; HIGH detect-changes rating on the additive RunAsync seam stands until human review) |

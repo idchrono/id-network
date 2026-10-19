@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-19
 updated: 2026-10-19
 ---
 
 # Port forwarding in the Firewall page (mesh → LAN relay)
+
+## Status: Completed (2026-10-19 — e139d00)
 
 > Implemented — see the [Implementation Result](#implementation-result) at the end of this file.
 
