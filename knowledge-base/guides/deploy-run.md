@@ -219,7 +219,7 @@ Likewise, **containerization is removed**: `Dockerfile` / `Dockerfile.server`, `
 `scripts/container.sh` are gone from the repo, along with the container deploys (`deploy-container.sh`,
 `deploy-client-container.sh`). The standalone binary deploy above is the only form. Hosts still running a container
 install migrate in place — server via section 2's migration note; client by re-running
-`install-service-linux.sh desktop` (see below; role deploys use `deploy-client-node.sh` / `deploy-client-exit.sh`), which replaces the legacy `idnet-client.service`, moves its state from
+`install-service-linux.sh desktop` (see below; the consumer role deploy uses `deploy-client-node.sh`), which replaces the legacy `idnet-client.service`, moves its state from
 `/var/lib/idnet-client` to `/root/.config/idnet` and reuses `/etc/idnet/client.json`.
 
 ## Notes & troubleshooting
@@ -265,8 +265,8 @@ the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`)
 
 ## Remote host permissions (sudo requirement)
 
-Every one-SSH deploy script (`deploy-server.sh`, `deploy-client-node.sh`,
-`deploy-client-exit.sh`) installs a **systemd system unit**, so before it copies anything it probes the target:
+Every one-SSH deploy script (`deploy-server.sh`, `deploy-client-node.sh`)
+installs a **systemd system unit**, so before it copies anything it probes the target:
 
 1. `systemctl` exists and `/run/systemd/system` is present (else `no systemd on <target>` — container hosts fail here),
 2. the SSH user is **root**, or `sudo -n true` succeeds. Otherwise the script aborts with
@@ -332,13 +332,13 @@ sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/gw.json --ex
 sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/office.json
 ```
 
-The same two roles have one-SSH deploy scripts (build here → rsync → `install-service-linux.sh` on the target, no .NET
-needed there; config travels over ssh stdin): [`scripts/deploy-client-exit.sh`](../../scripts/deploy-client-exit.sh)
-installs an **exit-node** host (`--exit-node`, forwarding/NAT enabled), and
-[`scripts/deploy-client-node.sh`](../../scripts/deploy-client-node.sh) installs a **consumer full-tunnel node** — all of
-its traffic routes through the mesh's exit-nodes, with runtime exit-node selection available in its web UI
-(`GET /api/gateways`, `POST /api/gateway/select`). Both take `<user@host>`, require `--config FILE` (the server-web-UI
-device config), and support `--firewall`, `--web-port/--web-token`, `-n/--dry-run`, `--remove [--purge-data]`.
+The consumer role has a one-SSH deploy script, [`scripts/deploy-client-node.sh`](../../scripts/deploy-client-node.sh)
+(build here → rsync → `install-service-linux.sh` on the target, no .NET needed there; config travels over ssh stdin): it
+installs a **consumer full-tunnel node** — all of its traffic routes through the mesh's exit-nodes, with runtime
+exit-node selection available in its web UI (`GET /api/gateways`, `POST /api/gateway/select`). It takes `<user@host>`,
+requires `--config FILE` (the server-web-UI device config), and supports `--firewall`, `--web-port/--web-token`,
+`-n/--dry-run`, `--remove [--purge-data]`. The exit-node role (the code block above) is deployed by running
+`install-service-linux.sh desktop --exit-node` on the target itself.
 
 `--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself
 installs idempotent MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext

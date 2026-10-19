@@ -11,7 +11,7 @@
 # never in argv, process lists or logs. sudo is used on the target only when the ssh user is not root
 # (the ssh user must then be a passwordless sudoer).
 #
-# Unlike deploy-client-exit.sh, this script deploys a CONSUMER node: it routes all traffic through
+# This script deploys a CONSUMER node: it routes all traffic through
 # the mesh's exit-node (full-tunnel) and supports runtime exit-node selection via the web UI.
 
 set -euo pipefail
