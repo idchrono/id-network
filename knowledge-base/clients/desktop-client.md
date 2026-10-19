@@ -4,8 +4,14 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-18T06:46:22Z }
+generated: { by: agent/opencode, at: 2026-10-19T11:05:48Z }
 sources:
+  - id: app-log
+    resource: src/IdNet.Client.Core/AppLog.cs
+    title: AppLog — leveled ring buffer (Add=Info/Warn/Error, legacy `HH:mm:ss.fff` render kept) + desktop-only FileLogSink attach at `<config dir>/logs/idnet-YYYYMMDD.log`; Android has its own buffer-only class and never attaches a sink
+  - id: web-stats-log-endpoints
+    resource: src/IdNet.Client.Core/Web/StatsLogEndpoints.cs
+    title: GET /api/stats + GET /api/logs (legacy {lines} vs filtered {entries:[{tsUtc,level,message}]}, ring+files merged/deduped/cap 5000)
   - id: web-events-sse
     resource: src/IdNet.Client.Core/Web/EventsEndpoint.cs
     title: GET /api/events SSE stream — state/presence/log/stats frames + the "update" frame from UpdateService.StateChanged
@@ -175,10 +181,10 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
  | `POST /api/gateway/select` | `{nodeIdHex?}` → 200 `{ok}` — switch the preferred exit-node **at runtime, no reconnect**: null/absent clears it back to auto-pick; the node id must be in the current gateway list (**400** otherwise). Triggers immediate re-routing of traffic (see [Exit-node selection](#exit-node-selection)) |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
- | `GET /api/logs` | `{lines}` — ring buffer (500 lines) of the app log, which is also mirrored to stderr (the journal) |
+ | `GET /api/logs` | no params → `{lines}` — legacy ring buffer (500 lines) snapshot, mirrored to stderr (the journal); with any of `from`/`to` (inclusive UTC ISO), `level` (floor: warn matches error too) or `q` (ordinal substring) → `{entries:[{tsUtc,level,message}]}` — daily files under `<config dir>/logs/idnet-YYYYMMDD.log` merged with the live ring, deduped, chronological, cap 5000; bad timestamp/level → 400 — [file logging](../features/logging/file-logging.md) |
  | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` and `transport` shape the NEXT connect only; a `transport` other than the string `udp`/`tcp` is a 400). Persisted to `routing.json` |
 | `POST /api/routing/check` | dry run for the exit-rules editor, **nothing persisted**: body `{rules:[{pattern,gateway,…}], default?, domain?}` (the unsaved working set) → 200 `{errors:[{index,message}]}` — per-index pattern errors from the SAME `RoutingSettings.ValidatePattern` the save path runs (the PUT 400 is that message prefixed `rule #N: `); with a non-blank `domain` also `match: {ruleIndex, gateway, candidates[]}` — the first valid rule that matches the domain (request index, explicit `null` when none), its gateway, and the policy's gateway candidates (the `default` alone when nothing matches). 400 on bad JSON |
-| `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line, `stats` on every change worth showing (~1 Hz while a session is live — the frame is the same snapshot `GET /api/stats` serves, live-source fields included: a `ping` key appears once the heartbeat has round-tripped and is omitted otherwise), `update` whenever the self-update service's observable state moves (offer landed / error set-cleared / reset) carrying the current `GET /api/update` snapshot — the Updates card refetches on it instead of waiting for its 10 s poll, which stays as fallback while SSE is down (plan update-push-on-publish); 15 s `: ping` keepalive |
+| `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line (frame is now `{line, level?, tsUtc?}` — the legacy rendering plus the entry's severity token and canonical UTC stamp; an empty buffer still sends just `{ "line": "" }`, plan file-logging-incident-analysis), `stats` on every change worth showing (~1 Hz while a session is live — the frame is the same snapshot `GET /api/stats` serves, live-source fields included: a `ping` key appears once the heartbeat has round-tripped and is omitted otherwise), `update` whenever the self-update service's observable state moves (offer landed / error set-cleared / reset) carrying the current `GET /api/update` snapshot — the Updates card refetches on it instead of waiting for its 10 s poll, which stays as fallback while SSE is down (plan update-push-on-publish); 15 s `: ping` keepalive |
 
 The SPA is a **single generated file** — `Web/static/index.html`, a React 19 + TypeScript + Vite bundle (JS + CSS inlined
 by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web/ui/`; it replaced the hand-written vanilla
@@ -189,7 +195,7 @@ the last two hide with a dim hint and the Routing page's exit-rules/observation 
 checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md)),
 **Statistics** (live speed/traffic counters with an rx/tx sparkline, the drop
 history, plus a "clear" button that resets the persistent journal) and **Logs** (follow/pause on scroll, substring filter,
-warn/err line colouring, copy-all and a `.log` download). All views share one SSE stream, so log lines, stats and peer
+warn/err line colouring — warn/error rows are clickable: activating one opens an ±50-line incident window with per-row UTC stamps + level markers, prev/next incident navigation and a copy button emitting the `from=`/`to=` block for the server admin UI ([file logging](../features/logging/file-logging.md)) — plus copy-all and a `.log` download). All views share one SSE stream, so log lines, stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
 navigation. At ≥1200px Connection and Firewall lay out as a two-column grid — the hero and connect bar span both columns,
 Exit Node / DNS card / Updates stack in column 2 — while Routing, Logs and Statistics keep one centred column (below that

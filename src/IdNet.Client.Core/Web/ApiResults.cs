@@ -28,6 +28,10 @@ internal static class ApiResults
 
     public static IResult Err(HttpContext ctx, string message, int status) => Ok(ctx, new { error = message }, status);
 
+    /// <summary>The canonical UTC ISO timestamp on the log wire shapes (`2026-10-19T12:33:05.123Z`) — byte-for-byte
+    /// the timestamp form of a rendered file line, so an incident's ts copies between SSE, /api/logs and day files.</summary>
+    public static string IsoUtc(DateTime utc) => utc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>Bearer-token check (constant-time). The query-string fallback exists because EventSource cannot set
     /// headers — the SSE stream authenticates with ?token=.</summary>
     public static bool Authorized(HttpContext ctx, string expected)

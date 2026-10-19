@@ -508,6 +508,105 @@ export function filterLogLines(lines: string[], filter: string): string[] {
   return q ? lines.filter((l) => l.toLowerCase().includes(q)) : lines;
 }
 
+// ---- incident window modal (plan file-logging-incident-analysis, task 05) ---------------------
+// A warn/error line opens a ±INCIDENT_CONTEXT_LINES window around it. The level is the SSE frame's explicit token when
+// present ("info" suppresses even a keyword hit), else logLevel()'s legacy heuristic; tsUtc drives the modal's per-row
+// UTC column and the copy block, whose stamps must parse as `new Date(...)` exactly — hence isoUtcMs rather than toISOString.
+
+export const INCIDENT_CONTEXT_LINES = 50; // n around the clicked line (the plan's constant)
+
+/** The store's parallel metadata for one log line: SSE frames carry both fields; legacy seed lines have neither. */
+export interface LogLineMeta {
+  tsUtc?: string | null;
+  level?: "info" | "warn" | "error" | null;
+}
+
+/** A row of the incident view — a loaded store line (clickable when its effective level is warn/err) or fetched context. */
+export interface IncidentViewRow {
+  text: string; // message for copy, whole legacy rendering otherwise
+  tsUtc?: string | null;
+  explicitLevel?: "info" | "warn" | "error" | null;
+  incident: boolean; // clickable / counted by prev-next (fetched context rows are display-only)
+}
+
+export function effectiveLogLevel(line: string, meta?: LogLineMeta | null): LogLevel {
+  if (meta?.level === "error") return "err";
+  if (meta?.level === "warn") return "warn";
+  if (meta?.level === "info") return ""; // an explicit info token beats the keyword heuristic
+  return logLevel(line);
+}
+
+export function isIncidentLine(line: string, meta?: LogLineMeta | null): boolean {
+  const l = effectiveLogLevel(line, meta);
+  return l === "err" || l === "warn";
+}
+
+/** Indices of every warn/err line in loaded history — the prev/next rail. */
+export function incidentIndices(lines: string[], metas?: (LogLineMeta | null)[] | null): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < lines.length; i++) if (isIncidentLine(lines[i], metas?.[i])) out.push(i);
+  return out;
+}
+
+/** The index in the ascending `incidents` rail just after/before `index`; null at the ends. */
+export function adjacentIncident(incidents: number[], index: number, dir: -1 | 1): number | null {
+  if (dir === 1) return incidents.find((i) => i > index) ?? null;
+  let last: number | null = null;
+  for (const i of incidents) {
+    if (i >= index) break;
+    last = i;
+  }
+  return last;
+}
+
+/** Canonical UTC millisecond stamp — identical to the server's `yyyy-MM-ddTHH:mm:ss.fffZ`. */
+export function isoUtcMs(ms: number): string {
+  const p = (n: number, w: number) => String(n).padStart(w, "0");
+  const d = new Date(ms);
+  return `${p(d.getUTCFullYear(), 4)}-${p(d.getUTCMonth() + 1, 2)}-${p(d.getUTCDate(), 2)}T${p(d.getUTCHours(), 2)}:${p(d.getUTCMinutes(), 2)}:${p(d.getUTCSeconds(), 2)}.${p(d.getUTCMilliseconds(), 3)}Z`;
+}
+
+/** The ±n window clamped to the view. nearStart/nearEnd mean the window is CLIPPED at that edge of loaded history —
+ *  fewer than n lines fit there, i.e. "the clicked line sits near an edge" and deeper context may be fetched. */
+export function incidentWindow(center: number, count: number, n = INCIDENT_CONTEXT_LINES): { lo: number; hi: number; nearStart: boolean; nearEnd: boolean } {
+  const c = Math.max(0, Math.min(Math.trunc(center), Math.max(0, count - 1)));
+  return { lo: Math.max(0, c - n), hi: Math.min(count - 1, c + n), nearStart: c < n, nearEnd: count - 1 - c < n };
+}
+
+/** The copy block: `from=<ts>` / `to=<ts>`, a blank line, then every window message (all lines always ship with the
+ *  window). from/to bound the earliest/latest known timestamps among the visible window rows — pasted into task-06's server
+ *  UI they re-query exactly this slice. Null only when NO timestamp is known anywhere in view: legacy seed lines alone cannot
+ *  name a UTC window; fetched file-backed context counts as soon as it lands. */
+export function incidentCopyText(rows: { text?: string; tsUtc?: string | null }[], center: number, n = INCIDENT_CONTEXT_LINES): string | null {
+  if (!rows.length) return null;
+  const c = Math.max(0, Math.min(Math.trunc(center), rows.length - 1));
+  const w = incidentWindow(c, rows.length, n);
+  const known: number[] = []; // parseable stamps among the visible window rows — Math.min/max over them keeps both bounds plain numbers for TS
+  for (const r of rows.slice(w.lo, w.hi + 1)) {
+    const t = Date.parse(String(r.tsUtc ?? ""));
+    if (!Number.isNaN(t)) known.push(t);
+  }
+  if (!known.length) return null; // "optionally all lines" is always on: the block ships with its window
+  const body = rows.slice(w.lo, w.hi + 1).map((r) => r.text ?? "");
+  return `from=${isoUtcMs(Math.min(...known))}\nto=${isoUtcMs(Math.max(...known))}\n\n${body.join("\n")}`;
+}
+
+export function incidentFetchRanges(rows: { tsUtc?: string | null }[], center: number, n = INCIDENT_CONTEXT_LINES): { before: { from: null; to: number } | null; after: { from: number; to: null } | null } {
+  const w = incidentWindow(center, rows.length, n);
+  let minMs: number | null = null;
+  let maxMs: number | null = null;
+  for (const r of rows.slice(w.lo, w.hi + 1)) {
+    const t = Date.parse(String(r.tsUtc ?? ""));
+    if (Number.isNaN(t)) continue;
+    if (minMs === null || t < minMs) minMs = t;
+    if (maxMs === null || t > maxMs) maxMs = t;
+  }
+  return {
+    before: w.nearStart && minMs !== null ? { from: null, to: minMs - 1 } : null,
+    after: w.nearEnd && maxMs !== null ? { from: maxMs + 1, to: null } : null,
+  };
+}
+
 export const LOG_FOLLOW_SLACK = 8; // px — "at the bottom" tolerates sub-pixel/rounding gaps
 
 // Follow (auto-scroll) stays on only while the box is scrolled to (within LOG_FOLLOW_SLACK of) its bottom.

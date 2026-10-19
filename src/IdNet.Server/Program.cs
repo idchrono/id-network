@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using IdNet.Core.Coordination;
 using IdNet.Core.Protocol;
 using IdNet.Server.Backup;
+using IdNet.Server.Logging;
 using IdNet.Server.Net;
 using IdNet.Core;
 
@@ -98,6 +99,12 @@ int Serve(string[] a)
     var dataDir = GetVal(a, "--data") ?? Environment.GetEnvironmentVariable("IDNET_DATA_DIR") ?? "./data";
     try { Directory.CreateDirectory(dataDir); }
     catch (Exception ex) { Console.Error.WriteLine($"cannot create data directory '{dataDir}': {ex.Message}\n"); return 2; }
+
+    // File logging (plan file-logging-incident-analysis task 03): one shared sink under <data>/logs + the live ring every ServerLog
+    // call feeds. Initialized HERE, before anything logs through it — the CLI/error paths above stay raw stdout/stderr: they run with
+    // no usable data dir and their output IS the product (--help/--version, usage echoes).
+    ServerLog.Initialize(dataDir);
+
     var clientsPath = Path.Combine(dataDir, "clients.json");
 
     // Hosted network: the store is always present; without an existing file the PSK IS the default network and the
@@ -108,10 +115,10 @@ int Serve(string[] a)
     try
     {
         var networksPath = GetVal(a, "--networks") ?? Path.Combine(dataDir, "networks.json");
-        store = new NetworkStore(networksPath, psk, log: m => Console.Error.WriteLine(m));
+        store = new NetworkStore(networksPath, psk, log: m => ServerLog.Warn(m)); // config drift ("ignored created network row(s)") is a warn — was stderr; journald merged output keeps the same text/order.
         network = store.Snapshot();
     }
-    catch (Exception ex) { Console.Error.WriteLine($"networks store: {ex.Message}\n" + Usage); return 2; }
+    catch (Exception ex) { ServerLog.Shutdown(); Console.Error.WriteLine($"networks store: {ex.Message}\n" + Usage); return 2; } // flush whatever warned before the fatal config error, then keep the raw usage echo on stderr.
 
     // Configured clients (plan SPLIT T1/T6, revised): created ONLY through the web UI. A client's identity is its
     // node key (a server-generated X25519 pair); its authorization + stealth key is the shared NETWORK PSK, taken
@@ -121,7 +128,7 @@ int Serve(string[] a)
     // In-server backups (plan container-deploy): the server snapshots its own data directory on a schedule —
     // a tar.gz of the whole dir (every network's PSK + all client records). The web UI (when up) is the
     // management surface; the same binary serves the plain deploy, so the feature is always constructed.
-    var backups = new BackupService(dataDir, log: m => Console.WriteLine(m));
+    var backups = new BackupService(dataDir, log: m => ServerLog.Info(m)); // string-only channel — [backup] lifecycle + failure lines land at Info (leveling them needs a callback change in BackupService itself).
 
 
     using var cts = new CancellationTokenSource();
@@ -135,9 +142,9 @@ int Serve(string[] a)
     // observed client UDP source; null = the request's Host header (the pre-feature fallback, warned about in the ui).
     var pinnedIp = GetVal(a, "--public-ip") ?? Environment.GetEnvironmentVariable("IDNET_PUBLIC_IP");
     PublicAddress publicAddress;
-    try { publicAddress = PublicAddress.Create(pinnedIp, diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null); }
-    catch (ArgumentException ex) { Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; }
-    publicAddress.Changed += () => Console.WriteLine($"[net] server ip: {publicAddress.Current} (source: {publicAddress.Source}) — stamped into new client configs and join links");
+    try { publicAddress = PublicAddress.Create(pinnedIp, diag: verbose ? m => ServerLog.Info($"[diag] {m}") : null); }
+    catch (ArgumentException ex) { ServerLog.Shutdown(); Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; } // flush anything queued, then keep the raw usage echo on stderr — argument-validation surface next to --help.
+    publicAddress.Changed += () => ServerLog.Info($"[net] server ip: {publicAddress.Current} (source: {publicAddress.Source}) — stamped into new client configs and join links");
     publicAddress.StartRefreshLoop(cts.Token);
 
     // Public download endpoint resolution (plan client-auto-update) — resolved BEFORE the server below because the
@@ -197,7 +204,7 @@ int Serve(string[] a)
     IdNet.Server.EmbeddedExitNode? exitNode = null; // assigned by the launch below
 
     var server = new CoordinationServer(network, tcp, udp,
-        diag: verbose ? m => Console.WriteLine($"[diag] {m}") : null,
+        diag: verbose ? m => ServerLog.Info($"[diag] {m}") : null,
         clientLookup: clients.FindByNodeId,
         persistAssignedIp: clients.SetAssignedIp,
         assignedIps: clients.GetAssignedIps(),
@@ -205,9 +212,9 @@ int Serve(string[] a)
         updateAnnouncement: updateAnnouncement);
     server.PresenceChanged += p =>
     {
-        Console.WriteLine(p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp}){(string.IsNullOrEmpty(p.Version) ? "" : $" v{p.Version}")}" : $"[mesh] - {Lbl(p)} left");
+        ServerLog.Info(p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp}){(string.IsNullOrEmpty(p.Version) ? "" : $" v{p.Version}")}" : $"[mesh] - {Lbl(p)} left");
     };
-    server.RegistrationRefused += r => Console.WriteLine(
+    server.RegistrationRefused += r => ServerLog.Warn( // refusals are security-relevant events, not Info noise — task 04 filters them with level>=warn.
         $"[mesh] ! refused from {r.RemoteAddress} node={Short(r.NodeIdHex)} host='{Name(r.Hostname, r.NodeIdHex)}' net='{r.NetworkId}': {r.Reason}");
 
     // Update announcement push over the control channel (plan update-push-on-publish task 02): every live member hears about catalog changes without waiting for its next re-registration — publish / delete-latest fallback / switch-off ride DownloadsState.Changed (raised AFTER Current swaps, so the provider re-read here sees the fresh snapshot) and a detected or moved public address re-stamps BaseUrl via PublicAddress.Changed. Downloads disabled means nothing to announce: with no provider PushUpdate returns early on every event — startup behavior unchanged. Both events are multicast; existing subscriptions stay intact.
@@ -232,22 +239,24 @@ int Serve(string[] a)
     clients.ClientRevoked += e =>
     {
         server.EvictMember(e.NodeIdHex); // drop the live session (R7); the next (re)register is refused as revoked
-        Console.WriteLine($"[mesh] ! client {e.ClientId} ({e.NodeIdHex[..Math.Min(8, e.NodeIdHex.Length)]}) revoked — live session evicted");
+        ServerLog.Warn($"[mesh] ! client {e.ClientId} ({e.NodeIdHex[..Math.Min(8, e.NodeIdHex.Length)]}) revoked — live session evicted"); // same security-event treatment as refusals.
     };
 
     try
     {
         server.Start();
-        Console.WriteLine($"idnet-server v{AppVersion.Current} listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
-        Console.WriteLine($"network    : '{network.Id}' — {network.Name}  subnet={network.Subnet}");
+        ServerLog.Info($"idnet-server v{AppVersion.Current} listening  control(tcp)=:{server.TcpPort}  data(udp)=:{server.UdpPort}");
+        ServerLog.Info($"network    : '{network.Id}' — {network.Name}  subnet={network.Subnet}");
 
-        Console.WriteLine($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json — both are managed in the web ui)");
+        ServerLog.Info($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json — both are managed in the web ui)");
         // Echo the key actually in use: every "membership MAC mismatch" rejection means client ≠ this value, so printing it
-        // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal.
+        // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal — and since plan
+        // file-logging-incident-analysis task 03 also in <data>/logs/server-YYYYMMDD.log: an accepted trade-off (the admin host is
+        // operator-owned; the whole point of the file log is that post-mortems see exactly what was printed live).
         // (Other networks' PSKs live in the networks file only — not printed.)
-        Console.WriteLine($"psk in use : {server.PskHex}   (network 'default')");
-        Console.WriteLine($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
-        Console.WriteLine("exit node  : embedded, always on — joins this mesh as the gateway (natted egress out this host)");
+        ServerLog.Info($"psk in use : {server.PskHex}   (network 'default')");
+        ServerLog.Info($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
+        ServerLog.Info("exit node  : embedded, always on — joins this mesh as the gateway (natted egress out this host)");
 
         // Embedded exit node (plan server-embedded-exit-node step 2.2): ALWAYS on, no flag or env gate — the server
         // itself is the mesh's internet exit, and (plan single-server-mesh-identity) its only embedded member: the SAME
@@ -255,14 +264,14 @@ int Serve(string[] a)
         // up/unavailable), MeshNode's diag on --verbose. NEVER fatal: a failed launch logs its disabled state and
         // coordination keeps running (graceful-degradation AC).
         exitNode = IdNet.Server.EmbeddedExitNode.Launch(clients, dataDir, store, server.TcpPort, server.UdpPort,
-            log: m => Console.WriteLine(m), // lifecycle lines always visible ([exit-node] bootstrap + up/unavailable)
-            nodeDiag: verbose ? m => Console.WriteLine($"[diag] {m}") : null); // MeshNode's own event diag rides the same --verbose gate as every other sink
+            log: m => ServerLog.Info(m), // lifecycle lines always visible ([exit-node] bootstrap + up/unavailable) — string-only channel, so even its failure notices land at Info until the callback gains levels.
+            nodeDiag: verbose ? m => ServerLog.Info($"[diag] {m}") : null); // MeshNode's own event diag rides the same --verbose gate as every other sink
 
         // Backups (plan container-deploy): start the schedule loop under the main CTS and echo the persisted
         // settings — the web ui (when up) edits them; the loop re-reads the config every pass.
         _ = Task.Run(() => backups.RunAsync(cts.Token), cts.Token);
         var bcfg = backups.Config;
-        Console.WriteLine(bcfg.Enabled
+        ServerLog.Info(bcfg.Enabled
             ? $"backups  : every {bcfg.IntervalHours} h, keep {bcfg.Keep} → {backups.BackupDirectory}  (a full credential dump — managed in the web ui)"
             : $"backups  : off   (managed in the web ui)");
 
@@ -304,8 +313,8 @@ int Serve(string[] a)
                     // embedded node's state holder, read per request.
                     Exit: exitNode?.State));
                 web.Start();
-                Console.WriteLine($"web ui    : {web.BaseUrl}   admin code: {token}");
-                Console.WriteLine("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
+                ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {token}"); // the admin token lands in <data>/logs too — accepted trade-off, same reasoning as "psk in use" above.
+                ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
 
                 // Mesh listener (plan single-server-mesh-identity): once the embedded exit node registers and holds its overlay IP, bind the SAME
                 // admin surface there too. Waits on EmbeddedExitNode.Startup in background — registration may finish before OR after this point;
@@ -319,11 +328,11 @@ int Serve(string[] a)
                     try
                     {
                         meshWeb.StartMeshListener(ip, wp);
-                        Console.WriteLine($"[web] mesh UI : http://{ip}:{wp}   admin code: {token}"); // same line shape as the first bind — the old URL line is stale once the IP moves
+                        ServerLog.Info($"[web] mesh UI : http://{ip}:{wp}   admin code: {token}"); // same line shape as the first bind — the old URL line is stale once the IP moves
                     }
                     catch (Exception ex)
                     {
-                        Console.Error.WriteLine($"--web: cannot rebind the mesh listener on {ip}:{wp}: {ex.Message} — loopback ui unaffected");
+                        ServerLog.Error($"--web: cannot rebind the mesh listener on {ip}:{wp}: {ex.Message} — loopback ui unaffected"); // named failure path → Error; was stderr, journald merged text unchanged.
                     }
                 };
                 _ = Task.Run(async () =>
@@ -344,17 +353,17 @@ int Serve(string[] a)
                     try
                     {
                         meshWeb.StartMeshListener(overlayIp, wp);
-                        Console.WriteLine($"[web] mesh UI : http://{overlayIp}:{wp}   admin code: {token}");
+                        ServerLog.Info($"[web] mesh UI : http://{overlayIp}:{wp}   admin code: {token}");
                     }
                     catch (Exception ex)
                     {
-                        Console.Error.WriteLine($"--web: cannot bind the mesh listener on {overlayIp}:{wp}: {ex.Message} — loopback ui unaffected");
+                        ServerLog.Error($"--web: cannot bind the mesh listener on {overlayIp}:{wp}: {ex.Message} — loopback ui unaffected"); // named failure path → Error; was stderr, journald merged text unchanged.
                     }
                 }, cts.Token);
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"--web: cannot start the web ui: {ex.Message}");
+                ServerLog.Error($"--web: cannot start the web ui: {ex.Message}"); // fatal startup failure → Error (was stderr; journald merged text unchanged). The finally below flushes before exit.
                 return 1;
             }
         }
@@ -365,11 +374,11 @@ int Serve(string[] a)
             {
                 downloads = new IdNet.Server.Web.DownloadsServer(new IdNet.Server.Web.DownloadsOptions(dp, dlDir, dlState!.Current, State: dlState));
                 downloads.Start();
-                Console.WriteLine($"downloads : {downloads.BaseUrl}   dir: {Path.GetFullPath(dlDir)}  (public — /downloads only; artifacts are public by design)");
+                ServerLog.Info($"downloads : {downloads.BaseUrl}   dir: {Path.GetFullPath(dlDir)}  (public — /downloads only; artifacts are public by design)");
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"--dl: cannot start the download endpoint: {ex.Message}");
+                ServerLog.Error($"--dl: cannot start the download endpoint: {ex.Message}"); // fatal startup failure → Error (was stderr); finally flushes before exit.
                 return 1;
             }
 
@@ -377,19 +386,19 @@ int Serve(string[] a)
             var dlNow = dlState!.Current;
             if (dlNow.IsEmpty)
             {
-                Console.WriteLine($"updates    : off   downloads enabled but no artifacts published in {Path.GetFullPath(dlDir)} — publishing from the web ui announces the next registration without a restart");
+                ServerLog.Info($"updates    : off   downloads enabled but no artifacts published in {Path.GetFullPath(dlDir)} — publishing from the web ui announces the next registration without a restart");
             }
             else if (publicAddress.Current is not { } addr0)
             {
-                Console.WriteLine($"updates    : v{dlNow.Latest!.Version} ready, announced once the server address is detected  (pin with --public-ip to announce immediately)");
+                ServerLog.Info($"updates    : v{dlNow.Latest!.Version} ready, announced once the server address is detected  (pin with --public-ip to announce immediately)");
             }
             else
             {
-                Console.WriteLine($"updates    : announcing v{dlNow.Latest!.Version} from http://{addr0}:{dp}/downloads/   stamped into every registration reply");
+                ServerLog.Info($"updates    : announcing v{dlNow.Latest!.Version} from http://{addr0}:{dp}/downloads/   stamped into every registration reply");
             }
         }
 
-        Console.WriteLine("Ctrl+C to stop.");
+        ServerLog.Info("Ctrl+C to stop."); // last banner line — everything above it is now journald-identical AND in <data>/logs.
         try { Task.Delay(Timeout.Infinite, cts.Token).Wait(cts.Token); } catch (Exception e) when (e is AggregateException or OperationCanceledException) { }
     }
     finally
@@ -398,6 +407,7 @@ int Serve(string[] a)
         downloads?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        ServerLog.Shutdown(); // best-effort flush LAST: teardown above can still log through the wired callbacks; per-line AutoFlush already put accepted lines on disk — this drains any queue remainder.
     }
     return 0;
 }

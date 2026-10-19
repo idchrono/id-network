@@ -392,7 +392,11 @@ export default function App() {
         .then((dd) => d({ type: "state-frame", st: dd }))
         .catch(() => {});
     });
-    es.addEventListener("log", (e) => d({ type: "log-line", line: JSON.parse((e as MessageEvent).data).line }));
+    es.addEventListener("log", (e) => {
+      // the frame is additive: `line` always, `level` + `tsUtc` when the entry carries them (plan file-logging-incident-analysis)
+      const f = JSON.parse((e as MessageEvent).data);
+      d({ type: "log-line", line: f.line, tsUtc: typeof f.tsUtc === "string" ? f.tsUtc : null, level: f.level === "info" || f.level === "warn" || f.level === "error" ? f.level : null });
+    });
     es.addEventListener("update", () => d({ type: "update-changed" })); // plan update-push-on-publish: offer/error/reset landed — UpdatesCard refetches /api/update now instead of waiting for its 10 s poll
     es.onopen = () => d({ type: "conn-live", live: true });
     es.onerror = () => d({ type: "conn-live", live: false });

@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Name | Description | Blockers |
+|------|-------------|----------|
+| [File Logging + Incident Analysis](features/file-logging-incident-analysis.md) | Daily-rotated file logs with levels on client and server, plus log-viewer tools in both web UIs (client incident click-through, server timestamp lookup). | None |
 
 ## Tasks
 
