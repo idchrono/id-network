@@ -217,14 +217,17 @@ public sealed class RoutingSettings : IDisposable
         _ => null,
     };
 
-    /// <summary>Swaps the shared policy to match current state: stored default+rules when enabled, EMPTY when disabled. The
-    /// observation wish is "enabled AND (≥1 rule OR observe flag)" — so a bare observe-on with zero rules still turns on the
-    /// plumbing while expressing NO routing opinion at all (plan exit-node-domain-capture). Called with <c>_gate</c> held from every mutation and reload.</summary>
+    /// <summary>Swaps the shared policy to match current state: stored default + APPLIED rules when enabled, EMPTY when disabled. A rule is applied only while its group resolves against the store's groups (case-insensitive) — legacy ungrouped rows from pre-mandatory-group files stay persisted and listed but are never compiled into the live policy (plan exit-rules-mandatory-groups-collapse). The
+    /// observation wish is "enabled AND (≥1 APPLIED rule OR observe flag)" — so a bare observe-on with zero applied rules still turns on the
+    /// plumbing while expressing NO routing opinion at all, and a file holding ONLY legacy rows starts no DNS observation. Called with <c>_gate</c> held from every mutation and reload.</summary>
     private void ApplyPolicyLocked()
     {
         if (_exitEnabled ?? true)
         {
-            Policy.Set(_defaultExitNode, _exitRules.ToList(), _exitRules.Count > 0 || _observeDns == true);
+            var groupNames = new HashSet<string>(_exitGroups.Select(g => g.Name.Trim()), StringComparer.OrdinalIgnoreCase);
+            // Ungrouped rows (legacy/hand-edited) stay in _exitRules untouched — they just never reach the policy, and observation follows the APPLIED count.
+            var applied = _exitRules.Where(r => { var group = (r.Group ?? "").Trim(); return group.Length > 0 && groupNames.Contains(group); }).ToList();
+            Policy.Set(_defaultExitNode, applied, applied.Count > 0 || _observeDns == true);
         }
         else
         {
@@ -320,8 +323,7 @@ public sealed class RoutingSettings : IDisposable
         PersistLocked();
     }
 
-    /// <summary>Bulk-replaces the exit-node block (the web UI's save path): validates every pattern and gateway first,
-    /// so a bad edit never reaches disk or the live policy. Returns an error message or null when persisted.</summary>
+    /// <summary>Bulk-replaces the exit-node block (the web UI's save path): validates every rule — patterns, gateways and group membership against what stays stored — so a bad edit never reaches disk or the live policy. Returns an error message or null when persisted.</summary>
     public string? SetExitNodes(string? defaultGateway, IEnumerable<ExitNodeRule> rules, IEnumerable<ExitNodeGroup>? groups = null) =>
         MergeExitBlock(true, defaultGateway, (rules ?? []).ToList(), groups?.ToList());
 
@@ -337,7 +339,7 @@ public sealed class RoutingSettings : IDisposable
             var def = setDefault ? CleanId(defaultGateway) : _defaultExitNode; // absent key keeps the stored pick — an explicit null/"" still clears (the UI sends it to clear)
             // New rows arrive without an id (the UI mints nothing): give them one so remove-by-id stays unambiguous; group names/gateways are trimmed like rules'.
             var groupList = groups is { } g ? [.. g.Select(x => x with { Name = x.Name.Trim(), Gateway = x.Gateway.Trim() })] : _exitGroups.ToList();
-            // A blank membership ref normalizes to null (ungrouped), so the file never carries an empty "Group" key.
+            // A blank membership ref normalizes to null and is then rejected by Validate below — ungrouped rows are no longer writable through this path (legacy ones still load from disk untouched).
             var cleanRef = (string? g) => { g = (g ?? "").Trim(); return g.Length > 0 ? g : null; };
             var ruleList = rules is { } rl ? [.. rl.Select(r => r with
                 { Id = string.IsNullOrWhiteSpace(r.Id) ? Guid.NewGuid().ToString("N") : r.Id.Trim(), Pattern = r.Pattern.Trim(), Group = cleanRef(r.Group) })] : _exitRules.ToList();
@@ -358,19 +360,19 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
-    /// <summary>Adds one rule (the CLI's path), inserting before <paramref name="beforeId"/> when given. Returns an
+    /// <summary>Adds one rule in the named group (the CLI's path), inserting before <paramref name="beforeId"/> when given. The ref must resolve to an existing group case-insensitively — validated against what is stored, so a missing or unknown group returns an error before anything reaches disk or the live policy. Returns an
     /// error message or null when persisted.</summary>
-    public string? AddExitRule(string gateway, string pattern, string? beforeId = null)
+    public string? AddExitRule(string gateway, string pattern, string groupName, string? beforeId = null)
     {
-        var err = Validate(null, [new ExitNodeRule("", pattern, gateway)]); // the id is minted below — validate shape only
-        if (err is not null)
-        {
-            return err;
-        }
-
         lock (_gate)
         {
-            var rule = new ExitNodeRule(Guid.NewGuid().ToString("N"), pattern.Trim(), gateway.Trim());
+            var rule = new ExitNodeRule(Guid.NewGuid().ToString("N"), pattern.Trim(), gateway.Trim(), CleanGroupRef(groupName));
+            // Resolving the ref needs the store's own group list — validate under the same lock as the mutation.
+            if (Validate(null, [rule], _exitGroups) is { } err)
+            {
+                return err;
+            }
+
             var at = string.IsNullOrWhiteSpace(beforeId) ? _exitRules.Count : _exitRules.FindIndex(r => r.Id == beforeId);
             if (at < 0)
             {
@@ -388,10 +390,9 @@ public sealed class RoutingSettings : IDisposable
     /// skipped because a rule with that exact pattern already exists (idempotent re-runs — plan exit-node-domain-capture).</summary>
     public sealed record AddExitRulesResult(string? Error, int Added, int Skipped);
 
-    /// <summary>Bulk-adds rules for one gateway from a list of patterns (the CLI's capture import): validates EVERY pattern first,
-    /// so a bad input never reaches disk or the live policy; skips patterns an existing rule already carries verbatim; appends the
+    /// <summary>Bulk-adds rules for one gateway from a list of patterns in the named group (the CLI's capture import): validates EVERY pattern and the ref against what is stored first, so bad input never reaches disk or the live policy; skips patterns an existing rule already carries verbatim; appends the
     /// rest in ONE validate+persist pass. Returns <see cref="AddExitRulesResult"/> — Error non-null means nothing was persisted.</summary>
-    public AddExitRulesResult AddExitRules(string gateway, IEnumerable<string> patterns)
+    public AddExitRulesResult AddExitRules(string gateway, IEnumerable<string> patterns, string groupName)
     {
         var clean = (patterns ?? []).Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
         if (clean.Count == 0)
@@ -399,14 +400,15 @@ public sealed class RoutingSettings : IDisposable
             return new("no domains to add — the capture list is empty", 0, 0);
         }
 
-        var err = Validate(null, clean.Select(p => new ExitNodeRule("", p, gateway)).ToList()); // ids are minted below — validate shape only
-        if (err is not null)
-        {
-            return new(err, 0, 0);
-        }
-
         lock (_gate)
         {
+            var group = CleanGroupRef(groupName);
+            // Resolving the ref needs the store's own group list — validate under the same lock as the mutation.
+            if (Validate(null, clean.Select(p => new ExitNodeRule("", p, gateway.Trim(), group)).ToList(), _exitGroups) is { } err)
+            {
+                return new(err, 0, 0);
+            }
+
             var added = 0;
             foreach (var pattern in clean.Distinct())
             {
@@ -415,7 +417,7 @@ public sealed class RoutingSettings : IDisposable
                     continue; // already covered — an identical re-run adds nothing
                 }
 
-                _exitRules.Add(new ExitNodeRule(Guid.NewGuid().ToString("N"), pattern, gateway.Trim()));
+                _exitRules.Add(new ExitNodeRule(Guid.NewGuid().ToString("N"), pattern, gateway.Trim(), group));
                 added++;
             }
             var skipped = clean.Count - added;
@@ -589,9 +591,10 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>Save-time validation: patterns must be non-empty, within the length cap and compilable; gateways must
     /// not be empty. Node ids cannot be checked against a live mesh here (the client may be offline), so "unknown" is
     /// enforced as "non-empty" — an id that names no gateway simply never matches one at pick time. When <paramref name="groups"/>
-    /// is supplied, group names must be non-empty/unique and their gateways non-empty too, and every rule's optional
-    /// membership ref must resolve to one of them (case-insensitive). A null list means "no group info in this write" —
-    /// the CLI paths validate shape only.</summary>
+    /// is supplied, group names must be non-empty/unique and their gateways non-empty too; every rule MUST carry a
+    /// membership ref (rules without a resolvable group are stored but never applied — plan exit-rules-mandatory-groups-collapse),
+    /// which then resolves to one of the groups case-insensitively. A null list means "no group info in this write" —
+    /// shape checks and the mandatory-group check still run, only resolution is skipped.</summary>
     internal static string? Validate(string? defaultGateway, IReadOnlyList<ExitNodeRule> rules, IReadOnlyList<ExitNodeGroup>? groups = null)
     {
         if (defaultGateway is not null && CleanId(defaultGateway) is null)
@@ -641,8 +644,13 @@ public sealed class RoutingSettings : IDisposable
                 return $"rule #{i + 1}: the gateway must be a non-empty node id";
             }
 
-            var group = (r?.Group ?? "").Trim(); // membership is optional; when present it must name an existing group (case-insensitive)
-            if (!string.IsNullOrEmpty(group) && groups is not null && !groupNames.Contains(group))
+            var group = (r?.Group ?? "").Trim(); // membership is MANDATORY — a row without it stays on disk but never applies; when groups are checkable the ref must name one of them (case-insensitive)
+            if (group.Length == 0)
+            {
+                return $"rule #{i + 1}: the group is required (rules without a group are not applied)";
+            }
+
+            if (groups is not null && !groupNames.Contains(group))
             {
                 return $"rule #{i + 1}: unknown group '{group}'";
             }
@@ -673,6 +681,10 @@ public sealed class RoutingSettings : IDisposable
 
     private static string? CleanId(string? nodeIdHex) =>
         nodeIdHex is { Length: > 0 } ? (nodeIdHex.Trim().Length > 0 ? nodeIdHex.Trim() : null) : null;
+
+    /// <summary>A blank group ref normalizes to null so no empty "Group" key ever lands in the file — and such a row is
+    /// rejected by <see cref="Validate"/> as required, which keeps ungrouped rules out of every store write path (legacy rows still load untouched).</summary>
+    private static string? CleanGroupRef(string? groupName) { var g = (groupName ?? "").Trim(); return g.Length > 0 ? g : null; }
 
     private void StartWatcher()
     {

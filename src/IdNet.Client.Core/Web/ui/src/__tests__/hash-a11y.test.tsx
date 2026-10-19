@@ -246,13 +246,14 @@ describe("accessibility sweep", () => {
     // stays queryable regardless because all three panels remain mounted under .hidden
     act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="capture"]')!.click());
     await settle();
-    // sanity: the dynamic rows exist, so their controls are part of the sweep
-    expect(root.querySelectorAll("#exit-rules .er-pattern").length).toBe(2);
+    // sanity: the dynamic rows exist, so their controls are part of the sweep — member rows are folded by default now, unfold G first (the legacy ungrouped row never renders at all)
+    act(() => (root.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
+    expect(root.querySelectorAll("#exit-rules .er-pattern").length).toBe(1);
     expect(root.querySelectorAll("#capture-table .cap-check").length).toBe(1);
     expect(root.querySelector("#gateway-select")).not.toBeNull();
     expect(unlabelled(root)).toEqual([]);
 
-    for (const opener of ["#new-profile", "#import-cfg", "#add-access-rule", "#new-group"]) {
+    for (const opener of ["#new-profile", "#import-cfg", "#add-access-rule", "#new-group", "#add-rule"]) { // #add-rule = the exit-rules modal — its group pick + pattern input must be labelled too
       act(() => (root.querySelector(opener) as HTMLButtonElement).click());
       const dlg = document.querySelector('[role="dialog"]')!;
       expect(dlg).not.toBeNull();

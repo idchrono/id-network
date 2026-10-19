@@ -158,7 +158,7 @@ public class RoutingSettingsTests
             Assert.Null(r.DefaultExitNodeId); // a fresh file has no opinion yet
             Assert.Equal(0, r.Policy.RuleCount);
 
-            var err = r.SetExitNodes("gw-aaaa", [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-bbbb"), new IdNet.Client.Tunnel.ExitNodeRule("", "mail\\.", "gw-cccc")]);
+            var err = r.SetExitNodes("gw-aaaa", [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-bbbb", "RU"), new IdNet.Client.Tunnel.ExitNodeRule("", "mail\\.", "gw-cccc", "Mail")], [new IdNet.Client.Tunnel.ExitNodeGroup("RU", "gw-bbbb"), new IdNet.Client.Tunnel.ExitNodeGroup("Mail", "gw-cccc")]);
             Assert.Null(err);
             Assert.Equal("gw-aaaa", r.DefaultExitNodeId);
 
@@ -168,6 +168,7 @@ public class RoutingSettingsTests
             Assert.Equal(new[] { "example\\.ru$", "mail\\." }, reloaded.ExitRules.Select(x => x.Pattern));
             Assert.Equal(new[] { "gw-bbbb", "gw-cccc" }, reloaded.ExitRules.Select(x => x.Gateway));
             Assert.All(reloaded.ExitRules, x => Assert.False(string.IsNullOrEmpty(x.Id))); // ids were minted for the id-less rows
+            Assert.Equal(new[] { "RU", "Mail" }, reloaded.ExitRules.Select(x => x.Group)); // membership refs round-trip in order too
 
             var raw = File.ReadAllText(path);
             Assert.Contains("\"LocalSubnets\":[\"192.168.1.0/24\"]", raw); // subnets survive a policy save (read-modify-write)
@@ -257,16 +258,18 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.AddExitRule("gw-1", "one\\."));
-            var secondErr = r.AddExitRule("gw-2", "two\\.");
+            Assert.Null(r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")])); // a rule can only join an existing group…
+            Assert.Null(r.AddExitRule("gw-1", "one\\.", "Work"));
+            var secondErr = r.AddExitRule("gw-2", "two\\.", "work");   // the ref resolves case-insensitively, stored trimmed as given
             Assert.Null(secondErr);
 
             // Insert before the first rule — order is priority (first matching rule wins).
-            Assert.Null(r.AddExitRule("gw-0", "zero\\.", beforeId: r.ExitRules[0].Id));
+            Assert.Null(r.AddExitRule("gw-0", "zero\\.", "Work", beforeId: r.ExitRules[0].Id));
             Assert.Equal(new[] { "zero\\.", "one\\.", "two\\." }, r.ExitRules.Select(x => x.Pattern));
 
             var ids = r.ExitRules.Select(x => x.Id).ToList();
             Assert.Equal(3, ids.Distinct().Count()); // minted uniquely per rule
+            Assert.All(r.ExitRules, x => Assert.False(string.IsNullOrWhiteSpace(x.Group))); // every row carries its membership ref
 
             Assert.True(r.RemoveExitRule(ids[1])); // by id — drops exactly "one\\."
             Assert.Equal(new[] { "zero\\.", "two\\." }, r.ExitRules.Select(x => x.Pattern));
@@ -321,8 +324,8 @@ public class RoutingSettingsTests
             var changed = 0;
             r.Policy.Changed += () => Interlocked.Increment(ref changed);
 
-            // An external writer (the CLI, a hand edit) rewrites the file — atomic tmp+move like any editor.
-            File.WriteAllText(path + ".tmp", """{"LocalSubnets":["192.168.1.0/24"],"ExitNodes":{"Default":"gw-2","Rules":[{"Id":"r1","Pattern":"example\\\\.ru$","Gateway":"gw-3"}]}}""");
+            // An external writer (the CLI, a hand edit) rewrites the file — atomic tmp+move like any editor. Grouped: only resolvable rows reach the live policy now.
+            File.WriteAllText(path + ".tmp", """{"LocalSubnets":["192.168.1.0/24"],"ExitNodes":{"Default":"gw-2","Groups":[{"Name":"Work","Gateway":"gw-3"}],"Rules":[{"Id":"r1","Pattern":"example\\.ru$","Gateway":"gw-3","Group":"work"}]}}""");
             File.Move(path + ".tmp", path, overwrite: true);
 
             var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
@@ -333,6 +336,8 @@ public class RoutingSettingsTests
 
             Assert.Equal("gw-2", r.DefaultExitNodeId); // the live store picked up the external edit...
             Assert.Single(r.ExitRules);                 // ...without a reconnect or re-read by anyone else
+            Assert.Equal(1, r.Policy.RuleCount);        // ...and its grouped rule is applied in the shared policy hot:
+            Assert.Contains("gw-3", r.Policy.Candidates(["example.ru"]));
             Assert.True(changed >= 1, "the shared policy must fire Changed on an external edit");
 
             // A corrupt rewrite keeps the last good state (a partial write in flight).
@@ -357,7 +362,7 @@ public class RoutingSettingsTests
         {
             using (var r = new RoutingSettings(path))
             {
-                Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-2")]));
+                Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-2", "Work")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-2")]));
             }
 
             // The first-start migration's writer must not wipe a configured policy.
@@ -385,8 +390,9 @@ public class RoutingSettingsTests
             using var r = new RoutingSettings(path);
             Assert.True(r.ExitRoutingEnabled); // a missing key reads as ON — pre-toggle files keep working
 
-            Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-2")]));
-            Assert.Equal(1, r.Policy.RuleCount); // on: the policy is live...
+            Assert.Null(r.SetExitNodes("gw-1", [], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-2"), new IdNet.Client.Tunnel.ExitNodeGroup("Other", "gw-3")])); // groups for the rules below…
+            Assert.Null(r.AddExitRule("gw-2", "example\\.ru$", "work"));   // …one rule in a group (the ref resolves case-insensitively)…
+            Assert.Equal(1, r.Policy.RuleCount);                           // on: the policy is live...
             Assert.Contains("gw-2", r.Policy.Candidates(["example.ru"]));
 
             var changed = 0;
@@ -401,7 +407,7 @@ public class RoutingSettingsTests
             Assert.Contains("\"ExitRulesEnabled\":false", File.ReadAllText(path));
 
             // Editing rules while disabled must not activate the feature (the switch is the only way in)...
-            Assert.Null(r.AddExitRule("gw-3", "other\\."));
+            Assert.Null(r.AddExitRule("gw-3", "other\\.", "Other"));
             Assert.Equal(0, r.Policy.RuleCount);
 
             // ...and re-enabling restores exactly what was stored — with a Changed for the live session to react to.
@@ -506,7 +512,7 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-1")])); // a rule…
+            Assert.Null(r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-1", "Work")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-1")])); // a rule…
             Assert.Null(r.SetObserveDns(true)); // …and the flag: observation is on either way
 
             Assert.Null(r.SetExitRoutingEnabled(false)); // off: NOTHING observes, even with rules + flag set — existing semantics preserved
@@ -532,27 +538,32 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.AddExitRule("gw-0", "existing\\.example")); // one pre-existing rule
+            Assert.Null(r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup("Existing", "gw-0"), new IdNet.Client.Tunnel.ExitNodeGroup("Batch", "gw-1")])); // the groups every add below joins…
+            Assert.Null(r.AddExitRule("gw-0", "existing\\.example", "Existing")); // one pre-existing rule
 
-            var res = r.AddExitRules("gw-1", ["a.example", "b.example", "c.example"]);
+            var res = r.AddExitRules("gw-1", ["a.example", "b.example", "c.example"], "Batch");
             Assert.Null(res.Error);
             Assert.Equal(3, res.Added);
             Assert.Equal(4, r.ExitRules.Count);                       // all three appended…
             Assert.All(r.ExitRules.Skip(1), x => Assert.Equal("gw-1", x.Gateway)); // …all for the one gateway given
             Assert.All(r.ExitRules, x => Assert.False(string.IsNullOrEmpty(x.Id))); // ids minted like every other add
 
-            var again = r.AddExitRules("gw-1", ["a.example", "b.example"]); // idempotent re-run: nothing new…
+            var again = r.AddExitRules("gw-1", ["a.example", "b.example"], "Batch"); // idempotent re-run: nothing new…
             Assert.Null(again.Error);
             Assert.Equal(0, again.Added);
             Assert.Equal(2, again.Skipped);                            // …the already-covered patterns are skipped by exact pattern match
             Assert.Equal(4, r.ExitRules.Count);                        // …and the list is untouched
 
-            var bad = r.AddExitRules("gw-1", ["ok.example", "(unclosed"]); // validate ALL first: one bad regex…
+            var bad = r.AddExitRules("gw-1", ["ok.example", "(unclosed"], "Batch"); // validate ALL first: one bad regex…
             Assert.Contains("bad regex", bad.Error);                   // …rejects the whole batch — nothing half-persisted
             Assert.Equal(4, r.ExitRules.Count);
 
-            var empty = r.AddExitRules("gw-1", []);                    // an empty capture list is a reported no-op, not a silent success
+            var empty = r.AddExitRules("gw-1", [], "Batch");           // an empty capture list is a reported no-op, not a silent success
             Assert.NotNull(empty.Error);
+
+            var unknownGroup = r.AddExitRules("gw-1", ["d.example"], "Nope"); // a ref that names no stored group…
+            Assert.Contains("unknown group 'Nope'", unknownGroup.Error);      // …errors before anything is persisted:
+            Assert.Equal(4, r.ExitRules.Count);
         }
         finally
         {
@@ -576,17 +587,18 @@ public class RoutingSettingsTests
 
             var err = r.SetExitNodes("gw-def", [
                 new IdNet.Client.Tunnel.ExitNodeRule("", "youtube\\.com|youtu\\.be$", "gw-ru", "Youtube Video"),
-                new IdNet.Client.Tunnel.ExitNodeRule("", "mail\\.", "gw-eu", null), // ungrouped — no membership ref
-            ], [new IdNet.Client.Tunnel.ExitNodeGroup("Youtube Video", "gw-ru")]);
+                new IdNet.Client.Tunnel.ExitNodeRule("", "mail\\.", "gw-eu", "Mail"), // every rule carries a membership ref now — ungrouped is no longer writable through the store
+            ], [new IdNet.Client.Tunnel.ExitNodeGroup("Youtube Video", "gw-ru"), new IdNet.Client.Tunnel.ExitNodeGroup("Mail", "gw-eu")]);
             Assert.Null(err);
 
             using var reloaded = new RoutingSettings(path); // a fresh process sees groups + refs, in order
-            Assert.Equal(new[] { ("Youtube Video", "gw-ru") }, reloaded.ExitGroups.Select(g => (g.Name, g.Gateway)));
-            Assert.Equal(2, reloaded.Policy.RuleCount);     // membership is organizational — the policy compiles exactly as before
+            Assert.Equal(new[] { ("Youtube Video", "gw-ru"), ("Mail", "gw-eu") }, reloaded.ExitGroups.Select(g => (g.Name, g.Gateway)));
+            Assert.Equal(2, reloaded.Policy.RuleCount);     // both grouped rules compile into the policy…
             Assert.Contains("gw-ru", reloaded.Policy.Candidates(["youtube.com"]));
+            Assert.Contains("gw-eu", reloaded.Policy.Candidates(["mail.example"]));  // …matching still walks the flat file-order list:
 
             var raw = File.ReadAllText(path);
-            Assert.Contains("\"Groups\":[{\"Name\":\"Youtube Video\",\"Gateway\":\"gw-ru\"}]", raw); // PascalCase like every other key…
+            Assert.Contains("\"Groups\":[{\"Name\":\"Youtube Video\",\"Gateway\":\"gw-ru\"},{\"Name\":\"Mail\",\"Gateway\":\"gw-eu\"}]", raw); // PascalCase like every other key, in file order…
             Assert.Contains("\"Group\":\"Youtube Video\"", raw);                                    // …and the ref rides on the rule itself
         }
         finally
@@ -599,23 +611,38 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void Legacy_File_Without_Groups_Reads_As_Empty_And_Saves_Dont_Write_An_Empty_Key()
+    public void Legacy_File_Without_Groups_Reads_Inert_And_Saves_Dont_Write_A_Groups_Key()
     {
         var path = TempPath();
         try
         {
-            // A pre-groups file: rules without any Group key — loads fine, groups read as empty…
+            // A pre-mandatory-group file: rules without any Group key — loads fine, groups read as empty…
             File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"ExitNodes":{"Default":"gw-1","Rules":[{"Id":"r1","Pattern":"example\\\\.ru$","Gateway":"gw-2"}]}}""");
             using (var legacy = new RoutingSettings(path))
             {
                 Assert.Empty(legacy.ExitGroups);
                 Assert.Single(legacy.ExitRules);
                 Assert.Null(legacy.ExitRules[0].Group); // absent key = ungrouped, like an absent file key
+
+                // …and the row is INERT in the live policy (variant c): stored and listed, never applied — no opinion from it…
+                Assert.Equal(0, legacy.Policy.RuleCount);
+                Assert.Null(legacy.Policy.FirstRuleMatch(["example.ru"]));       // …the default still covers its domain as a fallback:
+                Assert.Equal(new[] { "gw-1" }, legacy.Policy.Candidates(["example.ru"]));
             }
 
-            // …and a save that carries no group info must not start writing a "Groups" key (upgrade keeps the old shape).
-            new RoutingSettings(path).SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-2")]);
+            // An unrelated exit-block write (the default pick) must not invent a "Groups" key or touch the legacy row…
+            using var afterSave = new RoutingSettings(path);
+            Assert.Null(afterSave.SetDefaultExitNode("gw-3"));
             Assert.DoesNotContain("\"Groups\"", File.ReadAllText(path));
+
+            // …and the ungrouped rule survives untouched, still inert:
+            using (var reloaded = new RoutingSettings(path))
+            {
+                Assert.Equal("gw-3", reloaded.DefaultExitNodeId);
+                Assert.Single(reloaded.ExitRules);
+                Assert.Null(reloaded.ExitRules[0].Group);
+                Assert.Equal(0, reloaded.Policy.RuleCount);
+            }
 
             // An empty group list is written as NO key too — clearing groups restores the pre-groups shape.
         }
@@ -635,14 +662,18 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path); // a client that predates rule-groups sends rules without any groups key…
-            Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-a")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")]));
+            Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-a", "Work")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")]));
 
-            // …so a plain rules save must not wipe the stored groups (tri-state: absent = no change, present-even-empty = replace).
-            Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "b\\.", "gw-b")]));
+            // …so a plain rules save must not wipe the stored groups (tri-state: absent = no change, present-even-empty = replace) — its ref resolves against them case-insensitively.
+            Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "b\\.", "gw-b", "work")]));
             Assert.Equal(new[] { ("Work", "gw-w") }, r.ExitGroups.Select(g => (g.Name, g.Gateway)));
 
-            // An explicit empty list DOES clear them — and the key leaves the file with it.
-            Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "b\\.", "gw-b")], []));
+            // Clearing the groups while a stored rule still references one is rejected — members must go with them…
+            var err = r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "b\\.", "gw-b", "work")], []);
+            Assert.Contains("unknown group 'work'", err);
+
+            // …and dropping the member alongside clears both in one write — with it, the key leaves the file.
+            Assert.Null(r.SetExitNodes("gw-1", [], []));
             Assert.Empty(r.ExitGroups);
             Assert.DoesNotContain("\"Groups\"", File.ReadAllText(path));
         }
@@ -710,10 +741,9 @@ public class RoutingSettingsTests
             Assert.Null(ok);
             Assert.Equal("YOUTUBE VIDEO", r.ExitRules[0].Group); // the ref is kept as given (trimmed) — matching stays case-insensitive
 
-            // A blank ref normalizes to ungrouped, so no empty "Group" key ever lands in the file.
+            // A blank ref is rejected like a missing one — ungrouped rows are no longer writable through the store (legacy ones still load).
             var blank = r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-ru", "   ")]);
-            Assert.Null(blank);
-            Assert.Null(r.ExitRules[0].Group);
+            Assert.Contains("the group is required", blank);
         }
         finally
         {
@@ -748,25 +778,26 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void Cli_Add_And_Remove_Preserve_Groups()
+    public void Cli_Add_Lands_In_Its_Named_Group_And_Others_Survive()
     {
         var path = TempPath();
         try
         {
-            using var r = new RoutingSettings(path); // the CLI paths never touch groups — but must not wipe them either…
-            Assert.Null(r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-a", "Work")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")]));
+            using var r = new RoutingSettings(path); // the CLI add joins a named group — it must exist first…
+            Assert.Null(r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-a", "Work")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w"), new IdNet.Client.Tunnel.ExitNodeGroup("Home", "gw-b")]));
 
-            // …an add lands ungrouped at the end and keeps the Groups block on disk…
-            Assert.Null(r.AddExitRule("gw-b", "b\\."));
+            // …an add lands in its group at the end (case-insensitive ref, stored trimmed as given) and keeps every other Group on disk…
+            Assert.Null(r.AddExitRule("gw-b", "b\\.", "home"));
             Assert.Equal(2, r.ExitRules.Count);
-            Assert.Null(r.ExitRules[1].Group);
+            Assert.Equal("home", r.ExitRules[1].Group);           // …and the new row is live in the policy:
+            Assert.Contains("gw-b", r.Policy.Candidates(["b.example"]));
             Assert.Contains("\"Groups\"", File.ReadAllText(path));
 
-            // …and a remove-by-pattern reaches grouped members too; the (now empty) group entry survives for the UI to delete.
+            // A remove-by-pattern reaches grouped members too; the (now empty) group entries survive for the UI to delete.
             Assert.True(r.RemoveExitRule("a\\."));
             Assert.Single(r.ExitRules);
             using var reloaded = new RoutingSettings(path);
-            Assert.Equal(new[] { ("Work", "gw-w") }, reloaded.ExitGroups.Select(g => (g.Name, g.Gateway)));
+            Assert.Equal(new[] { ("Work", "gw-w"), ("Home", "gw-b") }, reloaded.ExitGroups.Select(g => (g.Name, g.Gateway)));
         }
         finally
         {
@@ -784,7 +815,7 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetExitNodes("gw-def", [new IdNet.Client.Tunnel.ExitNodeRule("", "mail\\.", "gw-x")], [new IdNet.Client.Tunnel.ExitNodeGroup("YT", "gw-yt")]));
+            Assert.Null(r.SetExitNodes("gw-def", [new IdNet.Client.Tunnel.ExitNodeRule("", "mail\\.", "gw-x", "YT")], [new IdNet.Client.Tunnel.ExitNodeGroup("YT", "gw-yt")]));
 
             // a rules-only merge keeps the stored default and groups — and a ref to a KEPT group still resolves, case-insensitively
             Assert.Null(r.MergeExitBlock(false, null, [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-x", "yt")], null));
@@ -799,10 +830,110 @@ public class RoutingSettingsTests
                 Assert.Equal(new[] { ("YT", "gw-yt") }, reloaded.ExitGroups.Select(g => (g.Name, g.Gateway)));
             }
 
-            // the demote-then-clear pattern (what the UI's group delete does) lands in one merged write: refless rules + empty groups
-            Assert.Null(r.MergeExitBlock(false, null, [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-x")], []));
+            // dropping the member alongside clears both in one merged write (what the UI's group delete does now): no rules + empty groups — ungrouped rows are not a valid destination state anymore
+            Assert.Null(r.MergeExitBlock(false, null, [], []));
             Assert.Equal("gw-def", r.DefaultExitNodeId); // still kept…
             Assert.Empty(r.ExitGroups);                  // …while the explicit empty list cleared groups
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    // ---- mandatory group membership (plan exit-rules-mandatory-groups-collapse) ------------------------------
+
+    [Fact]
+    public void Validate_Rejects_Rules_Without_A_Group_And_Accepts_Valid_Ones()
+    {
+        var groups = new[] { new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w") };
+
+        // The one gate every write path runs through: a missing/blank ref fails even without group info (the CLI paths)…
+        Assert.Contains("rule #1: the group is required", RoutingSettings.Validate(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-x")]));
+        // …and with it; so does a dangling one…
+        Assert.Equal("rule #2: the group is required (rules without a group are not applied)",
+            RoutingSettings.Validate(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "ok\\.", "gw-1", "Work"), new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-x")], groups));
+        Assert.Contains("unknown group 'Nope'", RoutingSettings.Validate(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-x", "Nope")], groups));
+
+        // …while a valid one passes — trimmed and case-insensitive against the stored names.
+        Assert.Null(RoutingSettings.Validate("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-x", "  WORK ")], groups));
+    }
+
+    [Fact]
+    public void Merge_Rejects_Ungrouped_Incoming_Rules_But_Accepts_Grouped_Ones() // the web PUT's path
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")]));
+
+            // An incoming rule without a group is rejected on the MERGED result — nothing half-saved…
+            var err = r.MergeExitBlock(false, null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-x")], null);
+            Assert.Equal("rule #1: the group is required (rules without a group are not applied)", err);
+
+            // …while one whose ref resolves to a KEPT group lands.
+            Assert.Null(r.MergeExitBlock(false, null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-x", "work")], null));
+            Assert.Single(r.ExitRules);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Legacy_Ungrouped_Only_File_Loads_Lists_But_Starts_No_Policy_And_No_Observation() // variant c
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"ExitNodes":{"Rules":[{"Id":"r1","Pattern":"legacy\\\\.example$","Gateway":"gw-legacy"}]}}""");
+            using var r = new RoutingSettings(path);
+
+            Assert.Single(r.ExitRules);                            // the row loads and stays listed…
+            Assert.Null(r.ExitRules[0].Group);                     // …ungrouped as stored, untouched by the upgrade.
+            Assert.Equal(0, r.Policy.RuleCount);                   // but it is inert in the live policy — no opinion at all:
+            Assert.Empty(r.Policy.Candidates(["legacy.example"]));
+            Assert.False(r.Policy.WantsObservation);               // …and a file holding ONLY legacy rows must not start DNS observation.
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Cli_Add_Paths_Reject_A_Missing_Or_Unknown_Group_Before_Persisting() // the CLI's write paths
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+
+            Assert.Contains("the group is required", r.AddExitRule("gw-1", "a\\.", ""));   // an empty ref…
+            Assert.Equal(0, r.ExitRules.Count);                                            // …persists nothing.
+            var unknownNoGroups = r.AddExitRule("gw-1", "b\\.", "Nope");                   // a dangling one (no groups stored at all)…
+            Assert.Contains("unknown group 'Nope'", unknownNoGroups);                       // …errors before persisting too:
+            Assert.Equal(0, r.ExitRules.Count);
+
+            var badBulk = r.AddExitRules("gw-1", ["a.example"], "   ");                    // the bulk add runs the same gate…
+            Assert.Contains("the group is required", badBulk.Error);                        // …and so does a blank ref there:
+            Assert.Equal(0, r.ExitRules.Count);
+
+            Assert.Null(r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")]));
+            var ok = r.AddExitRule("gw-1", "a\\.", "work");                                 // while a case-insensitive ref to an existing group lands…
+            Assert.Null(ok);                                                                // …live in the policy:
+            Assert.Contains("gw-1", r.Policy.Candidates(["a.example"]));
         }
         finally
         {

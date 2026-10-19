@@ -34,8 +34,8 @@ export interface ClientCtx {
   selectGateway: (nodeIdHex: string | null) => Promise<void>;
   /** The ONE save path for the rules table (PUT /api/routing + re-fetch for minted ids). true = saved. */
   saveExitNodes: () => Promise<boolean>;
-  /** Captured domains → rules: groupName "" = ungrouped rules for `gateway` (a group implies its own gateway). */
-  addSelectedToRules: (target: { groupName: string; gateway: string }) => Promise<void>;
+  /** Captured domains → rules: `groupName` must name an existing group (it implies its own gateway); no groups yet = a toast, nothing appended. */
+  addSelectedToRules: (target: { groupName: string }) => Promise<void>;
   /** The per-peer quick block/unblock toggle (keeps exactly one all-ports rule per node). */
   togglePeerAccess: (nodeId: string) => Promise<void>;
   /** Clipboard write with the execCommand fallback + toast, ported verbatim. `what` names a bulky payload in the toast

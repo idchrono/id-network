@@ -2,16 +2,19 @@
 // exit-node-rule-groups). The name is a local draft committed on blur/Enter — exactly app.js's "change" semantics: empty
 // reverts, a duplicate toasts + reverts, a valid rename carries the members along (refs are names). Because any real Save
 // click necessarily blurs the input first, the store always holds the committed name at save time. ↑/↓ move the group
-// with its whole member block (first/last: the header's place among the groups — disabled at the edges).
+// with its whole member block (first/last: the header's place among the groups — disabled at the edges). The chevron on
+// the left toggles this block's member rows (plan exit-rules-mandatory-groups-collapse): visibility is LOCAL state owned
+// by ExitRulesEditor, default all folded; deleting a group takes its members with it (ungrouped is no longer a valid state).
 import { useEffect, useState } from "react";
 import { LocalExitOption, type GatewayOption } from "../../components/GatewayOptions";
 import { useClient } from "../../client";
+import { ChevronDownIcon, ChevronRightIcon } from "../../components/icons";
 import { useConfirm } from "../../components/Confirm";
 import { shallowEqual, useStore } from "../../store";
 import type { ExitGroup } from "../../types";
 import { nextUid } from "../../utils";
 
-export default function GroupHeaderRow({ g, gwOpts, first, last }: { g: ExitGroup; gwOpts: GatewayOption[]; first: boolean; last: boolean }) {
+export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onToggle }: { g: ExitGroup; gwOpts: GatewayOption[]; first: boolean; last: boolean; collapsed: boolean; onToggle: () => void }) {
   const { d, toast, getState } = useClient();
   const ask = useConfirm();
   const s = useStore((x) => ({ fullTunnel: x.fullTunnel, exitGroups: x.exitGroups, platform: x.st.platform }), shallowEqual);
@@ -37,12 +40,10 @@ export default function GroupHeaderRow({ g, gwOpts, first, last }: { g: ExitGrou
   };
 
   const deleteGroup = async () => {
-    const members = getState().exitRules.filter((r) => r.group === g.name);
-    if (
-      members.length &&
-      !(await ask({ title: "Delete group", message: `delete group “${g.name}”? its ${members.length} rule(s) will be kept as ungrouped`, confirmLabel: "delete group", danger: true }))
-    )
-      return;
+    // the members go with the group — ungrouped is no longer a valid state (the store deletes them too), so say exactly that;
+    // an empty group needs no confirm, as before
+    const memberCount = getState().exitRules.filter((r) => r.group === g.name).length;
+    if (memberCount && !(await ask({ title: "Delete group", message: `delete group “${g.name}”? its ${memberCount} rule(s) will be deleted with it`, confirmLabel: "delete group", danger: true }))) return;
     d({ type: "delete-group", uid: g.uid });
   };
 
@@ -50,6 +51,17 @@ export default function GroupHeaderRow({ g, gwOpts, first, last }: { g: ExitGrou
     <tr className="er-group">
       <td colSpan={3}>
         <div className="er-group-cell">
+          {/* mousedown preventDefault keeps the name input's focus, so a toggle click never commits an in-progress rename via blur */}
+          <button
+            className="ghost"
+            aria-label={(collapsed ? "expand group " : "collapse group ") + g.name}
+            title={collapsed ? `show ${g.name}'s rules` : `hide ${g.name}'s rules`}
+            aria-expanded={!collapsed}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onToggle}
+          >
+            {collapsed ? <ChevronRightIcon /> : <ChevronDownIcon />}
+          </button>
           <input
             className="er-gname mono"
             aria-label="group name"
@@ -81,10 +93,10 @@ export default function GroupHeaderRow({ g, gwOpts, first, last }: { g: ExitGrou
           <button
             className="ghost"
             disabled={meshOnly}
-            onClick={() =>
-              // a manual pattern straight into this group's block (gateway inherited from the header)
-              d({ type: "add-rules", rules: [{ uid: nextUid(), id: "", pattern: "", gateway: g.gateway, group: g.name }] })
-            }
+            onClick={() => {
+              if (collapsed) onToggle(); // a fresh empty-pattern row must be VISIBLE where it lands — unfold this block in the same click
+              d({ type: "add-rules", rules: [{ uid: nextUid(), id: "", pattern: "", gateway: g.gateway, group: g.name }] }); // manual pattern straight into this group's block (gateway inherited from the header)
+            }}
           >
             + pattern
           </button>

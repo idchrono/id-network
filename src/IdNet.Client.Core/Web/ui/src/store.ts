@@ -15,7 +15,7 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { appendRulesToGroups, canonicalizeExitRules, firstEnabledGw, nextUid, pushRateSample, type RateSample } from "./utils";
+import { appendRulesToGroups, canonicalizeExitRules, nextUid, pushRateSample, type RateSample } from "./utils";
 
 // Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the "Full tunnel"
 // mode (the last one is derived from the live session vs the checkbox, see reconnectReasons in utils.ts).
@@ -169,13 +169,13 @@ export type Action =
   | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "transport" | "exitDefault" | "exitGroups" | "exitRules"> }
   | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "transport">> }
   // exit-rules editor (working set — nothing persists until save)
-  | { type: "add-exit-rule" } // "+ add rule": ungrouped row prefilled with the active pick
+  | { type: "add-rule-in-group"; groupUid: string; pattern: string } // the ONLY way a rule row is minted in this UI now: inside an EXISTING group, gateway inherited from it
   | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position
   | { type: "delete-exit-rule"; uid: string }
   | { type: "add-group"; uid: string; name: string; gateway: string }
   | { type: "rename-group"; uid: string; to: string } // members follow the rename (refs are names, matched case-insensitively)
   | { type: "set-group-gateway"; uid: string; gateway: string }
-  | { type: "delete-group"; uid: string } // demotes members to ungrouped rules keeping their effective gateway
+  | { type: "delete-group"; uid: string } // removes the group AND all of its member rows — ungrouped is no longer a valid state, so there is nothing left to demote into
   | { type: "add-rules"; rules: ExitRule[] } // group-header "+ pattern" and the capture section's "add selected to rules" (callers mint each uid)
   | { type: "move-exit-rule"; uid: string; dir: -1 | 1 } // swap with the neighbour in the SAME block only; a no-op at block edges
   | { type: "move-group"; uid: string; dir: -1 | 1 } // the group moves together with its whole member block
@@ -249,11 +249,12 @@ export function reducer(s: Store, a: Action): Store {
     case "routing-patch":
       return { ...s, ...a.patch };
 
-    case "add-exit-rule": {
-      // Prefill with the active pick when there is one; else the default the old DOM select auto-showed for a fresh row
-      // (first ENABLED option: the local sentinel where supported, otherwise the first mesh gateway) — see firstEnabledGw.
-      const gw = s.st.activeGateway || firstEnabledGw(s.st.platform, s.st.gateways);
-      return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, [{ uid: nextUid(), id: "", pattern: "", gateway: gw, group: null }]) };
+    case "add-rule-in-group": {
+      // The group-mandatory successor of the old ungrouped "+ add rule" (the editor's modal dispatches this): the row inherits its
+      // group's gateway and lands at the end of that block. An unknown/absent uid is a no-op — never mint an ungrouped row here.
+      const g = s.exitGroups.find((x) => x.uid === a.groupUid);
+      if (!g) return s;
+      return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, [{ uid: nextUid(), id: "", pattern: a.pattern.trim(), gateway: g.gateway, group: g.name }]) };
     }
     case "update-exit-rule": {
       const exitRules = s.exitRules.map((r) => (r.uid === a.uid ? { ...r, ...a.patch } : r));
@@ -280,10 +281,10 @@ export function reducer(s: Store, a: Action): Store {
     case "delete-group": {
       const g = s.exitGroups.find((x) => x.uid === a.uid);
       if (!g) return s;
-      const groups = s.exitGroups.filter((x) => x.uid !== a.uid);
-      const rules = s.exitRules.map((r) => (r.group === g.name ? { ...r, gateway: g.gateway, group: null } : r)); // keep the effective gateway — only the membership goes away
-      const canon = canonicalizeExitRules(rules, groups); // demoted rules move to the ungrouped section at the bottom
-      return { ...s, exitGroups: canon.groups, exitRules: canon.rules };
+      // The members go with the group — ungrouped is no longer a valid state, so there is nothing to demote them into. No
+      // re-canonicalization: dropping one contiguous block from an already-canonical layout leaves the rest in order (refs are matched case-insensitively, like rename-group).
+      const name = g.name.toLowerCase();
+      return { ...s, exitGroups: s.exitGroups.filter((x) => x.uid !== a.uid), exitRules: s.exitRules.filter((r) => !r.group || r.group.toLowerCase() !== name) };
     }
     case "add-rules":
       return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, a.rules) };

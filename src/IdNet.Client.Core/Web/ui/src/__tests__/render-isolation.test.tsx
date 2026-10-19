@@ -85,7 +85,8 @@ describe("render isolation", () => {
     act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click()); // the poll needs Routing's Capture sub-tab now…
     act(() => (view.container.querySelector('[data-routing-sub="capture"]') as HTMLButtonElement).click()); // …which starts it
     await settle();
-    expect(view.container.querySelectorAll("#exit-rules .er-pattern")).toHaveLength(2); // sanity: the cards have content
+    act(() => (view.container.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click()); // unfold G — member rows are hidden by default now…
+    expect(view.container.querySelectorAll("#exit-rules .er-pattern")).toHaveLength(1); // …sanity: the cards have content (the legacy ungrouped row never renders at all)
     expect(view.container.querySelectorAll("#capture-table .cap-member")).toHaveLength(1);
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, dns: { mode: "doh", forwardedQueries: 5, capturedDomainCount: 1 } }));
