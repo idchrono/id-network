@@ -11,9 +11,7 @@
 
 ## Features
 
-| Name | Description | Blockers |
-|------|-------------|----------|
-| [File Logging + Incident Analysis](features/file-logging-incident-analysis.md) | Daily-rotated file logs with levels on client and server, plus log-viewer tools in both web UIs (client incident click-through, server timestamp lookup). | None |
+_None open._
 
 ## Tasks
 
@@ -28,6 +26,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [File Logging + Incident Analysis](archive/features/file-logging-incident-analysis.md) | feature | 2026-10-19 (0b2748c; remaining manual checks remain as deployment-time verification: live browser walkthroughs of the client incident modal and server Logs section, multi-day rotation/prune on a real machine, journalctl spot check incl. the five stderr→stdout-moved lines) |
 | [Windows service: make the self-update restart reliable (graceful self-stop + SCM recovery, no cmd/console)](archive/bugs/windows-service-self-update-restart.md) | bug | 2026-10-18 (983c504; live Update press through teardown + recovery restart, the watchdog's live path, and the recovery self-ensure on a pre-plan install remain as deployment-time verification) |
 | [Windows client: a real SCM service (exe dispatches, graceful stop, persistent auto-start)](archive/bugs/windows-client-real-service.md) | bug | 2026-10-18 (6d85acd; remaining manual checks remain as deployment-time verification: live Start-Service, boot persistence, graceful stop, kill→recovery, real-install ACLs/token file; HIGH detect-changes rating on the additive RunAsync seam stands until human review) |
 | [Client Web UI: dashboard redesign (de-overload, desktop-only)](archive/tasks/client-web-ui-dashboard-redesign.md) | task | 2026-10-18 (a1d3160; remaining manual checks remain as deployment-time verification — browser pass at 1280/1440/1920px dark+light: two-column grid, sticky connect bar, keyboard/focus on new controls) |
