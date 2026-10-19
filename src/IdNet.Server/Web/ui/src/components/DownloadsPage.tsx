@@ -1,8 +1,9 @@
-// app.js downloads dialog (:564-765, server-global; plan client-auto-update + release-upload-web-ui). The store's
-// openDownloads() GETs and mounts this card fresh — vanilla rebuilt the whole DOM node on every refresh (button click,
-// delete/publish follow-up, SSE `downloads` event), so local upload state resets exactly like its replaceChildren did.
+// app.js downloads dialog (:564-765, server-global; plan client-auto-update + release-upload-web-ui). Converted from a
+// modal card to an inline page component for the tabbed UI. Data comes from store.downloadsData (loaded by loadDownloads());
+// refreshes after publish/delete call loadDownloads() instead of openDownloads(). The upload section's vanilla replaceChildren
+// reset is preserved here via local state — switching tabs and back remounts this component, same as closing/reopening the old modal.
 import { useEffect, useRef, useState } from "react";
-import type { DownloadVersion, DownloadsResponse, StagedArtifactResult } from "../types";
+import type { DownloadVersion, StagedArtifactResult } from "../types";
 import { ARTIFACT_NAMES, detectReleaseStamp, formatBytes } from "../utils";
 import { useAdmin } from "../store";
 
@@ -49,7 +50,7 @@ function putArtifact(
 // POST publish (manifest text rides along so the SERVER does the sha256/size cross-check — no WebCrypto here). Controls
 // disable while a run is in flight (the backups "create now" convention); 409/400 answers surface verbatim inline.
 function UploadSection() {
-    const { api, toast, showGate, openDownloads, store } = useAdmin();
+    const { api, toast, showGate, loadDownloads, store } = useAdmin();
     // picked equivalent (:620) — set only by a valid pick; cleared by any new pick. hasManifest keeps the info line's
     // wording from manifestFile presence (an unreadable one still counts as seen but skips the cross-check like a missing one).
     const [review, setReview] = useState<{ version: string; files: File[]; manifestText: string | null; hasManifest: boolean } | null>(null);
@@ -151,7 +152,7 @@ function UploadSection() {
                         setErr("");
                         const { version, files, manifestText } = review;
                         const token = store.token; // read now like vanilla reading state.token inside putArtifact (:594-595)
-                        setRunning(true); // :653 — publish.disabled + pick.disabled for the run's duration (success remounts via openDownloads())
+                        setRunning(true); // :653 — publish.disabled + pick.disabled for the run's duration (success reloads via loadDownloads())
                         setRows(files.slice()); // :654 render one progress line per file before any request goes out
                         void (async () => {
                             try {
@@ -175,7 +176,7 @@ function UploadSection() {
                                 setRunning(false);
                                 return; // …and keep the card + progress lines visible like vanilla did (:666)
                             }
-                            openDownloads(); // :668 — re-render: the published release appears in the table below, marked latest
+                            void loadDownloads(); // :668 — re-render: the published release appears in the table below, marked latest
                         })();
                     }}
                 >
@@ -187,8 +188,16 @@ function UploadSection() {
     );
 }
 
-export default function DownloadsCard({ data }: { data: DownloadsResponse }) {
-    const { api, toast, closeModal, openDownloads } = useAdmin(); // store.openDownloads — the SSE `downloads` event re-runs it while this card is open (:219-222)
+export default function DownloadsPage() {
+    const { api, toast, loadDownloads, store } = useAdmin();
+    const data = store.downloadsData;
+
+    // Load data on mount if not already present.
+    useEffect(() => {
+        if (!data) void loadDownloads();
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+    if (!data) return <div className="card"><p className="dim">loading…</p></div>;
 
     return (
         <div className="card">
@@ -197,15 +206,10 @@ export default function DownloadsCard({ data }: { data: DownloadsResponse }) {
                 <>
                     <h2>downloads</h2>
                     <p>{`The download endpoint is off — clients cannot fetch artifacts from this server. Start it with --dl [PORT] (default 8789), or set IDNET_DL=1 (+ IDNET_DL_PORT, IDNET_DL_DIR) in the service unit; artifacts live in ${data.dir} and are published from this ui once it is on.`}</p>
-                    <div className="btns">
-                        <button className="ghost" onClick={closeModal}>
-                            close
-                        </button>
-                    </div>
                 </>
             ) : (
                 <>
-                    {/* app.js:756-763 enabled card order — h2, intro p, versions, upload section, btns(close) */}
+                    {/* app.js:756-763 enabled card order — h2, intro p, versions, upload section */}
                     <h2>downloads</h2>
                     <p>{`Published client artifacts from ${data.dir} — newest first. Releases are published and rolled back right here.`}</p>
                     {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line, verbatim
@@ -242,7 +246,7 @@ export default function DownloadsCard({ data }: { data: DownloadsResponse }) {
                                                             void api(`/api/downloads/${encodeURIComponent(v.version)}`, { method: "DELETE" }).then(
                                                                 () => {
                                                                     toast("deleted " + v.version); // :730-731 chain verbatim
-                                                                    openDownloads();
+                                                                    void loadDownloads();
                                                                 },
                                                                 (e: Error) => toast(e.message, true),
                                                             );
@@ -274,11 +278,6 @@ export default function DownloadsCard({ data }: { data: DownloadsResponse }) {
                     )}
                     <h3>upload release</h3> {/* app.js:760 */}
                     <UploadSection />
-                    <div className="btns">
-                        <button className="ghost" onClick={closeModal}>
-                            close
-                        </button>
-                    </div>
                 </>
             )}
         </div>

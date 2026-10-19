@@ -29,6 +29,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Server Web UI: Tabbed Navigation](archive/features/server-web-ui-tabs.md) | feature | 2026-10-19 (014dc70; remaining manual checks remain as deployment-time verification: browser pass at desktop width for tab switching, backups form save, downloads publish, logs search, add-device modal) |
 | [File Logging + Incident Analysis](archive/features/file-logging-incident-analysis.md) | feature | 2026-10-19 (0b2748c; remaining manual checks remain as deployment-time verification: live browser walkthroughs of the client incident modal and server Logs section, multi-day rotation/prune on a real machine, journalctl spot check incl. the five stderr→stdout-moved lines) |
 | [Port forwarding in the Firewall page (mesh → LAN relay)](archive/features/port-forwarding.md) | feature | 2026-10-19 (e139d00; live two-device TCP/UDP through a forwarded port, the browser check of the new Firewall card, Android on-device enforcement and the session-lifecycle behaviours (disconnect closes listeners, overlay-IP reassignment rebinds) remain as deployment-time verification) |
 | [Exit rules: collapsible groups + mandatory group membership](archive/features/exit-rules-mandatory-groups-collapse.md) | feature | 2026-10-19 (2d38f36; live browser pass of the Routing tab, CLI smoke on a sandboxed profile, and the legacy-ungrouped upgrade-path check remain as deployment-time verification) |

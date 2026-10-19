@@ -6,11 +6,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import type { ReactNode } from "react";
 import type { BackupEvent, BackupsResponse, ClientRow, DownloadsResponse, PresenceEvent } from "./types";
 import { createApi, type ApiFn } from "./api";
-// The backups/downloads cards are rendered here so the SSE refetch handlers keep vanilla's exact shape (the open*()
-// pair re-GETs and rebuilds the card node). store ↔ component import cycles resolve at render time — neither side
-// touches the other during module init.
-import BackupsCard from "./components/BackupsModal";
-import DownloadsCard from "./components/DownloadsModal";
 
 export const TOKEN_KEY = "idnet.token"; // localStorage keys unchanged — a token saved by the vanilla UI still works
 
@@ -23,6 +18,8 @@ export interface ToastItem {
 // #conn's three visual states: empty until the first setConn(), then ● live / ○ reconnecting.
 export type ConnLive = "init" | "live" | "down";
 
+export type TabId = "devices" | "backups" | "downloads" | "logs";
+
 export interface Store {
     token: string | null; // state.token (localStorage-backed) — `es` lives in a ref below, not here
     clients: ClientRow[]; // state.clients
@@ -33,6 +30,9 @@ export interface Store {
     modalTag: string | null; // which card is open — vanilla probed DOM identity + the .hidden class instead
     modalNode: ReactNode; // #modal-card body while a modal is open
     serverAddressRev: number; // bumped by an SSE `address` event while add-device is mounted — that card refetches (app.js refreshServerAddress/serverAddressEl)
+    activeTab: TabId; // which tab is selected in the tab bar (default "devices")
+    backupsData: BackupsResponse | null; // cached GET /api/backups result for the backups tab
+    downloadsData: DownloadsResponse | null; // cached GET /api/downloads result for the downloads tab
 }
 
 type Action =
@@ -46,7 +46,10 @@ type Action =
     | { type: "toast-drop"; id: number }
     | { type: "modal-open"; tag: string; node: ReactNode }
     | { type: "modal-close" }
-    | { type: "server-address-rev" }; // SSE `address` while add-device is open — the card watches this and re-GETs
+    | { type: "server-address-rev" } // SSE `address` while add-device is open — the card watches this and re-GETs
+    | { type: "set-tab"; tab: TabId } // tab bar click — switch active tab
+    | { type: "backups-data"; data: BackupsResponse | null } // loadBackups() result stored for the backups tab
+    | { type: "downloads-data"; data: DownloadsResponse | null }; // loadDownloads() result stored for the downloads tab
 
 function reducer(s: Store, a: Action): Store {
     switch (a.type) {
@@ -74,6 +77,12 @@ function reducer(s: Store, a: Action): Store {
             return { ...s, modalTag: null, modalNode: null };
         case "server-address-rev":
             return { ...s, serverAddressRev: s.serverAddressRev + 1 };
+        case "set-tab":
+            return { ...s, activeTab: a.tab };
+        case "backups-data":
+            return { ...s, backupsData: a.data };
+        case "downloads-data":
+            return { ...s, downloadsData: a.data };
     }
 }
 
@@ -88,6 +97,9 @@ function initStore(): Store {
         modalTag: null,
         modalNode: null,
         serverAddressRev: 0,
+        activeTab: "devices",
+        backupsData: null,
+        downloadsData: null,
     };
 }
 
@@ -103,8 +115,9 @@ export interface Admin {
     loadClients(): Promise<void>; // app.js:84 — the clients refetch behind SSE events and the add-device flow
     openModal(tag: string, node: ReactNode): void; // modal(card); the tag replaces vanilla's DOM identity probe
     closeModal(): void;
-    openBackups(): void; // app.js:470 — GET /api/backups then (re)open its card; a failed fetch only toasts like vanilla
-    openDownloads(): void; // app.js:684 — GET /api/downloads then (re)open the catalog/upload card
+    setTab(tab: TabId): void; // tab bar click — switch active tab
+    loadBackups(): Promise<void>; // GET /api/backups and store result in store.backupsData (no modal)
+    loadDownloads(): Promise<void>; // GET /api/downloads and store result in store.downloadsData (no modal)
 }
 
 const Ctx = createContext<Admin | null>(null);
@@ -124,6 +137,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     const tokenRef = useRef<string | null>(store.token);
     const modalTagRef = useRef<string | null>(null);
     const esRef = useRef<EventSource | null>(null);
+    const activeTabRef = useRef<TabId>(store.activeTab);
 
     const toast = useCallback((msg: string, isError = false): void => {
         // app.js:234 — append a .toast(.err) node, remove it after 5000 ms.
@@ -132,15 +146,11 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         setTimeout(() => dispatch({ type: "toast-drop", id }), 5000);
     }, []);
 
-    // modal(card) — the tag replaces vanilla's DOM identity probe; used by trigger sites and by openBackups/openDownloads below.
+    // modal(card) — the tag replaces vanilla's DOM identity probe; used by AddDeviceFlow.
     const openModal = useCallback((tag: string, node: ReactNode): void => {
         modalTagRef.current = tag;
         dispatch({ type: "modal-open", tag, node });
     }, []);
-
-    // Vanilla rebuilt the whole card DOM on every refresh (openBackups/openDownloads re-ran from scratch), discarding
-    // unsaved edits — a fresh key per open forces React to remount instead of reconciling state across refreshes.
-    const cardRevRef = useRef(0);
 
     // app.js:350-361 refreshServerAddress — vanilla probed `serverAddressEl.isConnected`; the tag check is that probe,
     // and the mounted AddDeviceCard watches serverAddressRev to re-run its GET /api/server/address.
@@ -149,31 +159,29 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "server-address-rev" });
     }, []);
 
-    // app.js:470-562 openBackups — GET, toast-and-return on failure, rebuild the card from fresh data. Called by the
-    // header button and (via modalTagRef === "backups") by the SSE `backup` event below.
-    const openBackups = useCallback(async (): Promise<void> => {
-        let data: BackupsResponse;
+    // Tab-aware data loaders: fetch and store without opening modals. Used by the tab bar and SSE refresh.
+    const loadBackups = useCallback(async (): Promise<void> => {
         try {
-            data = await apiRef.current<BackupsResponse>("/api/backups");
+            const data = await apiRef.current<BackupsResponse>("/api/backups");
+            dispatch({ type: "backups-data", data });
         } catch (e) {
             toast((e as Error).message, true);
-            return;
         }
-        openModal("backups", <BackupsCard key={++cardRevRef.current} data={data} />);
-    }, [openModal, toast]);
+    }, [toast]);
 
-    // app.js:684-765 openDownloads — same shape for the catalog card incl. the release upload section; the SSE
-    // `downloads` event re-runs it while the card is open (publish/delete appear without a restart).
-    const openDownloads = useCallback(async (): Promise<void> => {
-        let data: DownloadsResponse;
+    const loadDownloads = useCallback(async (): Promise<void> => {
         try {
-            data = await apiRef.current<DownloadsResponse>("/api/downloads");
+            const data = await apiRef.current<DownloadsResponse>("/api/downloads");
+            dispatch({ type: "downloads-data", data });
         } catch (e) {
             toast((e as Error).message, true);
-            return;
         }
-        openModal("downloads", <DownloadsCard key={++cardRevRef.current} data={data} />);
-    }, [openModal, toast]);
+    }, [toast]);
+
+    const setTab = useCallback((tab: TabId): void => {
+        activeTabRef.current = tab;
+        dispatch({ type: "set-tab", tab });
+    }, []);
 
     const closeSse = useCallback((): void => {
         // app.js:227 — close and drop, then setConn(false).
@@ -222,19 +230,19 @@ export function AdminProvider({ children }: { children: ReactNode }) {
                 return;
             }
             toast(d.status === "completed" ? `backup created: ${d.fileName || ""}` : "backup failed");
-            // contract: events are cache invalidation — refetch for truth while the dialog is the open modal
-            if (modalTagRef.current === "backups") openBackups();
+            // contract: events are cache invalidation — refetch for truth when backups tab is active
+            if (activeTabRef.current === "backups") void loadBackups();
         });
         es.addEventListener("downloads", () => {
-            // publish/delete changed the catalog server-side — refetch for truth while the card is the open modal
-            if (modalTagRef.current === "downloads") openDownloads();
+            // publish/delete changed the catalog server-side — refetch for truth when downloads tab is active
+            if (activeTabRef.current === "downloads") void loadDownloads();
         });
         es.onopen = () => {
             dispatch({ type: "conn", live: true });
             void loadClients(); // the stream is live — refresh once so the table starts truthful
         };
         es.onerror = () => dispatch({ type: "conn", live: false }); // EventSource reconnects on its own
-    }, [closeSse, toast, refreshServerAddress, openBackups, openDownloads, loadClients]);
+    }, [closeSse, toast, refreshServerAddress, loadClients, loadBackups, loadDownloads]);
 
     const showGate = useCallback(
         (message?: string): void => {
@@ -303,10 +311,11 @@ export function AdminProvider({ children }: { children: ReactNode }) {
                 modalTagRef.current = null;
                 dispatch({ type: "modal-close" });
             },
-            openBackups: () => void openBackups(),
-            openDownloads: () => void openDownloads(),
+            setTab,
+            loadBackups: () => loadBackups(),
+            loadDownloads: () => loadDownloads(),
         }),
-        [store, api, toast, showGate, showApp, loadAll, loadClients, openModal, openBackups, openDownloads],
+        [store, api, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads],
     );
 
     return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

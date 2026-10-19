@@ -13,12 +13,23 @@ const Root = () => createElement(AdminProvider, null, createElement(App));
 export class FakeEventSource {
     static last: FakeEventSource | null = null;
     onopen: (() => void) | null = null;
-    onerror: (() => void) | null = null; // assigned by the store, never fired here — no SSE frames in these tests
+    onerror: (() => void) | null = null; // assigned by the store, never fired here unless a test does it
+    // Captured so a test can fire SSE frames; addEventListener-only registration means nothing fires unless asked.
+    private readonly listeners = new Map<string, ((ev: MessageEvent) => void)[]>();
     constructor(public url: string) {
         FakeEventSource.last = this;
     }
-    addEventListener(): void {}
+    addEventListener(type: string, fn: (ev: MessageEvent) => void): void {
+        const list = this.listeners.get(type);
+        if (list) list.push(fn);
+        else this.listeners.set(type, [fn]);
+    }
     close(): void {}
+    /** Delivers one frame for `type` with `payload` JSON-encoded, exactly like the server's SSE writes. */
+    fire(type: string, payload: unknown): void {
+        const data = JSON.stringify(payload);
+        for (const fn of this.listeners.get(type) ?? []) fn({ data } as MessageEvent);
+    }
 }
 
 /** Signs the SPA in with a stored token against `overrides` on top of { "/api/clients": [] }; returns the fetch mock (calls = [path, init]). */
@@ -49,10 +60,11 @@ export async function renderAuthed(overrides: Record<string, unknown> = {}) {
     return { fetchMock, view };
 }
 
-/** Clicks the header "logs" button; resolves once the modal's mount-time default-view GET has landed. */
+/** Clicks the Logs tab in the tab bar; resolves once the page's mount-time default-view GET has landed. */
 export async function openLogs(): Promise<void> {
-    const btn = document.querySelector<HTMLButtonElement>("#app #logs");
-    if (!btn) throw new Error("the logs button is missing from the authed header");
-    fireEvent.click(btn); // wrapped in act() by testing-library — modal mounts on this discrete event
+    const tabs = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")];
+    const btn = tabs.find((b) => b.textContent === "Logs");
+    if (!btn) throw new Error("the Logs tab is missing from the tab bar");
+    fireEvent.click(btn); // wrapped in act() by testing-library — LogsPage mounts on this discrete event
     await settle(); // …and its mount-time GET /api/logs (no params = default view) lands before assertions run
 }
