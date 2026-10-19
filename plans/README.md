@@ -29,6 +29,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [File Logging + Incident Analysis](archive/features/file-logging-incident-analysis.md) | feature | 2026-10-19 (0b2748c; remaining manual checks remain as deployment-time verification: live browser walkthroughs of the client incident modal and server Logs section, multi-day rotation/prune on a real machine, journalctl spot check incl. the five stderr→stdout-moved lines) |
 | [Port forwarding in the Firewall page (mesh → LAN relay)](archive/features/port-forwarding.md) | feature | 2026-10-19 (e139d00; live two-device TCP/UDP through a forwarded port, the browser check of the new Firewall card, Android on-device enforcement and the session-lifecycle behaviours (disconnect closes listeners, overlay-IP reassignment rebinds) remain as deployment-time verification) |
 | [Exit rules: collapsible groups + mandatory group membership](archive/features/exit-rules-mandatory-groups-collapse.md) | feature | 2026-10-19 (2d38f36; live browser pass of the Routing tab, CLI smoke on a sandboxed profile, and the legacy-ungrouped upgrade-path check remain as deployment-time verification) |
 | [Client Web UI: separate "DNS" and "Updates" pages out of Connection](archive/features/web-ui-dns-updates-pages.md) | feature | 2026-10-18 (e7a255a; seven-tab browser pass at wide/narrow widths, `#/dns` + `#/updates` reload & Back/Forward and the live mesh-only DNS warning remain as deployment-time verification) |

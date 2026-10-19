@@ -130,6 +130,21 @@ pre.cfg {
   max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 12px 0 0;
 }
 
+/* ---- logs modal (plan file-logging-incident-analysis task 06) ---- */
+#logs-level, #logs-paste { /* match the global input box above — select/textarea were never styled in this SPA */
+  font: inherit; color: var(--text); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; width: 100%;
+}
+#logs-level:focus, #logs-paste:focus { outline: none; border-color: var(--accent); }
+.logs-list { /* chronological lines in the pre.cfg idiom (mono on --bg), own scroll inside the modal */
+  max-height: 46vh; overflow-y: auto; margin-top: 12px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 0;
+}
+.log-row { display: flex; align-items: baseline; gap: 8px; padding: 2px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
+.log-row .lr-ts { flex: none; color: var(--dim); }
+.log-row.lr-warn { color: var(--warn); } /* level colouring on the SPA's own --warn/--err tokens */
+.log-row.lr-error { color: var(--err); }
+
 /* the join-link QR: a light square on the dark ui — phones scan it straight off the screen */
 .qr-wrap { display: flex; justify-content: center; margin: 14px 0 4px; }
 canvas.qr {

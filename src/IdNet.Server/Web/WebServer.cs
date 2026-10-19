@@ -199,6 +199,7 @@ public sealed class WebServer : IAsyncDisposable
         ServerAddressEndpoint.Map(app, o);
         ClientsEndpoints.Map(app, o, _ui);
         BackupsEndpoints.Map(app, o);
+        LogsEndpoints.Map(app, o); // GET /api/logs — day files + live ring for the admin UI (plan file-logging-incident-analysis task 04)
         DownloadsEndpoints.Map(app, o);
         EventsEndpoint.Map(app, o);
         MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ExitNodeState holder + this host's live mesh bind

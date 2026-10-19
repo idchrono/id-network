@@ -103,6 +103,20 @@ export interface DownloadsResponse {
     versions: DownloadVersion[];
 }
 
+// GET /api/logs (plan file-logging-incident-analysis task 04) — chronological entries; `tsUtc` is the canonical
+// ms form (`2026-10-19T12:33:05.123Z`, parses via new Date), `level` a lowercase token, and `truncated` says more
+// matches exist beyond what this page returned (narrow the window).
+export interface LogEntryRow {
+    tsUtc: string;
+    level: "info" | "warn" | "error";
+    message: string;
+}
+
+export interface LogsResponse {
+    entries: LogEntryRow[];
+    truncated: boolean;
+}
+
 // PUT /api/downloads/artifact/{version}/{name} echoes integrity data — app.js resolves it but never reads fields.
 export interface StagedArtifactResult {
     version: string;

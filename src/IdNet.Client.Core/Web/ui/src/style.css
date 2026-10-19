@@ -246,8 +246,22 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 }
 #log .log-line.warn { color: var(--warn); }
 #log .log-line.err { color: var(--err); }
+/* incident entry points (plan file-logging-incident-analysis): warn/err rows open the ±50 window modal — cursor/focus cues only, no class change on the row */
+#log .log-line[role="button"] { cursor: pointer; }
+#log .log-line[role="button"]:hover { background: var(--panel-2); }
+#log .log-line:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .log-filter { width: 220px; }
 .log-follow { position: absolute; right: 18px; bottom: 12px; font-size: 12px; box-shadow: 0 2px 8px var(--shadow); }
+
+/* incident window modal (plan file-logging-incident-analysis): ±50 lines, each with its UTC stamp + level marker beside the message */
+#modal-card:has(#incident-lines) { width: min(940px, calc(100vw - 40px)); max-width: none; }
+.incident-log { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5; max-height: min(430px, 55vh); overflow: auto; margin-top: 8px; }
+.incident-row { display: flex; gap: 8px; align-items: baseline; white-space: pre-wrap; word-break: break-word; }
+.incident-row.warn { color: var(--warn); }
+.incident-row.err { color: var(--err); }
+.ir-ts { flex-shrink: 0; font-size: 11.5px; opacity: .75; }
+.ir-lvl { flex-shrink: 0; width: 48px; text-align: right; }
+.ir-msg[role="button"] { cursor: pointer; }
 
 /* ---- toasts ---- */
 #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }

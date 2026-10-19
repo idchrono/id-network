@@ -32,7 +32,7 @@ internal static class EventsEndpoint
             });
             o.App.StateChanged += onState;
             o.App.PresenceChanged += onPresence;
-            var onLog = new Action(() => onFrame("log", JsonSerializer.SerializeToElement(new { line = LastLine() }, ApiResults.Json).GetRawText()));
+            var onLog = new Action(() => onFrame("log", LogFrameJson()));
             AppLog.Changed += onLog;
             var onStats = new Action<StatsSnapshot>(s => onFrame("stats", JsonSerializer.SerializeToElement(s, ApiResults.Json).GetRawText()));
             o.App.Stats.Updated += onStats;
@@ -63,11 +63,16 @@ internal static class EventsEndpoint
                 o.App.Updates.StateChanged -= onUpdate;
             }
 
-            static string LastLine()
+            // The "log" frame is additive (plan file-logging-incident-analysis): `line` keeps today's legacy rendering so the
+            // existing store code and tests keep working; `level` + `tsUtc` carry the newest entry's severity and canonical UTC
+            // timestamp for incident tooling. An empty buffer sends `{ "line": "" }`, exactly like before levels existed.
+            static string LogFrameJson()
             {
-                var s = AppLog.Snapshot();
-                var i = s.LastIndexOf('\n');
-                return i < 0 ? s : s[(i + 1)..];
+                var last = AppLog.Last();
+                object payload = last is null
+                    ? new { line = "" }
+                    : new { line = last.Value.LegacyLine, level = last.Value.Entry.Level, tsUtc = ApiResults.IsoUtc(last.Value.Entry.TimestampUtc) };
+                return JsonSerializer.SerializeToElement(payload, ApiResults.Json).GetRawText();
             }
         });
 

@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -22,6 +23,12 @@ export default defineConfig(({ mode }) => {
             rollupOptions: {
                 input: fileURLToPath(new URL(`${page}.html`, import.meta.url)),
             },
+        },
+        // `npm test` only — vite build ignores this block (mode is "test", which falls through to the index page config).
+        // jsdom because App/store touch localStorage, EventSource and fetch; all three are stubbed in __tests__/fakeServer.ts.
+        test: {
+            environment: "jsdom",
+            include: ["src/__tests__/**/*.test.ts?(x)"],
         },
     };
 });

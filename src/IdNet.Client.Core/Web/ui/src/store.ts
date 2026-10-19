@@ -15,7 +15,7 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { appendRulesToGroups, canonicalizeExitRules, nextUid, pushRateSample, type RateSample } from "./utils";
+import { appendRulesToGroups, canonicalizeExitRules, nextUid, pushRateSample, type LogLineMeta, type RateSample } from "./utils";
 
 // Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the "Full tunnel"
 // mode (the last one is derived from the live session vs the checkbox, see reconnectReasons in utils.ts).
@@ -40,6 +40,7 @@ export interface Store {
   stats: StatsFrame | null;
   rateHistory: RateSample[]; // the sparkline's ring: one {rx,tx} per stats frame of a live session, RATE_HISTORY_CAP newest; [] when no session
   logLines: string[]; // SSE tail, capped at LOG_CAP (vanilla's appendLog cap)
+  logMeta: LogLineMeta[]; // per-line {tsUtc, level} from the SSE frame — parallel to logLines after every reducer step ([] for seed lines)
 
   // routing settings (routing.json, machine-wide) — these double as the working set of the Routing page's editor:
   localSubnets: string[];
@@ -121,6 +122,7 @@ export function initStore(): Store {
     stats: null,
     rateHistory: [],
     logLines: [],
+    logMeta: [],
     localSubnets: [],
     advertisedSubnets: [],
     exitEnabled: true,
@@ -160,8 +162,8 @@ export type Action =
   | { type: "state-frame"; st: StateFrame }
   | { type: "peers"; peers: PeerInfo[] }
   | { type: "stats"; stats: StatsFrame }
-  | { type: "logs-set"; text: string } // the initial /api/logs blob — NOT capped until the next line arrives, like app.js
-  | { type: "log-line"; line: string }
+  | { type: "logs-set"; text: string } // the initial /api/logs blob — NOT capped until the next line arrives, like app.js; seed lines carry no ts/level meta (utils.logLevel heuristic colours them)
+  | { type: "log-line"; line: string; tsUtc?: string | null; level?: LogLineMeta["level"] } // tsUtc/level come from the SSE frame when present
   // profiles
   | { type: "profiles"; profiles: Profile[]; activeId: string | null }
   | { type: "active-id"; id: string | null }
@@ -232,11 +234,15 @@ export function reducer(s: Store, a: Action): Store {
       // the sparkline samples only a live session; a frame without one (idle / just disconnected) clears the ring
       if (!a.stats.session) return { ...s, stats: a.stats, rateHistory: s.rateHistory.length ? [] : s.rateHistory };
       return { ...s, stats: a.stats, rateHistory: pushRateSample(s.rateHistory, { rx: a.stats.rxBps || 0, tx: a.stats.txBps || 0 }) };
-    case "logs-set":
-      return { ...s, logLines: a.text ? a.text.split("\n") : [] };
+    case "logs-set": {
+      const logLines = a.text ? a.text.split("\n") : []; // seed path: no per-entry ts/level — meta resets so the arrays stay aligned
+      return { ...s, logLines, logMeta: [] };
+    }
     case "log-line": {
       const lines = [...s.logLines, a.line];
-      return { ...s, logLines: lines.length > LOG_CAP ? lines.slice(-LOG_CAP) : lines };
+      const metas = [...s.logMeta, { tsUtc: a.tsUtc ?? null, level: a.level ?? null }]; // appended before the cap slice — alignment survives trimming
+      if (lines.length > LOG_CAP) return { ...s, logLines: lines.slice(-LOG_CAP), logMeta: metas.slice(-LOG_CAP) };
+      return { ...s, logLines: lines, logMeta: metas };
     }
 
     case "profiles":

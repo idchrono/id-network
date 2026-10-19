@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/opencode, at: 2026-10-19T11:48:22Z }
 sources:
   - id: meshnode
     resource: src/IdNet.Core/Mesh/MeshNode.cs
@@ -102,7 +102,7 @@ network's) — nothing else to distribute; the network is the config's. There is
 `nodeKeyHex`/`clientId`/`network` (the removed legacy form) fails `ClientConfig.Parse`, and a profile lacking a node
 key or network is refused at connect with a hint to re-import a fresh config.
 
-The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal): connect/disconnect,
+The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal — and on desktop processes additionally async UTC day files under `<config dir>/logs/`, see [file logging](../features/logging/file-logging.md)): connect/disconnect,
 mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and `[diag]` event diagnostics —
 handshake establishment, unanswered-handshake retries and failures, stale-session teardown, control-plane reconnects,
 and a per-minute UDP counter heartbeat (`stats: udp tx=… rx=…[, link tx=… rx=… drop=… up|down], peers=…, control=…, transport=udp|tcp`).

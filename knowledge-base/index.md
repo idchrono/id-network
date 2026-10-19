@@ -54,7 +54,12 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 * [Port forwards (Firewall page — mesh → LAN relay)](features/port-forwarding/port-forwarding.md) — one listen port relayed by a userspace Core component to one LAN target, bound on the overlay IP (mesh-scoped, `100.64.0.0/10` source check), apply-at-connect + live reconcile + overlay-IP rebind, `port-forwards.json` storage with hot reload, shared validation truth across web API/CLI/UI/Android
 
+## Feature: logging (`features/logging/`)
+
+* [File logging + incident analysis](features/logging/file-logging.md) — shared async daily-rotated file sink (levels info/warn/error, canonical UTC `[ISO ms] [level] message` line format, 7-day retention, never blocks callers) wired into the desktop client (`AppLog`, `<config dir>/logs/idnet-YYYYMMDD.log`) and server (`ServerLog`, stdout mirror + `<data>/logs/server-YYYYMMDD.log`); per-side `GET /api/logs?from=&to=&level=&q=` query endpoints, SSE log frames `{line, level, tsUtc}`, the client's clickable ±50-line incident modal with a copy block and the admin UI Logs card
+
 ## Guides — deployment & usage (`guides/`)
 
 * [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH; the server IS the mesh's internet exit out of the box — embedded exit node, `ip_forward` persisted, VPS sizing), the target's root-or-passwordless-sudo pre-flight (the Fedora `NOPASSWD` fix), client join, verification, revocation, UDP vs TCP data-plane transport, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)
 * [Accessing mesh peers & per-peer access rules](guides/mesh-access.md) — SSH/RDP between members: DNS names vs overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior, allow/block rule semantics + storage/hot-reload per platform, troubleshooting
+* [Incident log analysis](guides/incident-log-analysis.md) — operator workflow across both web UIs: find a warn/error in the client Logs page → click for the ±50-line incident window → copy its `from=`/`to=` block into the server admin UI's Logs card (single ISO timestamp = ±30 min fallback); UTC everywhere, daily files + 7-day retention on both sides

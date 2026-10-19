@@ -8,6 +8,7 @@ import { AddDeviceCard } from "./components/AddDeviceFlow";
 import MeshAccessCard from "./components/MeshAccessCard";
 import Toasts from "./components/Toasts";
 import ModalHost from "./components/ModalHost";
+import LogsCard from "./components/LogsModal";
 
 export default function App() {
     const a = useAdmin();
@@ -78,6 +79,10 @@ export default function App() {
                         </button>
                         <button id="downloads" className="ghost" title="published client artifacts — versions and sha-256 (read-only; publishing happens by deploy)" onClick={() => a.openDownloads()}>
                             downloads
+                        </button>
+                        {/* logs (plan file-logging-incident-analysis task 06): day files + live ring over GET /api/logs — UTC window, level floor, substring */}
+                        <button id="logs" className="ghost" title="server logs — newest ~500 lines; filter by UTC window, level floor or substring (accepts a client incident copy block)" onClick={() => a.openModal("logs", <LogsCard />)}>
+                            logs
                         </button>
                         <button id="logout" className="ghost" title="forget the token and sign in again" onClick={() => a.showGate()}>
                             change token

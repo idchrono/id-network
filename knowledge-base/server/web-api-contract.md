@@ -1,10 +1,10 @@
 ---
 type: Reference
 title: Web management API contract
-description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, and the embedded exit node's merged status fields.
+description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, log queries over the day files + live ring, and the embedded exit node's merged status fields.
 tags: [api, web-ui, rest, sse]
 status: stable
-{ by: agent/opencode, at: 2026-10-17T16:39:57Z }
+generated: { by: agent/opencode, at: 2026-10-19T10:40:36Z }
 sources:
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
@@ -12,6 +12,9 @@ sources:
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
     title: WebServer.MeshPortSnapshot — the mesh listener's bound port
+  - id: logs-endpoint
+    resource: src/IdNet.Server/Web/LogsEndpoints.cs
+    title: GET /api/logs — day files + live ring query (entries/truncated shape)
 ---
 
 # Web management API — contract (T0)
@@ -308,6 +311,17 @@ the control channel — plan update-push-on-publish) (the UI confirm dialog name
 empty. Bad stamp → `400`; version not published → `404`; the delete would remove the ONLY published release → `409`
 (≥1 must survive, or none when the catalog is already empty).
 
+### GET /api/logs?from=&to=&level=&q= — server log query
+
+The day files under `<data>/logs/server-YYYYMMDD.log` plus `ServerLog`'s live ring, queried in UTC for the admin UI's Logs card (plan file-logging-incident-analysis; feature doc: [file logging](../features/logging/file-logging.md)). Every success answers one shape — there is no unfiltered legacy payload like on the client side:
+
+```json
+{ "entries": [ { "tsUtc": "2026-10-19T12:33:05.123Z", "level": "warn", "message": "[mesh] ! refused from …" } ],
+  "truncated": false }
+```
+
+`tsUtc` is the canonical file timestamp form (byte-for-byte what a rendered day-file line carries), `level` one of `info|warn|error`. **No params** → newest ~500 lines: today's whole file tail merged with the live ring, deduped on exact `(timestamp-ms, level, message)`, chronological; when more existed beyond that window they are dropped from the top and `truncated` is true. Any of `from`/`to`/**level**/**q** switches to a filtered query over ALL day files via `LogFileReader`: `from`/`to` inclusive UTC ISO timestamps (naive values read as UTC), `level` a **floor** (`warn` matches warn AND error), `q` an ordinal case-sensitive substring; results cap at 5000 and hitting the cap sets `truncated`. Garbage timestamp or level token → `400 { "error": … }`; unauthenticated (same Bearer gate as every other `/api` route, loopback/mesh UI) → `401`. Query params never steer file IO: only `<prefix>-YYYYMMDD.log` names inside the logs directory are ever opened.
+
 ### GET /api/events — presence stream (SSE)
 
 Bridges `INetworkRegistry.PresenceChanged`, the WAN-address detector's `Changed` (plan auto-server-address), the
@@ -354,6 +368,7 @@ a toast meanwhile).
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} | `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |
+| GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/logs/server-YYYYMMDD.log` day files via `LogFileReader.Query`; merged, deduped, capped 5000 with the `truncated` flag (plan file-logging-incident-analysis) |
 | GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `DownloadsState.Changed` |
 
 ## Mesh DNS — resolved client-side (plan dns-two-mode-unification)

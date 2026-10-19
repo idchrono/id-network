@@ -89,6 +89,11 @@ public static class ClientHost
             return 1;
         }
 
+        // plan file-logging-incident-analysis: desktop processes mirror every log line into daily UTC files under
+        // `<config dir>/logs/idnet-YYYYMMDD.log` (async, never blocks the caller). This is THE attach point — every platform
+        // binary and service mode runs through here; Android's IdNetVpnService has its own buffer-only AppLog and never does.
+        AppLog.AttachFileSink();
+
         AppLog.Add($"{o.Binary} v{AppVersion.Current} starting on {o.Platform.Name}");
         var app = new DesktopApp(platform: o.Platform);
         app.ExitNode = opts.ExitNode || Environment.GetEnvironmentVariable("IDNET_EXIT_NODE") == "1";
@@ -203,6 +208,7 @@ public static class ClientHost
             app.Stats.FinalFlush(); // the session-end flush races the async teardown; the force-write is the backstop
             app.Dispose();          // stop the access-rules file watcher (plan mesh-inter-device-access)
             instance.Dispose();     // stop the control listener + unlink the socket (the next start re-probes either way)
+            AppLog.DetachFileSink(); // flush-and-stop the daily log sink so every line up to here is on disk before exit.
             done.TrySetResult();
         }
 
