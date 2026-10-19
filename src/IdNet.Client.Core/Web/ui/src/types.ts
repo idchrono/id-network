@@ -155,6 +155,14 @@ export interface PortRange {
   end: number;
 }
 
+// GET/POST/PUT /api/port-forwards (plan port-forwarding) — one listen→target relay rule, exactly PortForwardRule on the wire.
+export interface PortForward {
+  id: string;
+  listenPort: number;
+  targetIp: string;
+  targetPort: number;
+}
+
 export interface AccessRule {
   id: string;
   nodeId: string;

@@ -20,12 +20,17 @@ public sealed record WebOptions(string Host, int Port, string Token, DesktopApp 
 public sealed class ClientWebServer : IAsyncDisposable
 {
     private readonly WebApplication _app;
+    private readonly Microsoft.Extensions.Configuration.ConfigurationManager _config;
 
     public ClientWebServer(WebOptions o)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.ClearProviders(); // the app owns stderr (journal/log panel); no Kestrel noise
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Parse(o.Host), o.Port));
+        // The host never disposes the builder's configuration root, so its appsettings PhysicalFileProvider — and
+        // the inotify instance behind it — would linger until a finalizer pass. Test suites spin up dozens of these
+        // and exhaust the shared per-user inotify budget; capture and dispose it ourselves (below).
+        _config = builder.Configuration;
         _app = builder.Build();
 
         MapApi(o);
@@ -40,6 +45,7 @@ public sealed class ClientWebServer : IAsyncDisposable
     {
         try { await _app.StopAsync(TimeSpan.FromSeconds(3)); } catch { /* shutting down anyway */ }
         await _app.DisposeAsync();
+        try { _config.Dispose(); } catch { /* stops the config file providers' watchers — idempotent, best effort */ }
     }
 
     // ---- route table (order preserved from the original single MapApi) ----------------------
@@ -53,6 +59,7 @@ public sealed class ClientWebServer : IAsyncDisposable
         ImportEndpoints.Map(_app, o);
         StatsLogEndpoints.Map(_app, o);
         PeersEndpoints.Map(_app, o);
+        PortForwardsEndpoints.Map(_app, o); // port forwards (plan port-forwarding): CRUD for the relay's listen→target rules
         UpdatesEndpoints.Map(_app, o); // client self-update (plan client-auto-update): state mirror + manual apply pipeline
         EventsEndpoint.Map(_app, o);
 

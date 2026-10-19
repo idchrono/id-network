@@ -48,6 +48,8 @@ public static class ClientHost
             case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
             // Per-domain exit-node routing (plan exit-node-domain-rules): edits the shared routing file — a running instance hot-reloads it.
             case "exit-rules": return ExitRulesCommand.Run(args, o.Binary);
+            // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
+            case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
 
             case "-h":
             case "--help":

@@ -3,6 +3,7 @@ using Android.Content;
 using IdNet.Core.Crypto;
 using IdNet.Core.Dns;
 using IdNet.Core.Mesh;
+using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 using Android.Net;
@@ -49,6 +50,11 @@ public sealed class IdNetVpnService : VpnService
     private ConnectionConfig? _activeCfg;
     private TunDnsResponder? _dnsResponder; // direct-doh (plan dns-two-mode-unification): answers the phone's DNS on the tunnel fd; disposed BEFORE the node (its directory reads the node's peers)
 
+    // port-forwarding (plan port-forwarding): the session relay's listeners live only while a tunnel is up — created
+    // right after a healthy session is confirmed, disposed on the teardown path with the node's other resources.
+    private PortForwarder? _forwarder;
+    private Action? _forwarderChangedHandler;
+
     // Every session transition (teardown + connect) runs under this single gate, so a user Connect can never race the auto-reconnect loop's in-flight attempt on _cts/_node/_deferred. Held only for the duration of the transition — not while a healthy session is up.
     private readonly SemaphoreSlim _transitionGate = new(1);
 
@@ -77,6 +83,7 @@ public sealed class IdNetVpnService : VpnService
     private StartCommandResult StartCore(Intent? intent, StartCommandFlags flags)
     {
         AppLog.Add($"service start: action={intent?.Action ?? "<connect>"} flags={flags}");
+        PortForwardRules.Load(this); // seed the accessor from prefs — every start (fresh or reconnect) sees the persisted forwards
         if (intent?.Action == ActionStop)
         {
             AppLog.Add("stop requested — tearing down tunnel");
@@ -217,6 +224,22 @@ TunDnsResponder? dns = null;
             if (cfg.AllowedApps is not { Count: > 0 }) StartTunSelfTest();
 
             WatchNetworkChanges();
+
+            // port-forwarding (plan port-forwarding): bind the relay's listeners on this session's overlay IP — mesh
+            // peers reach the phone's forwarded targets through it; listeners close again on teardown. Failure-safe
+            // like the access-policy plumbing: a relay problem must never fail the connect.
+            var sessionNode = _node!; // captured: teardown nulls the field while an in-flight apply may still read the overlay IP
+            _forwarder = new PortForwarder(() => PortForwardRules.Current, () => sessionNode.OverlayIp, AppLog.Add);
+            try { _forwarder.Apply(); }
+            catch (Exception ex) { AppLog.Add($"port-forward: apply failed: {ex.Message}"); }
+            _forwarderChangedHandler = () =>
+            {
+                if (_cts is null) return; // teardown took the session down — nothing left to reconcile
+                try { _forwarder?.Apply(); }
+                catch (Exception ex) { AppLog.Add($"port-forward: reconcile failed: {ex.Message}"); }
+            };
+            PortForwardRules.Changed += _forwarderChangedHandler;
+
             _livePeerSource = _node; // peer panel source from here until teardown
             AppLog.Add("tunnel established — traffic flows");
             SetState(true, ip.ToString());
@@ -473,6 +496,13 @@ TunDnsResponder? dns = null;
 
             try { _dnsResponder?.Dispose(); } catch { /* best effort */ } // stops the DoH client FIRST: its directory still reads the node's peers
             _dnsResponder = null;
+
+            // port-forwarding (plan port-forwarding): listeners live only while the session does — closed BEFORE the
+            // node (whose overlay IP the relay's apply reads), like the DNS responder above.
+            try { _forwarder?.Dispose(); } catch { /* best effort */ }
+            _forwarder = null;
+            if (_forwarderChangedHandler is not null) { try { PortForwardRules.Changed -= _forwarderChangedHandler; } catch { } }
+            _forwarderChangedHandler = null;
 
             var node = _node;
             if (node is not null)

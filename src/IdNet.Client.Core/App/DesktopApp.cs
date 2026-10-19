@@ -37,6 +37,10 @@ public sealed class DesktopApp
     /// hot-reloaded; the engine shares its policy object so edits apply to the live session without reconnect.</summary>
     public RoutingSettings Routing { get; }
 
+    /// <summary>The port forwards (plan port-forwarding): file-backed + hot-reloaded; a live relay reads the rules
+    /// live and reconciles through <see cref="PortForwardStore.Changed"/>. Null path = <c>~/.config/idnet/port-forwards.json</c>.</summary>
+    public PortForwardStore PortForwards { get; }
+
     /// <summary>The client self-update service (plan client-auto-update): fed by the engine's registration announcements, reset when a session ends. The web UI layer reads its state and runs downloads through it.</summary>
     public UpdateService Updates { get; }
 
@@ -53,8 +57,8 @@ public sealed class DesktopApp
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
     public DesktopApp(string? profilesPath = null, string? statsPath = null, string? accessRulesPath = null,
-        string? routingPath = null, IClientPlatform? platform = null, string? updateSettingsPath = null,
-        string? connectionStatePath = null)
+        string? portForwardsPath = null, string? routingPath = null, IClientPlatform? platform = null,
+        string? updateSettingsPath = null, string? connectionStatePath = null)
     {
         Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
@@ -63,8 +67,10 @@ public sealed class DesktopApp
         RoutingSettings.SeedFromLegacyProfiles(_profilesPath, routingFile); // one-time: rescue the per-profile LocalSubnets / DnsMode+DohProvider a pre-move profiles.json still carries
         Routing = new RoutingSettings(routingFile);
         AccessRules = new AccessRuleStore(accessRulesPath);
+        PortForwards = new PortForwardStore(portForwardsPath); // plan port-forwarding: file-backed + hot-reloaded; wired into the engine below
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
         Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules): hot reloads reach the live session, incl. DNS-plumbing re-apply
+        Engine.Forwards = PortForwards; // plan port-forwarding: one shared store — the relay reads the rules live at every apply, so mid-session edits reach it without reconnect
 
         Engine.StateChanged += () => StateChanged?.Invoke();
         Engine.PresenceChanged += p => PresenceChanged?.Invoke(p);
@@ -489,6 +495,21 @@ public sealed class DesktopApp
     /// <summary>Sets the action of one rule (the peer panel's allow/block switch). Returns the updated rule or null when unknown.</summary>
     public PeerAccessRule? SetAccessRuleAction(string id, PeerAccessAction to) => AccessRules.SetAction(id, to);
 
+    // ---- Port forwards (plan port-forwarding) ----------------------------------------------
+
+    /// <summary>The current port forward rules.</summary>
+    public IReadOnlyList<PortForwardRule> GetPortForwards() => PortForwards.Forwards;
+
+    /// <summary>Adds a forward. Returns the stored rule, or null when the listen port is already taken (the API maps that to 409).</summary>
+    public PortForwardRule? AddPortForward(int listenPort, string targetIp, int targetPort) => PortForwards.Add(listenPort, targetIp, targetPort);
+
+    /// <summary>The PUT contract: present args replace, nulls keep — (null rule, NotFound) is an unknown id (404) and (null rule, Duplicate) a colliding listen port (409).</summary>
+    public (PortForwardRule? Rule, PortForwardUpdateResult Result) UpdatePortForward(string id, int? listenPort, string? targetIp, int? targetPort) =>
+        PortForwards.Update(id, listenPort, targetIp, targetPort);
+
+    /// <summary>Removes one forward by its id. True when it existed.</summary>
+    public bool RemovePortForward(string id) => PortForwards.Remove(id);
+
     /// <summary>Stops both settings-file watchers (access rules + routing) — everything else here is process-lifetime state.</summary>
-    public void Dispose() { AccessRules.Dispose(); Routing.Dispose(); }
+    public void Dispose() { AccessRules.Dispose(); PortForwards.Dispose(); Routing.Dispose(); }
 }

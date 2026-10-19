@@ -20,6 +20,8 @@ export interface ClientCtx {
   refreshRoutingSettings: () => Promise<void>;
   /** GET /api/access-rules (silent — the poll must never toast). */
   refreshAccessRules: () => Promise<void>;
+  /** GET /api/port-forwards (silent, like refreshAccessRules — plan port-forwarding). */
+  refreshPortForwards: () => Promise<void>;
   /** GET /api/domains (silent — the ~2 s poll must never toast). */
   refreshCapturedDomains: () => Promise<void>;
   /** Fire-and-forget POST /api/selection so a reopened window restores the pick. */

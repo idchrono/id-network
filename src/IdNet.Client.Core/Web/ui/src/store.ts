@@ -10,6 +10,7 @@ import type {
   ExitRule,
   PageName,
   PeerInfo,
+  PortForward,
   Profile,
   StateFrame,
   StatsFrame,
@@ -62,6 +63,8 @@ export interface Store {
   captureGroupSelected: Record<string, true>; // registrable-domain family → checked, kept apart from member keys
 
   accessRules: AccessRule[];
+
+  portForwards: PortForward[]; // listen→target relay rules (plan port-forwarding) — like accessRules, file-backed + hot-reloaded
 
   // The self-update restart (POST /api/update/run succeeded): the version being restarted into while the shell shows its
   // overlay, and whether the SSE link has dropped since — the overlay ends when it comes back live after that drop.
@@ -136,6 +139,7 @@ export function initStore(): Store {
     captureSelected: {},
     captureGroupSelected: {},
     accessRules: [],
+    portForwards: [],
     restarting: null,
     restartSawDown: false,
     updateRev: 0,
@@ -186,6 +190,8 @@ export type Action =
   | { type: "capture-clear" }
   // access rules
   | { type: "access-rules"; rules: AccessRule[] }
+  // port forwards (plan port-forwarding)
+  | { type: "port-forwards"; forwards: PortForward[] }
   // self-update restart overlay
   | { type: "restart-begin"; version: string }
   | { type: "restart-dismiss" }
@@ -342,6 +348,8 @@ export function reducer(s: Store, a: Action): Store {
 
     case "access-rules":
       return { ...s, accessRules: a.rules };
+    case "port-forwards":
+      return { ...s, portForwards: a.forwards };
 
     case "restart-begin":
       return { ...s, restarting: a.version, restartSawDown: false };

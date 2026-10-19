@@ -16,6 +16,8 @@ Every member of the network gets an overlay IP (`100.64.x.y`) and answers under 
 the single hosted network is `default`. From any connected member you can therefore `ssh user@office-pc.default.idnet`,
 run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — direct P2P with relay fallback underneath (see
 [node-agent.md](../core/node-agent.md)). No port forwarding, no firewall holes: the encrypted mesh session carries it.
+This is peer-to-peer only — to reach a physical LAN device *behind* a connected member, use that member's
+[port forwards](../features/port-forwarding/port-forwarding.md), which relay a listen port to a LAN target.
 
 ## The server's own admin UI on the mesh
 

@@ -50,6 +50,10 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [Client self-update & auto update](features/client-updates/client-self-update.md) — check → download → verify against the authenticated announcement hash → atomic replace per platform → restart; manual Update button vs opt-in autoUpdate (default off), desired-state reconnect across every restart, Android APK prompt flow
 * [Windows service self-update restart follow-up](features/client-updates/windows-service-self-update-restart-followup.md) — live 2026-10-18 verification: install and the `(1066, specific 1)` self-stop now work, but SCM recovery needs `sc failureflag idnet-client-win 1` because `FAILURE_ACTIONS_ON_NONCRASH_FAILURES` was false
 
+## Feature: port forwarding (`features/port-forwarding/`)
+
+* [Port forwards (Firewall page — mesh → LAN relay)](features/port-forwarding/port-forwarding.md) — one listen port relayed by a userspace Core component to one LAN target, bound on the overlay IP (mesh-scoped, `100.64.0.0/10` source check), apply-at-connect + live reconcile + overlay-IP rebind, `port-forwards.json` storage with hot reload, shared validation truth across web API/CLI/UI/Android
+
 ## Guides — deployment & usage (`guides/`)
 
 * [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH; the server IS the mesh's internet exit out of the box — embedded exit node, `ip_forward` persisted, VPS sizing), the target's root-or-passwordless-sudo pre-flight (the Fedora `NOPASSWD` fix), client join, verification, revocation, UDP vs TCP data-plane transport, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)

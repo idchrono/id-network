@@ -9,7 +9,7 @@ import Modal from "../components/Modal";
 import TableWrap from "../components/TableWrap";
 import { useClient } from "../client";
 import { shallowEqual, useStore } from "../store";
-import type { AccessRule, PeerInfo, PortRange } from "../types";
+import type { AccessRule, PeerInfo, PortForward, PortRange } from "../types";
 import {
   ALL_NODES,
   PEER_VIEW_KEY,
@@ -17,12 +17,14 @@ import {
   type PeerView,
   allNodesLabel,
   filterPeers,
+  fmtForwardTarget,
   fmtPorts,
   lanCollisionWarning,
   parsePeerView,
   parsePortSpecs,
   peerDefaultAction,
   sortPeers,
+  validatePortForward,
 } from "../utils";
 
 const PEER_CHIPS: PeerChip[] = ["all", "online", "blocked"];
@@ -30,10 +32,11 @@ const PEER_CHIPS: PeerChip[] = ["all", "online", "blocked"];
 const isAllNodesRule = (nodeId: string): boolean => String(nodeId || "").trim() === ALL_NODES; // trim-tolerant, as the matcher is for hand-edited files
 
 export default function FirewallPage({ hidden }: { hidden: boolean }) {
-  const { api, toast, refreshAccessRules, togglePeerAccess, copyText } = useClient();
+  const { api, toast, refreshAccessRules, refreshPortForwards, togglePeerAccess, copyText } = useClient();
   const ask = useConfirm();
-  const s = useStore((x) => ({ peers: x.st.peers, accessRules: x.accessRules }), shallowEqual); // not stats, not logs
+  const s = useStore((x) => ({ peers: x.st.peers, accessRules: x.accessRules, portForwards: x.portForwards }), shallowEqual); // not stats, not logs
   const [showAddRule, setShowAddRule] = useState(false);
+  const [showAddForward, setShowAddForward] = useState(false);
   const [view, setView] = useState<PeerView>(() => parsePeerView(localStorage.getItem(PEER_VIEW_KEY)));
   const patchView = (patch: Partial<PeerView>) => {
     const next = { ...view, ...patch };
@@ -56,6 +59,17 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
       await api("/api/access-rules/" + encodeURIComponent(r.id), { method: "DELETE" });
       toast("rule deleted");
       await refreshAccessRules();
+    } catch (err) {
+      toast((err as Error).message, true);
+    }
+  };
+
+  const onDeleteForward = async (f: PortForward) => {
+    if (!(await ask({ title: "Delete port forward", message: `delete the forward on listen port ${f.listenPort}?`, confirmLabel: "delete", danger: true }))) return;
+    try {
+      await api("/api/port-forwards/" + encodeURIComponent(f.id), { method: "DELETE" });
+      toast("port forward deleted");
+      await refreshPortForwards();
     } catch (err) {
       toast((err as Error).message, true);
     }
@@ -190,7 +204,56 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
         </Hint>
       </section>
 
+      {/* the forwards card sits BELOW access rules in the same column — the ≥1200px two-column rhythm (Devices | Access+Forwards) stays intact */}
+      <section className="card-block">
+        <div className="net-head">
+          <h2>Port forwards</h2>
+          <span className="dim">mesh peers reach local area targets through this device</span>
+          <span className="spacer"></span>
+          <button id="add-port-forward" className="ghost" onClick={() => setShowAddForward(true)}>
+            + add forward
+          </button>
+        </div>
+        <TableWrap>
+          <table id="port-forwards">
+            <thead>
+              <tr>
+                <th>listen</th>
+                <th>→ target</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.portForwards.map((f) => (
+                <tr key={f.id}>
+                  <td className="mono">{f.listenPort}</td>
+                  <td className="mono">{fmtForwardTarget(f)}</td>
+                  <td className="row-actions">
+                    <button className="danger" aria-label="delete" title="delete this port forward" onClick={() => void onDeleteForward(f)}>
+                      <TrashIcon />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+        {s.portForwards.length === 0 && (
+          <p id="port-forwards-empty" className="dim">
+            no port forwards yet.
+          </p>
+        )}
+        <Hint>
+          Listeners exist only while the client is connected and are bound to the overlay IP — reachable by mesh peers
+          only, LAN sources are dropped. The target sees this device as the source. Each port must be free on this
+          machine: a busy listener stays inactive until its rule is edited or the session reconnects. Rules live on this
+          machine (<code>~/.config/idnet/port-forwards.json</code>) — the CLI's <code>port-forwards</code> command edits
+          the same file.
+        </Hint>
+      </section>
+
       {showAddRule && <AccessRuleModal peers={peers} onClose={() => setShowAddRule(false)} />}
+      {showAddForward && <PortForwardModal onClose={() => setShowAddForward(false)} />}
     </div>
   );
 }
@@ -348,6 +411,64 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
           cancel
         </button>
         <p id="ar-error" className="error">
+          {err}
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+// The add-port-forward modal (plan port-forwarding), structured like AccessRuleModal: listen port, target IP, target
+// port — validated client-side with the SAME messages the API produces, so a body that passes here never 400s.
+function PortForwardModal({ onClose }: { onClose: () => void }) {
+  const { api, toast, refreshPortForwards } = useClient();
+  const [listenPort, setListenPort] = useState("");
+  const [targetIp, setTargetIp] = useState("");
+  const [targetPort, setTargetPort] = useState("");
+  const [err, setErr] = useState("");
+
+  const save = async () => {
+    const invalid = validatePortForward({ listenPort, targetIp, targetPort });
+    if (invalid) {
+      setErr(invalid);
+      return;
+    }
+    try {
+      await api("/api/port-forwards", {
+        method: "POST",
+        body: JSON.stringify({ listenPort: Number(listenPort.trim()), targetIp: targetIp.trim(), targetPort: Number(targetPort.trim()) }),
+      });
+      onClose();
+      await refreshPortForwards();
+      toast("port forward added");
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+
+  return (
+    <Modal title="Add port forward" onClose={onClose}>
+      <div className="field">
+        <label htmlFor="pf-listen">listen port</label>
+        <input id="pf-listen" data-autofocus placeholder="e.g. 8080" spellCheck="false" value={listenPort} onChange={(e) => setListenPort(e.target.value)} />
+      </div>
+      <div className="field">
+        <label htmlFor="pf-target-ip">target ip</label>
+        <input id="pf-target-ip" placeholder="192.168.1.50" spellCheck="false" value={targetIp} onChange={(e) => setTargetIp(e.target.value)} />
+      </div>
+      <div className="field">
+        <label htmlFor="pf-target-port">target port</label>
+        <input id="pf-target-port" placeholder="e.g. 80" spellCheck="false" value={targetPort} onChange={(e) => setTargetPort(e.target.value)} />
+      </div>
+      <p className="dim hint">Peers connecting to this device's overlay IP on the listen port are relayed to the target. Mesh peers only; LAN sources are dropped.</p>
+      <div className="btns">
+        <button id="pf-save" className="primary" onClick={() => void save()}>
+          add
+        </button>
+        <button id="pf-cancel" className="ghost" onClick={onClose}>
+          cancel
+        </button>
+        <p id="pf-error" className="error">
           {err}
         </p>
       </div>

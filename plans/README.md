@@ -11,7 +11,9 @@
 
 ## Features
 
-_None open._
+| Name | Description | Blockers |
+|------|-------------|----------|
+| [Port forwarding in the Firewall page (mesh → LAN relay)](features/port-forwarding.md) | Firewall-page card mapping one overlay-scoped listen port to one LAN `targetIp:port`; userspace TCP+UDP relay in the client process (Core component, desktops + Android), store/REST/CLI/UI. | Implemented 2026-10-19 (tests green incl. relay/store/API/CLI/UI facts; remaining manual checks are deployment-time verification) |
 
 ## Tasks
 

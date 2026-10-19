@@ -30,6 +30,7 @@ import type {
   ExitRule,
   PageName,
   PeerInfo,
+  PortForward,
   ProfileListResponse,
   RoutingResponse,
   StateFrame,
@@ -118,6 +119,15 @@ export default function App() {
       d({ type: "access-rules", rules: data.rules || [] });
     } catch {
       /* silent — the poll must never toast */
+    }
+  }, [api, d]);
+
+  const refreshPortForwards = useCallback(async () => {
+    try {
+      const data = await api<{ forwards?: PortForward[] }>("/api/port-forwards");
+      d({ type: "port-forwards", forwards: data.forwards || [] });
+    } catch {
+      /* silent — like refreshAccessRules, the poll must never toast */
     }
   }, [api, d]);
 
@@ -325,6 +335,7 @@ export default function App() {
           .catch(() => {});
         void refreshRoutingSettings();
         void refreshAccessRules();
+        void refreshPortForwards();
         // the access-rules poll + SSE start in their effects keyed on authed
       } catch (e) {
         localStorage.removeItem(TOKEN_KEY);
@@ -332,7 +343,7 @@ export default function App() {
         d({ type: "auth-fail", message: (e as Error)?.message || "cannot reach the client" });
       }
     },
-    [api, d, refreshProfiles, refreshRoutingSettings, refreshAccessRules],
+    [api, d, refreshProfiles, refreshRoutingSettings, refreshAccessRules, refreshPortForwards],
   );
 
   const logout = useCallback(() => {
@@ -430,6 +441,7 @@ export default function App() {
       refreshProfiles,
       refreshRoutingSettings,
       refreshAccessRules,
+      refreshPortForwards,
       refreshCapturedDomains,
       pushSelection,
       doConnect,
@@ -448,6 +460,7 @@ export default function App() {
       refreshProfiles,
       refreshRoutingSettings,
       refreshAccessRules,
+      refreshPortForwards,
       refreshCapturedDomains,
       pushSelection,
       doConnect,

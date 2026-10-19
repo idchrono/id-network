@@ -279,6 +279,43 @@ export function parsePortSpecs(raw: string): PortRangeLike[] | null {
   });
 }
 
+// ---- port forwards (plan port-forwarding) -----------------------------------------------------
+// Client-side validation mirroring the API's messages exactly (PortForwardsEndpoints / PortForwardStore), so the modal
+// shows the SAME words the server would have returned — and never POSTs a body it can reject.
+
+export interface PortForwardDraft {
+  listenPort: string;
+  targetIp: string;
+  targetPort: string;
+}
+
+// One port field: required, integer, 1..65535 — the same words the API's "listen port must be in 1-65535" /
+// "target port must be in 1-65535" errors use.
+export function validateForwardPort(raw: string, label: "listen port" | "target port"): string {
+  const t = raw.trim();
+  if (!t) return `${label} is required`;
+  const n = Number(t);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) return `${label} must be in 1-65535`;
+  return "";
+}
+
+// The target IP: required, IPv4 shape (four dotted 0..255 octets) — mirrors the API's "target IP must be IPv4".
+export function validateForwardIp(raw: string): string {
+  const t = raw.trim();
+  if (!t) return "target ip is required";
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(t);
+  if (!m || [m[1], m[2], m[3], m[4]].some((o) => +o > 255)) return "target IP must be IPv4";
+  return "";
+}
+
+// All three fields at once → "" when the draft is valid, else the first error (field order: listen, ip, target port).
+export function validatePortForward(d: PortForwardDraft): string {
+  return validateForwardPort(d.listenPort, "listen port") || validateForwardIp(d.targetIp) || validateForwardPort(d.targetPort, "target port");
+}
+
+// The table's "→ target" cell: host:port, the same text a row's delete confirm quotes.
+export const fmtForwardTarget = (f: { targetIp: string; targetPort: number }): string => `${f.targetIp}:${f.targetPort}`;
+
 // ---- firewall peer list (search / chips / sort, persisted client-side only) -------------------
 export type PeerChip = "all" | "online" | "blocked";
 export interface PeerView {

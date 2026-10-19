@@ -52,7 +52,7 @@ public class UpdateWebApiTests
 
             UpdateSettingsPath = Path.Combine(Dir, "update-settings.json");
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
-                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "routing.json"), platform, UpdateSettingsPath);
+                Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), platform, UpdateSettingsPath);
             App.Updates.RidProvider = () => "linux-x64"; // deterministic RID on any test host (internal seam)
             App.Updates.TempDirectory = Dir;             // staging + cleanup assertions land in this fixture's dir
 
