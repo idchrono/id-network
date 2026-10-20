@@ -66,7 +66,7 @@ export default function LogsPage() {
     const rowClass = (r: LogEntryRow): string => r.level === "warn" || r.level === "error" ? `log-row lr-${r.level}` : "log-row";
 
     return (
-        <div className="card">
+        <div className="card page">
             <h2>server logs</h2>
             <p>{"Day files + live ring, queried in UTC. Leave the window empty for the newest ~500 lines; paste an incident block from a client's log view to jump straight to its timestamps."}</p>
 

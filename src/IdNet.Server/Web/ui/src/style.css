@@ -122,6 +122,10 @@ tr.revoked td.name { text-decoration: line-through; }
 .card .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
 .card .field label.inline { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
 .card .check { margin: 12px 0 0; }
+/* page-level card variant for the Backups / Downloads / Logs tabs — fills main like Devices' section */
+.card.page { width: auto; max-width: none; }
+.card.page p { max-width: 70ch; }        /* intro prose stays readable on wide screens */
+.card.page .field { max-width: 560px; }  /* form controls stay compact inside the full-width panel */
 .btns { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
 .btns .error { flex: 1; margin: 0; }
 pre.cfg {
