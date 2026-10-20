@@ -73,8 +73,9 @@ Already done by earlier tasks: <one line per done task, or "nothing">
 
 WORKING-STYLE RULES (violations have killed previous runs of this plan):
 - FIRST ACTION before any implementation: open your task file and replace its Result placeholder with a one-line checkpoint ("IN PROGRESS — about to …"). Append a checkpoint line after every milestone so partial progress survives if this session dies. Replace the log with the final Result when done.
-- Long commands (builds, publishes): run them as ONE blocking call with an explicit generous timeout and read its output. NEVER sleep-poll your own background job (`sleep N; grep …` loops) — that is how a previous agent burned hundreds of turns. If you truly must detach a process, poll it at most 3 times with growing waits, then either finish without it (documenting so) or report FAILED with what remains.
+- Long commands (builds, publishes): run them as ONE blocking call with an explicit timeout of **20 minutes** and read its output. NEVER sleep-poll your own background job (`sleep N; grep …` loops) — that is how a previous agent burned hundreds of turns. If you truly must detach a process, poll it at most 3 times with growing waits, then either finish without it (documenting so) or report FAILED with what remains.
 - Environment probes: test network/toolchain availability ONCE with a short timeout (<10 s). When something an acceptance criterion needs is missing or unreachable, do not retry it in a loop — apply the task's escape clause and document exactly what was skipped and why.
+- All other commands (tests, linters, format checks, git operations): use a **10 minute** timeout. If a command exceeds its timeout, treat it as FAILED and report what was attempted.
 
 Then implement:
 1. Read AGENTS.md and follow it: GitNexus impact analysis before editing any symbol; warn about HIGH/CRITICAL risk in your report.
