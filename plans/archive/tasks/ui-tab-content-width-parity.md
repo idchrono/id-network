@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-20
 updated: 2026-10-20
 ---
 
 # Full-Width Tab/Page Content in Both Web UIs
+
+## Status: Completed (2026-10-20 — 7919c27)
 
 ## Summary
 

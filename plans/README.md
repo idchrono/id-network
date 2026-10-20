@@ -18,9 +18,7 @@ _None open._
 
 ## Tasks
 
-| Name | Description | Blockers |
-|------|-------------|----------|
-| [Full-Width Tab/Page Content in Both Web UIs](tasks/ui-tab-content-width-parity.md) | Server admin Backups/Downloads/Logs fill `main` like Devices (`.card.page` variant, fields capped); client pages lifted from the 900px cap to Connection/Firewall's 1480px. Pure CSS + className edits; regenerate and commit embedded statics via scripts/ui-build.sh. | manual browser pass at ≥1280/1440/1920px (server tabs + client pages) remains as deployment-time verification |
+_None open._
 
 ## Bugs
 
@@ -31,6 +29,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Full-Width Tab/Page Content in Both Web UIs](archive/tasks/ui-tab-content-width-parity.md) | task | 2026-10-20 (7919c27; remaining manual checks remain as deployment-time verification: browser pass at ≥1280/1440/1920px of server tabs and client pages) |
 | [Server Web UI: Tabbed Navigation](archive/features/server-web-ui-tabs.md) | feature | 2026-10-19 (014dc70; remaining manual checks remain as deployment-time verification: browser pass at desktop width for tab switching, backups form save, downloads publish, logs search, add-device modal) |
 | [File Logging + Incident Analysis](archive/features/file-logging-incident-analysis.md) | feature | 2026-10-19 (0b2748c; remaining manual checks remain as deployment-time verification: live browser walkthroughs of the client incident modal and server Logs section, multi-day rotation/prune on a real machine, journalctl spot check incl. the five stderr→stdout-moved lines) |
 | [Port forwarding in the Firewall page (mesh → LAN relay)](archive/features/port-forwarding.md) | feature | 2026-10-19 (e139d00; live two-device TCP/UDP through a forwarded port, the browser check of the new Firewall card, Android on-device enforcement and the session-lifecycle behaviours (disconnect closes listeners, overlay-IP reassignment rebinds) remain as deployment-time verification) |
