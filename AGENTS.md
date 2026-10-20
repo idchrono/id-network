@@ -43,6 +43,10 @@ This project is indexed by GitNexus as **id-network** (3083 symbols, 8864 relati
 
 <!-- gitnexus:end -->
 
+# Temporary files
+
+All AI agents MUST use **`.tmp/`** (repo root) for any temporary or scratch files. Never create temp files elsewhere in the tree. The directory is gitignored; agents should create it on demand if missing.
+
 # Code style
 
 Style is defined in `.editorconfig`: spaces only (no tabs), 4-space indent for C#, braces required on single-line `if`/`while`/`for` bodies (`IDE0011 = error`). The pre-commit hook at `.githooks/pre-commit` runs `dotnet format IdNet.slnx whitespace style` and re-stages fixed files; enable it per clone with `git config core.hooksPath .githooks`.
