@@ -197,10 +197,10 @@ export default function DownloadsPage() {
         if (!data) void loadDownloads();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    if (!data) return <div className="card"><p className="dim">loading…</p></div>;
+    if (!data) return <div className="card page"><p className="dim">loading…</p></div>;
 
     return (
-        <div className="card">
+        <div className="card page">
             {!data.enabled ? (
                 // app.js:692-703 endpoint-off state — where artifacts live and how to turn it on; no publish surface until then
                 <>

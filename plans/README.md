@@ -18,7 +18,9 @@ _None open._
 
 ## Tasks
 
-_None open._
+| Name | Description | Blockers |
+|------|-------------|----------|
+| [Full-Width Tab/Page Content in Both Web UIs](tasks/ui-tab-content-width-parity.md) | Server admin Backups/Downloads/Logs fill `main` like Devices (`.card.page` variant, fields capped); client pages lifted from the 900px cap to Connection/Firewall's 1480px. Pure CSS + className edits; regenerate and commit embedded statics via scripts/ui-build.sh. | manual browser pass at ≥1280/1440/1920px (server tabs + client pages) remains as deployment-time verification |
 
 ## Bugs
 

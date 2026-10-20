@@ -32,10 +32,10 @@ export default function BackupsPage() {
         if (!data) void loadBackups();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    if (!data) return <div className="card"><p className="dim">loading…</p></div>;
+    if (!data) return <div className="card page"><p className="dim">loading…</p></div>;
 
     return (
-        <div className="card">
+        <div className="card page">
             <h2>backups</h2>
             <p>The server snapshots its own data directory on a schedule — a full credential dump (every network's PSK + all client records). Archives are kept for the retention below and can be downloaded or deleted here. Restoring one is a host-side operation (the deploy script), not this ui — the server keeps writing the very files a restore overwrites.</p>
             <div className="check">
