@@ -1,12 +1,13 @@
 ---
 type: feature
-status: draft
+status: implemented
 created: 2026-10-21
+updated: 2026-10-22
 ---
 
 # Server SOCKS5 Proxy on the Mesh IP (+ inbound source-IP anti-spoofing)
 
-> Implementation in progress — see [progress](server-socks5-proxy.tasks/PROGRESS.md)
+## Status: Completed (2026-10-22 — f26aecb)
 
 ## Summary
 
