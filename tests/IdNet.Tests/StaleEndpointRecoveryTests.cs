@@ -19,11 +19,12 @@ public class StaleEndpointRecoveryTests
 {
     private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("stale-endpoint-recovery-psk-01234");
 
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45;
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }
@@ -84,7 +85,7 @@ public class StaleEndpointRecoveryTests
         var deadline = DateTime.UtcNow.AddSeconds(8);
         for (int i = 0; got is null && DateTime.UtcNow < deadline; i++)
         {
-            obsA.Write(FakeIpv4(b.OverlayIp!, "stale-probe")); // queued while no session exists, flushed once the relayed copy establishes it
+            obsA.Write(FakeIpv4(b.OverlayIp!, "stale-probe", src: a.OverlayIp)); // queued while no session exists, flushed once the relayed copy establishes it
             try { got = await arrivedAtB.Task.WaitAsync(TimeSpan.FromMilliseconds(300), cts.Token); } catch (TimeoutException) { }
         }
 
@@ -126,7 +127,7 @@ public class StaleEndpointRecoveryTests
 
         // Traffic flows pre-restart (loopback endpoints are never direct targets, so this already rides the server relay —
         // what matters here is that sessions and directory entries on both sides are live).
-        obsA.Write(FakeIpv4(b1.OverlayIp!, "pre-restart"));
+        obsA.Write(FakeIpv4(b1.OverlayIp!, "pre-restart", src: a.OverlayIp));
         var pre = await firstAtB.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal("pre-restart", System.Text.Encoding.UTF8.GetString(pre[20..]));
 
@@ -152,7 +153,7 @@ public class StaleEndpointRecoveryTests
         var deadline = DateTime.UtcNow.AddSeconds(8); // no manual intervention on A: the join snapshot re-adds the peer and relay covers the data plane meanwhile
         for (int i = 0; got is null && DateTime.UtcNow < deadline; i++)
         {
-            obsA.Write(FakeIpv4(b2.OverlayIp!, "post-restart")); // dropped while A's directory still lacks the member — retried every iteration like a retrying app
+            obsA.Write(FakeIpv4(b2.OverlayIp!, "post-restart", src: a.OverlayIp)); // dropped while A's directory still lacks the member — retried every iteration like a retrying app
             try { got = await recoveredAtB.Task.WaitAsync(TimeSpan.FromMilliseconds(300), cts.Token); } catch (TimeoutException) { }
         }
 

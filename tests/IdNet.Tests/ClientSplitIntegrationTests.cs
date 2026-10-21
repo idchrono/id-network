@@ -50,11 +50,12 @@ public class ClientSplitIntegrationTests
     }
 
     /// <summary>A minimal IPv4 header (enough for MeshNode to read the destination) carrying a payload.</summary>
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45;
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }
@@ -107,7 +108,7 @@ public class ClientSplitIntegrationTests
         // A ping rides the data plane end to end: network stealth sealed both control and UDP (the shared PSK, which
         // is why B can open A's datagram), and the payload survived A's encrypt -> server relay/direct -> B's decrypt.
         const string payload = "per-client-ping";
-        obsA.Write(FakeIpv4(b.OverlayIp!, payload));
+        obsA.Write(FakeIpv4(b.OverlayIp!, payload, src: a.OverlayIp));
         var arrived = await gotB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
         Assert.Equal(payload, System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }

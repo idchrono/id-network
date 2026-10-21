@@ -93,9 +93,31 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
   invisible to the exit node. Either way the server no longer sees every member's queries in plaintext — only what
   tunneling itself necessarily carries.
 
+### Inbound source-IP anti-spoofing (plan server-socks5-proxy)
+
+AEAD proves *which peer* sent a frame, but not that the inner IPv4 source address belongs to that peer. Without a
+check, any member could inject packets "from" another member's overlay IP, fooling every receiver-side service that
+trusts the overlay source (port forwards, the server's SOCKS5 device gate). `InboundSourcePolicy.Evaluate` enforces
+on every decrypted inbound packet:
+
+- src == sender's overlay IP → **Allow**.
+- Any other src in the overlay space (`100.64.0.0/10`) → **DropSpoofedOverlay** (gateways included — a gateway's
+  legitimate traffic carries its own overlay IP or a non-overlay source, never another member's).
+- Non-overlay src from a gateway → **Allow** (internet/LAN replies carry public or LAN sources).
+- Non-overlay src from a non-gateway → **DropForeignSource** (only gateways carry internet replies).
+- Sender has no overlay IP yet → **DropUnknownPeer**.
+- Truncated / bad IHL / non-IPv4-non-IPv6 version → **DropMalformed**.
+- IPv6 → **Allow** unchanged (the overlay is IPv4-only; nothing inside it can be impersonated over v6).
+
+Pure and allocation-free (`ReadOnlySpan<byte>` + `stackalloc`), called per packet on the data-plane hot path.
+Mixed-version coverage: older nodes without this check still accept spoofed frames; the protection is receiver-side,
+so upgrading the receiver closes the gap regardless of sender version. The gateway promotion race (a node becomes a
+gateway mid-session) is safe: the verdict re-evaluates per packet against the current directory entry.
+
 ### Exit-traffic trust (embedded exit node)
 
 - The server hosts the mesh's always-on exit: it decrypts full-tunnel frames (NAT egress out its public IP). There is no off switch — a deployment that needs a blind coordination server must run one that never carries exit duty, i.e. keep coordination off untrusted exit duty entirely or accept the exposure. The previous design ("internet exit is a client duty — run an exit-role client on any trusted egress host") remains available for exactly that case: an external `idnet-client-linux --exit-node` still works alongside the embedded one, and full-tunnel clients can prefer it — but the embedded exit is registered regardless.
+- The optional **SOCKS5 proxy** ([socks-proxy.md](../features/socks-proxy/socks-proxy.md)) shares this trust: proxied traffic transits the same exit path and is visible to the server in plaintext. The proxy adds a device gate (overlay-source → registry device) and password authentication, but does not add encryption beyond the mesh's existing AEAD.
 
 ### Single network
 

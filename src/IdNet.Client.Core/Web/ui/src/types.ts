@@ -130,7 +130,7 @@ export interface StatsFrame {
     txPackets?: number | null;
     sessions?: number | null;
     controlDrops?: number | null;
-    drops?: Record<string, number> | null; // noPeer / noExit / unroutable / queueOverflow / rxAuthFailed / staleSessions / accessBlocked
+    drops?: Record<string, number> | null; // noPeer / noExit / unroutable / queueOverflow / rxAuthFailed / staleSessions / accessBlocked / spoofedSource
   } | null;
   drops?: DropEntry[] | null;
   dns?: DnsObsFrame | null;

@@ -6,7 +6,8 @@ public sealed record TrafficStats(
     long TunTxBytes, long TunRxBytes, long TunTxPackets, long TunRxPackets,
     long UdpTxBytes, long UdpRxBytes,
     long DropNoPeer, long DropNoExit, long DropUnroutable, long DropQueueOverflow, long RxAuthFailed, long StaleSessions,
-    long DropAccessBlocked); // per-peer access rules dropped it (plan mesh-inter-device-access) — silent by design: no ICMP back
+    long DropAccessBlocked, // per-peer access rules dropped it (plan mesh-inter-device-access) — silent by design: no ICMP back
+    long DropSpoofedSource = 0); // inbound: the inner source is not one the sending peer may use (InboundSourcePolicy) — appended, so additive
 
 /// <summary>The mutable counter state behind a MeshNode's <see cref="TrafficStats"/> snapshot. Every method is an
 /// atomic increment from the data-plane hot paths; hosts sample via <see cref="Snapshot"/> without touching this type.</summary>
@@ -20,6 +21,7 @@ internal sealed class TrafficCounters
     private long _dropUnroutable, _dropQueueOverflow;  // split-mode foreign destination / OutQueue full (drop-oldest)
     private long _rxAuthFailed, _staleSessions;        // received but failed AEAD/replay / session torn down as stale
     private long _dropAccessBlocked;                   // per-peer access rules said no
+    private long _dropSpoofedSource;                   // inbound source-IP anti-spoofing said no
     private long _linkFramesSent, _linkFramesReceived; // frames carried by the TCP data-link (plan tcp-data-transport) — their bytes go into the wire totals too
     private long _dropDataLink;                        // tcp transport: frame lost because the data-link was down or its queue overflowed
 
@@ -56,6 +58,9 @@ internal sealed class TrafficCounters
     /// <summary>Dropped by per-peer access rules (plan mesh-inter-device-access) — silent by design.</summary>
     public void DropAccessBlocked() => Interlocked.Increment(ref _dropAccessBlocked);
 
+    /// <summary>Dropped on receive: the decrypted packet's source is not one its sending peer may use (<see cref="InboundSourcePolicy"/>).</summary>
+    public void DropSpoofedSource() => Interlocked.Increment(ref _dropSpoofedSource);
+
     /// <summary>One frame went out on the TCP data-link (plan tcp-data-transport); its bytes count as wire bytes like a UDP datagram's.</summary>
     public void LinkFrameSent(int wireBytes) { Interlocked.Increment(ref _linkFramesSent); Interlocked.Add(ref _udpTxBytes, wireBytes); }
 
@@ -88,5 +93,5 @@ internal sealed class TrafficCounters
         Interlocked.Read(ref _dropNoPeer), Interlocked.Read(ref _dropNoExit),
         Interlocked.Read(ref _dropUnroutable), Interlocked.Read(ref _dropQueueOverflow),
         Interlocked.Read(ref _rxAuthFailed), Interlocked.Read(ref _staleSessions),
-        Interlocked.Read(ref _dropAccessBlocked));
+        Interlocked.Read(ref _dropAccessBlocked), Interlocked.Read(ref _dropSpoofedSource));
 }

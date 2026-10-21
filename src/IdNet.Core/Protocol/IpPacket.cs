@@ -125,11 +125,12 @@ public static class IpV4
     /// <summary>True when the address is inside the overlay space every hosted network allocates from — the CGNAT
     /// block 100.64.0.0/10 (<see cref="ExitNode.OverlaySpace"/>): a packet addressed there that matches no known peer
     /// is mesh traffic (stale IP or a member that left), not foreign internet traffic.</summary>
-    public static bool IsOverlaySpace(IPAddress ip)
-    {
-        var b = ip.GetAddressBytes();
-        return b.Length == 4 && b[0] == 100 && (b[1] & 0xC0) == 64; // second octet in [64..127] -> the /10 block
-    }
+    public static bool IsOverlaySpace(IPAddress ip) => IsOverlaySpace(ip.GetAddressBytes());
+
+    /// <summary>The same /10 check over raw address bytes (a 4-byte IPv4 address straight out of a packet header), so the
+    /// per-packet hot paths need not allocate an <see cref="IPAddress"/>. Anything that is not 4 bytes is not overlay space.</summary>
+    public static bool IsOverlaySpace(ReadOnlySpan<byte> b) =>
+        b.Length == 4 && b[0] == 100 && (b[1] & 0xC0) == 64; // second octet in [64..127] -> the /10 block
 }
 
 /// <summary>Minimal IPv4/UDP datagram codec for DNS tunnel forwarding: build a query packet to inject into the TUN,

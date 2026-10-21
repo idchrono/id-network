@@ -1,3 +1,5 @@
+import type { ProxySettings, ProxyUpdate } from "./types";
+
 // The api() fetch wrapper from app.js:34-47 — Bearer token, JSON body content-type only when there is a body,
 // 204 → no parse, non-ok throws with the server's {error} text ("HTTP <status>" fallback), and any 401 bounces
 // to the gate via onUnauthorized("token rejected — enter a valid admin token") + an Error("unauthorized").
@@ -34,3 +36,10 @@ export function createApi(getToken: () => string | null, onUnauthorized: (messag
     };
     return api as ApiFn;
 }
+
+// GET /api/proxy — the proxy settings + live status (plan server-socks5-proxy).
+export const getProxy = (api: ApiFn): Promise<ProxySettings> => api<ProxySettings>("/api/proxy");
+
+// PUT /api/proxy — partial update; the server answers with the full settings shape (errors throw with its {error} text).
+export const putProxy = (api: ApiFn, body: ProxyUpdate): Promise<ProxySettings> =>
+    api<ProxySettings>("/api/proxy", { method: "PUT", body: JSON.stringify(body) });

@@ -18,7 +18,7 @@ export interface ToastItem {
 // #conn's three visual states: empty until the first setConn(), then ● live / ○ reconnecting.
 export type ConnLive = "init" | "live" | "down";
 
-export type TabId = "devices" | "backups" | "downloads" | "logs";
+export type TabId = "devices" | "backups" | "downloads" | "proxy" | "logs";
 
 export interface Store {
     token: string | null; // state.token (localStorage-backed) — `es` lives in a ref below, not here

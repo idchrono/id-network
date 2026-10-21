@@ -240,6 +240,10 @@ public sealed class MeshNode : IAsyncDisposable
     /// keepalive probe — the receiver answers in kind instead of writing to its TUN. Proves BOTH path and keys.</summary>
     private static readonly byte[] KeepaliveProbe = [];
 
+    /// <summary>At most one Diag line per peer per this window for inbound source-policy drops — a spoofing (or
+    /// misconfigured) peer must not turn every packet into a log line; the DropSpoofedSource counter still sees them all.</summary>
+    private static readonly TimeSpan SpoofDiagThrottle = TimeSpan.FromSeconds(30);
+
     public string NodeIdHex { get; }
 
     /// <summary>The device hostname this node registers under (plan resolver-self-name-nxdomain): one source of truth for both the Register frame and self-resolution — a client's local zone answers its own <c>&lt;name&gt;.idnet</c> from this plus <see cref="OverlayIp"/>. <see cref="Options.Name"/> when set and non-blank, else the OS hostname.</summary>
@@ -412,6 +416,7 @@ public sealed class MeshNode : IAsyncDisposable
         public string Hostname = "";                      // device name from the directory (display label)
         public bool IsGateway;                            // peer advertises internet exit (full-tunnel target)
         public string? ClientVersion;                     // peer's app build stamp from the directory (diagnostics only)
+        public DateTime LastSpoofDiagUtc;                 // last inbound source-policy drop logged for this peer (Diag throttle)
 
         // LAN subnets this gateway advertises reaching (plan exit-node-lan-access): same copy-on-write pattern as Endpoints —
         // written whole on a directory update, read off-thread by GetPeers and the subnet-route rebuild. Empty for non-gateways.
@@ -1225,6 +1230,20 @@ public sealed class MeshNode : IAsyncDisposable
             {
                 _ = SendFrameAsync(UdpType.Data, nodeIdHex, peer.Send.Seal(KeepaliveProbe), peer, CancellationToken.None);
                 peer.LastKeepaliveTxUtc = DateTime.UtcNow;
+            }
+            return;
+        }
+
+        // Anti-spoofing (plan server-socks5-proxy): AEAD proved which peer sent this, not that the inner source is theirs.
+        var verdict = InboundSourcePolicy.Evaluate(ipPacket, peer.OverlayIp, peer.IsGateway);
+        if (verdict != InboundSourceVerdict.Allow)
+        {
+            _stats.DropSpoofedSource();
+            var now = DateTime.UtcNow;
+            if (now - peer.LastSpoofDiagUtc >= SpoofDiagThrottle) // counted every time, logged at most once per peer per window
+            {
+                peer.LastSpoofDiagUtc = now;
+                Diag?.Invoke($"udp: dropped packet from {nodeIdHex} — {verdict} src={InboundSourcePolicy.DescribeSource(ipPacket)}");
             }
             return;
         }

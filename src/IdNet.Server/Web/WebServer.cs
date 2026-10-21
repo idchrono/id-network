@@ -32,8 +32,9 @@ namespace IdNet.Server.Web;
 /// <see cref="Downloads"/> then only serves as the initial snapshot / pre-holder fallback (all null/false in tests
 /// that don't wire it). <see cref="Exit"/> is the embedded exit node's state holder (plan server-embedded-exit-node
 /// step 2.3) rendered by /api/server/mesh as the server's one merged node view — null in tests that don't wire it,
-/// which reports the node disabled.</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null);
+/// which reports the node disabled. <see cref="Proxy"/> is the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
+/// managed by <c>/api/proxy</c> — null in tests that don't wire it, which answers those routes 503.</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
@@ -199,6 +200,7 @@ public sealed class WebServer : IAsyncDisposable
         ServerAddressEndpoint.Map(app, o);
         ClientsEndpoints.Map(app, o, _ui);
         BackupsEndpoints.Map(app, o);
+        ProxyEndpoints.Map(app, o); // GET/PUT /api/proxy — the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
         LogsEndpoints.Map(app, o); // GET /api/logs — day files + live ring for the admin UI (plan file-logging-incident-analysis task 04)
         DownloadsEndpoints.Map(app, o);
         EventsEndpoint.Map(app, o);

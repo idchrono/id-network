@@ -13,8 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-
-_None open._
+| _None open._ | | |
 
 ## Tasks
 
@@ -28,6 +27,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Server SOCKS5 Proxy on the Mesh IP (+ inbound source-IP anti-spoofing)](archive/features/server-socks5-proxy.md) | feature | 2026-10-22 (f26aecb; remaining manual checks remain as deployment-time verification: VPS ss -ltnp, curl --socks5-hostname egress test, lockout trigger, full-tunnel/LAN-access upgrade compat, Proxy tab browser pass) |
 | [Startup connect self-heal + server connection traceability](archive/bugs/startup-connect-self-heal-and-server-conn-trace.md) | bug | 2026-10-21 (e6e9351; remaining manual checks remain as deployment-time verification: IDNET_VERBOSE=1 on the VPS unit + journal check across a live connect/disconnect cycle, and post-deploy battery — overlay pings from .249, egress IP-echo via built-in exit, server-restart rejoin incl. desktop-global with no human action, stop >5 min → start ≤30 s) |
 | [Full-Width Tab/Page Content in Both Web UIs](archive/tasks/ui-tab-content-width-parity.md) | task | 2026-10-20 (7919c27; remaining manual checks remain as deployment-time verification: browser pass at ≥1280/1440/1920px of server tabs and client pages) |
 | [Server Web UI: Tabbed Navigation](archive/features/server-web-ui-tabs.md) | feature | 2026-10-19 (014dc70; remaining manual checks remain as deployment-time verification: browser pass at desktop width for tab switching, backups form save, downloads publish, logs search, add-device modal) |

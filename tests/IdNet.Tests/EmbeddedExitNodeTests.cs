@@ -298,7 +298,7 @@ public class EmbeddedExitNodeTests : IDisposable
         await client.StartAsync(cts.Token);
         await ControlClient.WaitUntilAsync(() => client.HasGateway, cts.Token, 8_000); // the directory (with the exit role) is in
 
-        obsC.Write(FakeIpv4(exitIp, "stealth-to-plain-embedded-exit")); // an ip packet bound for the exit node itself
+        obsC.Write(FakeIpv4(exitIp, "stealth-to-plain-embedded-exit", src: client.OverlayIp)); // an ip packet bound for the exit node itself
         var arrived = await egress.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
         Assert.Equal("stealth-to-plain-embedded-exit", arrived); // the sealed handshake opened by the PLAIN node; the reply was understood
     }
@@ -442,11 +442,12 @@ public class EmbeddedExitNodeTests : IDisposable
         await runner.DisposeAsync();
     }
 
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45; // version 4, IHL 5 (no options)
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }

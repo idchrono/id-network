@@ -1,0 +1,360 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using IdNet.Core.Coordination;
+using IdNet.Server;
+using IdNet.Server.Proxy;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>ProxyService (plan server-socks5-proxy step 3): proxy.json persistence (hash only, 0600), config
+/// validation, the verified-credential cache, the device gate, and the live listener lifecycle driven through the
+/// exit-node seam on loopback — no TUN.</summary>
+public class ProxyServiceTests
+{
+    private const int FastIterations = 1_000; // production is 210_000 — the tests only need the code path
+    private const string Password = "correct-horse-battery";
+    private const string NodeA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private const string NodeB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private const string NodeExit = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    private const string NodeGhost = "cccccccccccccccccccccccccccccccc";
+
+    private sealed class TempDataDir : IDisposable
+    {
+        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"idnet-proxy-{Guid.NewGuid():N}");
+        public TempDataDir() => Directory.CreateDirectory(Path);
+        public void Dispose() { try { Directory.Delete(Path, recursive: true); } catch { } }
+    }
+
+    /// <summary>A controllable stand-in for the embedded exit node.</summary>
+    private sealed class FakeExit
+    {
+        private Action<IPAddress>? _changed;
+        public ExitNodeState.View View { get; set; } = new(ExitNodeStatus.Up, IPAddress.Loopback, null);
+        public TaskCompletionSource StartupTcs { get; } = new();
+        public string? NodeIdHex { get; set; } = NodeExit;
+        public ProxyExitSource Source => new(StartupTcs.Task, () => View, () => NodeIdHex, h => _changed += h);
+        public void RaiseOverlayIpChanged(IPAddress ip) => _changed?.Invoke(ip);
+    }
+
+    private sealed class Fixture : IAsyncDisposable
+    {
+        public TempDataDir Dir { get; } = new();
+        public ClientStore Clients { get; } = new(null, new byte[32]);
+        public List<MemberSnapshot> Members { get; } = [];
+        public List<string> Logs { get; } = [];
+        public ProxyService Service { get; private set; } = null!;
+
+        public Fixture(IEnumerable<int>? reserved = null)
+        {
+            Clients.EnsureClient("laptop", NodeA, "00");
+            Clients.EnsureClient("phone", NodeB, "00");
+            Clients.EnsureClient("exit-node", NodeExit, "00");
+            Clients.SetAssignedIp(NodeA, "100.64.0.2");
+            Clients.SetAssignedIp(NodeB, "100.64.0.3");
+            Clients.SetAssignedIp(NodeExit, "100.64.0.1");
+            Members.Add(new MemberSnapshot(NodeA, "laptop", "100.64.0.2", DateTime.UtcNow, null, false, "1.0"));
+            Members.Add(new MemberSnapshot(NodeExit, "exit-node", "100.64.0.1", DateTime.UtcNow, null, true, "1.0"));
+            Service = Create(reserved);
+        }
+
+        public ProxyService Create(IEnumerable<int>? reserved = null) =>
+            new(Dir.Path, () => [.. Members], Clients, reservedPorts: reserved,
+                log: (_, m) => { lock (Logs) { Logs.Add(m); } },
+                pbkdf2Iterations: FastIterations, allowLoopbackTests: true);
+
+        public async ValueTask DisposeAsync()
+        {
+            await Service.DisposeAsync();
+            Dir.Dispose();
+        }
+    }
+
+    private static int FreePort()
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var port = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return port;
+    }
+
+    private static async Task<bool> CanConnect(int port)
+    {
+        using var c = new TcpClient();
+        try
+        {
+            await c.ConnectAsync(IPAddress.Loopback, port).WaitAsync(TimeSpan.FromSeconds(5));
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
+    // ---- persistence ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Defaults_When_No_File_Disabled_1080_All()
+    {
+        await using var f = new Fixture();
+        var c = f.Service.Config;
+        Assert.False(c.Enabled);
+        Assert.Equal(1080, c.Port);
+        Assert.Equal(ProxyAllowMode.All, c.AllowMode);
+        Assert.Empty(c.AllowedDevices);
+        Assert.Null(c.Password);
+        Assert.Equal(ProxyStatus.Stopped, f.Service.Status.State);
+    }
+
+    [Fact]
+    public async Task Round_Trip_Persists_The_Hash_Only()
+    {
+        await using var f = new Fixture();
+        f.Service.UpdateConfig(port: 20_000, username: "proxyuser", password: Password, allowMode: ProxyAllowMode.Selected, allowedDevices: [NodeA.ToUpperInvariant()]);
+
+        var json = File.ReadAllText(Path.Combine(f.Dir.Path, "proxy.json"));
+        Assert.DoesNotContain(Password, json);
+        using (var doc = JsonDocument.Parse(json))
+        {
+            Assert.Equal(FastIterations, doc.RootElement.GetProperty("password").GetProperty("iterations").GetInt32());
+            Assert.Equal("selected", doc.RootElement.GetProperty("allowMode").GetString());
+        }
+
+        await using var reloaded = f.Create();
+        var c = reloaded.Config;
+        Assert.Equal(20_000, c.Port);
+        Assert.Equal("proxyuser", c.Username);
+        Assert.Equal(ProxyAllowMode.Selected, c.AllowMode);
+        Assert.Equal([NodeA], c.AllowedDevices);
+        Assert.Equal(32, Convert.FromBase64String(c.Password!.HashB64).Length);
+        Assert.Equal(16, Convert.FromBase64String(c.Password.SaltB64).Length);
+        Assert.True(reloaded.VerifyCredentials("proxyuser", Password));
+    }
+
+    [Fact]
+    public async Task Invalid_File_Falls_Back_To_Defaults_With_A_Warning()
+    {
+        await using var f = new Fixture();
+        File.WriteAllText(Path.Combine(f.Dir.Path, "proxy.json"), "{ not json");
+        await using var s = f.Create();
+        Assert.False(s.Config.Enabled);
+        Assert.Contains(f.Logs, l => l.Contains("proxy.json is unreadable"));
+    }
+
+    [Fact]
+    public async Task File_Is_0600_On_Unix()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // POSIX modes only
+        }
+
+        await using var f = new Fixture();
+        f.Service.UpdateConfig(username: "proxyuser", password: Password);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(f.Dir.Path, "proxy.json")));
+    }
+
+    // ---- validation -------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(80)]
+    [InlineData(1023)]
+    [InlineData(65536)]
+    [InlineData(7443)] // coordination
+    [InlineData(8787)] // web
+    [InlineData(8789)] // downloads
+    public async Task Bad_Ports_Are_Rejected(int port)
+    {
+        await using var f = new Fixture(reserved: [7443, 8787, 8789]);
+        Assert.Throws<ArgumentException>(() => f.Service.UpdateConfig(port: port));
+        Assert.False(File.Exists(Path.Combine(f.Dir.Path, "proxy.json"))); // nothing persisted
+    }
+
+    [Fact]
+    public async Task Short_Password_Is_Rejected()
+    {
+        await using var f = new Fixture();
+        var ex = Assert.Throws<ArgumentException>(() => f.Service.UpdateConfig(username: "u", password: "elevenchars"));
+        Assert.Contains("12", ex.Message);
+    }
+
+    [Fact]
+    public async Task Enable_Without_Credentials_Is_Rejected()
+    {
+        await using var f = new Fixture();
+        Assert.Throws<ArgumentException>(() => f.Service.UpdateConfig(enabled: true));
+        Assert.Throws<ArgumentException>(() => f.Service.UpdateConfig(enabled: true, username: "proxyuser"));
+        Assert.False(f.Service.Config.Enabled);
+        f.Service.UpdateConfig(enabled: true, username: "proxyuser", password: Password);
+        Assert.True(f.Service.Config.Enabled);
+    }
+
+    // ---- credentials ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Verify_Caches_The_Accepted_Password_And_A_Change_Clears_It()
+    {
+        await using var f = new Fixture();
+        f.Service.UpdateConfig(username: "proxyuser", password: Password);
+
+        Assert.True(f.Service.VerifyCredentials("proxyuser", Password));
+        Assert.Equal(1, f.Service.Pbkdf2Derivations);
+        Assert.True(f.Service.VerifyCredentials("proxyuser", Password)); // served from the cache
+        Assert.Equal(1, f.Service.Pbkdf2Derivations);
+
+        Assert.False(f.Service.VerifyCredentials("proxyuser", "wrong-password-123"));
+        Assert.False(f.Service.VerifyCredentials("someoneelse", Password)); // cache hit, username still checked
+
+        f.Service.UpdateConfig(password: "another-long-password");
+        var before = f.Service.Pbkdf2Derivations;
+        Assert.False(f.Service.VerifyCredentials("proxyuser", Password)); // the old one is gone, cache included
+        Assert.Equal(before + 1, f.Service.Pbkdf2Derivations);
+        Assert.True(f.Service.VerifyCredentials("proxyuser", "another-long-password"));
+        Assert.Equal(before + 2, f.Service.Pbkdf2Derivations);
+    }
+
+    [Fact]
+    public async Task Verify_Without_Credentials_Fails()
+    {
+        await using var f = new Fixture();
+        Assert.False(f.Service.VerifyCredentials("", ""));
+    }
+
+    // ---- device gate ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Authorizer_All_Mode_Admits_Members_And_Persisted_Assignments()
+    {
+        await using var f = new Fixture();
+        Assert.Equal(new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "laptop"), f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.2")));
+        Assert.Equal("phone", f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.3"))?.Name); // not live — the persisted IP
+    }
+
+    [Fact]
+    public async Task Authorizer_Selected_Mode_Requires_Membership()
+    {
+        await using var f = new Fixture();
+        f.Service.UpdateConfig(allowMode: ProxyAllowMode.Selected, allowedDevices: [NodeB]);
+        Assert.Null(f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.2")));
+        Assert.NotNull(f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.3")));
+    }
+
+    [Fact]
+    public async Task Authorizer_Rejects_Unknown_Revoked_And_The_Exit_Node()
+    {
+        await using var f = new Fixture();
+        Assert.Null(f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.99")));                // unknown ip
+        f.Members.Add(new MemberSnapshot(NodeGhost, "ghost", "100.64.0.50", DateTime.UtcNow, null, false, "1.0"));
+        Assert.Null(f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.50")));                // live but no record
+        Assert.Null(f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.1")));                 // exit-node (by name)
+
+        var laptop = f.Clients.GetClients().Single(c => c.Name == "laptop");
+        f.Clients.RevokeClient(laptop.ClientId);
+        Assert.Null(f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.2")));                 // revoked — immediately
+    }
+
+    [Fact]
+    public async Task Authorizer_Rejects_The_Exit_Node_By_Its_Node_Id_Too()
+    {
+        await using var f = new Fixture();
+        var exit = new FakeExit { NodeIdHex = NodeB };
+        exit.StartupTcs.SetResult();
+        await f.Service.AttachExitNode(exit.Source);
+        Assert.Null(f.Service.AuthorizeSource(IPAddress.Parse("100.64.0.3")));
+    }
+
+    // ---- lifecycle --------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Enable_Listens_Port_Change_Rebinds_Disable_Stops()
+    {
+        await using var f = new Fixture();
+        var exit = new FakeExit();
+        exit.StartupTcs.SetResult();
+        await f.Service.AttachExitNode(exit.Source);
+        Assert.Equal(ProxyStatus.Stopped, f.Service.Status.State);
+
+        var p1 = FreePort();
+        f.Service.UpdateConfig(enabled: true, port: p1, username: "proxyuser", password: Password);
+        var st = f.Service.Status;
+        Assert.Equal(ProxyStatus.Listening, st.State);
+        Assert.Equal($"127.0.0.1:{p1}", st.Endpoint);
+        Assert.True(await CanConnect(p1));
+
+        var p2 = FreePort();
+        f.Service.UpdateConfig(port: p2);
+        Assert.Equal($"127.0.0.1:{p2}", f.Service.Status.Endpoint);
+        Assert.True(await CanConnect(p2));
+        Assert.False(await CanConnect(p1));
+
+        f.Service.UpdateConfig(enabled: false);
+        Assert.Equal(ProxyStatus.Stopped, f.Service.Status.State);
+        Assert.Null(f.Service.Status.Endpoint);
+        Assert.False(await CanConnect(p2));
+        Assert.Contains(f.Logs, l => l.Contains("[proxy] enabled"));
+        Assert.Contains(f.Logs, l => l.Contains("[proxy] disabled"));
+    }
+
+    [Fact]
+    public async Task Binds_After_Startup_When_Already_Enabled_And_Follows_Overlay_Ip_Changes()
+    {
+        await using var f = new Fixture();
+        var port = FreePort();
+        f.Service.UpdateConfig(enabled: true, port: port, username: "proxyuser", password: Password);
+        Assert.Equal(ProxyStatus.Unavailable, f.Service.Status.State); // no exit node attached yet
+
+        var exit = new FakeExit { View = new(ExitNodeStatus.Starting, null, null) };
+        var attached = f.Service.AttachExitNode(exit.Source);
+        exit.View = new(ExitNodeStatus.Up, IPAddress.Loopback, null);
+        exit.StartupTcs.SetResult();
+        await attached;
+        Assert.Equal($"127.0.0.1:{port}", f.Service.Status.Endpoint);
+
+        // a reassignment rebinds on the new address (stand-in: the IPv6 loopback)
+        exit.View = new(ExitNodeStatus.Up, IPAddress.IPv6Loopback, null);
+        exit.RaiseOverlayIpChanged(IPAddress.IPv6Loopback);
+        Assert.Equal(new IPEndPoint(IPAddress.IPv6Loopback, port).ToString(), f.Service.Status.Endpoint);
+    }
+
+    [Fact]
+    public async Task Exit_Node_Not_Up_Reports_Unavailable_With_Reason()
+    {
+        await using var f = new Fixture();
+        var exit = new FakeExit { View = new(ExitNodeStatus.Disabled, null, "no /dev/net/tun") };
+        exit.StartupTcs.SetResult();
+        await f.Service.AttachExitNode(exit.Source);
+
+        f.Service.UpdateConfig(enabled: true, port: FreePort(), username: "proxyuser", password: Password);
+        var st = f.Service.Status;
+        Assert.Equal(ProxyStatus.Unavailable, st.State);
+        Assert.Null(st.Endpoint);
+        Assert.Contains("no /dev/net/tun", st.Reason);
+    }
+
+    [Fact]
+    public async Task Bind_Failure_Is_Unavailable_Not_Fatal()
+    {
+        await using var f = new Fixture();
+        var exit = new FakeExit();
+        exit.StartupTcs.SetResult();
+        await f.Service.AttachExitNode(exit.Source);
+
+        var blocker = new TcpListener(IPAddress.Loopback, 0);
+        blocker.Start();
+        try
+        {
+            var port = ((IPEndPoint)blocker.LocalEndpoint).Port;
+            f.Service.UpdateConfig(enabled: true, port: port, username: "proxyuser", password: Password);
+            var st = f.Service.Status;
+            Assert.Equal(ProxyStatus.Unavailable, st.State);
+            Assert.Contains("cannot bind", st.Reason);
+        }
+        finally
+        {
+            blocker.Stop();
+        }
+    }
+}
