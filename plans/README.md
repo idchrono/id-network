@@ -13,8 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-
-_None open._
+| [Server SOCKS5 Proxy on the Mesh IP (+ inbound source-IP anti-spoofing)](features/server-socks5-proxy.md) | SOCKS5 (CONNECT, user/pass, device allow-list, internet-only) on the server's mesh IP, managed from a new Proxy tab; plus `MeshNode` drops packets spoofing another node's overlay source | None (re-index GitNexus before editing — stale index) |
 
 ## Tasks
 

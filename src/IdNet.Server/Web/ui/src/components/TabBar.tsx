@@ -5,6 +5,7 @@ const TABS: { id: TabId; label: string }[] = [
     { id: "devices", label: "Devices" },
     { id: "backups", label: "Backups" },
     { id: "downloads", label: "Downloads" },
+    { id: "proxy", label: "Proxy" },
     { id: "logs", label: "Logs" },
 ];
 

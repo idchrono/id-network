@@ -203,6 +203,7 @@ int Serve(string[] a)
     // pubkey matches, MAC verifies against the network PSK. Stealth is per-network (the shared PSK), so no per-client
     // boxes to maintain. Revoking one evicts its live session (R7); the next (re)register is refused as revoked.
     IdNet.Server.EmbeddedExitNode? exitNode = null; // assigned by the launch below
+    IdNet.Server.Proxy.ProxyService? proxy = null;  // constructed after the exit node launches; disposed before it
 
     var server = new CoordinationServer(network, tcp, udp,
         diag: verbose ? m => ServerLog.Info($"[diag] {m}") : null, // untouched — still IDNET_VERBOSE-gated; lifecycle/fault lines moved to the always-on channel below (incident 2026-10-20)
@@ -285,6 +286,34 @@ int Serve(string[] a)
             ? $"backups  : every {bcfg.IntervalHours} h, keep {bcfg.Keep} → {backups.BackupDirectory}  (a full credential dump — managed in the web ui)"
             : $"backups  : off   (managed in the web ui)");
 
+        // --web [PORT] wins; else the env var IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787).
+        int? webPort = GetPortFlag(a, "--web");
+        if (webPort is null && IsTruthyEnv("IDNET_WEB"))
+        {
+            webPort = EnvInt("IDNET_WEB_PORT", 8787);
+        }
+
+        // SOCKS5 proxy on the mesh IP (plan server-socks5-proxy): constructed whether or not --web is on — proxy.json alone
+        // decides whether it listens, so a configured proxy comes back at boot. It binds ONLY the embedded exit node's
+        // overlay IP: once Startup settles (Up + enabled), and again on every OverlayIpChanged. Never fatal — a failed
+        // bind is logged and shown in its status; coordination is untouched.
+        proxy = new IdNet.Server.Proxy.ProxyService(dataDir, server.SnapshotMembers, clients, publicAddress,
+            reservedPorts: new[] { server.TcpPort, server.UdpPort, webPort, dlPort }.OfType<int>(),
+            log: (level, message) =>
+            {
+                switch (level)
+                {
+                    case LogLevel.Info: ServerLog.Info(message); break;
+                    case LogLevel.Warn: ServerLog.Warn(message); break;
+                    default: ServerLog.Error(message); break;
+                }
+            });
+        _ = proxy.AttachExitNode(exitNode, cts.Token);
+        var pcfg = proxy.Config;
+        ServerLog.Info(pcfg.Enabled
+            ? $"proxy      : socks5 on the mesh ip, port {pcfg.Port} — binds once the exit node is up  (managed in the web ui)"
+            : "proxy      : off   (managed in the web ui)");
+
         // Public download endpoint (plan client-auto-update): the server's ONE public HTTP surface — a separate Kestrel app bound AnyIP
         // serving ONLY /downloads/* so no admin route can leak onto it. Disabled by default for manual runs; installer-managed units set
         // IDNET_DL=1 (+ port/dir). Artifacts live OUTSIDE <data> (backups tar the whole data dir — plan client-auto-update). The
@@ -294,13 +323,7 @@ int Serve(string[] a)
         // 127.0.0.1 — it must never bind a public or mesh interface; admin access from outside goes through ssh -L.
         // The server itself is the live INetworkRegistry; the admin side is the data-dir clients.json store — clients
         // are added and revoked ONLY here (plan SPLIT).
-        // --web [PORT] wins; else the env var IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787).
-        int? webPort = GetPortFlag(a, "--web");
-        if (webPort is null && IsTruthyEnv("IDNET_WEB"))
-        {
-            webPort = EnvInt("IDNET_WEB_PORT", 8787);
-        }
-
+        // --web [PORT] / IDNET_WEB were resolved above with the proxy wiring (its port check refuses the web port).
         if (webPort is int wp)
         {
             try
@@ -321,7 +344,7 @@ int Serve(string[] a)
                 web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, Downloads: dlState?.Current, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
-                    Exit: exitNode?.State));
+                    Exit: exitNode?.State, Proxy: proxy));
                 web.Start();
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {token}"); // the admin token lands in <data>/logs too — accepted trade-off, same reasoning as "psk in use" above.
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -413,6 +436,7 @@ int Serve(string[] a)
     }
     finally
     {
+        proxy?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // its listener sits on the exit node's overlay IP — close it (and its relays) before the node goes
         exitNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // the exit leaves the mesh first (server still up → clean PeerLeft), then the rest
         downloads?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();

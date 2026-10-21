@@ -17,7 +17,7 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
   const drops = st?.drops || [];
 
   const lossOf = (c.drops || {}) as Record<string, number | undefined>;
-  const loss = [lossOf.noPeer, lossOf.noExit, lossOf.unroutable, lossOf.queueOverflow, lossOf.rxAuthFailed, lossOf.staleSessions, lossOf.accessBlocked].reduce<number>(
+  const loss = [lossOf.noPeer, lossOf.noExit, lossOf.unroutable, lossOf.queueOverflow, lossOf.rxAuthFailed, lossOf.staleSessions, lossOf.accessBlocked, lossOf.spoofedSource].reduce<number>(
     (a, b) => a + (b || 0),
     0,
   );

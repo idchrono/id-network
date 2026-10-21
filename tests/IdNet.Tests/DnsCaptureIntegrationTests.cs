@@ -217,7 +217,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, cts.Token, 8_000); // both gateways in the directory before any pick can resolve them
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped-observe-only"));
+        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped-observe-only", src: client.OverlayIp));
         var deadline = DateTime.UtcNow.AddSeconds(8);
         while (!col1.Has("unmapped-observe-only") && DateTime.UtcNow < deadline)
         {
@@ -228,11 +228,12 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         Assert.False(col2.Has("unmapped-observe-only"));                                                            // …and it leaked nowhere else
     }
 
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45; // version 4, IHL 5 (no options) — enough for MeshNode to read the destination
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }

@@ -9,7 +9,7 @@ export interface ExitTrafficStats {
 export interface ClientRow {
     clientId: string;
     name: string;
-    nodeIdHex?: string | null; // present on rows with a live session — exit-traffic labels resolve through it
+    nodeIdHex?: string | null; // the record's node key fingerprint — exit-traffic labels and the proxy allow-list key on it
     online?: boolean | null;
     overlayIp?: string | null;
     lastSeenUtc?: string | null;
@@ -123,4 +123,34 @@ export interface StagedArtifactResult {
     name: string;
     sha256: string;
     size: number;
+}
+
+// GET/PUT /api/proxy (plan server-socks5-proxy) — the SOCKS5 proxy on the server's mesh IP. The password is write-only:
+// responses carry `hasPassword`, never the secret. status.endpoint ("ip:port") only while listening, reason only while
+// unavailable (null-omitted otherwise); allowedDevices holds nodeIdHex values and only matters in "selected" mode.
+export interface ProxyStatus {
+    state: "listening" | "stopped" | "unavailable";
+    endpoint?: string | null;
+    reason?: string | null;
+    activeConnections: number;
+}
+
+export interface ProxySettings {
+    enabled: boolean;
+    port: number;
+    username?: string | null;
+    hasPassword: boolean;
+    allowMode: "all" | "selected";
+    allowedDevices: string[];
+    status: ProxyStatus;
+}
+
+// PUT /api/proxy body — partial: omitted fields keep the current values; `password` sets a new one.
+export interface ProxyUpdate {
+    enabled?: boolean;
+    port?: number;
+    username?: string;
+    password?: string;
+    allowMode?: "all" | "selected";
+    allowedDevices?: string[];
 }

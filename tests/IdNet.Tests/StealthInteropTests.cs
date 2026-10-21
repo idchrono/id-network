@@ -14,11 +14,12 @@ namespace IdNet.Tests;
 /// client enables it" — including multi-exit domain routing, where the zone rules must still steer sealed traffic.</summary>
 public class StealthInteropTests
 {
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45; // version 4, IHL 5
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }
@@ -112,11 +113,11 @@ public class StealthInteropTests
 
         // The plain peer initiates first: its plain HsInit is accepted by the stealth node, which mirrors the
         // peer's mode — a stealth-off node only parses boxes, it never seals, so its replies stay plain.
-        obsB.Write(FakeIpv4(a.OverlayIp, "plain-to-stealth"));
+        obsB.Write(FakeIpv4(a.OverlayIp, "plain-to-stealth", src: b.OverlayIp));
         await NextPayloadOrFailAsync(gotA, "plain-to-stealth", "plain peer -> stealth peer", diags);
 
         // The stealth peer's reply rides the established session in the mirrored (plain) mode and arrives too.
-        obsA.Write(FakeIpv4(b.OverlayIp, "stealth-to-plain"));
+        obsA.Write(FakeIpv4(b.OverlayIp, "stealth-to-plain", src: a.OverlayIp));
         await NextPayloadOrFailAsync(gotB, "stealth-to-plain", "stealth peer -> plain peer", diags);
     }
 }

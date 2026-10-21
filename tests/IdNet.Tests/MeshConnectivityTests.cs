@@ -10,11 +10,12 @@ public class MeshConnectivityTests
 {
     private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("mesh-connectivity-test-psk-01234");
 
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45;
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }
@@ -53,7 +54,7 @@ public class MeshConnectivityTests
 
         await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0);
 
-        obsA.Write(FakeIpv4(b.OverlayIp!, "hello-from-a"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "hello-from-a", src: a.OverlayIp));
 
         var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
         Assert.Equal("hello-from-a", System.Text.Encoding.UTF8.GetString(arrived[20..]));
@@ -79,7 +80,7 @@ public class MeshConnectivityTests
 
         await WaitUntilAsync(() => a.GetPeers().Any(p => p.NodeIdHex == b.NodeIdHex));
 
-        obsA.Write(FakeIpv4(b.OverlayIp!, "relay-test"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "relay-test", src: a.OverlayIp));
 
         var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
         Assert.Equal("relay-test", System.Text.Encoding.UTF8.GetString(arrived[20..]));
@@ -120,12 +121,12 @@ public class MeshConnectivityTests
 
         for (int attempt = 0; attempt < 5; attempt++)
         {
-            obsA.Write(FakeIpv4(b.OverlayIp!, "a-to-b"));
-            obsA.Write(FakeIpv4(c.OverlayIp!, "a-to-c"));
-            obsB.Write(FakeIpv4(a.OverlayIp!, "b-to-a"));
-            obsB.Write(FakeIpv4(c.OverlayIp!, "b-to-c"));
-            obsC.Write(FakeIpv4(a.OverlayIp!, "c-to-a"));
-            obsC.Write(FakeIpv4(b.OverlayIp!, "c-to-b"));
+            obsA.Write(FakeIpv4(b.OverlayIp!, "a-to-b", src: a.OverlayIp));
+            obsA.Write(FakeIpv4(c.OverlayIp!, "a-to-c", src: a.OverlayIp));
+            obsB.Write(FakeIpv4(a.OverlayIp!, "b-to-a", src: b.OverlayIp));
+            obsB.Write(FakeIpv4(c.OverlayIp!, "b-to-c", src: b.OverlayIp));
+            obsC.Write(FakeIpv4(a.OverlayIp!, "c-to-a", src: c.OverlayIp));
+            obsC.Write(FakeIpv4(b.OverlayIp!, "c-to-b", src: c.OverlayIp));
 
             try
             {
@@ -169,7 +170,7 @@ public class MeshConnectivityTests
 
         await WaitUntilAsync(() => a.GetPeers().Any(p => p.NodeIdHex == b.NodeIdHex));
 
-        obsA.Write(FakeIpv4(b.OverlayIp!, "welcome-newcomer"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "welcome-newcomer", src: a.OverlayIp));
 
         var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
         Assert.Equal("welcome-newcomer", System.Text.Encoding.UTF8.GetString(arrived[20..]));
@@ -198,11 +199,11 @@ public class MeshConnectivityTests
 
         await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0);
 
-        obsA.Write(FakeIpv4(b.OverlayIp!, "ping"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "ping", src: a.OverlayIp));
         var atB = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal("ping", System.Text.Encoding.UTF8.GetString(atB[20..]));
 
-        obsB.Write(FakeIpv4(a.OverlayIp!, "pong"));
+        obsB.Write(FakeIpv4(a.OverlayIp!, "pong", src: b.OverlayIp));
         var atA = await receivedByA.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal("pong", System.Text.Encoding.UTF8.GetString(atA[20..]));
     }
@@ -228,7 +229,7 @@ public class MeshConnectivityTests
         await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0);
 
         var largePayload = new string('X', 1200);
-        obsA.Write(FakeIpv4(b.OverlayIp!, largePayload));
+        obsA.Write(FakeIpv4(b.OverlayIp!, largePayload, src: a.OverlayIp));
 
         var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
         Assert.Equal(largePayload, System.Text.Encoding.UTF8.GetString(arrived[20..]));
@@ -264,7 +265,7 @@ public class MeshConnectivityTests
         // Endpoint must be learned (directory/WhoAmI) even though A never sends raw — otherwise the relay path has nothing to target.
         await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0);
 
-        obsA.Write(FakeIpv4(b.OverlayIp!, "relay-despite-known-endpoint"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "relay-despite-known-endpoint", src: a.OverlayIp));
 
         var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
         Assert.Equal("relay-despite-known-endpoint", System.Text.Encoding.UTF8.GetString(arrived[20..]));

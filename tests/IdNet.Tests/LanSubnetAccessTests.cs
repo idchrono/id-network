@@ -18,11 +18,12 @@ public class LanSubnetAccessTests
     private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("lan-access-psk-0123456789abcdef");
 
     /// <summary>A minimal IPv4 header (enough for MeshNode to read the destination) carrying a payload.</summary>
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45; // version 4, IHL 5 (no options)
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }
@@ -204,7 +205,7 @@ public class LanSubnetAccessTests
         // The directory carries the advertisement (normalized) before any traffic is sent.
         await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway && (p.LanSubnets ?? []).Contains("192.168.50.0/24")));
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("192.168.50.7"), "lan-nas")); // a host inside the declared LAN...
+        obsC.Write(FakeIpv4(IPAddress.Parse("192.168.50.7"), "lan-nas", src: client.OverlayIp)); // a host inside the declared LAN...
         var deadline = DateTime.UtcNow.AddSeconds(8);
         while (DateTime.UtcNow < deadline && !col.Has("lan-nas"))
         {
@@ -213,7 +214,7 @@ public class LanSubnetAccessTests
 
         Assert.True(col.Has("lan-nas")); // ...arrives on the gateway's TUN — it is the only node that can reach it
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "plain-internet")); // unmapped traffic still follows today's order (the single advertised exit)
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "plain-internet", src: client.OverlayIp)); // unmapped traffic still follows today's order (the single advertised exit)
         deadline = DateTime.UtcNow.AddSeconds(8);
         while (DateTime.UtcNow < deadline && !col.Has("plain-internet"))
         {
@@ -256,13 +257,13 @@ public class LanSubnetAccessTests
             return false;
         }
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("192.168.50.7"), "to-gw-one-lan")); // inside gw-ONE's LAN — the advertisement beats the selection...
+        obsC.Write(FakeIpv4(IPAddress.Parse("192.168.50.7"), "to-gw-one-lan", src: client.OverlayIp)); // inside gw-ONE's LAN — the advertisement beats the selection...
         Assert.True(await AwaitMarkerAsync(col1, "to-gw-one-lan"));
-        obsC.Write(FakeIpv4(IPAddress.Parse("10.10.5.9"), "deep-subnet"));      // ...and longest prefix wins inside gw-two's own claims (/24 over /16 — same advertiser here)
+        obsC.Write(FakeIpv4(IPAddress.Parse("10.10.5.9"), "deep-subnet", src: client.OverlayIp));      // ...and longest prefix wins inside gw-two's own claims (/24 over /16 — same advertiser here)
         Assert.True(await AwaitMarkerAsync(col2, "deep-subnet"));
-        obsC.Write(FakeIpv4(IPAddress.Parse("10.10.7.7"), "shallow-subnet"));   // only gw-two's /16 matches → still its LAN
+        obsC.Write(FakeIpv4(IPAddress.Parse("10.10.7.7"), "shallow-subnet", src: client.OverlayIp));   // only gw-two's /16 matches → still its LAN
         Assert.True(await AwaitMarkerAsync(col2, "shallow-subnet"));
-        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "unmapped-internet"));  // nothing advertised claims it → the selection (gw-two) as before this feature
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "unmapped-internet", src: client.OverlayIp));  // nothing advertised claims it → the selection (gw-two) as before this feature
         Assert.True(await AwaitMarkerAsync(col2, "unmapped-internet"));
 
         Assert.False(col1.Has("deep-subnet") || col1.Has("shallow-subnet") || col1.Has("unmapped-internet")); // gw-one never wins on a destination it did not advertise
@@ -305,13 +306,13 @@ public class LanSubnetAccessTests
         }
 
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2 && (client.GetPeers().First(p => p.NodeIdHex == gw2.NodeIdHex).LanSubnets ?? []).Contains("10.10.0.0/16"));
-        obsC.Write(FakeIpv4(IPAddress.Parse("10.10.9.9"), "while-alive")); // the live advertiser wins over the selection...
+        obsC.Write(FakeIpv4(IPAddress.Parse("10.10.9.9"), "while-alive", src: client.OverlayIp)); // the live advertiser wins over the selection...
         Assert.True(await AwaitMarkerAsync(col2, "while-alive"));
 
         await gw2.DisposeAsync(); tunGw2.Dispose(); obsGw2.Dispose(); // ...then it dies: its advertisement leaves the directory with it.
         await WaitUntilAsync(() => !client.GetPeers().Any(p => p.NodeIdHex == gw2.NodeIdHex));
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("10.10.9.9"), "after-death")); // no live claimant anymore → today's order: the selection
+        obsC.Write(FakeIpv4(IPAddress.Parse("10.10.9.9"), "after-death", src: client.OverlayIp)); // no live claimant anymore → today's order: the selection
         Assert.True(await AwaitMarkerAsync(col1, "after-death"));
     }
 }

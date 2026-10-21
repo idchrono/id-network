@@ -16,11 +16,12 @@ public class MeshStatsTests
     private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("test-mesh-stats-psk-0123456789ab");
 
     /// <summary>A minimal IPv4 header (enough for MeshNode to read the destination) carrying a payload.</summary>
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45; // version 4, IHL 5 (no options)
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }
@@ -59,9 +60,9 @@ public class MeshStatsTests
         await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 8_000);
 
         // three packets, 10/20/30 payload bytes -> 30/40/50 IP bytes each
-        obsA.Write(FakeIpv4(b.OverlayIp!, "0123456789"));
-        obsA.Write(FakeIpv4(b.OverlayIp!, "01234567890123456789"));
-        obsA.Write(FakeIpv4(b.OverlayIp!, "012345678901234567890123456789"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "0123456789", src: a.OverlayIp));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "01234567890123456789", src: a.OverlayIp));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "012345678901234567890123456789", src: a.OverlayIp));
         await WaitUntilAsync(() => { lock (gate) { return got.Count >= 3; } }, 8_000);
 
         var ta = a.GetTrafficStats();
@@ -89,10 +90,10 @@ public class MeshStatsTests
         await b.StartAsync(cts.Token);
 
         // A (split): an overlay IP nobody holds -> noPeer; a foreign IP is not tunneled in split mode -> unroutable.
-        obsA.Write(FakeIpv4(IPAddress.Parse("100.64.99.99"), "x"));
-        obsA.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "x"));
+        obsA.Write(FakeIpv4(IPAddress.Parse("100.64.99.99"), "x", src: a.OverlayIp));
+        obsA.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "x", src: a.OverlayIp));
         // B (full tunnel, no exit node advertised): a foreign IP has no exit -> noExit.
-        obsB.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "x"));
+        obsB.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "x", src: b.OverlayIp));
 
         await WaitUntilAsync(
             () => a.GetTrafficStats().DropNoPeer >= 1 && a.GetTrafficStats().DropUnroutable >= 1
@@ -126,7 +127,7 @@ public class MeshStatsTests
         await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 8_000);
 
         // One real packet establishes the A->B session; afterwards the link sits idle and only sweeps run.
-        obsA.Write(FakeIpv4(b.OverlayIp!, "idle"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "idle", src: a.OverlayIp));
         await WaitUntilAsync(() => { lock (gate) { return got.Count >= 1; } }, 8_000);
         await Task.Delay(1_000, cts.Token); // let the sweeps start exchanging probes
 
@@ -138,7 +139,7 @@ public class MeshStatsTests
         Assert.True(sent < 100_000, $"A sent {sent} bytes in 500 ms on an idle link — the keepalive echo loop is back");
 
         // The session must still be live after the probing: a second packet crosses the mesh.
-        obsA.Write(FakeIpv4(b.OverlayIp!, "still-alive"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "still-alive", src: a.OverlayIp));
         await WaitUntilAsync(() => { lock (gate) { return got.Contains("still-alive"); } }, 8_000);
     }
 

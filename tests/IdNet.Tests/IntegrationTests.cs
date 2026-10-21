@@ -21,11 +21,12 @@ public class IntegrationTests
     private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("test-mesh-psk-0123456789abcdef"); // fixed test secret (any length)
 
     /// <summary>A minimal IPv4 header (enough for MeshNode to read the destination) carrying a payload.</summary>
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45; // version 4, IHL 5 (no options)
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }
@@ -91,7 +92,7 @@ public class IntegrationTests
 
         // Inject an IP packet into A's TUN destined for B's overlay address.
         var payload = "ping-over-mesh";
-        obsA.Write(FakeIpv4(b.OverlayIp!, payload));
+        obsA.Write(FakeIpv4(b.OverlayIp!, payload, src: a.OverlayIp));
 
         var arrived = await gotB.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal(payload, System.Text.Encoding.UTF8.GetString(arrived[20..])); // same bytes survived encrypt->relay/direct->decrypt
@@ -117,11 +118,11 @@ public class IntegrationTests
         await b.StartAsync(cts.Token);
         await WaitUntilAsync(() => a.HasGateway && a.GetEndpointsFor(b.NodeIdHex).Count > 0, 8_000);
 
-        obsA.Write(FakeIpv4(IPAddress.Parse("9.9.9.9"), "not-dns-must-be-dropped")); // external but NOT on the dns list
+        obsA.Write(FakeIpv4(IPAddress.Parse("9.9.9.9"), "not-dns-must-be-dropped", src: a.OverlayIp)); // external but NOT on the dns list
         using var quiet = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => arrived.Reader.WaitToReadAsync(quiet.Token).AsTask()); // the channel must stay silent — the packet was dropped
 
-        obsA.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "dns-query-over-tunnel"));
+        obsA.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "dns-query-over-tunnel", src: a.OverlayIp));
         using var readTok = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         await arrived.Reader.WaitToReadAsync(readTok.Token);
         var got = await arrived.Reader.ReadAsync();
@@ -538,7 +539,7 @@ public class IntegrationTests
         await b1.StartAsync(cts.Token);
 
         // Establish the session: one packet must arrive at B's first incarnation.
-        obsA.Write(FakeIpv4(b1.OverlayIp!, "pre-restart"));
+        obsA.Write(FakeIpv4(b1.OverlayIp!, "pre-restart", src: a.OverlayIp));
         Assert.Equal("pre-restart", await first.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token)); // arrival still asserted exactly — ceiling only, for starvation
 
         // Restart B while b1 is still registered: the server rebinds the member to the new connection, so no PeerLeft
@@ -556,7 +557,7 @@ public class IntegrationTests
         var deadline = DateTime.UtcNow.AddSeconds(30); // stale teardown (~2 s) + re-handshake, with generous headroom for full-suite CPU starvation (recovery itself is still asserted below)
         for (int i = 0; got is null && DateTime.UtcNow < deadline; i++)
         {
-            obsA.Write(FakeIpv4(b2.OverlayIp!, $"recover-{i}"));
+            obsA.Write(FakeIpv4(b2.OverlayIp!, $"recover-{i}", src: a.OverlayIp));
             try { got = await recovered.Task.WaitAsync(TimeSpan.FromMilliseconds(300), cts.Token); } catch (TimeoutException) { }
         }
 
@@ -589,7 +590,7 @@ public class IntegrationTests
 
         // A non-mesh destination must be encrypted toward the advertised gateway and surface on its TUN for NAT egress —
         // even though every endpoint here is loopback (direct sends are skipped in favor of relay).
-        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "egress-via-exit"));
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "egress-via-exit", src: client.OverlayIp));
 
         var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
@@ -653,13 +654,13 @@ public class IntegrationTests
             return null;
         }
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "mapped-ru")); // rule r-ru -> gw2, NOT the default
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "mapped-ru", src: client.OverlayIp)); // rule r-ru -> gw2, NOT the default
         Assert.Equal("mapped-ru", await AwaitMarkerAsync(col2, "mapped-ru"));
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.35"), "dead-rule")); // r-dead's gateway is gone -> falls through to the default gw1
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.35"), "dead-rule", src: client.OverlayIp)); // r-dead's gateway is gone -> falls through to the default gw1
         Assert.Equal("dead-rule", await AwaitMarkerAsync(col1, "dead-rule"));
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped"));    // no rule matches at all -> the default gw1
+        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped", src: client.OverlayIp));    // no rule matches at all -> the default gw1
         Assert.Equal("unmapped", await AwaitMarkerAsync(col1, "unmapped"));
 
         // And none of it leaked to the wrong gateway:
@@ -720,13 +721,13 @@ public class IntegrationTests
             return false;
         }
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "mapped-ru"));   // rule → gw2 beats the selection
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "mapped-ru", src: client.OverlayIp));   // rule → gw2 beats the selection
         Assert.True(await AwaitMarkerAsync(col2, "mapped-ru"));
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.35"), "dead-rule"));   // dead rule gateway → the selection
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.35"), "dead-rule", src: client.OverlayIp));   // dead rule gateway → the selection
         Assert.True(await AwaitMarkerAsync(col1, "dead-rule"));
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.36"), "stray-local")); // "local" never advertises (stray packet) → the selection
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.36"), "stray-local", src: client.OverlayIp)); // "local" never advertises (stray packet) → the selection
         Assert.True(await AwaitMarkerAsync(col1, "stray-local"));
-        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped"));      // no rule at all → the selection
+        obsC.Write(FakeIpv4(IPAddress.Parse("203.0.113.9"), "unmapped", src: client.OverlayIp));      // no rule at all → the selection
         Assert.True(await AwaitMarkerAsync(col1, "unmapped"));
 
         Assert.False(col1.Has("mapped-ru"));
@@ -771,7 +772,7 @@ public class IntegrationTests
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, timeoutMs: 8_000);
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "legacy-ru"));
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "legacy-ru", src: client.OverlayIp));
         var deadline = DateTime.UtcNow.AddSeconds(8);
         while (DateTime.UtcNow < deadline && !col1.Has("legacy-ru"))
         {
@@ -805,7 +806,7 @@ public class IntegrationTests
         await WaitUntilAsync(() => client.HasGateway, 20_000);
         Assert.True(client.HasGateway);
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "stealth-egress-via-exit"));
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "stealth-egress-via-exit", src: client.OverlayIp));
         var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token); // sealed handshake + relayed egress — ceiling only; payload equality below unchanged
         Assert.Equal("stealth-egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
@@ -830,7 +831,7 @@ public class IntegrationTests
         await client.StartAsync(cts.Token);
         Assert.True(client.HasGateway);
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "plain-egress-via-exit"));
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "plain-egress-via-exit", src: client.OverlayIp));
         var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal("plain-egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
@@ -857,7 +858,7 @@ public class IntegrationTests
         await client.StartAsync(cts.Token);
         Assert.True(client.HasGateway);
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "stealth-client-to-plain-exit"));
+        obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "stealth-client-to-plain-exit", src: client.OverlayIp));
         var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal("stealth-client-to-plain-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
@@ -904,7 +905,7 @@ public class IntegrationTests
             await client.StartAsync(cts.Token);
             Assert.True(client.HasGateway); // the embedded exit's directory entry (the gateway role) reached the client
 
-            obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "embedded-exit-egress"));
+            obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "embedded-exit-egress", src: client.OverlayIp));
             var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
             Assert.Equal("embedded-exit-egress", System.Text.Encoding.UTF8.GetString(arrived[20..])); // non-mesh egress left through the embedded exit
         }

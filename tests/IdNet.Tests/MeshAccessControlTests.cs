@@ -14,23 +14,25 @@ public class MeshAccessControlTests
     private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("access-control-test-psk-01234567");
 
     // A 20-byte IPv4 header (IHL=5) with the destination at offset 16; payload starts at byte 20.
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45;
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }
 
     // A TCP/UDP packet with a destination port: proto at byte 9, ports in the transport header (bytes 20-23 for IHL=5),
     // then an identifying payload from byte 24 on.
-    private static byte[] FakeTransport(IPAddress dst, int proto, ushort srcPort, ushort dstPort, string payload)
+    private static byte[] FakeTransport(IPAddress dst, int proto, ushort srcPort, ushort dstPort, string payload, IPAddress? src = null)
     {
         var pkt = new byte[24 + payload.Length];
         pkt[0] = 0x45;
         pkt[9] = (byte)proto;
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         pkt[20] = (byte)(srcPort >> 8); pkt[21] = (byte)srcPort;
         pkt[22] = (byte)(dstPort >> 8); pkt[23] = (byte)dstPort;
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(24));
@@ -210,14 +212,14 @@ public class MeshAccessControlTests
         await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0);
 
         // Baseline: no rules — the packet arrives.
-        obsA.Write(FakeIpv4(b.OverlayIp!, "baseline"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "baseline", src: a.OverlayIp));
         await WaitUntilAsync(() => receivedByB.TryDequeue(out var got) && got == "baseline");
         Assert.Equal(0, a.GetTrafficStats().DropAccessBlocked);
 
         // Now block B wholesale — the very next packet must die silently (no ICMP back: obsA never sees anything).
         policy.SetRules([new PeerAccessRule("r1", b.NodeIdHex, PeerAccessAction.Block)]);
         var before = a.GetTrafficStats().DropAccessBlocked;
-        obsA.Write(FakeIpv4(b.OverlayIp!, "blocked"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "blocked", src: a.OverlayIp));
 
         await Task.Delay(700); // generous: an allowed packet lands in well under this on loopback
         Assert.False(receivedByB.TryDequeue(out var leaked) && leaked == "blocked", "a blocked packet reached the peer");
@@ -225,7 +227,7 @@ public class MeshAccessControlTests
 
         // And unblocking (clearing the rule set) restores delivery without any reconnect.
         policy.SetRules(null);
-        obsA.Write(FakeIpv4(b.OverlayIp!, "after-unblock"));
+        obsA.Write(FakeIpv4(b.OverlayIp!, "after-unblock", src: a.OverlayIp));
         await WaitUntilAsync(() => receivedByB.TryDequeue(out var got2) && got2 == "after-unblock");
     }
 
@@ -264,14 +266,14 @@ public class MeshAccessControlTests
             new PeerAccessRule("r2", b.NodeIdHex, PeerAccessAction.Allow, [new PortRange(443, 443)]),
         ]);
 
-        obsA.Write(FakeTransport(b.OverlayIp!, proto: 6, srcPort: 50000, dstPort: 443, payload: "ok-443")); // allowed by the range rule
+        obsA.Write(FakeTransport(b.OverlayIp!, proto: 6, srcPort: 50000, dstPort: 443, payload: "ok-443", src: a.OverlayIp)); // allowed by the range rule
         await WaitUntilAsync(() => receivedByB.TryDequeue(out var got) && got == "ok-443");
 
-        obsA.Write(FakeTransport(b.OverlayIp!, proto: 6, srcPort: 50001, dstPort: 8080, payload: "blocked-8080")); // wildcard block
+        obsA.Write(FakeTransport(b.OverlayIp!, proto: 6, srcPort: 50001, dstPort: 8080, payload: "blocked-8080", src: a.OverlayIp)); // wildcard block
         await Task.Delay(700);
         Assert.False(receivedByB.TryDequeue(out var leaked) && leaked == "blocked-8080", "a blocked packet reached the peer");
 
-        obsA.Write(FakeIpv4(b.OverlayIp!, "portless")); // portless traffic: a range rule can't match it -> wildcard block applies
+        obsA.Write(FakeIpv4(b.OverlayIp!, "portless", src: a.OverlayIp)); // portless traffic: a range rule can't match it -> wildcard block applies
         await Task.Delay(700);
         Assert.Equal(2, a.GetTrafficStats().DropAccessBlocked);
     }

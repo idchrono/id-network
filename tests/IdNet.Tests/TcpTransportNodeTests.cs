@@ -19,11 +19,12 @@ public class TcpTransportNodeTests
     private static MeshNode.Options Tcp(MeshNode.Options o) => o with { Transport = DataTransport.Tcp };
 
     /// <summary>A minimal IPv4 header (enough for MeshNode to read the destination) carrying a payload.</summary>
-    private static byte[] FakeIpv4(IPAddress dst, string payload)
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
         var pkt = new byte[20 + payload.Length];
         pkt[0] = 0x45;
         dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4)); // the sending node's own overlay IP: receivers drop sources the sending peer may not use (InboundSourcePolicy)
         System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
         return pkt;
     }
@@ -42,7 +43,10 @@ public class TcpTransportNodeTests
             _ = Observer.RunAsync((pkt, len, _) => { _arrived.Writer.TryWrite(System.Text.Encoding.UTF8.GetString(pkt, 20, len - 20)); return ValueTask.CompletedTask; }, ct);
         }
 
-        public void Inject(IPAddress dst, string payload) => Observer.Write(FakeIpv4(dst, payload));
+        /// <summary>The node on this wire — injected packets carry its overlay IP as their source, like a real app's.</summary>
+        public MeshNode? Node { get; set; }
+
+        public void Inject(IPAddress dst, string payload) => Observer.Write(FakeIpv4(dst, payload, Node?.OverlayIp));
 
         /// <summary>True once <paramref name="marker"/> surfaced on this TUN within <paramref name="timeout"/>.</summary>
         public async Task<bool> SawAsync(string marker, TimeSpan timeout)
@@ -94,7 +98,9 @@ public class TcpTransportNodeTests
         var wa = new Wire(ct);
         var wb = new Wire(ct);
         await using var a = fx.Node(wa.NodeSide, with: withA);
+        wa.Node = a;
         await using var b = fx.Node(wb.NodeSide, with: withB);
+        wb.Node = b;
         await a.StartAsync(ct);
         await b.StartAsync(ct);
         // The directory propagation across both nodes can exceed the helper's 5 s default under full-suite parallel load — let it use a generous slice of each test's own ct instead.
@@ -211,7 +217,9 @@ public class TcpTransportNodeTests
         var wa = new Wire(cts.Token);
         var wb = new Wire(cts.Token);
         await using var a = fx1.Node(wa.NodeSide, with: Tcp); // nodes dial fixed ports, so they survive the restart
+        wa.Node = a;
         await using var b = fx1.Node(wb.NodeSide, with: Tcp);
+        wb.Node = b;
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
         await DeliverAsync(wa, b, wb, "before-restart");
@@ -236,7 +244,9 @@ public class TcpTransportNodeTests
         var wa = new Wire(cts.Token);
         var wb = new Wire(cts.Token);
         await using var a = fx.Node(wa.NodeSide, with: o => o with { Transport = DataTransport.Tcp, Diag = m => { if (m.Contains("tcp data-link up")) { Interlocked.Increment(ref ups); } } });
+        wa.Node = a;
         await using var b = fx.Node(wb.NodeSide, with: Tcp);
+        wb.Node = b;
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
         await DeliverAsync(wa, b, wb, "before-reconnect");
@@ -259,10 +269,12 @@ public class TcpTransportNodeTests
 
         var wg = new Wire(cts.Token);
         await using var gateway = fx.Node(wg.NodeSide, with: o => o with { AdvertiseGateway = true, Transport = DataTransport.Tcp });
+        wg.Node = gateway;
         await gateway.StartAsync(cts.Token);
 
         var wc = new Wire(cts.Token);
         await using var client = fx.Node(wc.NodeSide, with: o => o with { FullTunnel = true, Transport = DataTransport.Tcp });
+        wc.Node = client;
         await client.StartAsync(cts.Token);
         Assert.True(client.HasGateway);
 

@@ -78,7 +78,8 @@ internal static class ClientsEndpoints
                     ClientVersion: d?.ClientVersion ?? "",
                     Gateway: d?.Gateway ?? false,
                     ExitTraffic: exitTraffic.Count > 0 ? exitTraffic : null,
-                    Transport: d is { Online: true } ? d.Transport : null); // offline rows carry no transport (null-omitted)
+                    Transport: d is { Online: true } ? d.Transport : null, // offline rows carry no transport (null-omitted)
+                    NodeIdHex: r.NodeIdHex); // always present — the proxy tab's device checklist keys on it
             }).ToArray();
             return ApiResults.Ok(ctx, new { clients });
         });

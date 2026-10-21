@@ -58,6 +58,10 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 * [File logging + incident analysis](features/logging/file-logging.md) — shared async daily-rotated file sink (levels info/warn/error, canonical UTC `[ISO ms] [level] message` line format, 7-day retention, never blocks callers) wired into the desktop client (`AppLog`, `<config dir>/logs/idnet-YYYYMMDD.log`) and server (`ServerLog`, stdout mirror + `<data>/logs/server-YYYYMMDD.log`); per-side `GET /api/logs?from=&to=&level=&q=` query endpoints, SSE log frames `{line, level, tsUtc}`, the client's clickable ±50-line incident modal with a copy block and the admin UI Logs card
 
+## Feature: SOCKS5 proxy (`features/socks-proxy/`)
+
+* [SOCKS5 proxy on the mesh IP](features/socks-proxy/socks-proxy.md) — server-side SOCKS5 proxy bound to the embedded exit node's overlay IP (mesh-only), RFC 1928 CONNECT + RFC 1929 username/password, public-internet-only egress filter, per-device allow-list, PBKDF2 password hashing, connection limits and lockout, hot-reloaded config via `GET/PUT /api/proxy` and the admin UI Proxy tab; depends on inbound source-IP anti-spoofing for device-gate integrity
+
 ## Guides — deployment & usage (`guides/`)
 
 * [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH; the server IS the mesh's internet exit out of the box — embedded exit node, `ip_forward` persisted, VPS sizing), the target's root-or-passwordless-sudo pre-flight (the Fedora `NOPASSWD` fix), client join, verification, revocation, UDP vs TCP data-plane transport, backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)
