@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Client self-update & auto update
-description: How desktop + Android clients check for, verify and atomically install new builds — hashes from the authenticated control channel, manual Update button vs opt-in autoUpdate (default off); the tunnel comes back on every restart via the persisted desired connection state.
+description: How desktop + Android clients check for, verify and atomically install new builds — hashes from the authenticated control channel, manual Update button vs opt-in autoUpdate (default off); the tunnel comes back on every restart via the persisted desired connection state, which also self-heals transient connect failures within a process lifetime.
 tags: [client, updates, security]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-18T18:09:07Z }
+generated: { by: agent/opencode, at: 2026-10-21T14:35:00Z }
 sources:
   - id: service
     resource: src/IdNet.Client.Core/Updates/UpdateService.cs
@@ -42,6 +42,12 @@ sources:
   - id: ui-updates-card
     resource: src/IdNet.Client.Core/Web/ui/src/pages/updates/UpdatesCard.tsx
     title: The Updates page's card (own nav tab since plan web-ui-dns-updates-pages) — polls GET /api/update, refetches on the SSE "update" frame
+  - id: supervisor
+    resource: src/IdNet.Client.Core/App/DesktopApp.cs
+    title: Desired-state supervisor — generation-stamped retries of transient connect failures while desire stands (capped backoff via MeshNode.ReconnectBackoff), fatal-stop, budget-exhaustion hand-off from the in-session loop
+  - id: engine-failure
+    resource: src/IdNet.Client.Core/Tunnel/Engine.cs
+    title: ConnectFailureInfo(Reason, Fatal) + ConnectFailed — typed outcome per failed connect attempt; only "registration rejected by server:" is fatal
 ---
 
 # Purpose
@@ -80,9 +86,11 @@ The desktop web UI rides this too: every observable move of `UpdateService` stat
 
 # Restoring the connection across restarts
 
-The connection is no longer tied to the update path at all — it is **desired state**: whether the user last WANTED to be connected, and with which profile. `DesktopApp.RequestConnect(Profile)` persists it synchronously at request time (`ConnectionStateStore.MarkConnected`, file `~/.config/idnet/connection-state.json`, shape `{ "connectOnStart": false, "profileId": null }`, 0600 + atomic tmp+move like its sibling stores; corrupt/absent file → defaults) — deliberately independent of `Engine.SessionStarted`, so a connect that passes request validation but fails later during the handshake still counts as "wanted" and is retried on the next restart. An explicit disconnect clears it (`RequestDisconnect`), as does deleting the profile the desire names (deleting a different profile keeps the desire). A corrupt or absent file defaults to idle; the next save rewrites valid JSON over a corrupt file.
+The connection is no longer tied to the update path at all — it is **desired state**: whether the user last WANTED to be connected, and with which profile. `DesktopApp.RequestConnect(Profile)` persists it synchronously at request time (`ConnectionStateStore.MarkConnected`, file `~/.config/idnet/connection-state.json`, shape `{ "connectOnStart": false, "profileId": null }`, 0600 + atomic tmp+move like its sibling stores; corrupt/absent file → defaults) — deliberately independent of `Engine.SessionStarted`, so a connect that passes request validation but fails later during the handshake still counts as "wanted" — kept alive by retries within this process lifetime (below) and restored again on every restart. An explicit disconnect clears it (`RequestDisconnect`), as does deleting the profile the desire names (deleting a different profile keeps the desire). A corrupt or absent file defaults to idle; the next save rewrites valid JSON over a corrupt file.
 
-`ClientHost` calls `DesktopApp.TryRestoreConnection` once per start, which consumes the desire in interactive mode — crashes, OOM kills, reboots, external redeploys and self-update restarts alike, right before the web server starts so the UI's first state poll already shows connecting/connected. Unknown desired profile → cleared + logged, no connect. A failed connect request keeps the desire (retry on the next restart) and the process stays up ("staying up — fix it in the web ui"). Service mode (`--config`) never restores: its unit connects via its own config, and the update pipeline (install/restart) touches no flag whatsoever.
+`ClientHost` calls `DesktopApp.TryRestoreConnection` once per start, which consumes the desire in interactive mode — crashes, OOM kills, reboots, external redeploys and self-update restarts alike, right before the web server starts so the UI's first state poll already shows connecting/connected. Unknown desired profile → cleared + logged, no connect. A failed connect request keeps the desire (the supervisor below retries it while this process lives; a fresh start would restore again) and the process stays up ("staying up — fix it in the web ui"). Service mode (`--config`) never restores: its unit connects via its own config, and the update pipeline (install/restart) touches no flag whatsoever — but that `--config` connect marks this same desire when it passes validation, so a failure later during registration self-heals within lifetime through the very same supervisor.
+
+**Within-lifetime self-heal.** The desired state now heals itself while THIS process is alive too — transient failures no longer wait for the next restart. `DesktopApp` runs one long-lived, event-driven supervisor task (no busy polling) that keeps retrying as long as the persisted desire stands and failures are transient: it acts ONLY when the engine sits Idle AND not owned by an in-session auto-reconnect loop — so it never fights mid-budget re-establishment, taking over exactly where Engine's bounded loop gives up on budget exhaustion (`MeshNode.MaxReconnectAttempts` = 10 attempts) or was never armed at all (a first connect that failed). Retries pace with the same curve as in-session deaths (`2^(n−1)` s, cap 30 s — one policy paces every death), and each pending retry is stamped with a desire generation: any successful Connect request, explicit disconnect or deletion of the desired profile bumps it synchronously, so no backoff wait can outlive what the user last asked for. Only an explicit server-side rejection ("registration rejected by server:" — unknown/revoked client, key/MAC mismatch) classifies as fatal; that stops after one attempt per generation with its reason logged once (`desired connect will not retry (fatal): …`), while everything else — register silence past timeout, socket/DNS errors around dial/write/read, any other fault — retries until the desire stands no more. Each supervisor attempt logs `desired connect retry N after backoff — attempting`. The typed outcome rides Engine's new `ConnectFailed` event with a `(Reason, Fatal)` record; status-line wording stays byte-identical.
 
 **One-time transition** from the previous one-shot reconnect marker: a client deployed from an older build has no `connection-state.json` — after deploying the desired-state build the first restart (including the update that ships it) does not restore; the user reconnects once via the web UI and from then on every restart restores. A stale marker key left over in an old `update-settings.json` is ignored on load and dropped on the next save.
 

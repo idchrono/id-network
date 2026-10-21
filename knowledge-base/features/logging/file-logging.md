@@ -4,7 +4,7 @@ title: File logging + incident analysis (client & server)
 description: Shared async daily-rotated file sink with levels (info/warn/error, UTC line format), wired into the desktop client and the coordination server; per-side GET /api/logs query endpoints and web-UI tools — a clickable ±50-line incident window on the client, a timestamp-window log search in the admin UI.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-19T10:40:36Z }
+generated: { by: agent/opencode, at: 2026-10-21T14:35:00Z }
 sources:
   - id: loglevel
     resource: src/IdNet.Core/Logging/LogLevel.cs
@@ -29,7 +29,10 @@ sources:
     title: Server logger — stdout mirror + 500-entry ring + <data>/logs/server-YYYYMMDD.log sink
   - id: program-init
     resource: src/IdNet.Server/Program.cs
-    title: ServerLog.Initialize(dataDir) right after --data resolves; every former Console.WriteLine site now leveled
+    title: ServerLog.Initialize(dataDir) right after --data resolves; every former Console.WriteLine site now leveled; the always-on connection-lifecycle channel wired to ServerLog.Info/Warn/Error (default → Error), diag sink still IDNET_VERBOSE-gated
+  - id: coord-server-log
+    resource: src/IdNet.Core/Coordination/CoordinationServer.cs
+    title: Always-on leveled log channel — per-control-connection lifecycle lines (accept, close incl. `(never registered)`, first-frame-timeout close) + handler-fault Warn WITHOUT IDNET_VERBOSE; first control-frame read bounded by ctor timeout (null → 30 s, non-positive → no bound); `_diag` stays verbose-gated
   - id: client-api
     resource: src/IdNet.Client.Core/Web/StatsLogEndpoints.cs
     title: Client GET /api/logs — legacy {lines} vs filtered {entries:[{tsUtc,level,message}]} merged ring+files
@@ -98,8 +101,15 @@ protocol is untouched; Android stays buffer-only by design (plan file-logging-in
   stderr to stdout (the NetworkStore drift-warning callback → Warn, mesh-listener bind/rebind failures + web-ui/download-endpoint start
   failures → Error); merged journal output is unchanged in content. Lifecycle = Info; `[diag]` still rides the `--verbose` gate at Info; refusals/revocations and named failure paths are Warn/Error. Before
   `Initialize(dataDir)` (called right after `--data` resolves) calls mirror + buffer only; `Shutdown()` flushes last in teardown.
+* Per-control-connection lifecycle lines — the accept line (`tcp: connection from …`), the close line with its WHY-suffix
+  (`(never registered)` / `(data-link node=…)`), and a no-first-frame-within-Ns timeout close — plus handler-fault warnings now land at
+  Info/Warn **WITHOUT verbose** through an always-on leveled channel (plan startup-connect-self-heal task 03): the incident that motivated it
+  was undiagnosable precisely because every line sat behind a gate. The per-connection `_diag` telemetry stays behind `IDNET_VERBOSE=1`. Each
+  connection's first control-frame read is bounded by a constructor timeout (default **30 s**; non-positive = legacy unbounded) so an
+  accepted-but-silent client cannot hold the socket forever — later reads stay unbounded.
 * Files: `<data>/logs/server-YYYYMMDD.log`. Live ring ≤500 entries (`Recent()`, internal). **Accepted trade-off:** the startup banner —
   including `psk in use` and the admin token line — now also lands in the file, which is operator-owned on a loopback admin host.
+* **Deploy note**: set `IDNET_VERBOSE=1` on service units when debugging reachability/NAT issues — it turns on the `[diag]` per-frame telemetry (where frames actually went, relay counters); without verbose you see control connections come and go (and why) but not where their data-plane traffic flowed.
 
 ## Query endpoints (both sides)
 

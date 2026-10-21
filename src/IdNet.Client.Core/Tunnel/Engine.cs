@@ -166,6 +166,18 @@ public sealed class Engine
     /// <see cref="MeshNode.UpdateChanged"/>: null when idle or the server publishes no artifacts. Subscribers must marshal.</summary>
     public event Action<UpdateAnnouncement?>? UpdateChanged;
 
+    /// <summary>The typed outcome of a connect attempt that failed before reaching Connected — registration refused by the
+    /// server, register silence past its timeout, socket/DNS errors around dial/write/read or any other unexpected engine fault.
+    /// The status line already carries this exact text (it settles on "error: …") — <see cref="Fatal"/> is additive metadata for
+    /// higher layers deciding whether to retry while desire stands: false = transient blip worth retrying indefinitely; true = a
+    /// config/credential rejection where only fixing the profile helps.</summary>
+    public sealed record ConnectFailureInfo(string Reason, bool Fatal);
+
+    /// <summary>Raised exactly once per failed connect attempt — before the session tears down and its status line settles. Fires from
+    /// engine worker threads (subscribers must marshal). In-session auto-reconnect pumps run through the same failure paths, so a
+    /// re-establishment sequence emits one event per failed attempt.</summary>
+    public event Action<ConnectFailureInfo>? ConnectFailed;
+
     /// <summary>The active session's live traffic/loss counters (null when idle) — the stats sampler's tick source.</summary>
     public TrafficStats? Traffic
     {
@@ -270,6 +282,13 @@ public sealed class Engine
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
     public string Status { get; private set; } = "idle";
+
+    /// <summary>True while an in-session auto-reconnect loop owns re-establishment (armed by <see cref="ArmReconnect"/>, until its task exits) — including the brief Idle windows between attempts. Host layers with their own retry policy
+    /// (the desired-state supervisor, plan startup-connect-self-heal) must stand down for this whole lifetime: acting mid-budget would fight over the same death; they may take over only once it ends (budget exhausted or a user connect/disconnect/shutdown disarmed it), which fires one more <see cref="StateChanged"/> after this flag clears.</summary>
+    public bool AutoReconnectActive
+    {
+        get { lock (_gate) { return _reconCts is not null; } }
+    }
     public string? ProfileLabel => _session?.Params.ProfileLabel;
     public bool Stealth => _session?.Params.Stealth ?? false;
     public bool ExitNode => _session?.Params.ExitNode ?? false;
@@ -1102,7 +1121,7 @@ public sealed class Engine
             if (await Task.WhenAny(startTask, ipWait) == startTask && !ct.IsCancellationRequested && startTask.IsFaulted)
             {
                 var reason = FailureReason(startTask); // null when the fault was our own cancellation — a graceful stop, not an error
-                if (reason is not null) { await FailAsync(s, reason); return; }
+                if (reason is not null) { await FailConnectAsync(s, RootCause(startTask), reason); return; }
             }
 
             var ip = ct.IsCancellationRequested ? null : await ipWait;
@@ -1113,7 +1132,8 @@ public sealed class Engine
 
             if (ip is null)
             {
-                await FailAsync(s, "timed out waiting for an overlay IP from the server (check the config's PSK/client id against the server's web ui — revoked or unknown clients are refused)");
+                // Registration still hanging at the deadline — same family as register silence: no exception exists to classify, so it is transient by definition.
+                await FailConnectAsync(s, null, "timed out waiting for an overlay IP from the server (check the config's PSK/client id against the server's web ui — revoked or unknown clients are refused)");
                 return;
             }
 
@@ -1270,7 +1290,7 @@ public sealed class Engine
             if (!ct.IsCancellationRequested)
             {
                 AppLog.Add($"ERROR: {ex}");
-                await FailAsync(s, ex.Message);
+                await FailConnectAsync(s, ex, ex.Message); // same classification as the registration-fault path — no silent failure route left in Engine
                 return;
             }
         }
@@ -1288,6 +1308,26 @@ public sealed class Engine
     /// exception was our own cancellation.</summary>
     private static string? FailureReason(Task startTask) =>
         startTask.Exception?.Flatten().InnerExceptions.FirstOrDefault(e => e is not OperationCanceledException)?.Message;
+
+    /// <summary>The root exception of a faulted StartAsync task — the first inner that is not our own cancellation, mirroring
+    /// <see cref="FailureReason"/> which keeps only its message. Null when every inner was a cancellation.</summary>
+    private static Exception? RootCause(Task startTask) =>
+        startTask.Exception?.Flatten().InnerExceptions.FirstOrDefault(e => e is not OperationCanceledException);
+
+    /// <summary>Fires the typed connect-failure outcome and then runs today's FailAsync unchanged — status line wording stays
+    /// byte-identical; classification rides along as additive metadata only.</summary>
+    private async Task FailConnectAsync(Session s, Exception? rootCause, string reasonText)
+    {
+        ConnectFailed?.Invoke(new ConnectFailureInfo(reasonText, IsFatalConnectFailure(rootCause)));
+        await FailAsync(s, reasonText);
+    }
+
+    /// <summary>The one fatal class: an explicit server-side rejection ("registration rejected by server:" — unknown/revoked client,
+    /// key or MAC mismatch). Nothing about the network can change that until config or credentials are fixed. Everything else is a
+    /// transient blip worth retrying while desire stands: register silence (TimeoutException), socket/DNS errors around dial/write/read
+    /// (SocketException / IOException / resolve failures) and any other unexpected fault.</summary>
+    private static bool IsFatalConnectFailure(Exception? e) =>
+        e is InvalidOperationException { Message: var m } && m.StartsWith("registration rejected by server:", StringComparison.Ordinal);
 
     /// <summary>Registration/connect failure: tear everything down and surface the error in the status line.</summary>
     private async Task FailAsync(Session s, string message)
@@ -1406,13 +1446,11 @@ public sealed class Engine
         }
         finally
         {
-            lock (_gate)
+            bool ownedIt; lock (_gate) { ownedIt = ReferenceEquals(_reconCts, cts); if (ownedIt) { _reconCts = null; } } // a superseding user connect already took the slot out from under us
+            if (ownedIt)
             {
-                if (ReferenceEquals(_reconCts, cts))
-                {
-                    _reconCts = null;
-                }
-            } // a superseding user connect already took the slot out from under us
+                FireStateChanged(); // plan startup-connect-self-heal: loop end is itself news for host layers — on budget exhaustion they take over HERE. The earlier Idle transition fired while AutoReconnectActive was still set, so their wake-up stood down then and must be woken again now that it has cleared; a superseded exit fires nothing new
+            }
         }
     }
 
