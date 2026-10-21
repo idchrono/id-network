@@ -156,7 +156,9 @@ public sealed class IdNetVpnService : VpnService
             builder.SetSession("idnet")
                 .AddAddress($"{ip}", 16)
                 .AddRoute("100.64.0.0", 16);
-            if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0).SetBlocking(true);
+            // The fd is non-blocking by default on Android: the first empty read returns EAGAIN/EOF and kills the pump within milliseconds of Establish — every mesh-only connect died this way ("netd wiring race" was never a race, it was this). Blocking mode must be set for ALL sessions; AndroidTun's reader assumes blocking reads.
+            builder.SetBlocking(true);
+            if (cfg.FullTunnel) builder.AddRoute("0.0.0.0", 0); // capture everything else too
             AddLocalSubnetBypass(builder, cfg);
 
             // direct-doh (plan dns-two-mode-unification): the phone's DNS is OURS to answer — 127.0.0.1 as the platform
