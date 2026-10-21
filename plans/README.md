@@ -24,6 +24,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
+| [Startup connect self-heal + server connection traceability](bugs/startup-connect-self-heal-and-server-conn-trace.md) | Desired-state supervisor retries transient start-up/manual/service-mode connect failures with capped backoff (stops on fatal rejection/disconnect); server gains catch-all warn log, always-on Info-level connection lifecycle lines and a 30 s first-frame timeout; deploy adds IDNET_VERBOSE=1 to the VPS unit | None |
 
 ## Archive
 

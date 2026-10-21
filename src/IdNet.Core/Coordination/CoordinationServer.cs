@@ -3,6 +3,7 @@ using System.Net;
 using IdNet.Core;
 using IdNet.Core.Crypto;
 using IdNet.Core.Dns;
+using IdNet.Core.Logging;
 using IdNet.Core.Protocol;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -31,7 +32,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
-    private readonly Action<string>? _diag; // optional verbose sink (connection lifecycle, UDP counters) — null in tests
+    private readonly Action<string>? _diag; // optional VERBOSE sink (sniff decisions, UDP/data-link counters) — connection lifecycle lines moved to the always-on _log channel below; null in most tests
+    private readonly Action<LogLevel, string>? _log; // ALWAYS-ON leveled channel for per-connection lifecycle + handler faults: visible WITHOUT IDNET_VERBOSE. The 2026-10-20 incident (register accepted but never answered) left zero forensic trail because every line was verbose-gated — null in tests that don't inject one
+    private readonly TimeSpan _firstFrameTimeout; // bound on ONLY the first control-frame read of a connection: a client that accepts TCP and then sends nothing must not hold an open socket forever (same incident). Later reads stay unbounded, non-positive = legacy no-bound behaviour for opt-out
     // Per-client registration (plan SPLIT T2, revised): nodeIdHex -> the web-UI-minted record, or null
     // when the node is unknown. Wired by the host to ClientStore.FindByNodeId. Identity is the node key; the shared
     // network PSK proves authorization and drives stealth — so no per-client stealth boxes.
@@ -215,7 +218,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="enableDataLink">(plan tcp-data-transport) Accept TCP data-links: hand out a fresh
     /// <see cref="Registered.DataToken"/> per registration and honour <see cref="DataLinkHello"/>. false reproduces a
     /// server predating the feature (no token, hellos refused) — clients then stay on UDP.</param>
-    public CoordinationServer(HostedNetwork network, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, bool enableDataLink = true)
+    /// <param name="log">(plan startup-connect-self-heal task 03) ALWAYS-ON leveled channel for per-connection lifecycle lines and handler faults: visible WITHOUT IDNET_VERBOSE, unlike <paramref name="diag"/>. An incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink — null = silent (most tests).</param>
+    /// <param name="firstFrameTimeout">Bound on ONLY the first control-frame read of each connection: a client that accepts TCP and then sends nothing must not hold an open socket forever. Later reads keep their unbounded behaviour, and DataLinkHello connections are covered too since they also start with a frame. null (default) = 30 s; non-positive = no bound (legacy behaviour). Nullable because C# parameter defaults must be compile-time constants — same pattern as <paramref name="presenceTimeout"/>.</param>
+    public CoordinationServer(HostedNetwork network, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, bool enableDataLink = true, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null)
     {
         if (!NetworkInfo.IsSafeLabel(network.Id))
         {
@@ -223,6 +228,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         _diag = diag; // verbose per-connection / UDP diagnostics for the serve console
+        _log = log;   // always-on lifecycle/fault channel — see param docs for why it exists separately from _diag
+        _firstFrameTimeout = firstFrameTimeout ?? TimeSpan.FromSeconds(30); // null (default) = the 30 s bound; an explicit non-positive value opts out to legacy unbounded behaviour
         _clientLookup = clientLookup;
         _persistAssignedIp = persistAssignedIp;
         _endpointObserved = endpointObserved;
@@ -298,7 +305,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         bool firstFrame = true;      // a DataLinkHello is honoured only as the very first frame of a connection
         string? dataLinkNode = null; // set once this connection became a data-link (for the close diag)
         var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
-        _diag?.Invoke($"tcp: connection from {remote}");
+        Log(LogLevel.Info, $"tcp: connection from {remote}"); // always-on lifecycle line — NOT _diag: it must survive without IDNET_VERBOSE (incident 2026-10-20 left no forensic trail)
         try
         {
             // Sniffs the first frame: plain JSON or the stealth box (stealth is per-network — the shared PSK — not
@@ -306,7 +313,26 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             using var stream = (Stream)ControlCryptoStream.ForServer(client.GetStream(), [_net.Psk], diag: m => _diag?.Invoke($"{remote}: {m}"));
             while (!ct.IsCancellationRequested)
             {
-                var msg = await ControlFraming.ReadAsync(stream, ct).ConfigureAwait(false);
+                ControlMessage? msg;
+                if (firstFrame && _firstFrameTimeout > TimeSpan.Zero) // bound ONLY the first read — a silent client must not hold an open socket forever (incident 2026-10-20); later reads stay unbounded, non-positive = legacy opt-out. DataLinkHello connections are covered too: they also start with a frame
+                {
+                    using var frameCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    frameCts.CancelAfter(_firstFrameTimeout);
+                    try
+                    {
+                        msg = await ControlFraming.ReadAsync(stream, frameCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested && frameCts.IsCancellationRequested) // the bound fired — not a server shutdown: report and close instead of dying in the silent OCE swallow below. A parent cancellation makes BOTH tokens fire, so ct is checked first to keep shutdowns quiet as before
+                    {
+                        Log(LogLevel.Info, $"tcp: {remote} no first frame within {_firstFrameTimeout.TotalSeconds:0}s — closing");
+                        return; // finally disposes the socket + logs the (never registered) close line
+                    }
+                }
+                else
+                {
+                    msg = await ControlFraming.ReadAsync(stream, ct).ConfigureAwait(false);
+                }
+
                 if (msg is null)
                 {
                     break; // peer closed
@@ -365,6 +391,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         catch (IOException e) { _diag?.Invoke($"tcp: {remote} reset — {e.Message}"); } // connection reset mid-session
         catch (ObjectDisposedException) { /* torn down out-of-band by a presence reap, eviction or shutdown; the finally block cleans up */ }
         catch (OperationCanceledException) { /* server shutting down while this read was pending */ }
+        catch (Exception e) { Log(LogLevel.Warn, $"tcp: {remote} handler faulted ({e.GetType().Name}: {e.Message}) — closing"); return; } // last-resort net AFTER the specific catches: an unexpected exception must never kill a connection task silently again (incident 2026-10-20)
         finally
         {
             // Only evict if this connection is still the member's live one: a reconnecting node rebinds ControlConn to its
@@ -380,10 +407,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 RemoveMember(nodeIdHex!);
             }
 
-            _diag?.Invoke($"tcp: {remote} closed{(dataLinkNode is not null ? $" (data-link node={dataLinkNode[..Math.Min(8, dataLinkNode.Length)]})" : nodeIdHex is null ? " (never registered)" : $" node={nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}")}");
+            Log(LogLevel.Info, $"tcp: {remote} closed{(dataLinkNode is not null ? $" (data-link node={dataLinkNode[..Math.Min(8, dataLinkNode.Length)]})" : nodeIdHex is null ? " (never registered)" : $" node={nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}")}"); // always-on lifecycle line — the suffixes carry WHY this connection ended
             client.Dispose();
         }
     }
+
+    /// <summary>Always-on leveled channel for per-connection lifecycle + faults: unlike _diag it is NOT gated on IDNET_VERBOSE — an incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink. No-op when no host wired one (most tests).</summary>
+    private void Log(LogLevel level, string message) => _log?.Invoke(level, message);
 
     private async Task<Member?> OnRegister(Register reg, TcpClient client, Stream stream, CancellationToken ct)
     {

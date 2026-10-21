@@ -1,0 +1,138 @@
+using System.Net;
+using System.Net.Sockets;
+using IdNet.Client;
+using IdNet.Client.Platform;
+using IdNet.Client.Tunnel;
+using IdNet.Core.Coordination;
+using IdNet.Core.Tun;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>Plan startup-connect-self-heal, the Engine half (task 01): every connect attempt that fails before reaching Connected
+/// emits ConnectFailed exactly once with a typed Fatal flag — transient for register silence past its timeout and socket/DNS errors
+/// around dial/write/read (and any other unexpected fault), fatal ONLY for an explicit server-side rejection ("registration rejected
+/// by server: …"). The status line wording is byte-identical to the pre-feature behavior (FailAsync untouched); classification rides
+/// along as additive metadata only. Driven end-to-end through a real Engine on a recording platform — dead control port (socket error),
+/// silent listener that accepts but never answers (register timeout) and a live CoordinationServer with an unregistered keypair (rejection).</summary>
+[Collection("engine-session")] // runs a real Engine that logs to the process-wide AppLog — serialized with DnsCaptureIntegrationTests, which counts lines there
+public sealed class EngineConnectFailureTests
+{
+    /// <summary>A refused dial is transient: ConnectFailed fires once with Fatal=false and whatever text today's stringification already
+    /// produced (the status line must keep it verbatim).</summary>
+    [Fact]
+    public async Task Refused_Dial_Fires_Transient_ConnectFailed_And_Status_Line_Keeps_Todays_Wording()
+    {
+        var engine = NewEngine();
+        Engine.ConnectFailureInfo? info = null; int fired = 0;
+        engine.ConnectFailed += i => { Interlocked.Increment(ref fired); info = i; };
+        try
+        {
+            // A deliberately dead control port on loopback: deterministic "never really connects" without a server fixture (the DesiredConnectionStateTests pattern)
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", 1, 1, ControlClient.PskDefault, new string('a', 64), NetworkInfo.DefaultNetworkId, null, false)));
+
+            await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle);
+
+            Assert.False(info!.Fatal); // a refused dial may be a transient blip — worth retrying while desire stands
+            Assert.NotNull(info.Reason);
+            Assert.False(info.Reason.StartsWith("registration rejected by server:", StringComparison.Ordinal));
+            Assert.Equal($"error: {info.Reason}", engine.Status); // the status line keeps today's exact wording, built from the SAME text the event carries
+            Assert.Contains($"connect failed: {info.Reason}", AppLog.Snapshot()); // FailAsync's log line — unchanged by this feature
+            Assert.Equal(1, fired); // exactly one emission per failed attempt
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    /// <summary>A server that accepts the TCP connection but never answers our register hits MeshNode's 10 s response timeout — the exact
+    /// incident class behind this plan. Transient by definition (register silence), and the event must carry TimeoutException's message verbatim.</summary>
+    [Fact]
+    public async Task Silent_Server_Register_Timeout_Fires_Transient_With_MeshNodes_Message()
+    {
+        var engine = NewEngine();
+        // The silent server: accepts every connection, never reads or writes — the register frame dies in its socket buffer. Accepted clients are held open for the test's whole life (a GC'd TcpClient would close the socket and turn silence into a read error).
+        using var listenerCts = new CancellationTokenSource();
+        var held = new List<TcpClient>();
+        var listener = new TcpListener(IPAddress.Loopback, 0); // port 0 → ephemeral: no collision with parallel runs
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint!).Port;
+        _ = Task.Run(async () => { try { while (true) { var c = await listener.AcceptTcpClientAsync(listenerCts.Token); lock (held) { held.Add(c); } } } catch (OperationCanceledException) { /* test end */ } });
+
+        Engine.ConnectFailureInfo? info = null; int fired = 0;
+        engine.ConnectFailed += i => { Interlocked.Increment(ref fired); info = i; };
+        try
+        {
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", port, port, ControlClient.PskDefault, new string('a', 64), NetworkInfo.DefaultNetworkId, null, false)));
+
+            await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle); // > MeshNode's hard-coded 10 s register timeout — the slowest path in this class by design
+
+            Assert.False(info!.Fatal);
+            Assert.Equal("coordination server accepted the TCP connection but never answered our register (old server version?)", info.Reason!); // MeshNode's TimeoutException text, preserved through classification into the event
+            Assert.Equal($"error: {info.Reason}", engine.Status);
+            Assert.Equal(1, fired);
+        }
+        finally
+        {
+            listenerCts.Cancel(); // stop accepting; teardown already closed our control connection from its side
+            lock (held) { foreach (var c in held) { try { c.Dispose(); } catch { /* already gone */ } } }
+        }
+    }
+
+    /// <summary>An explicit server-side rejection is fatal: unknown client → "registration rejected by server:" + the server's reason, verbatim. Retrying can never heal it — only a fixed profile can.</summary>
+    [Fact]
+    public async Task Server_Rejection_Fires_Fatal_With_Server_Reason_Intact()
+    {
+        await using var fx = MeshServerFixture.Create(); // real CoordinationServer + client store, ephemeral ports
+        var (cfg, _) = fx.Mint();                        // a REAL record exists — the identity below is deliberately NOT one of them
+        var engine = NewEngine();
+
+        Engine.ConnectFailureInfo? info = null; int fired = 0;
+        engine.ConnectFailed += i => { Interlocked.Increment(ref fired); info = i; };
+        try
+        {
+            // A well-formed register with an unregistered keypair: the server's lookup misses before any MAC check and refuses it as unknown client (CoordinationServer.OnRegister)
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), new string('a', 64), cfg.Network, null, false)));
+
+            await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle);
+
+            Assert.True(info!.Fatal); // config/credential class — retrying while desire stands can never succeed
+            Assert.Equal("registration rejected by server: unknown client — add it via the web ui", info.Reason!); // MeshNode's exception text with the SERVER'S reason intact
+            Assert.Equal($"error: {info.Reason}", engine.Status);
+            Assert.Equal(1, fired);
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    /// <summary>Generous deadline — the slowest path waits out MeshNode's hard-coded 10 s register timeout first; a miss here is a test failure with a clear message.</summary>
+    private static Task WaitUntilAsync(Func<bool> condition) => ControlClient.WaitUntilAsync(condition, CancellationToken.None, 45_000);
+
+    private static Engine NewEngine() => new(new RecordingPlatform())
+    {
+        CapturedDomainsPath = Path.Combine(Path.GetTempPath(), $"idnet-connectfail-{Guid.NewGuid():N}.json"), // ConnectCore flushes a fresh capture round here — never the real client state dir
+    };
+
+    /// <summary>Records kernel-facing calls minimally (the DesiredConnectionStateTests pattern): loopback TUN pair so a session can start; everything else is a no-op because none of it runs before registration fails.</summary>
+    private sealed class RecordingPlatform : IClientPlatform
+    {
+        public string Name => "recording";
+        public ITun CreateTun() => LoopbackTun.CreatePair().A;
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
+        public void SetupFullTunnel(TunnelRouting r) { }
+        public void TeardownFullTunnel(TunnelRouting r) { }
+        public string? ExitNodeUnsupported => null;
+        public void SetupExitNodeNat() { }
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { }
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => null;
+        public void SetupLocalExitBase(TunnelRouting r) { }
+        public void InstallGlobalTunnelDefault() { }
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress d) { }
+        public void AddTunnelRoute(IPAddress d) { }
+        public void AddTunnelSubnet(string cidr) { }
+        public void RemoveDirectRoute(IPAddress d) { }
+        public void RemoveTunnelRoute(IPAddress d) { }
+        public void RemoveTunnelSubnet(string cidr) { }
+        public void CleanupRouting() { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null); // present for the interface — this test never installs anything
+    }
+}

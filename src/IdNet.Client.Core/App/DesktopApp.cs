@@ -22,6 +22,24 @@ public sealed class DesktopApp
     private List<Profile> _profiles;
     private string? _activeId; // the last-selected connection target (profile id)
 
+    // ---- plan startup-connect-self-heal: desired-state supervisor -------------------------------------------------
+    // One long-lived task keeps retrying a standing desire while failures are transient — no busy polling. It acts ONLY when
+    // the engine is Idle AND not owned by an in-session auto-reconnect loop, so it never fights ArmReconnect mid-budget and takes
+    // over exactly where that bounded loop gives up (budget exhaustion) or was never armed (a first connect that failed).
+
+    private readonly Func<int, TimeSpan> _desiredBackoff;   // set in the ctor — MeshNode.ReconnectBackoff by default so one curve paces every death (2^(n−1) s, cap 30 s); tests inject ~ms schedules
+    private readonly CancellationTokenSource _desiredCts = new();
+    private readonly object _desiredGate = new();           // guards everything below: engine worker threads write it from event handlers, the supervisor task reads/acts on it
+
+    private TaskCompletionSource? _wakeTcs;                 // this cycle's one-shot wake-up (RunContinuationsAsynchronously — its continuation must never run inside an engine event handler)
+    private bool _pendingWake;                              // a state-relevant event arrived while the loop was NOT waiting on a live TCS (evaluating, acting or between cycles). The delivery to that old TCS is lost by construction, so this flag carries it across: the next cycle re-evaluates immediately instead of arming a wait nothing can fire. Cleared only under _desiredGate at take-time
+    private long _desireGeneration;                         // bumped by every successful connect request, explicit disconnect and deletion of the desired profile: a pending retry for an older generation is superseded intent and dies silently
+    private int _supervisorAttempts;                        // attempts THIS supervisor made in the current generation (0 = fresh) — reset on bump AND when a session reaches Connected, so each failure sequence paces from its first second again
+    private bool _retryScheduled;                           // one backoff wait is pending for _scheduledGeneration at _retryAtUtc
+    private long _scheduledGeneration;                      // which desire generation owns the pending retry (mismatch = superseded — discard without acting)
+    private DateTime? _retryAtUtc;                          // when it fires
+    private Engine.ConnectFailureInfo? _lastConnectFailure;  // most recent typed failure from ANY source: consumed by an action, a one-time fatal report or a Connected reset, so stale wake-ups no-op instead of re-acting
+
     public Engine Engine { get; }
 
     /// <summary>Traffic/drop statistics: live 6-second speeds, session + lifetime totals, control-link drops,
@@ -56,9 +74,11 @@ public sealed class DesktopApp
     /// <param name="platform">The OS layer the tunnel engine drives. Defaults to <see cref="NoClientPlatform"/> —
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
+    /// <param name="desiredReconnectBackoff">The desired-state supervisor's retry curve: attempt number → wait before the next try.
+    /// Defaults to <see cref="MeshNode.ReconnectBackoff"/> so one policy paces every death (2^(n−1) s, cap 30 s); tests inject a ~ms schedule.</param>
     public DesktopApp(string? profilesPath = null, string? statsPath = null, string? accessRulesPath = null,
         string? portForwardsPath = null, string? routingPath = null, IClientPlatform? platform = null,
-        string? updateSettingsPath = null, string? connectionStatePath = null)
+        string? updateSettingsPath = null, string? connectionStatePath = null, Func<int, TimeSpan>? desiredReconnectBackoff = null)
     {
         Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
@@ -93,6 +113,11 @@ public sealed class DesktopApp
         Updates.Installer = ApplyStagedUpdateAsync;               // task 12: the unattended pipeline installs through THIS step too — platform install, identical to the manual button's path (no reconnect bookkeeping: restart restoration is desired state's job, plan client-desired-state-reconnect)
 
         ConnectionState = new ConnectionStateStore(connectionStatePath); // plan client-desired-state-reconnect: the persisted "wanted connected with profile X" desire, restored by ClientHost on every interactive start
+
+        _desiredBackoff = desiredReconnectBackoff ?? MeshNode.ReconnectBackoff; // plan startup-connect-self-heal: production keeps the in-session curve so one policy paces every death
+        Engine.ConnectFailed += OnDesiredConnectFailure;   // typed outcome of any failed async connect attempt — supervisor's own, a user's or an in-session reconnect pump's (the latter only matters at budget exhaustion)
+        Engine.StateChanged += () => DesiredWakeUp();      // the other half of that wake-up pair: state settling at Idle after a failure — and every auto-reconnect loop end fires one too
+        _ = Task.Run(() => RunDesiredSupervisorAsync(_desiredCts.Token));       // long-lived with this app; cancelled silently in Dispose, race-free against Engine.Shutdown (ClientHost tears the engine down first)
     }
 
     /// <summary>The single update install path (plan client-auto-update), shared by the web "Update" button and the
@@ -255,6 +280,7 @@ public sealed class DesktopApp
 
     public bool DeleteProfile(string id)
     {
+        bool clearedDesired = false; // plan startup-connect-self-heal: the generation bump must run OUTSIDE _gate (the supervisor's evaluation nests gate inside its own — one lock order everywhere, no deadlock), so it is flagged here and applied after release
         lock (_gate)
         {
             var i = _profiles.FindIndex(x => x.Id == id);
@@ -284,11 +310,13 @@ public sealed class DesktopApp
             if (ConnectionState.ProfileId == id)
             {
                 ConnectionState.Clear(); // plan client-desired-state-reconnect: the deleted profile can no longer be the restore target — the pending desire dies with it (deleting a DIFFERENT profile keeps a live desire, it is keyed to its own id)
+                clearedDesired = true;   // …and any in-flight supervisor retry for it must die too — "no longer wanted" until the next user Connect
             }
 
             AppLog.Add($"profile '{name}' deleted");
-            return true;
         }
+        if (clearedDesired) { BumpDesireGeneration(); }
+        return true;
     }
 
     /// <summary>Import a server-generated one-time config (the web UI's "Add device" JSON). Re-importing the same
@@ -414,6 +442,7 @@ public sealed class DesktopApp
         {
             PersistSelection(p.Id);
             ConnectionState.MarkConnected(p.Id); // plan client-desired-state-reconnect: record "wanted connected with THIS profile" — a synchronous write at REQUEST time, deliberately independent of Engine.SessionStarted, so a connect that passed validation but fails later during the handshake still leaves the desire standing (retry on the next restart)
+            BumpDesireGeneration();              // plan startup-connect-self-heal: this request IS the first attempt of a fresh generation — any pending retry for an older one is superseded intent and dies, backoff paces from its first second again. Interactive restore, manual Connect and service-mode --config all funnel through here, so ONE condition covers every entry point
         }
 
         return err;
@@ -437,6 +466,7 @@ public sealed class DesktopApp
     public void RequestDisconnect()
     {
         ConnectionState.Clear(); // plan client-desired-state-reconnect: an explicit disconnect IS the user saying "no longer wanted" — the intent is recorded before/regardless of the teardown's outcome (task 02's restore must honor exactly this)
+        BumpDesireGeneration();   // plan startup-connect-self-heal: …and it cancels any pending supervisor retry IMMEDIATELY, synchronously — no backoff wait may outlive user intent; a later Connect starts a fresh generation on its own
         Task.Run(async () =>
         {
             try { await Engine.DisconnectAsync(); }
@@ -447,8 +477,11 @@ public sealed class DesktopApp
     /// <summary>The start-up restore (plan client-desired-state-reconnect): ClientHost calls this once per process start,
     /// BEFORE the web server — so the first UI state poll already shows connecting/connected. A standing desire reconnects
     /// with its profile (across crashes, updates, reboots and redeploys alike); no desire is the normal idle start. Service
-    /// mode (<c>--config</c>) never restores: its unit connects via its own config. A failed connect request KEEPS the desire
-    /// (retry on the next restart) and this process stays up. Returns the connect error or null.</summary>
+    /// mode (<c>--config</c>) never restores: its unit connects via its own config — but a --config connect that passes validation marks
+    /// the SAME desire this method reads (RequestConnect's success branch), so when it fails later during registration the desired-state
+    /// supervisor retries it within this process lifetime too, no mode flag needed. A refused request keeps any earlier-standing desire for
+    /// the next start; a request that passed validation but dies in the handshake self-heals via the same supervisor (plan startup-connect-self-heal).
+    /// This process stays up either way. Returns the connect error or null.</summary>
     public string? TryRestoreConnection(bool serviceMode)
     {
         if (serviceMode)
@@ -477,8 +510,148 @@ public sealed class DesktopApp
         var err = RequestConnect(desired);
         AppLog.Add(err is null
             ? "restart: restoring the previously active profile (desired connection state)"
-            : $"restart: desired connect failed: {err} (staying up — fix it in the web ui)"); // the desire STANDS on failure — retry on the next restart
+            : $"restart: desired connect failed: {err} (staying up — fix it in the web ui)"); // a SYNCHRONOUS refusal only marks no new desire; an accepted request that fails later during registration self-heals via the supervisor while its standing desire holds
         return err;
+    }
+
+    // ---- plan startup-connect-self-heal: desired-state supervisor -------------------------------------------------
+
+    /// <summary>Test seam (plan startup-connect-self-heal): true once Dispose has cancelled the supervisor's token — from then on no retry can fire, whatever events still arrive.</summary>
+    internal bool DesiredSupervisorStopped => _desiredCts.IsCancellationRequested;
+
+    /// <summary>The typed connect-failure outcome lands here from an engine worker thread. It only RECORDS and wakes: all decisions happen in the supervisor task, because at this moment the session may still be tearing down (state not yet Idle) — acting inline would race our own teardown.</summary>
+    private void OnDesiredConnectFailure(Engine.ConnectFailureInfo info)
+    {
+        TaskCompletionSource? wake; lock (_desiredGate) { _lastConnectFailure = info; _pendingWake = true; wake = _wakeTcs; } // the flag covers delivery loss: if this lands between two cycles, its TCS is already consumed and only the persistent data + flag remain — the next cycle re-evaluates on them
+        wake?.TrySetResult(); // outside the gate: completing a TCS is cheap from any thread, and RunContinuationsAsynchronously keeps its continuation off this engine stack
+    }
+
+    /// <summary>Any state/status transition wakes the supervisor task. Most are no-ops for it (Connecting/Connected = stand down — an in-session ArmReconnect owns those); the ones that matter settle at Idle after a failure, or fire when an auto-reconnect loop ends and hands off.</summary>
+    private void DesiredWakeUp()
+    {
+        TaskCompletionSource? wake; lock (_desiredGate) { _pendingWake = true; wake = _wakeTcs; } // same delivery-loss cover as OnDesiredConnectFailure — a StateChanged between cycles must not be dropped either (it is how the loop learns an attempt it fired has settled at Idle)
+        wake?.TrySetResult();
+    }
+
+    /// <summary>Bumps the desire generation, resets this supervisor's attempt counter and kills any pending retry. Called synchronously from the three user-intent sites — a successful connect request (new intent re-targets naturally: the next wake-up reads current state), an explicit disconnect and deletion of the desired profile ("no longer wanted") — so no backoff wait can ever outlive what the user last asked for.</summary>
+    private void BumpDesireGeneration()
+    {
+        lock (_desiredGate)
+        {
+            _desireGeneration++;
+            _supervisorAttempts = 0; // a new generation is a fresh failure sequence — backoff paces from its first second again, not on where the old one died
+            _retryScheduled = false; _scheduledGeneration = 0; _retryAtUtc = null;
+        }
+    }
+
+    /// <summary>The long-lived desired-state supervisor: while the persisted desire stands and failures are transient it keeps retrying with capped backoff — event-driven, no busy polling. It acts ONLY when the engine is Idle AND not owned by an in-session auto-reconnect loop (which keeps owning mid-session deaths exactly as before); every other state means someone else owns re-establishment or nothing failed.</summary>
+    private async Task RunDesiredSupervisorAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            // Take this cycle's wait set under the gate: a one-shot wake-up TCS plus, when a retry is already scheduled for the CURRENT generation, its deadline. A state-relevant event landing while we were evaluating/acting last cycle cannot be lost — it left persistent data (_lastConnectFailure / engine state) AND raised _pendingWake before this take, so hadPending skips straight to re-evaluation instead of arming a wait nothing can fire (the delivery to the previous TCS was already consumed).
+            var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); // the continuation must never run inside an engine event handler (the session may still be tearing down on that stack)
+            bool hasDue; DateTime dueAt; long scheduledGen; bool hadPending;
+            lock (_desiredGate)
+            {
+                _wakeTcs = wake;
+                if (_retryScheduled && _scheduledGeneration == _desireGeneration) { (hasDue, dueAt, scheduledGen) = (true, _retryAtUtc!.Value, _scheduledGeneration); } else { hasDue = false; dueAt = default; scheduledGen = 0; }
+                hadPending = _pendingWake; _pendingWake = false; // consumed by this cycle's evaluation below — an event arriving AFTER the take sets it again and also completes our live TCS, so nothing is ever dropped in either order
+            }
+
+            if (!hadPending)   // a pending wake-up means "evaluate NOW on fresh data" — arming waiters first would only add latency (or, with no deadline scheduled, an unbounded one: the lost-delivery case this flag exists for)
+            {
+                // The cancellation sentinel is the loop's ONLY unblock path besides wake-ups and deadlines — so Dispose always ends it promptly even when nothing else can fire. It (and a plain, token-less delay) means no waiter here can ever fault: an abandoned deadline simply completes later on its own and is GC'd, nothing to observe
+                var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var reg = ct.Register(() => { try { cancelled.TrySetResult(); } catch (ObjectDisposedException) { /* already gone */ } });
+
+                Task[] waiters = hasDue ? [wake.Task, Task.Delay(Math.Max(0, (int)(dueAt - DateTime.UtcNow).TotalMilliseconds)), cancelled.Task] : [wake.Task, cancelled.Task];
+                await Task.WhenAny(waiters);   // never throws — cancellation surfaces as the sentinel completing; the ct check below ends us silently
+            }
+
+            if (ct.IsCancellationRequested) { return; } // Dispose/teardown owns everything now — silent exit, nothing to clean up (the token is ours alone)
+            EvaluateDesiredRetry(ct);   // one decision per wake-up or deadline; may schedule a retry for later or act right now
+        }
+    }
+
+    /// <summary>One supervisor decision. Every condition is read fresh under _desiredGate — desire, engine state, loop ownership, last failure — so a stale wake-up can never re-act on superseded intent (the plan's race mitigation: generation counter + State gating). The act itself runs OUTSIDE the gate with a final generation re-check in case user intent moved between read and call.</summary>
+    private void EvaluateDesiredRetry(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) { return; }
+
+        Profile? target = null;      // the resolved desired profile for this decision
+        int attemptNumber = 0;       // what number of supervisor attempt we are about to make, for its log line
+        bool doAct = false;          // fire RequestConnect(target) right after releasing the gate
+        long genAtRead = 0;
+
+        lock (_desiredGate)
+        {
+            if (Engine.State == TunnelState.Connected)   // a session reached Connected: this failure sequence is over — pace any future one from scratch again and forget what failed before it held. NOTE: Engine.SessionStarted fires at connect START (state Connecting), not here, so the reset rides StateChanged observation instead of that event
+            {
+                _supervisorAttempts = 0;
+                _lastConnectFailure = null;
+            }
+
+            if (Engine.State != TunnelState.Idle || Engine.AutoReconnectActive)   // Connecting/Connected: a live session or its in-session ArmReconnect owns re-establishment — the supervisor never fights it, whatever stale events arrive. AutoReconnectActive also covers the loop's brief Idle windows between attempts; once it ends (budget exhausted / user intent), one more StateChanged fires with the flag clear and we take over there
+            {
+                return; // stand down for this wake-up — nothing to schedule while someone else owns re-establishment
+            }
+
+            if (!ConnectionState.ConnectOnStart)   // no desire stands (never wanted, explicit disconnect, deleted profile): nothing to keep alive until the next user Connect bumps a fresh generation and its own failure events re-arm us
+            {
+                _retryScheduled = false; _scheduledGeneration = 0; _retryAtUtc = null; // drop any stale schedule defensively — a bump should already have
+                return;
+            }
+
+            lock (_gate) { target = _profiles.FirstOrDefault(p => p.Id == ConnectionState.ProfileId); }   // resolve under the profile gate, same as TryRestoreConnection (lock order is always desiredGate → gate here and nowhere reversed)
+            if (target is null)   // desire names a profile that vanished mid-process — same rule as the start-up restore: the desire dies with it, logged once; clearing makes this self-limiting
+            {
+                ConnectionState.Clear();
+                AppLog.Add("desired connect stopped — its profile is gone (desire cleared)");
+                _retryScheduled = false; _scheduledGeneration = 0; _retryAtUtc = null;
+                return;
+            }
+
+            var failure = _lastConnectFailure;
+            if (failure is null)   // no failed attempt to react to in this generation yet — the first attempt always comes from a user request or the start-up restore, never from this loop
+            {
+                return;
+            }
+
+            if (failure.Fatal)   // explicit server-side rejection: only fixing the profile helps. Log the reason ONCE for this generation and stop pacing until a new user Connect starts one — the engine's status line already carries it verbatim ("error: registration rejected by server: …")
+            {
+                AppLog.Add($"desired connect will not retry (fatal): {failure.Reason}");
+                _lastConnectFailure = null; // consumed — later wake-ups no-op instead of re-reporting the same rejection
+                return;
+            }
+
+            genAtRead = _desireGeneration;
+            if (_retryScheduled && _scheduledGeneration == _desireGeneration)   // already pacing one for this generation: repeated wake-ups from the same failure must not stack schedules or reset its backoff clock
+            {
+                var due = _retryAtUtc!.Value;
+                if (DateTime.UtcNow < due) { return; } // still inside its backoff — wait it out instead of double-scheduling
+                doAct = true; attemptNumber = ++_supervisorAttempts;   // the deadline arrived: this decision IS the next attempt. Incremented under the gate because only THIS task ever evaluates (single-threaded decisions); a superseding bump resets the counter anyway, so an aborted act below can never skew pacing
+                _retryScheduled = false; _scheduledGeneration = 0; _retryAtUtc = null; // consumed by this decision even if the re-check aborts it — intent moved on and owns its own retries now
+            }
+            else   // a fresh transient failure with nothing pending: schedule ONE retry after backoff(attempts+1) — first wait is backoff(1), same pacing as the in-session loop's attempt n waiting 2^(n−1)s
+            {
+                _retryScheduled = true; _scheduledGeneration = _desireGeneration; _retryAtUtc = DateTime.UtcNow.Add(_desiredBackoff(_supervisorAttempts + 1));
+            }
+        }
+
+        if (doAct && target is not null)
+        {
+            long genNow; lock (_desiredGate) { genNow = _desireGeneration; }   // final re-check: user intent may have moved between the read above and this call — a superseded decision dies silently here, no half-fired connect against an abandoned desire
+            if (genNow != genAtRead || ct.IsCancellationRequested) { return; }
+
+            AppLog.Add($"desired connect retry {attemptNumber} after backoff — attempting");   // one line per supervisor attempt, stable wording for journal greps (the status line itself stays engine-owned: Engine.Status has no host-writable seam)
+            var err = RequestConnect(target);    // success branch bumps the generation + marks the desire again — a new failure sequence starts on its own events; validation refusals return an error string instead of throwing
+            if (err is not null)   // treated as fatal-stop for this generation per the plan's decision record: log once, stop pacing until a fresh user Connect. Self-correcting even in the "already connected or connecting" race — that session's own outcome re-emits events and re-arms us
+            {
+                AppLog.Add($"desired connect stopped (request refused): {err}");
+                lock (_desiredGate) { _lastConnectFailure = null; } // consumed for this generation
+            }
+        }
     }
 
     // ---- Per-peer access control (plan mesh-inter-device-access) ---------------------------
@@ -510,6 +683,6 @@ public sealed class DesktopApp
     /// <summary>Removes one forward by its id. True when it existed.</summary>
     public bool RemovePortForward(string id) => PortForwards.Remove(id);
 
-    /// <summary>Stops both settings-file watchers (access rules + routing) — everything else here is process-lifetime state.</summary>
-    public void Dispose() { AccessRules.Dispose(); PortForwards.Dispose(); Routing.Dispose(); }
+    /// <summary>Cancels the desired-state supervisor (plan startup-connect-self-heal) — silently, before anything else: its token is ours alone and a cancelled loop exits at its next check without logging or acting. ClientHost's teardown runs Engine.Shutdown first, so any racing wake-up dies on those same checks; no retry can outlive this process.</summary>
+    public void Dispose() { _desiredCts.Cancel(); AccessRules.Dispose(); PortForwards.Dispose(); Routing.Dispose(); }
 }

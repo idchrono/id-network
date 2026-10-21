@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Core.Coordination;
+using IdNet.Core.Logging;
 using IdNet.Core.Protocol;
 using IdNet.Server.Backup;
 using IdNet.Server.Logging;
@@ -204,12 +205,21 @@ int Serve(string[] a)
     IdNet.Server.EmbeddedExitNode? exitNode = null; // assigned by the launch below
 
     var server = new CoordinationServer(network, tcp, udp,
-        diag: verbose ? m => ServerLog.Info($"[diag] {m}") : null,
+        diag: verbose ? m => ServerLog.Info($"[diag] {m}") : null, // untouched — still IDNET_VERBOSE-gated; lifecycle/fault lines moved to the always-on channel below (incident 2026-10-20)
         clientLookup: clients.FindByNodeId,
         persistAssignedIp: clients.SetAssignedIp,
         assignedIps: clients.GetAssignedIps(),
         endpointObserved: publicAddress.Observe,
-        updateAnnouncement: updateAnnouncement);
+        updateAnnouncement: updateAnnouncement,
+        log: (level, message) => // always-on connection lifecycle + fault lines — visible WITHOUT IDNET_VERBOSE; ServerLog mirrors to journal AND the daily file like every other line
+            {
+                switch (level)
+                {
+                    case LogLevel.Info: ServerLog.Info(message); break;
+                    case LogLevel.Warn: ServerLog.Warn(message); break;
+                    default: ServerLog.Error(message); break; // any future level maps loudly rather than silently
+                }
+            });
     server.PresenceChanged += p =>
     {
         ServerLog.Info(p.Joined ? $"[mesh] + {Lbl(p)} joined  ({p.OverlayIp}){(string.IsNullOrEmpty(p.Version) ? "" : $" v{p.Version}")}" : $"[mesh] - {Lbl(p)} left");
