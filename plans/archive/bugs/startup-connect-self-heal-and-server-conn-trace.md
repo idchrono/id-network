@@ -1,11 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-20
 updated: 2026-10-21
 ---
 
 # Startup connect self-heal (desired-state supervisor) + server connection traceability
+
+## Status: Completed (2026-10-21 — e6e9351)
 
 ## Summary
 

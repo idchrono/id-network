@@ -22,14 +22,13 @@ _None open._
 
 ## Bugs
 
-| Name | Description | Blockers |
-|------|-------------|----------|
-| [Startup connect self-heal + server connection traceability](bugs/startup-connect-self-heal-and-server-conn-trace.md) | Desired-state supervisor retries transient start-up/manual/service-mode connect failures with capped backoff (stops on fatal rejection/disconnect); server gains catch-all warn log, always-on Info-level connection lifecycle lines and a 30 s first-frame timeout; deploy adds IDNET_VERBOSE=1 to the VPS unit | None |
+_None open._
 
 ## Archive
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Startup connect self-heal + server connection traceability](archive/bugs/startup-connect-self-heal-and-server-conn-trace.md) | bug | 2026-10-21 (e6e9351; remaining manual checks remain as deployment-time verification: IDNET_VERBOSE=1 on the VPS unit + journal check across a live connect/disconnect cycle, and post-deploy battery — overlay pings from .249, egress IP-echo via built-in exit, server-restart rejoin incl. desktop-global with no human action, stop >5 min → start ≤30 s) |
 | [Full-Width Tab/Page Content in Both Web UIs](archive/tasks/ui-tab-content-width-parity.md) | task | 2026-10-20 (7919c27; remaining manual checks remain as deployment-time verification: browser pass at ≥1280/1440/1920px of server tabs and client pages) |
 | [Server Web UI: Tabbed Navigation](archive/features/server-web-ui-tabs.md) | feature | 2026-10-19 (014dc70; remaining manual checks remain as deployment-time verification: browser pass at desktop width for tab switching, backups form save, downloads publish, logs search, add-device modal) |
 | [File Logging + Incident Analysis](archive/features/file-logging-incident-analysis.md) | feature | 2026-10-19 (0b2748c; remaining manual checks remain as deployment-time verification: live browser walkthroughs of the client incident modal and server Logs section, multi-day rotation/prune on a real machine, journalctl spot check incl. the five stderr→stdout-moved lines) |
