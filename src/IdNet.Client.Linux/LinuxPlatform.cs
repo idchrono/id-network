@@ -24,7 +24,7 @@ public sealed class LinuxPlatform : IClientPlatform
 
     public ITun CreateTun()
     {
-        try { return new LinuxTun("idnet%d"); }
+        try { return new LinuxTun("idnet%d", diag: m => AppLog.Add($"[diag] {m}")); }
         catch (Exception ex) { throw new Exception($"{ex.Message} (run as root or grant CAP_NET_ADMIN)", ex); }
     }
 
