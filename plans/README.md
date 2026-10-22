@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Server HTTP proxy alongside SOCKS5 on the mesh IP](features/server-http-proxy.md) | Add an HTTP forward proxy (CONNECT + absolute-form, Basic auth with the existing credentials, same gates/limits/filter) on its own overlay-IP port next to the SOCKS5 listener. | None |
+_None open._
 
 ## Tasks
 
@@ -27,6 +27,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Server HTTP proxy alongside SOCKS5 on the mesh IP](archive/features/server-http-proxy.md) | feature | 2026-10-22 (83577f0; remaining manual checks remain as deployment-time verification: browser pass of the Proxy tab, `curl -x http://<overlay-ip>:3128 --proxy-user u:p` for https and plain-http egress from a mesh peer, 407 without credentials, lockout after five bad logins closing only that listener) |
 | [Server SOCKS5 Proxy on the Mesh IP (+ inbound source-IP anti-spoofing)](archive/features/server-socks5-proxy.md) | feature | 2026-10-22 (f26aecb; remaining manual checks remain as deployment-time verification: VPS ss -ltnp, curl --socks5-hostname egress test, lockout trigger, full-tunnel/LAN-access upgrade compat, Proxy tab browser pass) |
 | [Startup connect self-heal + server connection traceability](archive/bugs/startup-connect-self-heal-and-server-conn-trace.md) | bug | 2026-10-21 (e6e9351; remaining manual checks remain as deployment-time verification: IDNET_VERBOSE=1 on the VPS unit + journal check across a live connect/disconnect cycle, and post-deploy battery — overlay pings from .249, egress IP-echo via built-in exit, server-restart rejoin incl. desktop-global with no human action, stop >5 min → start ≤30 s) |
 | [Full-Width Tab/Page Content in Both Web UIs](archive/tasks/ui-tab-content-width-parity.md) | task | 2026-10-20 (7919c27; remaining manual checks remain as deployment-time verification: browser pass at ≥1280/1440/1920px of server tabs and client pages) |

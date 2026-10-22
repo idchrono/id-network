@@ -1,10 +1,13 @@
 ---
 type: feature
-status: draft
+status: completed
+updated: 2026-10-22
 created: 2026-10-22
 ---
 
 # Server HTTP proxy alongside SOCKS5 on the mesh IP
+
+## Status: Completed (2026-10-22 — 83577f0)
 
 > Implemented 2026-10-22 (all four tasks, orchestrator-direct after two subagent deaths) — see Implementation Result below.
 
