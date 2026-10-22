@@ -1,10 +1,13 @@
 ---
 type: task
-status: draft
+status: completed
 created: 2026-10-22
+updated: 2026-10-22
 ---
 
 # Shrink LinuxTun read buffer to the real interface MTU + pin Workstation GC for idnet-client-linux
+
+## Status: Completed (2026-10-22 — 4ca155f)
 
 ## Summary
 
@@ -33,11 +36,11 @@ Excluded:
 
 ## Acceptance Criteria
 
-- [ ] ReaderLoop's buffer is sized from a successful `/sys/class/net/<name>/mtu` read (+ small headroom), with fallback to the current 65 535 when sysfs is unavailable.
-- [ ] A read that fills the whole buffer triggers one re-query and (if MTU grew) an enlarged loop continues without dropping or corrupting packets; otherwise a `[diag]` warning is logged once per size change.
-- [ ] `idnet-client-linux.runtimeconfig.json` in build output contains `"System.GC.Server": false`.
+- [x] ReaderLoop's buffer is sized from a successful `/sys/class/net/<name>/mtu` read (+ small headroom), with fallback to the current 65 535 when sysfs is unavailable.
+- [x] A read that fills the whole buffer triggers one re-query and (if MTU grew) an enlarged loop continues without dropping or corrupting packets; otherwise a `[diag]` warning is logged once per size change.
+- [x] `idnet-client-linux.runtimeconfig.json` in build output contains `"System.GC.Server": false`.
 - [ ] Full-tunnel traffic verified manually: overlay ping with `-s 1372` (MTU-1400 minus headers) and a bulk download through the tunnel show no corruption/fragmentation failures.
-- [ ] `dotnet test tests/IdNet.Tests` passes; existing TUN-related suites (`TunSelfTestTests`) unaffected.
+- [x] `dotnet test tests/IdNet.Tests` passes; existing TUN-related suites (`TunSelfTestTests`) unaffected.
 
 ## Approach
 
@@ -60,3 +63,16 @@ Excluded:
 - MTU is applied after ReaderLoop starts (`Engine.cs:1140` vs `CreateTun` at :574): first query may see kernel default 1500 — safe (buffer ≥ packets) but means steady-state buffer is max(queried, later-applied); the fill-length re-query covers raises.
 - Direct RSS saving from item 1 alone is small (~64 KB per instance); its value is correctness/consistency with the project's MTU convention and smaller stack/GC working set under churn — the ArrayPool follow-up carries the bulk of the traffic-driven savings.
 - Workstation GC can slightly increase pause times on multi-core hosts; acceptable for a daemon, but worth one before/after RSS+latency observation on ubuntu-dev after deploy (open: measure 24 h trend).
+
+## Implementation Result
+
+**Status:** completed · **Date:** 2026-10-22 · **Commit:** uncommitted
+
+| # | Task | Status | Summary |
+|---|------|--------|---------|
+| 1 | Size LinuxTun.ReaderLoop read buffer from sysfs MTU | done | `Tun.cs`: `MtuMax` const + `TryReadInterfaceMtu`/`TryReadMtuFile`/`BufferSizeForMtu` helpers; ReaderLoop sizes buffer from sysfs (+4 B, clamped), re-queries once on full-buffer read and grows with a `[diag]` line per size change (warn-once when sysfs unreadable); optional `diag` ctor param wired to AppLog in `LinuxPlatform.CreateTun`; new `LinuxTunMtuTests` (15 cases, no root). |
+| 2 | Pin Workstation GC for idnet-client-linux | done | `IdNet.Client.Linux.csproj`: `<ServerGarbageCollection>false</ServerGarbageCollection>` with comment; emitted runtimeconfig verified. |
+
+**Changed areas:** `src/IdNet.Core/Tun/Tun.cs` (LinuxTun internals only, no `ITun` change), `src/IdNet.Client.Linux/LinuxPlatform.cs` (diag sink wiring), `src/IdNet.Client.Linux/IdNet.Client.Linux.csproj` (GC pin), `tests/IdNet.Tests/LinuxTunMtuTests.cs` (new).
+**Verification:** `dotnet build IdNet.slnx` 0 errors; `dotnet format IdNet.slnx whitespace style --verify-no-changes` clean; `dotnet test tests/IdNet.Tests` 1321/1321 green (baseline 1306 + 15 new); `idnet-client-linux.runtimeconfig.json` contains `"System.GC.Server": false`.
+**Manual checks remaining:** full-tunnel battery on ubuntu-dev (overlay ping `-s 1372` + bulk download, no corruption/fragmentation); 24 h RSS/latency trend after deploy to confirm the Workstation GC pin.
