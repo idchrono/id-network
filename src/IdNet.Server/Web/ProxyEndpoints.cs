@@ -12,7 +12,7 @@ internal static class ProxyEndpoints
 {
     // Partial proxy config: nulls keep the current values; allowMode is "all" | "selected". The service throws
     // ArgumentException on invalid values, which the endpoint maps to 400.
-    private sealed record ProxyConfigBody(bool? Enabled, int? Port, string? Username, string? Password, string? AllowMode, List<string>? AllowedDevices);
+    private sealed record ProxyConfigBody(bool? Enabled, int? Port, string? Username, string? Password, string? AllowMode, List<string>? AllowedDevices, bool? HttpEnabled, int? HttpPort);
 
     public static void Map(WebApplication app, WebOptions o)
     {
@@ -64,7 +64,7 @@ internal static class ProxyEndpoints
             };
             try
             {
-                var cfg = p.UpdateConfig(body.Enabled, body.Port, body.Username, body.Password, mode, body.AllowedDevices);
+                var cfg = p.UpdateConfig(body.Enabled, body.Port, body.Username, body.Password, mode, body.AllowedDevices, body.HttpEnabled, body.HttpPort);
                 return ApiResults.Ok(ctx, View(cfg, p.Status));
             }
             catch (ArgumentException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
@@ -76,10 +76,17 @@ internal static class ProxyEndpoints
     {
         enabled = c.Enabled,
         port = c.Port,
+        httpEnabled = c.HttpEnabled,
+        httpPort = c.HttpPort,
         username = c.Username,
         hasPassword = c.Password is not null,
         allowMode = c.AllowMode == ProxyAllowMode.Selected ? "selected" : "all",
         allowedDevices = c.AllowedDevices,
-        status = new { state = s.State, endpoint = s.Endpoint, reason = s.Reason, activeConnections = s.ActiveConnections },
+        status = new
+        {
+            state = s.State,
+            reason = s.Reason,
+            listeners = s.Listeners.Select(l => new { protocol = l.Protocol, endpoint = l.Endpoint, activeConnections = l.ActiveConnections }),
+        },
     };
 }

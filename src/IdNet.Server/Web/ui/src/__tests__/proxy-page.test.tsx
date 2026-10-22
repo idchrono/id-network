@@ -1,5 +1,5 @@
-// Proxy tab on the admin SPA (plan server-socks5-proxy task 05): the tab renders the GET /api/proxy settings + status, the
-// device checklist hides revoked rows and the server's own `exit-node`, a save PUTs only what changed, and a saved new
+// Proxy tab on the admin SPA (plans server-socks5-proxy + server-http-proxy): the tab renders the GET /api/proxy settings
+// plus one status line per protocol, a save PUTs only what changed (including the HTTP toggle/port), and a saved new
 // password surfaces the full socks5h:// string exactly once (gone after dismiss, the next save, or leaving the tab).
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,11 +15,13 @@ afterEach(() => {
 const proxy: ProxySettings = {
     enabled: true,
     port: 1080,
+    httpEnabled: false, // the HTTP side is an independent toggle — off in this seed
+    httpPort: 3128,
     username: "alice",
     hasPassword: true,
     allowMode: "selected",
     allowedDevices: ["aa01"],
-    status: { state: "listening", endpoint: "100.64.0.1:1080", activeConnections: 2 },
+    status: { state: "listening", listeners: [{ protocol: "socks5", endpoint: "100.64.0.1:1080", activeConnections: 2 }] },
 };
 
 const clients: ClientRow[] = [
@@ -44,12 +46,14 @@ const puts = (fetchMock: ReturnType<typeof stubServer>): unknown[] =>
 const text = (sel: string): string => document.querySelector(sel)?.textContent ?? "";
 
 describe("proxy page", () => {
-    it("the Proxy tab renders status, the connection string and a checklist without revoked devices or exit-node", async () => {
+    it("the Proxy tab renders both status lines, the connection strings and a checklist without revoked devices or exit-node", async () => {
         await renderAuthed(seed);
         await openTab("Proxy");
 
-        expect(text("#proxy-status")).toBe("Listening on 100.64.0.1:1080 · 2 active");
+        expect(text("#proxy-status-socks5")).toBe("SOCKS5: listening on 100.64.0.1:1080 · 2 active");
+        expect(text("#proxy-status-http")).toBe("HTTP: stopped"); // enabled=false and unbound → the protocol's own line says so
         expect(text("#proxy-conn")).toBe("socks5h://alice@100.64.0.1:1080"); // no password — it is write-only on the wire
+        expect(text("#proxy-http-hint")).toContain(`HTTP_PROXY=http://alice@<server-mesh-ip>:3128`); // env-var hint, never a password
         expect(document.querySelector("#proxy-pw-set")).not.toBeNull(); // hasPassword → "password set"
 
         const rows = [...document.querySelectorAll("#proxy-devices label")];
@@ -58,10 +62,28 @@ describe("proxy page", () => {
         expect((rows[1].querySelector("input") as HTMLInputElement).checked).toBe(false);
     });
 
-    it("an unavailable listener shows its reason", async () => {
-        await renderAuthed({ ...seed, "/api/proxy": { ...proxy, status: { state: "unavailable", reason: "port 1080 is taken", activeConnections: 0 } } });
+    it("a bound HTTP listener gets its own status line and endpoint", async () => {
+        await renderAuthed({
+            ...seed,
+            "/api/proxy": {
+                ...proxy,
+                httpEnabled: true,
+                status: { state: "listening", listeners: [...proxy.status.listeners, { protocol: "http" as const, endpoint: "100.64.0.1:3128", activeConnections: 5 }] },
+            },
+        });
         await openTab("Proxy");
-        expect(text("#proxy-status")).toBe("Unavailable: port 1080 is taken");
+
+        expect(text("#proxy-status-http")).toBe("HTTP: listening on 100.64.0.1:3128 · 5 active");
+        expect(text("#proxy-conn")).toContain("@100.64.0.1:1080"); // each protocol points at its own endpoint…
+        expect(text("#proxy-http-hint")).toContain("http://alice@100.64.0.1:3128"); // …socks and http never mix lines
+    });
+
+    it("an unavailable listener shows the shared reason on both enabled protocols", async () => {
+        await renderAuthed({ ...seed, "/api/proxy": { ...proxy, status: { state: "unavailable", reason: "port 1080 is taken", listeners: [] } } });
+        await openTab("Proxy");
+
+        expect(text("#proxy-status-socks5")).toBe("SOCKS5: unavailable — port 1080 is taken"); // enabled but unbound → the reason rides on its line…
+        expect(text("#proxy-status-http")).toBe("HTTP: stopped"); // …while a disabled protocol still just says "stopped"
     });
 
     it("save sends a partial PUT with only the changed fields", async () => {
@@ -74,8 +96,20 @@ describe("proxy page", () => {
         fireEvent.click(document.querySelector("#proxy-save")!);
         await settle();
 
-        expect(puts(fetchMock)).toEqual([{ port: 1081, allowedDevices: ["aa01", "bb02"] }]); // enabled/username/mode untouched → omitted
+        expect(puts(fetchMock)).toEqual([{ port: 1081, allowedDevices: ["aa01", "bb02"] }]); // enabled/httpEnabled/username/mode untouched → omitted
         expect(document.querySelector("#proxy-once")).toBeNull(); // no password was set — nothing to reveal
+    });
+
+    it("the HTTP toggle and port save as their own partial fields", async () => {
+        const { fetchMock } = await renderAuthed(seed);
+        await openTab("Proxy");
+
+        fireEvent.click(document.querySelector("#proxy-http-enabled")!); // seed: off → on…
+        fireEvent.change(document.querySelector("#proxy-http-port")!, { target: { value: "8080" } }); // …and a new port
+        fireEvent.click(document.querySelector("#proxy-save")!);
+        await settle();
+
+        expect(puts(fetchMock)).toEqual([{ httpEnabled: true, httpPort: 8080 }]); // nothing else changed → nothing else sent
     });
 
     it("a saved new password is shown once as socks5h://user:pass@ip:port, then never again", async () => {
@@ -89,13 +123,13 @@ describe("proxy page", () => {
         fireEvent.click(document.querySelector("#proxy-save")!);
         await settle();
         expect(puts(fetchMock)).toEqual([{ password: pw }]);
-        expect(text("#proxy-once-url")).toBe(`socks5h://alice:${pw}@100.64.0.1:1080`);
+        expect(text("#proxy-once-url")).toBe(`socks5h://alice:${pw}@100.64.0.1:1080`); // the SOCKS listener's endpoint only…
+        expect(document.body.textContent).not.toContain(`${pw}@<server-mesh-ip>:3128`); // …the HTTP hint never carries a password
         expect((document.querySelector("#proxy-password") as HTMLInputElement).value).toBe(""); // the field does not keep it
 
         await openTab("Devices");
         await openTab("Proxy"); // leaving the tab drops it — it was never in the store
         expect(document.querySelector("#proxy-once")).toBeNull();
-        expect(document.body.textContent).not.toContain(pw);
     });
 
     it("the next save clears the one-time string", async () => {

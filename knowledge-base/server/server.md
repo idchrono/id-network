@@ -124,13 +124,14 @@ External exit nodes keep working alongside the embedded one — `idnet-client-li
 another gateway in the directory (see [node-agent.md](../core/node-agent.md#multiple-exit-nodes--selection)); a
 deployment that wants a blind server simply doesn't use the embedded exit for full tunnel (the node still exists).
 
-## SOCKS5 proxy (mesh-only, optional)
+## Proxies on the mesh IP (SOCKS5 + HTTP, optional)
 
-The server runs an optional **SOCKS5 proxy** bound to the embedded exit node's overlay IP (default port **1080**),
+The server runs two optional forward proxies bound to the embedded exit node's overlay IP — **SOCKS5** (default port
+**1080**) and an **HTTP proxy** (`Proxy-Authorization: Basic`, default port **3128**), each with its own enable toggle,
 letting mesh peers route internet traffic through the server. Only overlay-space sources are accepted; destinations
 are restricted to the public internet (no loopback, RFC1918, overlay, or the server's own addresses). Authentication
-is username/password (RFC 1929); the password is stored as PBKDF2-SHA256. Per-device access control supports an
-allow-list mode. Configured via `GET/PUT /api/proxy` and the admin UI's **Proxy** tab; persisted in `<data>/proxy.json`.
+is one shared username/password pair for both protocols (RFC 1929 / Basic); the password is stored as PBKDF2-SHA256.
+Per-device access control supports an allow-list mode. Configured via `GET/PUT /api/proxy` and the admin UI's **Proxy** tab; persisted in `<data>/proxy.json`.
 Details: [socks-proxy.md](../features/socks-proxy/socks-proxy.md).
 
 The proxy depends on the **inbound source-IP anti-spoofing** policy (`InboundSourcePolicy`) to ensure the overlay

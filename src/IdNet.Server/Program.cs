@@ -310,8 +310,19 @@ int Serve(string[] a)
             });
         _ = proxy.AttachExitNode(exitNode, cts.Token);
         var pcfg = proxy.Config;
-        ServerLog.Info(pcfg.Enabled
-            ? $"proxy      : socks5 on the mesh ip, port {pcfg.Port} — binds once the exit node is up  (managed in the web ui)"
+        var proxyParts = new List<string>();
+        if (pcfg.Enabled)
+        {
+            proxyParts.Add($"socks5 port {pcfg.Port}");
+        }
+
+        if (pcfg.HttpEnabled)
+        {
+            proxyParts.Add($"http port {pcfg.HttpPort}");
+        }
+
+        ServerLog.Info(proxyParts.Count > 0
+            ? $"proxy      : {string.Join(" + ", proxyParts)} on the mesh ip — binds once the exit node is up  (managed in the web ui)"
             : "proxy      : off   (managed in the web ui)");
 
         // Public download endpoint (plan client-auto-update): the server's ONE public HTTP surface — a separate Kestrel app bound AnyIP
