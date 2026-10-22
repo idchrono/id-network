@@ -1,11 +1,12 @@
-// Proxy tab (plan server-socks5-proxy step 5): the SOCKS5 proxy the server runs on its mesh IP. Follows BackupsPage's
+// Proxy tab (plans server-socks5-proxy + server-http-proxy): the SOCKS5 and HTTP proxies the server runs on its mesh IP,
+// independent toggles with a status line per bound listener. Follows BackupsPage's
 // form/save conventions — form state seeded from the loaded settings, one "save" that PUTs only what changed, errors in
 // the .btns error line, a toast on success. The password is write-only on the wire (`hasPassword` only), so the one
 // moment the full `socks5h://user:pass@ip:port` string is knowable is right after a save that set it: it is shown
 // once in this component's local state (never the store) and is gone on dismiss, the next save, or leaving the tab.
 import { useEffect, useState } from "react";
 import { getProxy, putProxy } from "../api";
-import type { MeshStatus, ProxySettings, ProxyUpdate } from "../types";
+import type { MeshStatus, ProxyListener, ProxySettings, ProxyUpdate } from "../types";
 import { useAdmin } from "../store";
 
 const EXIT_NODE = "exit-node"; // the server's own embedded member — never a proxy user (the server rejects it anyway)
@@ -22,6 +23,8 @@ export function generatePassword(): string {
 interface Form {
     enabled: boolean;
     port: string;
+    httpEnabled: boolean;
+    httpPort: string;
     username: string;
     password: string; // empty = keep the current one
     allowMode: "all" | "selected";
@@ -31,6 +34,8 @@ interface Form {
 const formOf = (d: ProxySettings): Form => ({
     enabled: d.enabled,
     port: String(d.port),
+    httpEnabled: d.httpEnabled,
+    httpPort: String(d.httpPort),
     username: d.username || "",
     password: "",
     allowMode: d.allowMode,
@@ -44,6 +49,8 @@ function diff(d: ProxySettings, f: Form): ProxyUpdate {
     const body: ProxyUpdate = {};
     if (f.enabled !== d.enabled) body.enabled = f.enabled;
     if (f.port.trim() !== String(d.port)) body.port = parseInt(f.port, 10);
+    if (f.httpEnabled !== d.httpEnabled) body.httpEnabled = f.httpEnabled;
+    if (f.httpPort.trim() !== String(d.httpPort)) body.httpPort = parseInt(f.httpPort, 10);
     if (f.username.trim() !== (d.username || "")) body.username = f.username.trim();
     if (f.password) body.password = f.password;
     if (f.allowMode !== d.allowMode) body.allowMode = f.allowMode;
@@ -84,14 +91,18 @@ export default function ProxyPage() {
     }
 
     const st = data.status;
-    const endpoint = st.endpoint || `${meshIp || "<server-mesh-ip>"}:${data.port}`;
+    // the endpoint of one bound listener, or a placeholder built from the mesh ip while it is down (status has none then)
+    const epOf = (protocol: ProxyListener["protocol"], port: number): string =>
+        st.listeners.find((l) => l.protocol === protocol)?.endpoint || `${meshIp || "<server-mesh-ip>"}:${port}`;
+    const socksEp = epOf("socks5", data.port);
+    const httpEp = epOf("http", data.httpPort);
     const user = data.username || "";
-    const statusText =
-        st.state === "listening"
-            ? `Listening on ${st.endpoint} · ${st.activeConnections} active`
-            : st.state === "unavailable"
-              ? `Unavailable: ${st.reason || "unknown reason"}`
-              : "Stopped";
+    const statusLineFor = (protocol: ProxyListener["protocol"], label: string, enabled: boolean): string => {
+        const l = st.listeners.find((x) => x.protocol === protocol);
+        if (l) return `${label}: listening on ${l.endpoint} · ${l.activeConnections} active`;
+        // the shared reason belongs only to an ENABLED-but-unbound protocol — a disabled one is simply stopped
+        return enabled && st.state === "unavailable" ? `${label}: unavailable — ${st.reason || "unknown reason"}` : `${label}: stopped`;
+    };
     const devices = store.clients.filter((c) => !c.revoked && c.name !== EXIT_NODE && c.nodeIdHex);
     const toggleDevice = (id: string, on: boolean) =>
         setForm({ ...form, allowed: on ? [...form.allowed, id] : form.allowed.filter((x) => x !== id) });
@@ -111,7 +122,8 @@ export default function ProxyPage() {
                 setForm(formOf(d)); // also clears the typed password — it never outlives the save
                 toast("proxy settings saved");
                 if (body.password) {
-                    const ep = d.status.endpoint || `${meshIp || "<server-mesh-ip>"}:${d.port}`;
+                    // the one-time reveal is about the SOCKS string — HTTP clients get their env-var hint below, without a password in it
+                    const ep = d.status.listeners.find((l) => l.protocol === "socks5")?.endpoint || `${meshIp || "<server-mesh-ip>"}:${d.port}`;
                     setOnce(`socks5h://${encodeURIComponent(d.username || "")}:${encodeURIComponent(body.password)}@${ep}`);
                 }
             },
@@ -123,17 +135,27 @@ export default function ProxyPage() {
         <div className="card page">
             <h2>proxy</h2>
             <p>
-                A SOCKS5 proxy on the server's mesh IP: mesh devices reach the public internet through the server without
-                switching their exit node. It listens only on the overlay address, needs a username and password, and admits
-                only the devices allowed below. Use <code>socks5h://</code> so names resolve on the server.
+                A SOCKS5 and an HTTP proxy on the server's mesh IP: mesh devices reach the public internet through the
+                server without switching their exit node. They listen only on the overlay address, share one username and
+                password (HTTP via Basic auth), and admit only the devices allowed below. Use <code>socks5h://</code> so names
+                resolve on the server; for HTTP set <code>http_proxy</code>/<code>https_proxy</code>.
             </p>
-            <p id="proxy-status" className={st.state === "unavailable" ? "warn" : "dim"}>
-                {statusText}
-            </p>
+            <div id="proxy-status" className={st.state === "unavailable" ? "warn" : "dim"}>
+                <p id="proxy-status-socks5">{statusLineFor("socks5", "SOCKS5", data.enabled)}</p>
+                <p id="proxy-status-http">{statusLineFor("http", "HTTP", data.httpEnabled)}</p>
+            </div>
             {user && (
-                <p>
-                    <span className="mono" id="proxy-conn">{`socks5h://${encodeURIComponent(user)}@${endpoint}`}</span>
-                </p>
+                <>
+                    <p>
+                        <span className="mono" id="proxy-conn">{`socks5h://${encodeURIComponent(user)}@${socksEp}`}</span>
+                    </p>
+                    <p id="proxy-http-hint">
+                        <span className="mono">{`HTTP_PROXY=http://${encodeURIComponent(user)}@${httpEp}`}</span>{" "}
+                        <br />
+                        <span className="mono">{`HTTPS_PROXY=http://${encodeURIComponent(user)}@${httpEp}`}</span>
+                    </p>
+                    <p className="dim">For the HTTP proxy the browser or app asks for the username and password (Basic auth).</p>
+                </>
             )}
             {once && (
                 <div className="mesh-card" id="proxy-once">
@@ -153,12 +175,22 @@ export default function ProxyPage() {
             <div className="check">
                 <label className="inline">
                     <input type="checkbox" className="check" id="proxy-enabled" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
-                    {" run the proxy"}
+                    {" run the SOCKS5 proxy"}
                 </label>
             </div>
             <div className="field">
-                <label>port</label>
+                <label>{"SOCKS5 port "}<span id="proxy-socks-endpoint" className="dim mono">{`(${socksEp})`}</span></label>
                 <input type="number" id="proxy-port" min={1024} max={65535} value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
+            </div>
+            <div className="check">
+                <label className="inline">
+                    <input type="checkbox" className="check" id="proxy-http-enabled" checked={form.httpEnabled} onChange={(e) => setForm({ ...form, httpEnabled: e.target.checked })} />
+                    {" run the HTTP proxy"}
+                </label>
+            </div>
+            <div className="field">
+                <label>{"HTTP port "}<span id="proxy-http-endpoint" className="dim mono">{`(${httpEp})`}</span></label>
+                <input type="number" id="proxy-http-port" min={1024} max={65535} value={form.httpPort} onChange={(e) => setForm({ ...form, httpPort: e.target.value })} />
             </div>
             <div className="field">
                 <label>username</label>

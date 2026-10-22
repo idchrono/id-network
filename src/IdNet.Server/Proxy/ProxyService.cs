@@ -19,13 +19,14 @@ public sealed record ProxyExitSource(Task Startup, Func<ExitNodeState.View> Stat
         new(exit.Startup, () => exit.State.Current, () => exit.NodeIdHex, h => exit.OverlayIpChanged += h);
 }
 
-/// <summary>The server's SOCKS5 proxy on its mesh IP (plan server-socks5-proxy): owns proxy.json (persisted like
-/// <see cref="Backup.BackupService"/> — atomic tmp+move, 0600), the PBKDF2 password and its verified-credential cache,
-/// the device gate (source overlay IP → registry device, evaluated per connection) and the live
-/// <see cref="Socks5Server"/>. The listener binds ONLY <c>&lt;exit-node overlay ip&gt;:&lt;port&gt;</c>: it starts once the
-/// embedded exit node is Up and the config is enabled, follows <c>OverlayIpChanged</c>, and every config change is
-/// applied live (start / stop / rebind; a password or allow-list change only affects new connections). Never fatal —
-/// a failed bind lands in <see cref="Status"/> and the log.</summary>
+/// <summary>The server's proxies on its mesh IP (plan server-socks5-proxy + server-http-proxy): owns proxy.json
+/// (persisted like <see cref="Backup.BackupService"/> — atomic tmp+move, 0600), the PBKDF2 password and its
+/// verified-credential cache, the device gate (source overlay IP → registry device, evaluated per connection) and the
+/// live listeners — a SOCKS5 server (<c>Enabled</c>) and an HTTP forward proxy (<c>HttpEnabled</c>), independent toggles
+/// on their own ports. The listeners bind ONLY <c>&lt;exit-node overlay ip&gt;:&lt;port&gt;</c>: each starts once the
+/// embedded exit node is Up and its protocol is enabled, follows <c>OverlayIpChanged</c>, and every config change is
+/// applied live (start / stop / rebind per listener; a password or allow-list change only affects new connections).
+/// Never fatal — bind failures land in <see cref="Status"/> and the log.</summary>
 public sealed class ProxyService : IAsyncDisposable
 {
     public const int DefaultIterations = 210_000;
@@ -50,6 +51,8 @@ public sealed class ProxyService : IAsyncDisposable
     {
         public bool Enabled { get; set; }
         public int Port { get; set; } = ProxyConfig.DefaultPort;
+        public bool HttpEnabled { get; set; }
+        public int HttpPort { get; set; } = ProxyConfig.DefaultHttpPort;
         public string? Username { get; set; }
         public ProxyPasswordHash? Password { get; set; }
         public ProxyAllowMode AllowMode { get; set; } = ProxyAllowMode.All;
@@ -75,8 +78,9 @@ public sealed class ProxyService : IAsyncDisposable
     private int _credentialGeneration;
     private int _pbkdf2Derivations;
     private ProxyExitSource? _exit;
-    private Socks5Server? _server;
-    private string? _unavailableReason;
+    private Socks5Server? _server;     // the SOCKS5 listener (config.Enabled) — null when not bound
+    private HttpProxyServer? _httpServer; // the HTTP forward proxy (config.HttpEnabled) — null when not bound
+    private string? _unavailableReason; // why NO enabled protocol is listening ("waiting…" / bind failures, joined)
     private IReadOnlyCollection<IPAddress>? _own;
     private DateTime _ownAtUtc;
     private int _disposed;
@@ -134,21 +138,31 @@ public sealed class ProxyService : IAsyncDisposable
         }
     }
 
-    /// <summary>listening (endpoint + active connections) | stopped (disabled) | unavailable (enabled, not bound — why).</summary>
+    /// <summary>listening (one or both listeners bound, with their endpoints + connection counts) | stopped (neither
+    /// protocol enabled) | unavailable (≥1 enabled, none bound — why). The reason is the joined per-protocol failure /
+    /// waiting message recorded by the last apply.</summary>
     public ProxyStatus Status
     {
         get
         {
             lock (_gate)
             {
+                var listeners = new List<ProxyListener>();
                 if (_server is { } s)
                 {
-                    return new(ProxyStatus.Listening, s.LocalEndPoint.ToString(), null, s.ActiveConnections);
+                    listeners.Add(new ProxyListener("socks5", s.LocalEndPoint.ToString(), s.ActiveConnections));
                 }
 
-                return _file.Enabled
-                    ? new(ProxyStatus.Unavailable, null, _unavailableReason ?? "waiting for the embedded exit node", 0)
-                    : new(ProxyStatus.Stopped, null, null, 0);
+                if (_httpServer is { } h)
+                {
+                    listeners.Add(new ProxyListener("http", h.LocalEndPoint.ToString(), h.ActiveConnections));
+                }
+
+                return listeners.Count > 0
+                    ? new(ProxyStatus.Listening, null, listeners)
+                    : _file.Enabled || _file.HttpEnabled
+                        ? new(ProxyStatus.Unavailable, _unavailableReason ?? "waiting for the embedded exit node", [])
+                        : new(ProxyStatus.Stopped, null, []);
             }
         }
     }
@@ -160,15 +174,20 @@ public sealed class ProxyService : IAsyncDisposable
 
     /// <summary>Partial update: nulls keep the current values; a non-null <paramref name="password"/> sets a new one
     /// (and clears the credential cache); an empty <paramref name="username"/> clears it. Throws ArgumentException
-    /// (the API maps it to 400): port outside 1024..65535 or one of the server's own ports, a password shorter than
-    /// 12 characters, a credential longer than 255 bytes, or enabled without a username + password. Persists, then
-    /// applies live.</summary>
+    /// (the API maps it to 400): either port outside 1024..65535 or one of the server's own ports, both protocols on
+    /// the same port, a password shorter than 12 characters, a credential longer than 255 bytes, or enabling either
+    /// protocol without a username + password. Persists, then applies live.</summary>
     public ProxyConfig UpdateConfig(bool? enabled = null, int? port = null, string? username = null, string? password = null,
-        ProxyAllowMode? allowMode = null, IReadOnlyList<string>? allowedDevices = null)
+        ProxyAllowMode? allowMode = null, IReadOnlyList<string>? allowedDevices = null, bool? httpEnabled = null, int? httpPort = null)
     {
         if (port is int p)
         {
             ValidatePort(p);
+        }
+
+        if (httpPort is int hp)
+        {
+            ValidatePort(hp);
         }
 
         if (username is not null && Encoding.UTF8.GetByteCount(username.Trim()) > MaxCredentialBytes)
@@ -192,25 +211,34 @@ public sealed class ProxyService : IAsyncDisposable
             newHash = HashPassword(password, _iterations); // the slow part — outside the lock
         }
 
-        bool wasEnabled, isEnabled;
+        bool wasEnabled, isEnabled, wasHttpEnabled, isHttpEnabled;
         lock (_gate)
         {
             var next = new StoredFile
             {
                 Enabled = enabled ?? _file.Enabled,
                 Port = port ?? _file.Port,
+                HttpEnabled = httpEnabled ?? _file.HttpEnabled,
+                HttpPort = httpPort ?? _file.HttpPort,
                 Username = username is null ? _file.Username : (username.Trim() is { Length: > 0 } u ? u : null),
                 Password = newHash ?? _file.Password,
                 AllowMode = allowMode ?? _file.AllowMode,
                 AllowedDevices = allowedDevices is null ? _file.AllowedDevices : NormalizeDevices(allowedDevices),
             };
-            if (next.Enabled && (next.Username is null || next.Password is null))
+            if (next.Port == next.HttpPort)
+            {
+                throw new ArgumentException("the socks5 and the http listener cannot share a port");
+            }
+
+            if ((next.Enabled || next.HttpEnabled) && (next.Username is null || next.Password is null))
             {
                 throw new ArgumentException("enabling the proxy requires a username and a password");
             }
 
             wasEnabled = _file.Enabled;
             isEnabled = next.Enabled;
+            wasHttpEnabled = _file.HttpEnabled;
+            isHttpEnabled = next.HttpEnabled;
             Persist(next);
             _file = next;
             if (newHash is not null || username is not null)
@@ -223,6 +251,11 @@ public sealed class ProxyService : IAsyncDisposable
         if (wasEnabled != isEnabled)
         {
             Log(LogLevel.Info, $"[proxy] {(isEnabled ? "enabled" : "disabled")} from the web ui");
+        }
+
+        if (wasHttpEnabled != isHttpEnabled)
+        {
+            Log(LogLevel.Info, $"[proxy] http {(isHttpEnabled ? "enabled" : "disabled")} from the web ui");
         }
 
         Apply();
@@ -277,8 +310,9 @@ public sealed class ProxyService : IAsyncDisposable
         }, ct);
     }
 
-    /// <summary>Brings the listener in line with the config and the exit node: start, stop, rebind (ip or port moved)
-    /// or keep (same endpoint — live relays survive credential and allow-list edits). Serialized; never throws.</summary>
+    /// <summary>Brings both listeners in line with the config and the exit node: each protocol starts, stops or rebinds
+    /// (ip or port moved) independently; a listener already on its desired endpoint keeps running — live relays survive
+    /// credential and allow-list edits. Serialized; never throws.</summary>
     public void Apply()
     {
         lock (_applyGate)
@@ -289,92 +323,122 @@ public sealed class ProxyService : IAsyncDisposable
             }
 
             ProxyExitSource? exit;
-            bool enabled;
-            int port;
-            Socks5Server? current;
+            bool enabled, httpEnabled;
+            int port, httpPort;
+            Socks5Server? socksCurrent;
+            HttpProxyServer? httpCurrent;
             lock (_gate)
             {
                 exit = _exit;
                 enabled = _file.Enabled;
+                httpEnabled = _file.HttpEnabled;
                 port = _file.Port;
-                current = _server;
+                httpPort = _file.HttpPort;
+                socksCurrent = _server;
+                httpCurrent = _httpServer;
             }
 
-            IPEndPoint? desired = null;
-            string? reason = null;
-            if (enabled)
+            IPEndPoint? desiredSocks = null, desiredHttp = null;
+            var reasons = new List<string>();
+            if (enabled || httpEnabled)
             {
                 if (exit is null)
                 {
-                    reason = "waiting for the embedded exit node";
+                    reasons.Add("waiting for the embedded exit node");
                 }
                 else
                 {
                     var view = exit.State();
                     if (view.Status == ExitNodeStatus.Up && view.OverlayIp is { } ip)
                     {
-                        desired = new IPEndPoint(ip, port);
+                        desiredSocks = new IPEndPoint(ip, port);
+                        desiredHttp = new IPEndPoint(ip, httpPort);
                     }
                     else
                     {
-                        reason = view.Status == ExitNodeStatus.Starting
+                        reasons.Add(view.Status == ExitNodeStatus.Starting
                             ? "the embedded exit node is starting"
-                            : $"the embedded exit node is unavailable{(view.Reason is { } r ? $": {r}" : "")}";
+                            : $"the embedded exit node is unavailable{(view.Reason is { } r ? $": {r}" : "")}");
                     }
                 }
             }
 
-            if (current is not null && desired is not null && current.LocalEndPoint.Equals(desired))
+            // socks5: keep when already on the desired endpoint, otherwise stop and (if enabled) rebind — failures land in reasons
+            if (!(socksCurrent is not null && enabled && desiredSocks is not null && socksCurrent.LocalEndPoint.Equals(desiredSocks)))
             {
-                return; // already listening there
-            }
-
-            if (current is not null)
-            {
-                lock (_gate)
+                if (socksCurrent is not null)
                 {
-                    _server = null;
+                    lock (_gate)
+                    {
+                        _server = null;
+                    }
+
+                    socksCurrent.DisposeAsync().AsTask().GetAwaiter().GetResult(); // logs "stopped listening"
                 }
 
-                current.DisposeAsync().AsTask().GetAwaiter().GetResult(); // logs "stopped listening"
-            }
-
-            if (desired is null)
-            {
-                lock (_gate)
+                if (enabled && desiredSocks is not null)
                 {
-                    _unavailableReason = reason;
-                }
-
-                return;
-            }
-
-            try
-            {
-                var server = new Socks5Server(desired, _socksOptions, AuthorizeSource,
-                    (u, pw) => ValueTask.FromResult(VerifyCredentials(u, pw)), _filter, _log, _allowLoopbackTests); // logs "listening on"
-                lock (_gate)
-                {
-                    _server = server;
-                    _unavailableReason = null;
+                    try
+                    {
+                        var server = new Socks5Server(desiredSocks, _socksOptions, AuthorizeSource,
+                            (u, pw) => ValueTask.FromResult(VerifyCredentials(u, pw)), _filter, _log, _allowLoopbackTests); // logs "listening on"
+                        lock (_gate)
+                        {
+                            _server = server;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        reasons.Add($"cannot bind socks5 on {desiredSocks}: {ex.Message}");
+                        Log(LogLevel.Error, $"[proxy] cannot bind socks5 on {desiredSocks}: {ex.Message}");
+                    }
                 }
             }
-            catch (Exception ex)
+
+            // http: the same shape for the second listener — its own counters and lockout table live inside HttpProxyServer
+            if (!(httpCurrent is not null && httpEnabled && desiredHttp is not null && httpCurrent.LocalEndPoint.Equals(desiredHttp)))
             {
-                lock (_gate)
+                if (httpCurrent is not null)
                 {
-                    _unavailableReason = $"cannot bind {desired}: {ex.Message}";
+                    lock (_gate)
+                    {
+                        _httpServer = null;
+                    }
+
+                    httpCurrent.DisposeAsync().AsTask().GetAwaiter().GetResult(); // logs "stopped listening"
                 }
 
-                Log(LogLevel.Error, $"[proxy] cannot bind {desired}: {ex.Message}");
+                if (httpEnabled && desiredHttp is not null)
+                {
+                    try
+                    {
+                        var server = new HttpProxyServer(desiredHttp, _socksOptions, AuthorizeSource,
+                            (u, pw) => ValueTask.FromResult(VerifyCredentials(u, pw)), _filter, _log, _allowLoopbackTests); // logs "listening on"
+                        lock (_gate)
+                        {
+                            _httpServer = server;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        reasons.Add($"cannot bind http on {desiredHttp}: {ex.Message}");
+                        Log(LogLevel.Error, $"[proxy] cannot bind http on {desiredHttp}: {ex.Message}");
+                    }
+                }
+            }
+
+            lock (_gate)
+            {
+                _unavailableReason = reasons.Count > 0 ? string.Join("; ", reasons) : null;
             }
         }
     }
 
-    /// <summary>Stops the listener (closing every relay) and detaches from the address feed.</summary>
+    /// <summary>Stops both listeners (closing every relay) and detaches from the address feed.</summary>
     public async ValueTask DisposeAsync()
     {
         Socks5Server? server;
+        HttpProxyServer? httpServer;
         lock (_applyGate)
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -385,7 +449,9 @@ public sealed class ProxyService : IAsyncDisposable
             lock (_gate)
             {
                 server = _server;
+                httpServer = _httpServer;
                 _server = null;
+                _httpServer = null;
             }
         }
 
@@ -397,6 +463,11 @@ public sealed class ProxyService : IAsyncDisposable
         if (server is not null)
         {
             await server.DisposeAsync().ConfigureAwait(false);
+        }
+
+        if (httpServer is not null)
+        {
+            await httpServer.DisposeAsync().ConfigureAwait(false);
         }
     }
 
@@ -588,10 +659,17 @@ public sealed class ProxyService : IAsyncDisposable
             file.Port = ProxyConfig.DefaultPort;
         }
 
-        if (file.Enabled && (string.IsNullOrEmpty(file.Username) || file.Password is null))
+        if (file.HttpPort is < MinPort or > MaxPort)
+        {
+            Log(LogLevel.Warn, $"[proxy] {FileName}: httpPort {file.HttpPort} is out of range — using {ProxyConfig.DefaultHttpPort}");
+            file.HttpPort = ProxyConfig.DefaultHttpPort;
+        }
+
+        if ((file.Enabled || file.HttpEnabled) && (string.IsNullOrEmpty(file.Username) || file.Password is null))
         {
             Log(LogLevel.Warn, $"[proxy] {FileName}: enabled without credentials — proxy off");
             file.Enabled = false;
+            file.HttpEnabled = false;
         }
 
         file.AllowedDevices = NormalizeDevices(file.AllowedDevices ?? []);
@@ -625,7 +703,7 @@ public sealed class ProxyService : IAsyncDisposable
         [.. devices.Where(d => !string.IsNullOrWhiteSpace(d)).Select(d => d.Trim().ToLowerInvariant()).Distinct()];
 
     private static ProxyConfig Snapshot(StoredFile f) =>
-        new(f.Enabled, f.Port, f.Username, f.Password, f.AllowMode, [.. f.AllowedDevices]);
+        new(f.Enabled, f.Port, f.HttpEnabled, f.HttpPort, f.Username, f.Password, f.AllowMode, [.. f.AllowedDevices]);
 
     private void Log(LogLevel level, string message) => _log?.Invoke(level, message);
 }

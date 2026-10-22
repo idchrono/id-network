@@ -1,11 +1,14 @@
 ---
 type: Feature
-title: SOCKS5 proxy on the mesh IP
-description: Server-side SOCKS5 proxy bound to the embedded exit node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and password authentication.
-tags: [proxy, socks5, server, mesh-only]
+title: Proxy on the mesh IP (SOCKS5 + HTTP)
+description: Server-side SOCKS5 and HTTP forward proxies bound to the embedded exit node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
+tags: [proxy, socks5, http-proxy, server, mesh-only]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-22T00:00:00Z }
+generated: { by: agent/opencode, at: 2026-10-22T10:45:00Z }
 sources:
+  - id: http-proxy-server
+    resource: src/IdNet.Core/Net/HttpProxyServer.cs
+    title: HttpProxyServer — CONNECT + absolute-form forward proxy with Basic auth, lockout and limits
   - id: socks5-server
     resource: src/IdNet.Core/Net/Socks5Server.cs
     title: Socks5Server — RFC 1928/1929 CONNECT proxy with lockout and limits
@@ -26,15 +29,15 @@ sources:
     title: Admin UI Proxy tab
 ---
 
-# SOCKS5 proxy on the mesh IP
+# Proxy on the mesh IP (SOCKS5 + HTTP)
 
-The coordination server runs an optional **SOCKS5 proxy** (RFC 1928 CONNECT + RFC 1929 username/password) bound to the embedded exit node's overlay IP. Mesh peers can route internet traffic through it; non-mesh sources are rejected before any auth exchange. The proxy is configured and monitored through the admin web UI's **Proxy** tab (`GET/PUT /api/proxy`).
+The coordination server runs two optional forward proxies bound to the embedded exit node's overlay IP: a **SOCKS5 proxy** (RFC 1928 CONNECT + RFC 1929 username/password, default port **1080**) and an **HTTP forward proxy** (CONNECT for TLS plus absolute-form requests for plain HTTP, `Proxy-Authorization: Basic`, default port **3128**). Each has its own enable toggle; they share one device gate, destination filter and credential pair. Mesh peers can route internet traffic through them; non-mesh sources are rejected before any auth exchange. The proxies are configured and monitored through the admin web UI's **Proxy** tab (`GET/PUT /api/proxy`).
 
 ## Purpose and scope
 
-- **Mesh-only access.** The listener binds `<exit-node-overlay-ip>:<port>` (default port **1080**). Only packets arriving from the overlay space (`100.64.0.0/10`) are accepted; everything else is dropped before authentication. This makes the proxy unreachable from the public internet or the host's LAN.
+- **Mesh-only access.** Each listener binds `<exit-node-overlay-ip>:<port>` (SOCKS5 default **1080**, HTTP default **3128**; a port collision between them is refused). Only packets arriving from the overlay space (`100.64.0.0/10`) are accepted; everything else is dropped before authentication. This makes the proxies unreachable from the public internet or the host's LAN.
 - **Public-internet egress only.** The `Socks5DestinationFilter` denies every non-routable destination: loopback, RFC1918, CGNAT/overlay (`100.64.0.0/10`), link-local, multicast, reserved, broadcast, IPv6 ULA/site-local/link-local/multicast, and the server's own addresses (public + all interface addresses, refreshed on change). IPv6 forms embedding IPv4 (mapped, compatible, NAT64) are judged as their inner IPv4 address. The proxy never reaches back into the mesh or the server itself.
-- **Not a general-purpose proxy.** Only the CONNECT command is supported; BIND and UDP ASSOCIATE return `command not supported`. Authentication is username/password only (method `0x02`); unauthenticated clients receive `no acceptable methods`.
+- **Not a general-purpose proxy.** SOCKS5 supports only the CONNECT command; BIND and UDP ASSOCIATE return `command not supported`, authentication is username/password only (method `0x02`). The HTTP listener speaks forward-proxy HTTP/1.1: `CONNECT host:port` for TLS, absolute-form `http://host/path` requests relayed as origin-form (any method), everything else — relative paths, unknown schemes — answered `400`. Neither proxy terminates or re-encrypts TLS; there is no listener-level HTTPS.
 
 ## Settings (`proxy.json`)
 
@@ -42,8 +45,10 @@ Persisted in `<data>/proxy.json` (atomic tmp+move, mode 0600 on Unix), hot-reloa
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `enabled` | bool | `false` | Listener binds only when true AND the exit node is Up |
-| `port` | int | `1080` | Range 1024..65535; refused if it collides with a server port |
+| `enabled` | bool | `false` | SOCKS5 listener binds only when true AND the exit node is Up |
+| `port` | int | `1080` | Range 1024..65535; refused if it collides with a server port or with `httpPort` |
+| `httpEnabled` | bool | `false` | HTTP listener binds independently of the SOCKS5 toggle (also needs exit node Up) |
+| `httpPort` | int | `3128` | Same range and collision rules as `port`; clamped to 3128 when out of range on load |
 | `username` | string? | null | Required when enabled; trimmed; ≤255 UTF-8 bytes |
 | `password` | object? | null | PBKDF2-SHA256 hash (see below); required when enabled |
 | `allowMode` | `"all"` \| `"selected"` | `"all"` | Which devices may connect |
@@ -55,7 +60,9 @@ A fresh install has no `proxy.json`; defaults apply until the first save.
 
 Passwords are stored as PBKDF2-SHA256 with a random 16-byte salt and a 32-byte derived key. The iteration count (default **210,000**) is persisted with the hash so a future default bump keeps old hashes verifiable. Verification uses constant-time comparison (`CryptographicOperations.FixedTimeEquals`) for both username (over SHA-256 digests) and password. A verified-credential cache holds the SHA-256 digest of the last accepted password so repeated logins skip PBKDF2; a credential change clears the cache.
 
-Minimum password length: **12 characters**. Maximum credential length: **255 UTF-8 bytes** (RFC 1929 limit).
+Minimum password length: **12 characters**. Maximum credential length: **255 UTF-8 bytes** (RFC 1929 limit; the HTTP Basic header carries base64 of the same pair, so it stays inside this bound too).
+
+Credentials are required when *either* proxy is enabled — one username/password serves both protocols. The HTTP listener verifies them from `Proxy-Authorization: Basic`: a **missing** header gets a free `407 Proxy Authentication Required` challenge (browser negotiation; not counted against the lockout), while a present-but-wrong or undecodable value counts as a failed login, incurs the delay and answers another 407.
 
 ## Device gate (per-connection authorization)
 
@@ -81,7 +88,7 @@ The result is a `Socks5Peer(deviceId, name)` used for logging and per-device lim
 | Lockout window | 60 s | Sliding window for failure counting |
 | Lockout duration | 5 min | Connections closed immediately during lockout |
 
-Lockout is per source IP. A locked-out source has its connections closed before any auth exchange; one warn line is logged per lockout event. Credentials are never logged.
+Lockout is per source IP. A locked-out source has its connections closed before any auth exchange (the HTTP listener answers the 407 first when it can); one warn line is logged per lockout event. The two listeners keep **independent** counters and lockout tables — failing logins against one protocol never lock out the other. Credentials are never logged.
 
 ## Destination filtering
 
@@ -96,12 +103,19 @@ Own-address detection enumerates all local interface addresses plus the server's
 The proxy follows the embedded exit node:
 
 1. `ProxyService.AttachExitNode(exit)` subscribes to `OverlayIpChanged` and waits for the exit node's startup to settle.
-2. When the exit node is Up and the config is enabled, the listener binds `<overlay-ip>:<port>`.
-3. An overlay-IP reassignment triggers a rebind (stop + start on the new endpoint).
-4. Config changes apply live: enable/disable starts/stops the listener; port changes rebind; credential and allow-list changes affect only new connections (existing relays survive).
-5. A bind failure is recorded in `Status.Reason` and logged; the proxy stays available for retry.
+2. When the exit node is Up, each enabled protocol binds its own `<overlay-ip>:<port>` — one shared read drives both listeners; a disabled or unbound protocol simply has no entry in `Status.Listeners`.
+3. An overlay-IP reassignment triggers a rebind of every bound listener (stop + start on the new endpoint).
+4. Config changes apply live: each toggle starts/stops only its own listener; port changes rebind it; credential and allow-list changes affect only new connections (existing relays survive both proxies).
+5. A bind failure is recorded per protocol in `Status.Reason` (reasons joined with "; ") and logged; the other proxy keeps running, and retries happen on the next config or overlay-IP event.
 
-Disposal stops the listener and closes every active relay.
+Disposal stops both listeners and closes every active relay. `Status.state` is `listening` when at least one protocol is bound; otherwise `unavailable` (with the joined reasons) if any toggle is on, else `stopped`.
+
+## HTTP forward proxy details
+
+- **CONNECT** tunnels raw TCP to `host:port` after a successful Basic check — this is how browsers carry HTTPS through the proxy.
+- **Absolute-form requests** (`GET http://host/path …`) are rewritten to origin-form and forwarded; only the `http://` scheme appears in absolute URIs (https traffic arrives as CONNECT). Responses stream back unmodified.
+- The request head (request line + headers) is capped at 8 KiB — beyond it a **431** is sent. Header names/values round-trip byte-exact via Latin-1; hop-by-hop headers (`proxy-authorization`, `connection` listed tokens, `keep-alive`, `proxy-connection`, `transfer-encoding`, `te`, `trailer`, `upgrade`) are stripped before forwarding.
+- Status codes: **407** auth (with the challenge), **403** destination denied by the filter or DNS left no allowed address, **502** connect failure / unresolvable name, **504** dial timeout, **400** malformed request line or unsupported form. CONNECT defaults to port 443 and absolute-form `http://` to 80 when none is given.
 
 ## Trust model
 
@@ -115,8 +129,9 @@ Disposal stops the listener and closes every active relay.
 - `socks5: stopped listening on <endpoint>` — listener stopped (Info)
 - `socks5: connect <device-name> (<source-ip>) → <host>:<port>` — successful connection (Info)
 - `socks5: <device-name> (<source-ip>) locked out for N min after M failed logins` — lockout triggered (Warn)
+- `http-proxy: listening on <endpoint>` / `stopped listening on …` / `connect <device> (<ip>) → <target>` / `<device> (<ip>) locked out for N min after M failed logins` — the HTTP listener's equivalents of the lines above (Info, lockout Warn)
 - `[proxy] enabled/disabled from the web ui` — config toggle (Info)
-- `[proxy] cannot bind <endpoint>: <reason>` — bind failure (Error)
+- `[proxy] cannot bind socks5|http on <endpoint>: <reason>` — per-listener bind failure (Error)
 
 Credentials are never logged.
 
@@ -128,5 +143,6 @@ Credentials are never logged.
 | Status shows `unavailable: cannot bind …` | Port collision or permission error | Choose a different port; check `ss -ltnp` |
 | Connection closed before auth | Non-overlay source, revoked device, or lockout | Connect from within the mesh; check device revocation; wait out lockout |
 | `not allowed` reply | Destination is non-public or is the server itself | The proxy reaches only the public internet |
-| Auth fails repeatedly | Wrong credentials or lockout active | Verify username/password; check server logs for lockout warns |
+| Auth fails repeatedly / endless 407 popup | Wrong credentials or lockout active on that listener | Verify username/password; wait out the 5-minute lockout (the other protocol stays usable) |
+| HTTP client says "proxy refused" but SOCKS works | `httpEnabled` off, wrong port, or env var missing scheme prefix | Enable the HTTP proxy in the Proxy tab; use `HTTP_PROXY=http://user@<overlay-ip>:3128` |
 | Existing relays survive credential change | By design | Disconnect and reconnect to use new credentials |

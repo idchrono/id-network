@@ -87,9 +87,11 @@ public class ProxyWebApiTests : IAsyncLifetime
         Assert.False(j.GetProperty("hasPassword").GetBoolean());
         Assert.Equal("all", j.GetProperty("allowMode").GetString());
         Assert.Equal(0, j.GetProperty("allowedDevices").GetArrayLength());
+        Assert.False(j.GetProperty("httpEnabled").GetBoolean()); // the HTTP side (plan server-http-proxy) ships off on its default port…
+        Assert.Equal(ProxyConfig.DefaultHttpPort, j.GetProperty("httpPort").GetInt32());
         var st = j.GetProperty("status");
         Assert.Equal("stopped", st.GetProperty("state").GetString());
-        Assert.Equal(0, st.GetProperty("activeConnections").GetInt32());
+        Assert.Equal(0, st.GetProperty("listeners").GetArrayLength()); // …and nothing is bound yet
     }
 
     [Fact]
@@ -146,7 +148,7 @@ public class ProxyWebApiTests : IAsyncLifetime
         var st = j.GetProperty("status");
         Assert.Equal("unavailable", st.GetProperty("state").GetString());
         Assert.False(string.IsNullOrEmpty(st.GetProperty("reason").GetString()));
-        Assert.False(st.TryGetProperty("endpoint", out _));
+        Assert.Equal(0, st.GetProperty("listeners").GetArrayLength()); // bound listeners appear only as status.listeners[] entries
     }
 
     [Theory]
@@ -154,6 +156,8 @@ public class ProxyWebApiTests : IAsyncLifetime
     [InlineData("""{"port":70000}""", "port")]
     [InlineData("""{"password":"short"}""", "password")]
     [InlineData("""{"enabled":true}""", "username and a password")]
+    [InlineData("{\"httpPort\":80}", "port")]
+    [InlineData("{\"httpPort\":1080}", "share a port")] // the default socks port — both protocols on one port is refused
     [InlineData("""{"allowMode":"some"}""", "allowMode")]
     [InlineData("""{"port":"x"}""", "JSON body")]
     public async Task Invalid_Settings_Are_400_With_An_Error_And_Change_Nothing(string json, string fragment)

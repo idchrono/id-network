@@ -60,7 +60,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 ## Feature: SOCKS5 proxy (`features/socks-proxy/`)
 
-* [SOCKS5 proxy on the mesh IP](features/socks-proxy/socks-proxy.md) — server-side SOCKS5 proxy bound to the embedded exit node's overlay IP (mesh-only), RFC 1928 CONNECT + RFC 1929 username/password, public-internet-only egress filter, per-device allow-list, PBKDF2 password hashing, connection limits and lockout, hot-reloaded config via `GET/PUT /api/proxy` and the admin UI Proxy tab; depends on inbound source-IP anti-spoofing for device-gate integrity
+* [Proxy on the mesh IP (SOCKS5 + HTTP)](features/socks-proxy/socks-proxy.md) — server-side SOCKS5 (CONNECT, RFC 1928/1929) and HTTP forward proxies (Basic auth, CONNECT + absolute-form), independent toggles bound to the embedded exit node's overlay IP (mesh-only), public-internet-only egress filter, per-device allow-list, shared PBKDF2-hashed credentials, connection limits and lockout, hot-reloaded config via `GET/PUT /api/proxy` and the admin UI Proxy tab; depends on inbound source-IP anti-spoofing for device-gate integrity
 
 ## Guides — deployment & usage (`guides/`)
 

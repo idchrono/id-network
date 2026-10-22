@@ -80,6 +80,10 @@ public class ProxyServiceTests
         return port;
     }
 
+    /// <summary>The endpoint of one protocol's bound listener (null when it is not listening).</summary>
+    private static string? EndpointOf(ProxyStatus st, string protocol) =>
+        st.Listeners.FirstOrDefault(l => l.Protocol == protocol)?.Endpoint;
+
     private static async Task<bool> CanConnect(int port)
     {
         using var c = new TcpClient();
@@ -103,6 +107,8 @@ public class ProxyServiceTests
         var c = f.Service.Config;
         Assert.False(c.Enabled);
         Assert.Equal(1080, c.Port);
+        Assert.False(c.HttpEnabled); // the HTTP side is an independent toggle — off on a fresh install (plan server-http-proxy)
+        Assert.Equal(3128, c.HttpPort);
         Assert.Equal(ProxyAllowMode.All, c.AllowMode);
         Assert.Empty(c.AllowedDevices);
         Assert.Null(c.Password);
@@ -281,18 +287,18 @@ public class ProxyServiceTests
         f.Service.UpdateConfig(enabled: true, port: p1, username: "proxyuser", password: Password);
         var st = f.Service.Status;
         Assert.Equal(ProxyStatus.Listening, st.State);
-        Assert.Equal($"127.0.0.1:{p1}", st.Endpoint);
+        Assert.Equal($"127.0.0.1:{p1}", EndpointOf(st, "socks5"));
         Assert.True(await CanConnect(p1));
 
         var p2 = FreePort();
         f.Service.UpdateConfig(port: p2);
-        Assert.Equal($"127.0.0.1:{p2}", f.Service.Status.Endpoint);
+        Assert.Equal($"127.0.0.1:{p2}", EndpointOf(f.Service.Status, "socks5"));
         Assert.True(await CanConnect(p2));
         Assert.False(await CanConnect(p1));
 
         f.Service.UpdateConfig(enabled: false);
         Assert.Equal(ProxyStatus.Stopped, f.Service.Status.State);
-        Assert.Null(f.Service.Status.Endpoint);
+        Assert.Null(EndpointOf(f.Service.Status, "socks5"));
         Assert.False(await CanConnect(p2));
         Assert.Contains(f.Logs, l => l.Contains("[proxy] enabled"));
         Assert.Contains(f.Logs, l => l.Contains("[proxy] disabled"));
@@ -311,12 +317,12 @@ public class ProxyServiceTests
         exit.View = new(ExitNodeStatus.Up, IPAddress.Loopback, null);
         exit.StartupTcs.SetResult();
         await attached;
-        Assert.Equal($"127.0.0.1:{port}", f.Service.Status.Endpoint);
+        Assert.Equal($"127.0.0.1:{port}", EndpointOf(f.Service.Status, "socks5"));
 
         // a reassignment rebinds on the new address (stand-in: the IPv6 loopback)
         exit.View = new(ExitNodeStatus.Up, IPAddress.IPv6Loopback, null);
         exit.RaiseOverlayIpChanged(IPAddress.IPv6Loopback);
-        Assert.Equal(new IPEndPoint(IPAddress.IPv6Loopback, port).ToString(), f.Service.Status.Endpoint);
+        Assert.Equal(new IPEndPoint(IPAddress.IPv6Loopback, port).ToString(), EndpointOf(f.Service.Status, "socks5"));
     }
 
     [Fact]
@@ -330,8 +336,85 @@ public class ProxyServiceTests
         f.Service.UpdateConfig(enabled: true, port: FreePort(), username: "proxyuser", password: Password);
         var st = f.Service.Status;
         Assert.Equal(ProxyStatus.Unavailable, st.State);
-        Assert.Null(st.Endpoint);
+        Assert.Null(EndpointOf(st, "socks5"));
         Assert.Contains("no /dev/net/tun", st.Reason);
+    }
+
+    [Fact]
+    public async Task Http_Toggle_Binds_Only_Http_And_Joins_Socks_For_A_Two_Listener_Status()
+    {
+        await using var f = new Fixture();
+        var exit = new FakeExit();
+        exit.StartupTcs.SetResult();
+        await f.Service.AttachExitNode(exit.Source);
+
+        var hp = FreePort();
+        f.Service.UpdateConfig(httpEnabled: true, httpPort: hp, username: "proxyuser", password: Password); // socks stays off — independent toggle
+        var st = f.Service.Status;
+        Assert.Equal(ProxyStatus.Listening, st.State);
+        Assert.Null(EndpointOf(st, "socks5"));
+        Assert.Equal($"127.0.0.1:{hp}", EndpointOf(st, "http"));
+        Assert.True(await CanConnect(hp));
+
+        var sp = FreePort();
+        f.Service.UpdateConfig(enabled: true, port: sp); // enabling socks adds a second listener without touching the http one
+        st = f.Service.Status;
+        Assert.Equal(2, st.Listeners.Count);
+        Assert.Equal($"127.0.0.1:{sp}", EndpointOf(st, "socks5"));
+        Assert.Equal($"127.0.0.1:{hp}", EndpointOf(st, "http"));
+
+        f.Service.UpdateConfig(httpEnabled: false); // and the http side stops on its own again
+        st = f.Service.Status;
+        Assert.Single(st.Listeners);
+        Assert.Null(EndpointOf(st, "http"));
+        Assert.True(await CanConnect(sp));
+    }
+
+    [Fact]
+    public async Task Http_Only_Config_Unavailable_Without_An_Exit_Node()
+    {
+        await using var f = new Fixture(); // no exit node attached at all
+        f.Service.UpdateConfig(httpEnabled: true, httpPort: FreePort(), username: "proxyuser", password: Password);
+        var st = f.Service.Status;
+        Assert.Equal(ProxyStatus.Unavailable, st.State);
+        Assert.Empty(st.Listeners);
+        Assert.Contains("waiting for the embedded exit node", st.Reason!);
+    }
+
+    [Fact]
+    public async Task Legacy_Proxy_Json_Loads_Http_Defaults()
+    {
+        await using var f = new Fixture(); // a proxy.json written by an old build: no httpEnabled / httpPort keys at all
+        File.WriteAllText(Path.Combine(f.Dir.Path, "proxy.json"),
+            "{\"enabled\":false,\"port\":2080,\"username\":\"old\",\"password\":{\"saltB64\":\"AAAAAAAAAAAAAAAAAAAAAA==\",\"hashB64\":\"AQEBAQEBAQEBAQEBAQEBAQ==\",\"iterations\":1000},\"allowMode\":\"all\",\"allowedDevices\":[]}");
+        await using var s = f.Create();
+        Assert.Equal(2080, s.Config.Port); // the old fields still load…
+        Assert.False(s.Config.HttpEnabled); // …and the new ones fall back to defaults (off, 3128)
+        Assert.Equal(ProxyConfig.DefaultHttpPort, s.Config.HttpPort);
+    }
+
+    [Fact]
+    public async Task Http_Port_Validation_Matches_The_Socks_Rules()
+    {
+        await using var f = new Fixture(reserved: [7443]);
+        Assert.Throws<ArgumentException>(() => f.Service.UpdateConfig(httpPort: 80)); // range…
+        Assert.Throws<ArgumentException>(() => f.Service.UpdateConfig(httpPort: 65_536)); // …range…
+        Assert.Throws<ArgumentException>(() => f.Service.UpdateConfig(httpPort: 7443)); // …and reserved server ports
+
+        var ex = Assert.Throws<ArgumentException>(() => f.Service.UpdateConfig(port: 2080, httpPort: 2080)); // and the two protocols never share one
+        Assert.Contains("share a port", ex.Message);
+    }
+
+    [Fact]
+    public async Task Enabling_Http_Without_Credentials_Is_Rejected()
+    {
+        await using var f = new Fixture();
+        Assert.Throws<ArgumentException>(() => f.Service.UpdateConfig(httpEnabled: true)); // the credential rule covers both toggles…
+        Assert.False(f.Service.Config.HttpEnabled);
+
+        File.WriteAllText(Path.Combine(f.Dir.Path, "proxy.json"), "{\"httpEnabled\":true,\"port\":1080}");
+        await using var s = f.Create(); // …and a hand-edited file cannot boot the http listener without credentials either
+        Assert.False(s.Config.HttpEnabled);
     }
 
     [Fact]

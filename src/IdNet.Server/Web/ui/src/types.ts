@@ -125,19 +125,27 @@ export interface StagedArtifactResult {
     size: number;
 }
 
-// GET/PUT /api/proxy (plan server-socks5-proxy) — the SOCKS5 proxy on the server's mesh IP. The password is write-only:
-// responses carry `hasPassword`, never the secret. status.endpoint ("ip:port") only while listening, reason only while
-// unavailable (null-omitted otherwise); allowedDevices holds nodeIdHex values and only matters in "selected" mode.
+// GET/PUT /api/proxy (plans server-socks5-proxy + server-http-proxy) — the SOCKS5 and HTTP proxies on the server's mesh
+// IP, independent toggles. The password is write-only: responses carry `hasPassword`, never the secret. status lists one
+// entry per BOUND listener ("ip:port" + its active connections); reason only while unavailable (null-omitted otherwise);
+// allowedDevices holds nodeIdHex values and only matters in "selected" mode.
+export interface ProxyListener {
+    protocol: "socks5" | "http";
+    endpoint: string;
+    activeConnections: number;
+}
+
 export interface ProxyStatus {
     state: "listening" | "stopped" | "unavailable";
-    endpoint?: string | null;
     reason?: string | null;
-    activeConnections: number;
+    listeners: ProxyListener[];
 }
 
 export interface ProxySettings {
     enabled: boolean;
     port: number;
+    httpEnabled: boolean;
+    httpPort: number;
     username?: string | null;
     hasPassword: boolean;
     allowMode: "all" | "selected";
@@ -149,6 +157,8 @@ export interface ProxySettings {
 export interface ProxyUpdate {
     enabled?: boolean;
     port?: number;
+    httpEnabled?: boolean;
+    httpPort?: number;
     username?: string;
     password?: string;
     allowMode?: "all" | "selected";

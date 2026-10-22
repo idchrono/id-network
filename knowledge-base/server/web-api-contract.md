@@ -248,10 +248,11 @@ sent as `?token=…` (the same fallback the SSE stream uses — a plain `<a href
 
 Deletes the manifest entry and the file (exact entry only, no traversal). Unknown → `404`. Response `204` empty.
 
-### Proxy — the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
+### Proxy — the SOCKS5 + HTTP proxies on the mesh IP (plans server-socks5-proxy, server-http-proxy)
 
-The server can run a SOCKS5 proxy bound only to its embedded exit node's overlay IP, for mesh devices to reach the
-public internet through the server. Settings persist to `<data>/proxy.json`; the password is stored only as a
+The server can run two forward proxies bound only to its embedded exit node's overlay IP — SOCKS5 (RFC 1928/1929,
+default port 1080) and an HTTP proxy (`Proxy-Authorization: Basic`, default port 3128) — as independent toggles sharing
+one credential pair. Settings persist to `<data>/proxy.json`; the password is stored only as a
 PBKDF2 hash and is **write-only** on the wire — responses carry `hasPassword`, never the plaintext, hash or salt.
 Both routes answer `503` "the proxy is not wired on this server" when the service is not constructed (test-only —
 the shipped server always wires it).
@@ -262,33 +263,43 @@ the shipped server always wires it).
 {
   "enabled": true,
   "port": 1080,
+  "httpEnabled": false,
+  "httpPort": 3128,
   "username": "alice",
   "hasPassword": true,
   "allowMode": "selected",
   "allowedDevices": [ "3f2a…nodeIdHex" ],
-  "status": { "state": "listening", "endpoint": "100.64.0.1:1080", "activeConnections": 2 }
+  "status": {
+    "state": "listening",
+    "listeners": [ { "protocol": "socks5", "endpoint": "100.64.0.1:1080", "activeConnections": 2 } ]
+  }
 }
 ```
 
 `allowMode` is `all` (every active mesh member) or `selected` (only the node ids in `allowedDevices`, which is
-ignored in `all` mode). `status.state` is `listening` (with `endpoint` = `ip:port`) | `stopped` (disabled) |
-`unavailable` (enabled but not bound — `reason` says why, e.g. waiting for the embedded exit node or the port is
-taken). Null fields are omitted (`username` on a fresh install, `endpoint`/`reason` when they don't apply).
+ignored in `all` mode). `status.listeners` holds one entry per **bound** protocol (`protocol` = `"socks5"` | `"http"`)
+with its endpoint and live connection count. `status.state` is `listening` when at least one listener is bound,
+`stopped` (no toggle on) or `unavailable` (a toggle is on but nothing bound — per-protocol `reason`s joined with "; ",
+e.g. waiting for the embedded exit node or a port taken). Null fields are omitted (`username` on a fresh install,
+`reason` when it doesn't apply).
 
 ### PUT /api/proxy — save the settings
 
 Partial body (nulls/omitted keep the current values):
-`{ "enabled"?, "port"?, "username"?, "password"?, "allowMode"?, "allowedDevices"? }`. An empty `username` clears
-it; a `password` sets a new one (it cannot be cleared on its own). `400 { "error" }` with the reason when: `port`
-is outside 1024..65535 or one of the server's own ports, `password` is shorter than 12 characters, a credential
-exceeds 255 bytes, `enabled: true` without both a username and a password, `allowMode` is not `all`/`selected`, or
-the body is missing/mistyped. The settings persist before the response and apply live (the listener binds, rebinds
-or stops). Response `200` with the same shape as GET.
+`{ "enabled"?, "port"?, "httpEnabled"?, "httpPort"?, "username"?, "password"?, "allowMode"?, "allowedDevices"? }`. An
+empty `username` clears it; a `password` sets a new one (it cannot be cleared on its own). `400 { "error" }` with the
+reason when: either port is outside 1024..65535, collides with one of the server's own ports, or the two proxies are
+given the same port ("cannot share a port"); `password` is shorter than 12 characters; a credential exceeds 255 bytes;
+either toggle turns on without both a username and a password (the pair serves both protocols); `allowMode` is not
+`all`/`selected`; or the body is missing/mistyped. The settings persist before the response and apply live — each
+listener binds, rebinds or stops independently of the other. Response `200` with the same shape as GET.
 
 The admin SPA's **Proxy** tab (`components/ProxyPage.tsx`) edits these settings: it PUTs only the changed fields,
 builds the device checklist from `/api/clients` (`nodeIdHex`; revoked rows and `exit-node` hidden), and right after a
 save that set a password shows `socks5h://user:pass@ip:port` once (component state only — gone on dismiss, the next
-save or leaving the tab); otherwise it shows `socks5h://user@ip:port`.
+save or leaving the tab); otherwise it shows `socks5h://user@ip:port`. The status block renders one line per protocol
+(listening / unavailable with reason when that toggle is on / stopped), and a password-less HTTP env-var hint
+(`HTTP_PROXY=http://user@<endpoint>`) points at the bound or placeholder HTTP endpoint.
 
 ### Downloads — read the catalog + publish/roll back releases
 
@@ -410,7 +421,7 @@ a toast meanwhile).
 | GET /api/server/mesh | `ExitNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
-| GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + the SOCKS5 listener on the exit node's overlay IP; plan server-socks5-proxy) |
+| GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + independent SOCKS5 and HTTP listeners on the exit node's overlay IP; plans server-socks5-proxy, server-http-proxy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} | `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |
 | GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/logs/server-YYYYMMDD.log` day files via `LogFileReader.Query`; merged, deduped, capped 5000 with the `truncated` flag (plan file-logging-incident-analysis) |

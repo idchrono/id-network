@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| _None open._ | | |
+| [Server HTTP proxy alongside SOCKS5 on the mesh IP](features/server-http-proxy.md) | Add an HTTP forward proxy (CONNECT + absolute-form, Basic auth with the existing credentials, same gates/limits/filter) on its own overlay-IP port next to the SOCKS5 listener. | None |
 
 ## Tasks
 
