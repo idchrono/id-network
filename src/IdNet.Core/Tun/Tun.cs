@@ -59,6 +59,7 @@ public sealed class LinuxTun : ITun
     private static readonly nuint TUNSETIFF = 0x400454CA;   // _IOW('T', 202, int)
     private const ushort IFF_TUN = 0x0001;
     private const ushort IFF_NO_PI = 0x1000;        // raw IP packets only (no extra protocol-info header)
+    private const int MtuMax = 65_535;              // upper bound for a single IP packet handed up by the stack: read-buffer cap and sysfs-unreadable fallback size
 
     [DllImport("libc", SetLastError = true)] private static extern int open(string pathname, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
@@ -69,10 +70,13 @@ public sealed class LinuxTun : ITun
     public string Name { get; }
     private int _fd;                 // -1 once disposed (Interlocked-guarded)
     private readonly object _writeLock = new();
+    private readonly Action<string>? _diag; // optional [diag] sink (wired to AppLog by hosts; null = silent)
 
     /// <param name="desiredName">Interface name (kernel assigns an index if it ends in %d).</param>
-    public LinuxTun(string desiredName = "idnet%d")
+    /// <param name="diag">Receives diagnostic lines (e.g. read-buffer resizes); the caller prefixes them with [diag].</param>
+    public LinuxTun(string desiredName = "idnet%d", Action<string>? diag = null)
     {
+        _diag = diag;
         // O_RDWR only. We deliberately omit O_CLOEXEC (its value is arch-specific and easy to get wrong;
         // leaking the fd across exec is irrelevant here) so an incorrect flag bit can't corrupt open().
         int fd = open("/dev/net/tun", O_RDWR);
@@ -122,11 +126,12 @@ public sealed class LinuxTun : ITun
 
     private void ReaderLoop(Func<byte[], int, CancellationToken, ValueTask> onPacket, CancellationToken ct)
     {
-        const int Mtu = 65_535; // upper bound for a single IP packet handed up by the stack
-        var buf = new byte[Mtu];
+        // Size the buffer from the interface's actual MTU (+4 B headroom); fall back to the full 65 535 when sysfs is unreadable.
+        var buf = new byte[TryReadInterfaceMtu(Name, out var mtu) ? BufferSizeForMtu(mtu) : MtuMax];
+        var warnedFullBuffer = false;
         while (!ct.IsCancellationRequested && Volatile.Read(ref _fd) >= 0)
         {
-            int n = (int)read(_fd, buf, Mtu);
+            int n = (int)read(_fd, buf, (nuint)buf.Length);
             if (n < 0)
             {
                 const int EINTR = 4;
@@ -143,6 +148,52 @@ public sealed class LinuxTun : ITun
             Buffer.BlockCopy(buf, 0, copy, 0, n);
             try { onPacket(copy, n, ct).AsTask().GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { break; }
+
+            if (n == buf.Length)
+            {
+                // A full-buffer read may mean the datagram was truncated: re-query sysfs once and grow if the MTU outgrew the buffer.
+                if (TryReadInterfaceMtu(Name, out var newMtu))
+                {
+                    int newSize = BufferSizeForMtu(newMtu);
+                    if (newSize > buf.Length)
+                    {
+                        _diag?.Invoke($"tun read buffer resized {buf.Length} -> {newSize}");
+                        buf = new byte[newSize]; // subsequent packets arrive whole; the delivered one was already handed up
+                    }
+                }
+                else if (!warnedFullBuffer)
+                {
+                    warnedFullBuffer = true; // sysfs unreadable: keep the current buffer, warn once
+                    _diag?.Invoke($"tun read filled the whole {buf.Length}-byte buffer but the interface MTU is unreadable — packets may be truncated");
+                }
+            }
+        }
+    }
+
+    /// <summary>Read-buffer size for an interface MTU: +4 B headroom, clamped to [128, <see cref="MtuMax"/>].</summary>
+    internal static int BufferSizeForMtu(int mtu) => Math.Clamp(mtu + 4, 128, MtuMax);
+
+    /// <summary>Reads and parses <c>/sys/class/net/&lt;name&gt;/mtu</c> (plain text, no ioctl). Any read/parse failure → false.</summary>
+    internal static bool TryReadInterfaceMtu(string name, out int mtu) => TryReadMtuFile($"/sys/class/net/{name}/mtu", out mtu);
+
+    /// <summary>Parse half of <see cref="TryReadInterfaceMtu"/> against an explicit path (internal seam for tests without root).</summary>
+    internal static bool TryReadMtuFile(string path, out int mtu)
+    {
+        mtu = 0;
+        try
+        {
+            var text = File.ReadAllText(path).Trim();
+            if (!int.TryParse(text, out var parsed) || parsed <= 0)
+            {
+                return false;
+            }
+
+            mtu = parsed;
+            return true;
+        }
+        catch
+        {
+            return false; // missing file, permissions, garbage content — all mean "unknown MTU"
         }
     }
 

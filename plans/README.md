@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Shrink LinuxTun read buffer to real MTU + pin Workstation GC](tasks/tun-read-buffer-mtu-and-workstation-gc.md) | Size the TUN read loop's 65 KB buffer from `/sys/class/net/<name>/mtu` and set `ServerGarbageCollection=false` in idnet-client-linux — memory-footprint hardening after the OOM/disconnect investigation. | None |
+_None open._
 
 ## Bugs
 
@@ -29,6 +29,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Shrink LinuxTun read buffer to real MTU + pin Workstation GC](archive/tasks/tun-read-buffer-mtu-and-workstation-gc.md) | task | 2026-10-22 (4ca155f; remaining manual checks remain as deployment-time verification: full-tunnel battery on ubuntu-dev — overlay ping `-s 1372` + bulk download with no corruption/fragmentation — and 24 h RSS/latency trend after deploy) |
 | [Server HTTP proxy alongside SOCKS5 on the mesh IP](archive/features/server-http-proxy.md) | feature | 2026-10-22 (83577f0; remaining manual checks remain as deployment-time verification: browser pass of the Proxy tab, `curl -x http://<overlay-ip>:3128 --proxy-user u:p` for https and plain-http egress from a mesh peer, 407 without credentials, lockout after five bad logins closing only that listener) |
 | [Server SOCKS5 Proxy on the Mesh IP (+ inbound source-IP anti-spoofing)](archive/features/server-socks5-proxy.md) | feature | 2026-10-22 (f26aecb; remaining manual checks remain as deployment-time verification: VPS ss -ltnp, curl --socks5-hostname egress test, lockout trigger, full-tunnel/LAN-access upgrade compat, Proxy tab browser pass) |
 | [Startup connect self-heal + server connection traceability](archive/bugs/startup-connect-self-heal-and-server-conn-trace.md) | bug | 2026-10-21 (e6e9351; remaining manual checks remain as deployment-time verification: IDNET_VERBOSE=1 on the VPS unit + journal check across a live connect/disconnect cycle, and post-deploy battery — overlay pings from .249, egress IP-echo via built-in exit, server-restart rejoin incl. desktop-global with no human action, stop >5 min → start ≤30 s) |

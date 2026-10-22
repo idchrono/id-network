@@ -8,6 +8,8 @@
          straight from a web-UI config (no profiles needed). -->
     <AssemblyName>idnet-client-linux</AssemblyName>
     <RootNamespace>IdNet.Client.Linux</RootNamespace>
+    <!-- Small-host RSS: pin Workstation GC explicitly so env/runtime drift can't switch to Server GC (OOM investigation). -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />
