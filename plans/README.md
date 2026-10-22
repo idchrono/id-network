@@ -17,7 +17,9 @@ _None open._
 
 ## Tasks
 
-_None open._
+| Name | Description | Blockers |
+|------|-------------|----------|
+| [Shrink LinuxTun read buffer to real MTU + pin Workstation GC](tasks/tun-read-buffer-mtu-and-workstation-gc.md) | Size the TUN read loop's 65 KB buffer from `/sys/class/net/<name>/mtu` and set `ServerGarbageCollection=false` in idnet-client-linux — memory-footprint hardening after the OOM/disconnect investigation. | None |
 
 ## Bugs
 
