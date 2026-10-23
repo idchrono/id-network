@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Zero build warnings for IdNet.slnx](tasks/fix-build-warnings-zero.md) | Fix all 25 compiler/analyzer/test warnings at source (volatile pattern, latent NREs, null paths, CA1416 guard, test asserts) — no suppressions | None |
+_None open._
 
 ## Bugs
 
@@ -29,6 +29,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Zero build warnings for IdNet.slnx](archive/tasks/fix-build-warnings-zero.md) | task | 2026-10-23 (8dea4ee; no remaining manual checks) |
 | [Control channel stealth always on](archive/tasks/control-channel-stealth-always-on.md) | task | 2026-10-23 (5c485e3; remaining manual checks remain as deployment-time verification: live tcpdump showing no plaintext JSON from byte one, mixed mesh against a real old plain binary, systemd unit with deprecated --stealth starting after upgrade)
 | [Shrink LinuxTun read buffer to real MTU + pin Workstation GC](archive/tasks/tun-read-buffer-mtu-and-workstation-gc.md) | task | 2026-10-22 (4ca155f; remaining manual checks remain as deployment-time verification: full-tunnel battery on ubuntu-dev — overlay ping `-s 1372` + bulk download with no corruption/fragmentation — and 24 h RSS/latency trend after deploy) |
 | [Server HTTP proxy alongside SOCKS5 on the mesh IP](archive/features/server-http-proxy.md) | feature | 2026-10-22 (83577f0; remaining manual checks remain as deployment-time verification: browser pass of the Proxy tab, `curl -x http://<overlay-ip>:3128 --proxy-user u:p` for https and plain-http egress from a mesh peer, 407 without credentials, lockout after five bad logins closing only that listener) |

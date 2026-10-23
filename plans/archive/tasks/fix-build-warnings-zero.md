@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-23
 updated: 2026-10-23
 ---
 
 # Zero build warnings for IdNet.slnx (25 warnings fixed at source)
+
+## Status: Completed (2026-10-23 — 8dea4ee)
 
 ## Summary
 
