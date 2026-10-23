@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-23
 updated: 2026-10-23
 ---
 
 # Control channel stealth always on (remove the opt-out)
+
+## Status: Completed (2026-10-23 — 5c485e3)
 
 ## Summary
 

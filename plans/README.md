@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Control channel stealth always on](tasks/control-channel-stealth-always-on.md) | Remove the stealth opt-out: clients seal control TCP + UDP unconditionally; server keeps dual-mode acceptance for old members | Deployment-time manual checks (live tcpdump, real old plain binary, `--stealth` unit start); direct UDP wire-seal assertion left as follow-up |
+_None open._
 
 ## Bugs
 
@@ -29,6 +29,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Control channel stealth always on](archive/tasks/control-channel-stealth-always-on.md) | task | 2026-10-23 (5c485e3; remaining manual checks remain as deployment-time verification: live tcpdump showing no plaintext JSON from byte one, mixed mesh against a real old plain binary, systemd unit with deprecated --stealth starting after upgrade)
 | [Shrink LinuxTun read buffer to real MTU + pin Workstation GC](archive/tasks/tun-read-buffer-mtu-and-workstation-gc.md) | task | 2026-10-22 (4ca155f; remaining manual checks remain as deployment-time verification: full-tunnel battery on ubuntu-dev — overlay ping `-s 1372` + bulk download with no corruption/fragmentation — and 24 h RSS/latency trend after deploy) |
 | [Server HTTP proxy alongside SOCKS5 on the mesh IP](archive/features/server-http-proxy.md) | feature | 2026-10-22 (83577f0; remaining manual checks remain as deployment-time verification: browser pass of the Proxy tab, `curl -x http://<overlay-ip>:3128 --proxy-user u:p` for https and plain-http egress from a mesh peer, 407 without credentials, lockout after five bad logins closing only that listener) |
 | [Server SOCKS5 Proxy on the Mesh IP (+ inbound source-IP anti-spoofing)](archive/features/server-socks5-proxy.md) | feature | 2026-10-22 (f26aecb; remaining manual checks remain as deployment-time verification: VPS ss -ltnp, curl --socks5-hostname egress test, lockout trigger, full-tunnel/LAN-access upgrade compat, Proxy tab browser pass) |
