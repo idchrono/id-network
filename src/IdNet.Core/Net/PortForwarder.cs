@@ -341,7 +341,7 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
                     return;
                 }
 
-                flow = new UdpFlow(outgoing, this, key);
+                flow = new UdpFlow(outgoing, key);
                 _flows[key] = flow;
                 _ = ReplyLoop(flow);
             }
@@ -424,7 +424,7 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
 
         public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
 
-        private sealed class UdpFlow(UdpClient outgoing, RuleState owner, IPEndPoint remote)
+        private sealed class UdpFlow(UdpClient outgoing, IPEndPoint remote)
         {
             public readonly UdpClient Outgoing = outgoing;
             public readonly IPEndPoint Remote = remote;

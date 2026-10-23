@@ -34,11 +34,12 @@ public sealed class ExitRoutingPolicy
     /// <summary>A rule in its compiled form: pattern + target gateway.</summary>
     private readonly record struct CompiledRule(Regex Pattern, string Gateway);
 
-    /// <summary>An immutable compiled snapshot — a reference type so the field can be volatile (atomic swap for readers).
-    /// The fingerprint is what makes Set() able to tell "same content" apart from "changed": arrays compare by reference.</summary>
+    /// <summary>An immutable compiled snapshot — a reference type so it swaps atomically via the <c>Volatile.*</c> accessors
+    /// (the sole volatility mechanism for this field). The fingerprint is what makes Set() able to tell "same content"
+    /// apart from "changed": arrays compare by reference.</summary>
     private sealed record Snapshot(CompiledRule[] Rules, string? Default, bool WantsObservation, string Fingerprint);
 
-    private volatile Snapshot _snapshot;
+    private Snapshot _snapshot;
 
     public ExitRoutingPolicy(string? defaultGateway = null, IEnumerable<ExitNodeRule>? rules = null) =>
         // A directly-constructed policy observes exactly like the pre-capture feature: ≥1 rule turns it on.

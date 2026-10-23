@@ -142,7 +142,7 @@ public sealed record ExitNodeIdentity(string NodeKeyHex, string ClientId, string
     private static void Save(string path, ExitNodeIdentity identity)
     {
         var dir = Path.GetDirectoryName(path);
-        if (dir.Length > 0)
+        if (dir is { Length: > 0 })
         {
             Directory.CreateDirectory(dir); // the data dir normally exists; be defensive like KeyPair.Save
         }

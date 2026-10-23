@@ -482,7 +482,7 @@ public sealed class WinPlatform : IClientPlatform
     /// Wintun call would fail with its own message anyway.</summary>
     internal static bool IsElevated()
     {
-        if (WindowsIdentity.GetCurrent().IsSystem) { return true; } // LocalSystem service tokens are elevated by definition — never route them through the query below
+        if (OperatingSystem.IsWindows() && WindowsIdentity.GetCurrent().IsSystem) { return true; } // LocalSystem service tokens are elevated by definition — never route them through the query below. The IsWindows guard only satisfies CA1416: this assembly cross-compiles on plain net10.0, so the analyzer cannot infer the OS itself.
 
         const uint TokenQuery = 0x0008;   // TOKEN_QUERY (winnt.h)
         const int TokenElevationClass = 20; // TokenElevation (winnt.h) — the enum starts at 1: 12 is TokenSessionId, whose nonzero session id masqueraded as "elevated" for every interactive process and refused every session-0 service

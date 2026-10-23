@@ -28,7 +28,7 @@ public sealed record PeerAccessRule(
 /// default and keeps single-user meshes exactly as they were before this feature.</summary>
 public sealed class PeerAccessPolicy
 {
-    private volatile IReadOnlyList<PeerAccessRule> _rules = [];
+    private IReadOnlyList<PeerAccessRule> _rules = [];
 
     public PeerAccessPolicy(IReadOnlyList<PeerAccessRule>? rules = null) => _rules = rules ?? [];
 
@@ -40,7 +40,7 @@ public sealed class PeerAccessPolicy
 
     /// <summary>The TUN hot-path check: may this node send to <paramref name="peerNodeIdHex"/> on destination port
     /// <paramref name="dstPort"/> (null = no transport port — ICMP and friends)? No matching rule = allowed.</summary>
-    public bool IsAllowed(string peerNodeIdHex, int? dstPort) => Evaluate(_rules, peerNodeIdHex, dstPort);
+    public bool IsAllowed(string peerNodeIdHex, int? dstPort) => Evaluate(Volatile.Read(ref _rules), peerNodeIdHex, dstPort);
 
     /// <summary>Pure matching over a snapshot: node scope first — an exact-node rule always beats an all-nodes one,
     /// regardless of action; within equal (scope, ports) Block still wins ties (deny on ambiguity). A range rule only
