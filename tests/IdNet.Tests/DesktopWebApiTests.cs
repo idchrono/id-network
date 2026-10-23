@@ -381,7 +381,9 @@ public class DesktopWebApiTests : IAsyncLifetime
         {
             var p = doc.RootElement.GetProperty("profile");
             Assert.Equal("office", p.GetProperty("name").GetString());
-            Assert.True(p.GetProperty("stealth").GetBoolean());
+            // The body above carried a legacy "stealth" field: accepted-and-ignored (plan control-channel-stealth-always-on),
+            // and the profile shape no longer reports one — sealing is unconditional and not a profile property.
+            Assert.False(p.TryGetProperty("stealth", out _));
             Assert.False(p.TryGetProperty("fullTunnel", out _)); // the connect-mode choice is machine-wide (/api/routing fullTunnel) — never a profile field
             id = p.GetProperty("id").GetString()!;
         }

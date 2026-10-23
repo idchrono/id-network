@@ -45,7 +45,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("office-phone", stealth: false, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("office-phone", serverHost: "vps");
         var (nodeId, pub, psk, network) = IdentOf(cfg); // psk here is the NETWORK's PSK (the config carries it)
 
         var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "office-phone", cts.Token);
@@ -62,7 +62,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("work-laptop", stealth: false, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("work-laptop", serverHost: "vps");
         var (nodeId, pub, psk, _) = IdentOf(cfg);
 
         // The wire field stays (old configs carry it) but the server hosts exactly one network: anything else is
@@ -82,7 +82,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("doomed", stealth: false, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("doomed", serverHost: "vps");
         var (nodeId, pub, psk, network) = IdentOf(cfg);
 
         Assert.True(fx.Clients.RevokeClient(cfg.ClientId!));
@@ -101,7 +101,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("phone", stealth: false, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("phone", serverHost: "vps");
         var (nodeId, _, psk, network) = IdentOf(cfg);
 
         // Claim the record's node id but present a DIFFERENT public key: the node id was minted for the record's key,
@@ -122,7 +122,7 @@ public class PerClientKeyTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("phone", stealth: false, serverHost: "vps");
+        var cfg = fx.Clients.CreateClient("phone", serverHost: "vps");
         var (nodeId, pub, _, network) = IdentOf(cfg);
         var wrongPsk = System.Text.Encoding.UTF8.GetBytes("wrong-psk-0123456789abcdefghij");
 

@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP — the server's ONE embedded mesh node), and data-dir backups.
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-{ by: agent/opencode, at: 2026-10-17T16:39:57Z }
+generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
 sources:
   - id: embedded-exit-node
     resource: src/IdNet.Server/EmbeddedExitNode.cs
@@ -99,9 +99,9 @@ node → TUN → MASQUERADE → WAN; return traffic re-enters via conntrack.
   from its own directory view; plan dns-two-mode-unification removed the server-side resolver, the `Dns`
   capability bit and every `DnsPolicy` push). Exit egress carries :53 like any other tunneled traffic in the
   default `system` mode.
-- **Stealth.** The node holds the network PSK; under a stealth network the relay path opens/re-seals frames for the
-  plain-on-loopback gateway, so it receives members' frames either way (pinned by a test: a stealth client reaches
-  the embedded exit over the relay).
+- **Stealth.** The node holds the network PSK; members seal their frames unconditionally while the embedded exit
+  itself stays plain on loopback, so the relay path opens/re-seals for the gateway either way (pinned by a test: a
+  stealth client reaches the embedded exit over the relay).
 - **IP reassignment.** The node watches `MeshNode.OverlayIp` (the client Engine's discipline): a (re)registration
   that assigns a new address re-applies the host shape and re-registers, so the directory stays truthful, and
   raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
@@ -170,7 +170,7 @@ After allocating an IP at registration, the server calls `_persistAssignedIp(nod
 
 ## Registration flow
 
-1. Node sends `Register{NodeIdHex, PubKeyHex, Hostname, AuthMac, Network}` over TCP (the control stream may be plain or stealth-box sealed under the network's key — the server sniffs the first frame and follows the client's mode).
+1. Node sends `Register{NodeIdHex, PubKeyHex, Hostname, AuthMac, Network}` over TCP (current-build clients arrive sealed from the first frame; older ones may still be plain — the server sniffs the first frame and follows the client's mode).
 2. `netId = Network` (REQUIRED — a register without it is refused: `registration without a network is not supported (legacy client) — import a fresh config from the server web ui`). The server then pins the network: **anything other than `default`** is refused (`single-network server — re-import a config from the server web ui (network '…' is not hosted)`). Membership resolution:
    - **Recorded client** (a `clientLookup(NodeIdHex)` record exists — wired from `ClientStore.FindByNodeId`): admit only if the record is **not revoked** (`client revoked (c-…)`), the **pubkey matches** (`key mismatch for client c-…`), and the MAC verifies against **the network's PSK** (`VerifyNetworkMac(net.Psk, …)`; the generated config carries exactly that PSK).
    - **Unrecorded**: reject `unknown client for network 'default' — add it via the web ui`. The legacy unrecorded shared-PSK path is removed.
@@ -230,7 +230,7 @@ switch (env.Type) {
 When a member's observed UDP endpoint becomes newly known or changes, `RecordObserved` **re-broadcasts** its directory entry as `PeerJoined`. That is how peers learn reachable addresses and can switch from relay to direct — no extra message type needed. When the endpoint changed from a previously KNOWN one (not a first observation), it additionally fans out exactly ONE `PunchHint{FromNodeIdHex, Endpoints=[observed]}` to the network's members with live control connections — never self-directed; the in-lock "changed" comparison is the dedupe, so steady-state WhoAmI probes stay silent. Clients append the hint's endpoints and opportunistically re-handshake, which un-sticks peers blackholing a stale candidate after a member restarts (plan stale-endpoint-handshake-deadlock).
 
 ### Stealth (the shared PSK)
-With anti-DPI stealth enabled, control TCP and UDP datagrams are sealed (see [PROTOCOL.md](../core/PROTOCOL.md)). The server does not know which key sealed an incoming datagram (a sealed envelope carries no network id), so `TryParseAnyNetwork` tries the plain magic first, then the hosted network's `StealthBox` — an AEAD open under the wrong key is cryptographically negligible. There is exactly one box (keyed from the shared network PSK), so the cost is O(1) per datagram. This is why stealth is a property of the shared PSK, not of individual clients: every client of the network shares its PSK, so a peer can open another peer's sealed datagram.
+Stealth is ALWAYS ON in current builds: every client seals its control TCP and UDP datagrams (see [PROTOCOL.md](../core/PROTOCOL.md)) — there is no per-client switch anymore. The server keeps dual-mode acceptance so older plain members and the plain-on-loopback embedded exit interoperate: `TryParseAnyNetwork` tries the plain magic first, then the hosted network's `StealthBox`, on an incoming datagram (a sealed envelope carries no network id), and the control listener sniffs the first body byte (`{` = plain JSON). An AEAD open under the wrong key is cryptographically negligible, and there is exactly one box (keyed from the shared network PSK), so the cost is O(1) per datagram. This is why stealth is a property of the shared PSK, not of individual clients: every client of the network shares its PSK, so a peer can open another peer's sealed datagram. Minted configs still carry `"stealth": true` purely as wire compat read by OLD clients (which then seal too); `ClientConfig.Stealth` is `[Obsolete]`, the add-device request's `stealth` field is accepted-and-ignored, and startup logs `configs are stealth-by-default`.
 
 ## TCP data-links
 

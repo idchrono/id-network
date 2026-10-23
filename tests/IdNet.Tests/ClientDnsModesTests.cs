@@ -561,7 +561,7 @@ public sealed class ClientDnsModesTests
     private static string? Connect(Engine engine, MeshServerFixture fx, ClientDnsMode mode, string? deviceName = null) // plan resolver-self-name-nxdomain: an explicit DeviceName registers under it (RegisteredName), so the test can query its own name deterministically instead of the OS hostname
     {
         var (cfg, _) = fx.Mint(name: deviceName ?? $"dns-{mode}".ToLowerInvariant());
-        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, deviceName, false,
+        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, deviceName,
             DnsMode: mode, DohProvider: "cloudflare"));
     }
 

@@ -383,6 +383,7 @@ public class IntegrationTests
         await using var node = new MeshNode(kp, Psk, LoopbackTun.CreatePair().A, new MeshNode.Options(
             ServerControlTcp: new IPEndPoint(IPAddress.Loopback, port),
             ServerUdp: (IPEndPoint)dummyUdp.Client.LocalEndPoint!,
+            Stealth: false, // plain: the fake control server speaks raw ControlFraming JSON (escape hatch for mixed-mode tests)
             NetworkId: "default", Name: "badframe"));
 
         var lostTcs = new TaskCompletionSource<ControlLinkLost>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -416,12 +417,78 @@ public class IntegrationTests
         var box = new StealthBox(StealthBox.DeriveKey(Psk, "idnet-stealth-udp-v1")); // same derivation the node uses for its own datagrams
         Assert.True(box.TryOpen(box.Seal(Wire.Encode(UdpType.Ping, Identity.FromDisplay(node.NodeIdHex), Identity.FromDisplay(node.NodeIdHex), []), 32), out _));
 
-        // A plain client on the same server still works (mixed mode).
-        await using var plain = fx.Node(LoopbackTun.CreatePair().A);
+        // A plain client on the same server still works (mixed mode) — explicit Stealth = false escape hatch.
+        await using var plain = fx.Node(LoopbackTun.CreatePair().A, with: o => o with { Stealth = false });
         await plain.StartAsync(cts.Token);
 
         // Stealth node received plain WhoAmI traffic from the server loop fine (dual-parse) — both modes coexist.
         Assert.NotNull(node.OverlayIp);
+    }
+
+    [Fact]
+    public async Task Default_Built_Node_Seals_Its_First_Control_Frame()
+    {
+        // plan control-channel-stealth-always-on: a node built WITHOUT naming Stealth is sealed by default — tap the
+        // TCP path through a recording proxy and prove the first outbound frame carries no plaintext JSON and opens
+        // with the network PSK's c2s stealth box, while registration still succeeds through the proxy.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int proxyPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var firstFrame = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(async () =>
+        {
+            using var to = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+            TcpClient client;
+            try { client = await listener.AcceptTcpClientAsync(to.Token); } catch (OperationCanceledException) { return; }
+            using (client)
+            using (var upstream = new TcpClient())
+            {
+                await upstream.ConnectAsync(IPAddress.Loopback, fx.Server.TcpPort, to.Token);
+                var pumpUp = PumpAndCaptureAsync(client.GetStream(), upstream.GetStream(), firstFrame, to.Token); // node -> server: record the first sealed envelope
+                var pumpDown = PumpAndCaptureAsync(upstream.GetStream(), client.GetStream(), null, to.Token);     // server -> node: verbatim
+                await Task.WhenAny(pumpUp, pumpDown);
+            }
+        });
+
+        // The fixture's default Options — Stealth never named: sealed since plan control-channel-stealth-always-on.
+        await using var node = fx.Node(LoopbackTun.CreatePair().A, with: o => o with
+        { ServerControlTcp = new IPEndPoint(IPAddress.Loopback, proxyPort) });
+        await node.StartAsync(cts.Token); // registration succeeds through the tap
+        Assert.NotNull(node.OverlayIp);
+
+        var body = await firstFrame.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token); // one sealed envelope of the Register write: [nonce||ciphertext||tag]
+        Assert.NotEqual((byte)'{', body[0]); // the sniffer's discriminator: plaintext JSON starts with '{' — this frame cannot be plain
+        using var c2s = new StealthBox(StealthBox.DeriveKey(Psk, "idnet-stealth-tcp-c2s-v1")); // exactly the key the client ctor seals outbound frames with
+        Assert.True(c2s.TryOpen(body, out var opened)); // opens ONLY with the network PSK's c2s box
+        Assert.Equal((byte)'{', opened[4]); // inside sits the framed ControlFraming register ([len][json]) — the plaintext that never hit the wire
+    }
+
+    /// <summary>Copy bytes verbatim from one stream to the other; when <paramref name="firstFrame"/> is given, also
+    /// complete it with the first full sealed envelope ([4-byte BE length][box]) seen on this direction.</summary>
+    private static async Task PumpAndCaptureAsync(Stream from, Stream to, TaskCompletionSource<byte[]>? firstFrame, CancellationToken ct)
+    {
+        var buf = new byte[8192];
+        List<byte>? seen = firstFrame is null ? null : [];
+        while (!ct.IsCancellationRequested)
+        {
+            int n;
+            try { n = await from.ReadAsync(buf, ct); } catch { break; }
+            if (n == 0) { break; }
+            await to.WriteAsync(buf.AsMemory(0, n), ct);
+            if (seen is null || firstFrame!.Task.IsCompleted) { continue; }
+            seen.AddRange(new ArraySegment<byte>(buf, 0, n));
+            if (seen.Count >= 4)
+            {
+                int len = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(seen.ToArray());
+                if (len > 0 && seen.Count >= 4 + len)
+                {
+                    firstFrame.TrySetResult(seen.GetRange(4, len).ToArray()); // one sealed [nonce||ciphertext||tag] envelope
+                }
+            }
+        }
     }
 
     [Fact]
@@ -451,8 +518,9 @@ public class IntegrationTests
         Assert.Equal("intruder", refused.Hostname);
 
         // And a MeshNode pointed at it must fail fast with that reason instead of hanging in StartAsync.
+        // Plain escape hatch: sealed frames from a wrong PSK die at the server's AEAD sniff before any RegisterRejected exists.
         await using var node = new MeshNode(kp, [0xAA], LoopbackTun.CreatePair().A,
-            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), NetworkId: cfg.Network, Name: cfg.Name));
+            new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, server.TcpPort), new IPEndPoint(IPAddress.Loopback, server.UdpPort), Stealth: false, NetworkId: cfg.Network, Name: cfg.Name));
         var ex = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.StartAsync(cts.Token));
         Assert.Contains("rejected", ex.Message);
     }
@@ -827,7 +895,7 @@ public class IntegrationTests
         await gateway.StartAsync(cts.Token);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();
-        await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true });
+        await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true, Stealth = false }); // explicit plain: the mixed-mode escape hatch
         await client.StartAsync(cts.Token);
         Assert.True(client.HasGateway);
 
@@ -847,7 +915,7 @@ public class IntegrationTests
         await using var fx = MeshServerFixture.Create(Psk);
 
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
-        await using var gateway = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
+        await using var gateway = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, Stealth = false }); // explicit plain gateway: the mixed-mode escape hatch
 
         var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = obsGw.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);

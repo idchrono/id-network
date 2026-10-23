@@ -124,7 +124,7 @@ public interface IClientAdmin
     /// layer passes its request Host). The config carries NO DNS settings: clients resolve the mesh themselves.
     /// Throws ArgumentException on an invalid name or a name
     /// already held by an ACTIVE client (a revoked holder's name may be reused).</summary>
-    ClientConfig CreateClient(string name, bool stealth, string serverHost);
+    ClientConfig CreateClient(string name, string serverHost);
 
     /// <summary>Configured clients in creation order, secrets stripped.</summary>
     IReadOnlyList<ClientRecord> GetClients();

@@ -514,7 +514,7 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
     // Stubs: the write routes never hit the admin surfaces — plumbing for WebOptions only.
     private sealed class StubClientAdmin : IClientAdmin
     {
-        public ClientConfig CreateClient(string name, bool stealth, string serverHost) => throw new NotSupportedException();
+        public ClientConfig CreateClient(string name, string serverHost) => throw new NotSupportedException();
         public IReadOnlyList<ClientRecord> GetClients() => [];
         public bool RevokeClient(string clientId) => false;
     }

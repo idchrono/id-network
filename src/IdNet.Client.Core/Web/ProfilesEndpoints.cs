@@ -13,8 +13,10 @@ internal static class ProfilesEndpoints
     // dnsMode/dohProvider of a pre-move UI stay ignored too: the DNS egress choice (plan client-dns-modes) moved out of
     // the per-profile shape into GET/PUT /api/routing — machine-local state that applies to every profile, like the LAN
     // bypass. The legacy dns/doh* fields of pre-server-controlled-dns UIs stay ignored. No fullTunnel either — the mode
-    // is a connection-time selection (POST /api/selection), not a profile field.
-    private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex, bool? Stealth);
+    // is a connection-time selection (POST /api/selection), not a profile field. A "stealth" field of an old UI is
+    // accepted-and-ignored as well: sealing became unconditional (plan control-channel-stealth-always-on), so it is no
+    // longer part of the profile shape and cannot be toggled here.
+    private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex);
 
     public static void Map(WebApplication app, WebOptions o)
     {
@@ -98,7 +100,6 @@ internal static class ProfilesEndpoints
             TcpPort = b.TcpPort is > 0 and < 65536 ? b.TcpPort.Value : 7443,
             UdpPort = b.UdpPort is > 0 and < 65536 ? b.UdpPort.Value : 7443,
             PskHex = (b.PskHex ?? "").Trim(),
-            Stealth = true,
         };
     }
 }

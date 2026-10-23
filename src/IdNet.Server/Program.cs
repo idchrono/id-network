@@ -268,6 +268,7 @@ int Serve(string[] a)
         ServerLog.Info($"psk in use : {server.PskHex}   (network 'default')");
         ServerLog.Info($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
         ServerLog.Info("exit node  : embedded, always on — joins this mesh as the gateway (natted egress out this host)");
+        ServerLog.Info($"stealth    : minted configs are stealth-by-default — clients ≥ v{AppVersion.Current} seal control + UDP unconditionally (the config's \"stealth\" field is ignored; older builds still connect plain)");
 
         // Embedded exit node (plan server-embedded-exit-node step 2.2): ALWAYS on, no flag or env gate — the server
         // itself is the mesh's internet exit, and (plan single-server-mesh-identity) its only embedded member: the SAME

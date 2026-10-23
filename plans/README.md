@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Control channel stealth always on](tasks/control-channel-stealth-always-on.md) | Remove the stealth opt-out: clients seal control TCP + UDP unconditionally; server keeps dual-mode acceptance for old members | Deployment-time manual checks (live tcpdump, real old plain binary, `--stealth` unit start); direct UDP wire-seal assertion left as follow-up |
 
 ## Bugs
 

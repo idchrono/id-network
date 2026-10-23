@@ -97,7 +97,7 @@ public class StealthInteropTests
         _ = obsB.RunAsync((pkt, len, _) => { gotB.Writer.TryWrite(pkt[..len]); return ValueTask.CompletedTask; }, ct);
 
         await using var a = fx.Node(tunA, with: o => o with { Stealth = true, Diag = m => diags.Enqueue($"[a] {m}") }); // the client enables anti-DPI
-        await using var b = fx.Node(tunB, with: o => o with { Diag = m => diags.Enqueue($"[b] {m}") });                // a plain peer, stealth off
+        await using var b = fx.Node(tunB, with: o => o with { Stealth = false, Diag = m => diags.Enqueue($"[b] {m}") }); // a plain peer via the escape hatch, stealth off
         await a.StartAsync(ct);
         await b.StartAsync(ct);
 

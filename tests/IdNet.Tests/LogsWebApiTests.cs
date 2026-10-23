@@ -325,7 +325,7 @@ public class LogsWebApiTests : IAsyncLifetime
     // Stubs: the logs tests only need the registry for auth plumbing; the admin surfaces are never hit.
     private sealed class StubClientAdmin : IClientAdmin
     {
-        public ClientConfig CreateClient(string name, bool stealth, string serverHost) => throw new NotSupportedException();
+        public ClientConfig CreateClient(string name, string serverHost) => throw new NotSupportedException();
         public IReadOnlyList<ClientRecord> GetClients() => [];
         public bool RevokeClient(string clientId) => false;
     }

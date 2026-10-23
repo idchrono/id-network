@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, pf-based DNS redirection for the direct-doh mode, launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
 ---
 
 # macOS client (`idnet-client-mac`) — architecture
@@ -158,7 +158,7 @@ differences are in the payloads, not the shape:
 ## Service mode (launchd)
 
 ```
-idnet-client-mac --config /etc/idnet/office.json [--stealth] [--web off]
+idnet-client-mac --config /etc/idnet/office.json [--web off]   # --stealth accepted as a deprecated no-op
 idnet-client-mac --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
 ```
 

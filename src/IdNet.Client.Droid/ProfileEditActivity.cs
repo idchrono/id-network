@@ -59,7 +59,6 @@ public sealed class ProfileEditActivity : Activity
         {
             Name = _name.Text!.Trim(), Host = (_host.Text ?? "").Trim(), TcpPort = int.Parse(_tcpPort.Text!), UdpPort = int.Parse(_udpPort.Text!),
             PskHex = Convert.ToHexString(Convert.FromHexString((_pskHex.Text ?? "").Trim())),
-            Stealth = true,
             NodeKeyHex = _orig.NodeKeyHex, ClientId = _orig.ClientId, Network = _orig.Network, DeviceName = _orig.DeviceName,
         };
         var data = new Intent(); data.PutExtra(ExtraProfileJson, JsonSerializer.Serialize(updated));

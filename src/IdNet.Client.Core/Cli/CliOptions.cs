@@ -8,7 +8,7 @@ namespace IdNet.Client.Cli;
 /// (<c>cleanup-routing</c>, <c>peers</c>, <c>access-rules</c>, <c>port-forwards</c>, help/version).</summary>
 public sealed record StartOptions(
     string? ConfigPath, int WebPort, bool WebOff, string WebHost, string? WebToken,
-    bool Stealth, bool ExitNode,
+    bool ExitNode,
     // Plan client-auto-update: the EFFECTIVE autoUpdate precedence is explicit --auto-update flag > env IDNET_AUTO_UPDATE
     // (both resolved here) > persisted ~/.config/idnet/update-settings.json — this slot carries only the first two;
     // null means neither was set and the file decides.
@@ -25,15 +25,17 @@ internal static class CliOptions
     public const int DefaultWebPort = 8788;
 
     /// <summary>Parses the start-up arguments. Returns the options, or an error message (printed verbatim by the
-    /// caller). <paramref name="usage"/> is the calling binary's own help text, appended to an unknown-option error.</summary>
-    public static (StartOptions? Options, string? Error) Parse(string[] args, string usage)
+    /// caller). <paramref name="usage"/> is the calling binary's own help text, appended to an unknown-option error.
+    /// <paramref name="deprecationLog"/> receives deprecation warnings instead of the process-wide AppLog when given
+    /// (test seam — the shared ring buffer evicts lines under full-suite load).</summary>
+    public static (StartOptions? Options, string? Error) Parse(string[] args, string usage, Action<string>? deprecationLog = null)
     {
         string? configPath = null;
         var webPort = DefaultWebPort;
         var webOff = false;
         var webHost = "127.0.0.1";
         string? webToken = null;
-        var stealthFlag = false;
+        var stealthDeprecationWarned = false; // plan control-channel-stealth-always-on: --stealth is a deprecated no-op — warn once even if repeated on the command line
         var exitNodeFlag = false;
         bool? autoUpdateFlag = null; // plan client-auto-update: explicit --auto-update on|off — wins over IDNET_AUTO_UPDATE, which wins over update-settings.json
         DataTransport? transport = null; // plan tcp-data-transport: explicit --transport udp|tcp — wins over routing.json for this run
@@ -73,7 +75,15 @@ internal static class CliOptions
 
                     webToken = args[i];
                     break;
-                case "--stealth": stealthFlag = true; break;
+                case "--stealth": // DEPRECATED no-op (plan control-channel-stealth-always-on): accepted so existing systemd units / scripts keep starting, but sealing is unconditional now — one warning line per run, then ignored.
+                    if (!stealthDeprecationWarned)
+                    {
+                        stealthDeprecationWarned = true;
+                        const string msg = "--stealth is deprecated — stealth is always on";
+                        if (deprecationLog is { } dl) { dl(msg); } else { AppLog.Warn(msg); } // seam: tests collect instead of racing the shared ring buffer
+                    }
+
+                    break;
                 case "--exit-node": exitNodeFlag = true; break;
                 case "--auto-update": // plan client-auto-update: service installs opt in at deploy time; precedence flag > env IDNET_AUTO_UPDATE > update-settings.json (documented on StartOptions.AutoUpdate)
                     if (++i >= args.Length)
@@ -132,7 +142,7 @@ internal static class CliOptions
         // like the exit-node env) > persisted file — null here means "the file decides" (DesktopApp.IsAutoUpdateEnabled).
         var autoUpdate = autoUpdateFlag ?? ParseBoolFlag(Environment.GetEnvironmentVariable("IDNET_AUTO_UPDATE"));
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, stealthFlag, exitNodeFlag, autoUpdate, transport), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport), null);
     }
 
     /// <summary>Tri-state boolean flag value shared by the --auto-update argument and the IDNET_AUTO_UPDATE env var:

@@ -78,7 +78,7 @@ public sealed class ClientStore : IClientAdmin
 
     // ---- IClientAdmin --------------------------------------------------------------------
 
-    public ClientConfig CreateClient(string name, bool stealth, string serverHost)
+    public ClientConfig CreateClient(string name, string serverHost)
     {
         if (string.IsNullOrWhiteSpace(serverHost))
         {
@@ -120,7 +120,9 @@ public sealed class ClientStore : IClientAdmin
             TcpPort = _tcpPort,
             UdpPort = _udpPort,
             PskHex = _psk.ToHex(), // the NETWORK's PSK: the MAC + stealth key (shared)
-            Stealth = stealth,
+#pragma warning disable CS0618 // minted configs keep writing "stealth": true on purpose (plan control-channel-stealth-always-on): an OLD client build that reads the field seals too — strictly better than omitting it; current builds ignore the value entirely.
+            Stealth = true,
+#pragma warning restore CS0618
             Name = name,
             Network = NetworkInfo.DefaultNetworkId,
             ClientId = entry.ClientId,

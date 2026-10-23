@@ -44,13 +44,13 @@ public sealed class ProfileImport
         var profile = new Profile
         {
             Name = name, Host = host, TcpPort = cfg.TcpPort, UdpPort = cfg.UdpPort,
-            PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)), Stealth = cfg.Stealth,
+            PskHex = Convert.ToHexString(Convert.FromHexString(cfg.PskHex)),
             // Per-client identity (plan SPLIT T8): carried verbatim from the config.
             NodeKeyHex = cfg.NodeKeyHex, ClientId = cfg.ClientId, Network = cfg.Network, DeviceName = cfg.Name ?? "",
         };
         profiles.Add(profile);
         ProfileStore.Save(ctx, profiles, profiles.Count - 1);
-        AppLog.Add($"imported config for {host} (stealth={cfg.Stealth}, network={cfg.Network})");
+        AppLog.Add($"imported config for {host} (stealth=always, network={cfg.Network})");
         return new ProfileImport { Profile = profile, Index = profiles.Count - 1 };
     }
 }

@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/nordrouter-qwen-qwen3.8-max, at: 2026-10-18T13:27:03Z }
+generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
 sources:
   - id: install-service-windows
     resource: scripts/install-service-windows.ps1
@@ -135,7 +135,7 @@ listens on the named pipe **`\\.\pipe\idnet-ctl`** plus a `CreateMutexW` livenes
 ## Service mode (LocalSystem)
 
 ```
-idnet-client-win --config C:\idnet\office.json [--stealth] [--web off]
+idnet-client-win --config C:\idnet\office.json [--web off]     # --stealth accepted as a deprecated no-op
 idnet-client-win --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
 ```
 

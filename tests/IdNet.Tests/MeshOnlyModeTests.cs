@@ -144,7 +144,7 @@ public sealed class MeshOnlyModeTests
         // An unresolvable host and a dead port on purpose: the refusal has to come BEFORE endpoint resolution, the
         // platform check (RecordingPlatform refuses the exit role too — with a DIFFERENT message) and any TUN creation.
         var err = engine.Connect(new ConnectParams("test", "refusal.idnet-test.invalid", 1, 1, new byte[32],
-            Convert.ToHexString(new byte[32]), "net", null, false, ExitNode: true, MeshOnly: true));
+            Convert.ToHexString(new byte[32]), "net", null, ExitNode: true, MeshOnly: true));
 
         Assert.Equal("mesh only conflicts with the exit-node role", err); // the exact wire contract
         Assert.Equal(0, platform.Total); // NOT even create-tun — nothing was installed before the refusal
@@ -192,7 +192,7 @@ public sealed class MeshOnlyModeTests
     private static string? Connect(Engine engine, MeshServerFixture fx, bool meshOnly, ClientDnsMode mode = ClientDnsMode.System, string? deviceName = null)
     {
         var (cfg, _) = fx.Mint(name: deviceName);
-        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, deviceName, false,
+        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, deviceName,
             DnsMode: mode, DohProvider: "cloudflare", MeshOnly: meshOnly));
     }
 

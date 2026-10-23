@@ -19,8 +19,7 @@ public class DesktopProfileTests
         TcpPort = 7443,
         UdpPort = 7443,
         PskHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
-        Stealth = true,
-        Name = name,
+        Name = name, // no Stealth: obsolete field ignored by current builds (plan control-channel-stealth-always-on)
         Network = "work",
         ClientId = clientId,
         NodeKeyHex = nodeKey ?? Convert.ToHexString(new byte[32]).ToLowerInvariant(),
@@ -41,7 +40,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var p1 = new Profile { Name = "a", Host = "192.0.2.1", PskHex = "00", Stealth = true };
+            var p1 = new Profile { Name = "a", Host = "192.0.2.1", PskHex = "00" };
             var p2 = new Profile { Name = "b", Host = "192.0.2.2" };
             ProfileStore.Save([p1, p2], p2.Id, path);
 
@@ -89,6 +88,30 @@ public class DesktopProfileTests
     }
 
     [Fact]
+    public void Legacy_Profile_File_With_Stealth_False_Loads_And_Drops_The_Field()
+    {
+        // Plan control-channel-stealth-always-on: Stealth left the Profile shape, but an on-disk profiles.json written
+        // by an older build still carries it (here even as FALSE). It must load cleanly — the unknown key is ignored,
+        // so the upgrade cannot lose the user's servers — and be gone after the next save. The session this profile
+        // produces seals regardless of the flag (see DesktopAlwaysSealedTests).
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """
+            {"Profiles":[{"Id":"p1","Name":"old","Host":"192.0.2.4","TcpPort":7443,"UdpPort":7443,"PskHex":"00","Stealth":false,"NodeKeyHex":"","ClientId":"","Network":"","DeviceName":""}],"Active":"p1"}
+            """);
+            var (loaded, active) = ProfileStore.Load(path);
+            Assert.Single(loaded);
+            Assert.Equal("p1", active);
+            Assert.Equal("192.0.2.4", loaded[0].Host);
+
+            ProfileStore.Save(loaded, active, path); // the next save rewrites without the legacy field
+            Assert.DoesNotContain("tealth", File.ReadAllText(path)); // neither "Stealth" nor any casing survives
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Corrupt_File_Reseed_To_A_Fresh_Default()
     {
         var path = TempPath();
@@ -111,7 +134,8 @@ public class DesktopProfileTests
         Assert.Equal(cfg.Network, p.Network);
         Assert.Equal(cfg.Name, p.Name);
         Assert.Equal(cfg.Server, p.Host);
-        Assert.True(p.Stealth);
+        // The config's stealth flag is NOT copied any more (plan control-channel-stealth-always-on): sealing is
+        // unconditional and a profile cannot carry an opt-out — even though this old-shape cfg still has it.
     }
 
     [Fact]

@@ -52,7 +52,7 @@ public sealed class ServerConnTraceabilityTests
         /// <summary>Mint a per-client record (what the web ui hands out) and return its identity + network PSK for RawRegisterAsync.</summary>
         public (string NodeId, string Pub, byte[] Psk, string Network) Mint(string name = "trace-pc")
         {
-            var cfg = Clients.CreateClient(name, stealth: false, serverHost: "127.0.0.1");
+            var cfg = Clients.CreateClient(name, serverHost: "127.0.0.1");
             var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
             return (Identity.Display(kp.Id), kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network);
         }

@@ -45,7 +45,7 @@ public class ClientSplitIntegrationTests
         var opt = new MeshNode.Options(
             new IPEndPoint(IPAddress.Loopback, server.TcpPort),
             new IPEndPoint(IPAddress.Loopback, server.UdpPort),
-            Stealth: cfg.Stealth, NetworkId: cfg.Network, Name: cfg.Name);
+            NetworkId: cfg.Network, Name: cfg.Name); // no Stealth from the config — sealing is unconditional in current builds (plan control-channel-stealth-always-on)
         return new MeshNode(kp, psk, tun, opt);
     }
 
@@ -82,8 +82,8 @@ public class ClientSplitIntegrationTests
         var clients = MakeStore(networks, null); // in-memory
         await using var server = MakeServer(networks, clients);
 
-        var cfgA = clients.CreateClient("alice", stealth: true, serverHost: "vps");
-        var cfgB = clients.CreateClient("bob", stealth: true, serverHost: "vps");
+        var cfgA = clients.CreateClient("alice", serverHost: "vps");
+        var cfgB = clients.CreateClient("bob", serverHost: "vps");
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -121,7 +121,7 @@ public class ClientSplitIntegrationTests
         var clients = MakeStore(networks, null);
         await using var server = MakeServer(networks, clients);
 
-        var cfg = clients.CreateClient("doomed", stealth: true, serverHost: "vps");
+        var cfg = clients.CreateClient("doomed", serverHost: "vps");
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = NodeFromConfig(server, cfg, tun);
         await node.StartAsync(cts.Token);
@@ -162,7 +162,7 @@ public class ClientSplitIntegrationTests
             var store1 = MakeStore(networks, path);
             await using (var server = MakeServer(networks, store1))
             {
-                cfg = store1.CreateClient("persistent", stealth: false, serverHost: "vps");
+                cfg = store1.CreateClient("persistent", serverHost: "vps");
                 nodeId = Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id);
                 var (tun, _) = LoopbackTun.CreatePair();
                 await using var node = NodeFromConfig(server, cfg, tun);

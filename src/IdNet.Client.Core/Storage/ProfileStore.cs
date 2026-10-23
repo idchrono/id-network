@@ -16,9 +16,9 @@ public sealed record Profile
     public int UdpPort { get; init; } = 7443;
     public string PskHex { get; init; } = "";
 
-    /// <summary>Obfuscate both planes against Deep Packet Inspection (ChaCha20-Poly1305 + random padding). The server
-    /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
-    public bool Stealth { get; init; }
+    // No Stealth field: control-channel sealing is unconditional since plan control-channel-stealth-always-on — a
+    // profile cannot opt out of it. Old profiles.json files that still carry a "stealth" key are ignored by the
+    // deserializer and dropped on the next save (like "Mode", DnsMode/DohProvider and LocalSubnets before it).
 
     // Per-client identity: set ONLY by importing a server-generated config — never hand-editable.
     // The imported node key IS the device's identity and the PSK is its own.
@@ -102,7 +102,6 @@ public static class ProfileStore
         TcpPort = cfg.TcpPort,
         UdpPort = cfg.UdpPort,
         PskHex = cfg.PskHex,
-        Stealth = cfg.Stealth,
         NodeKeyHex = cfg.NodeKeyHex,
         ClientId = cfg.ClientId,
         Network = cfg.Network,

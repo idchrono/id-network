@@ -17,7 +17,7 @@ public class ClientStoreTests
     private static ClientStore NewStore(string? path, int tcpPort = 7443, int udpPort = 7443) => new(path, PskDefault, tcpPort, udpPort);
 
     private static ClientConfig CreateIn(ClientStore store, string name = "phone") =>
-        store.CreateClient(name, stealth: false, serverHost: "vps.example.com");
+        store.CreateClient(name, serverHost: "vps.example.com");
 
     [Fact]
     public void CreateClient_Generates_NodeKey_Stamped_With_Network_Psk_And_Parsable_Config()
@@ -42,6 +42,15 @@ public class ClientStoreTests
         Assert.NotNull(record);
         Assert.Equal(kp.Public.ToHex(), record!.PubKeyHex);
         Assert.Equal(cfg.ClientId, record.ClientId);
+    }
+
+    [Fact]
+    public void Minted_Config_Always_Emits_Stealth_True()
+    {
+        // Plan control-channel-stealth-always-on: CreateClient has no stealth parameter anymore, yet every minted
+        // config still writes "stealth": true so OLD client builds seal too (decision recorded in the plan task).
+        var cfg = CreateIn(NewStore(null));
+        Assert.Contains("\"stealth\":true", cfg.ToJson());
     }
 
     [Fact]
@@ -88,7 +97,7 @@ public class ClientStoreTests
         var original = CreateIn(store, name: "office-phone");
         Assert.Throws<ArgumentException>(() => CreateIn(store, name: "Office-Phone")); // case-insensitive duplicate
         Assert.Throws<ArgumentException>(() => CreateIn(store, name: "bad name")); // not a DNS-safe label
-        Assert.Throws<ArgumentException>(() => store.CreateClient("ok", false, " ")); // serverHost required
+        Assert.Throws<ArgumentException>(() => store.CreateClient("ok", " ")); // serverHost required
 
         Assert.True(store.RevokeClient(original.ClientId!));
         var cfg = CreateIn(store, name: "office-phone"); // a revoked holder's name may be reused
@@ -138,7 +147,7 @@ public class ClientStoreTests
         var path = TempPath();
         try
         {
-            var cfg = NewStore(path, tcpPort: 7500, udpPort: 7501).CreateClient("phone", stealth: true, "vps.example.com");
+            var cfg = NewStore(path, tcpPort: 7500, udpPort: 7501).CreateClient("phone", "vps.example.com");
             Assert.True(File.Exists(path));
 
             var reloaded = NewStore(path);
@@ -163,7 +172,7 @@ public class ClientStoreTests
         var path = TempPath();
         try
         {
-            var cfg = NewStore(path).CreateClient("phone", stealth: false, "vps.example.com");
+            var cfg = NewStore(path).CreateClient("phone", "vps.example.com");
             var raw = File.ReadAllText(path);
 
             // The file is the spec's flat shape: no computed/nested "entry" object, and NO per-client PSK (the
@@ -201,7 +210,7 @@ public class ClientStoreTests
             Assert.Null(entry.AssignedIp);
 
             // The store keeps working over the loaded rows: mint + revoke persist cleanly.
-            var cfg = store.CreateClient("new", stealth: false, "vps.example.com");
+            var cfg = store.CreateClient("new", "vps.example.com");
             Assert.True(store.RevokeClient(cfg.ClientId!));
             Assert.Equal(2, store.GetClients().Count);
 
