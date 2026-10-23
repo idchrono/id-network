@@ -788,9 +788,9 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         // A dead candidate falls through to the next one — a rule whose gateway left must not blackhole its domains.
-        if (_opt.GatewayCandidatesFor is { } candidates)
+        if (_opt.GatewayCandidatesFor is { } candidates && candidates(destinationIp) is { } ids)
         {
-            foreach (var id in candidates(destinationIp))
+            foreach (var id in ids)
             {
                 if (TryGetAdvertisedGateway(id, out var p))
                 {

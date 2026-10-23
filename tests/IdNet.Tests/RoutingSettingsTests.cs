@@ -921,14 +921,14 @@ public class RoutingSettingsTests
             using var r = new RoutingSettings(path);
 
             Assert.Contains("the group is required", r.AddExitRule("gw-1", "a\\.", ""));   // an empty ref…
-            Assert.Equal(0, r.ExitRules.Count);                                            // …persists nothing.
+            Assert.Empty(r.ExitRules);                                                     // …persists nothing.
             var unknownNoGroups = r.AddExitRule("gw-1", "b\\.", "Nope");                   // a dangling one (no groups stored at all)…
             Assert.Contains("unknown group 'Nope'", unknownNoGroups);                       // …errors before persisting too:
-            Assert.Equal(0, r.ExitRules.Count);
+            Assert.Empty(r.ExitRules);
 
             var badBulk = r.AddExitRules("gw-1", ["a.example"], "   ");                    // the bulk add runs the same gate…
             Assert.Contains("the group is required", badBulk.Error);                        // …and so does a blank ref there:
-            Assert.Equal(0, r.ExitRules.Count);
+            Assert.Empty(r.ExitRules);
 
             Assert.Null(r.SetExitNodes(null, [], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")]));
             var ok = r.AddExitRule("gw-1", "a\\.", "work");                                 // while a case-insensitive ref to an existing group lands…

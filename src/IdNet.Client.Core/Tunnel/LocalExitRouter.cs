@@ -230,7 +230,10 @@ public sealed class LocalExitRouter : IDisposable
                 {
                     foreach (var s in loaded.Tunnel)
                     {
-                        RemoveQuietly(() => platform.RemoveTunnelRoute(Parse(s)));
+                        if (Parse(s) is { } ip)
+                        {
+                            RemoveQuietly(() => platform.RemoveTunnelRoute(ip));
+                        }
                     }
                 }
 
@@ -238,7 +241,10 @@ public sealed class LocalExitRouter : IDisposable
                 {
                     foreach (var s in loaded.Direct)
                     {
-                        RemoveQuietly(() => platform.RemoveDirectRoute(Parse(s)));
+                        if (Parse(s) is { } ip)
+                        {
+                            RemoveQuietly(() => platform.RemoveDirectRoute(ip));
+                        }
                     }
                 }
 

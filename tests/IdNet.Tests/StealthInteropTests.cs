@@ -110,14 +110,16 @@ public class StealthInteropTests
                 serverDiag.Any(l => l.Contains("sniffed PLAIN json")), 10_000);
 
         await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 8_000);
+        var aIp = a.OverlayIp!; // registration awaited above — endpoints exist only after both nodes hold their overlay IPs
+        var bIp = b.OverlayIp!;
 
         // The plain peer initiates first: its plain HsInit is accepted by the stealth node, which mirrors the
         // peer's mode — a stealth-off node only parses boxes, it never seals, so its replies stay plain.
-        obsB.Write(FakeIpv4(a.OverlayIp, "plain-to-stealth", src: b.OverlayIp));
+        obsB.Write(FakeIpv4(aIp, "plain-to-stealth", src: bIp));
         await NextPayloadOrFailAsync(gotA, "plain-to-stealth", "plain peer -> stealth peer", diags);
 
         // The stealth peer's reply rides the established session in the mirrored (plain) mode and arrives too.
-        obsA.Write(FakeIpv4(b.OverlayIp, "stealth-to-plain", src: a.OverlayIp));
+        obsA.Write(FakeIpv4(bIp, "stealth-to-plain", src: aIp));
         await NextPayloadOrFailAsync(gotB, "stealth-to-plain", "stealth peer -> plain peer", diags);
     }
 }

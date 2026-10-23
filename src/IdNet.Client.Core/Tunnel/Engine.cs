@@ -900,7 +900,7 @@ public sealed class Engine
                 // The redirecting kind binds the chain's pick; zone-only never redirects and keeps plain loopback.
                 var dnsBind = kind == ResolverKind.ZoneOnly ? IPAddress.Loopback : s.DnsBindAddress ?? IPAddress.Loopback;
                 // plan resolver-self-name-nxdomain: the zone also answers THIS node's own name (the peer list never contains self) — read LIVE from the session, so an overlay-IP reassignment is reflected without a rebuild and there is no answer to lie about before registration. The lambda captures only s.
-                var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), () => (name: s.Node.RegisteredName, ip: s.Node.OverlayIp));
+                var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), () => (s.Node.RegisteredName, s.Node.OverlayIp));
                 DnsServer dns;
                 DohClient? doh = null;
                 if (kind == ResolverKind.Doh)

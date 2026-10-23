@@ -24,7 +24,7 @@ public sealed record KeyPair(byte[] Private, byte[] Public)
     public void Save(string path)
     {
         var dir = System.IO.Path.GetDirectoryName(path);
-        if (dir.Length > 0)
+        if (dir is { Length: > 0 })
         {
             Directory.CreateDirectory(dir);
         }

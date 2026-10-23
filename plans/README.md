@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Zero build warnings for IdNet.slnx](tasks/fix-build-warnings-zero.md) | Fix all 25 compiler/analyzer/test warnings at source (volatile pattern, latent NREs, null paths, CA1416 guard, test asserts) — no suppressions | None |
 
 ## Bugs
 
