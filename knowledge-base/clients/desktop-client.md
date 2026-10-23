@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-19T11:05:48Z }
+generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
 sources:
   - id: app-log
     resource: src/IdNet.Client.Core/AppLog.cs
@@ -132,7 +132,9 @@ connect time, so a change applies to the next connection.
 A `Profile` is field-for-field the Android client's (minus the Android-only per-app allowlist, which has no Linux
 equivalent) plus a stable `Id` the API addresses it by:
 
-- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`, `Stealth`. **No mode field** — the
+- **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`. **No Stealth field** — control-channel
+  + UDP sealing is unconditional in current builds (plan control-channel-stealth-always-on): a profile cannot opt out,
+  and an old file carrying a per-profile `stealth` key loads fine (ignored). **No mode field** — the
   connect mode is machine-wide, not per-profile: full tunnel by default (the exit-node role excepted), or mesh-only
   with the "Full tunnel" checkbox off ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)); old files with a per-profile `FullTunnel` key load fine (ignored) and
   the key is dropped on the next save.
@@ -169,8 +171,8 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 
 | endpoint | what it does |
 |---|---|
- | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth`, `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` capability boolean + reason string — the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
- | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` keeps its historical "not an exit node" meaning),`stealth`,`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` the effective DNS mode/observation indicators, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
+ | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth` (deprecated compat constant `true` — current builds always seal; kept for old SPAs), `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` capability boolean + reason string — the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
+ | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` keeps its historical "not an exit node" meaning),`stealth` (deprecated compat constant `true`),`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` the effective DNS mode/observation indicators, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
 | `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
   | `POST /api/connect` | `{profileId?}` → 202 when starting (full tunnel unless the machine-wide mesh-only mode is on); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
@@ -409,7 +411,7 @@ coordination server, relay-only — for networks where UDP is lossy, policed or 
 ## Service mode (headless)
 
 ```
-idnet-client-linux --config /etc/idnet/office.json [--stealth] [--web off] [--transport udp|tcp]
+idnet-client-linux --config /etc/idnet/office.json [--web off] [--transport udp|tcp]
 idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'   # the one-time join link
 ```
 
@@ -419,7 +421,8 @@ full tunnel by default (all of this host's traffic routes through the mesh's adv
 failed initial connect **stays up**: the web UI can fix the profile (bad PSK/host) and retry without restarting the
 service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP; anything else is a
 config file. The `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules (also wired as the
-systemd `ExecStopPost`).
+systemd `ExecStopPost`). `--stealth` is a deprecated no-op — still accepted so existing units/scripts start, it logs
+one warning line per run (`--stealth is deprecated — stealth is always on`) and is otherwise ignored.
 
 ## Deep link (`idnet://`) + single instance
 

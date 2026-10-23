@@ -5,6 +5,8 @@ using IdNet.Core.Crypto;
 using System.Text;
 using Xunit;
 
+#pragma warning disable CS0618 // "stealth" is obsolete-but-on-the-wire: these tests pin exactly that serialization compat for old clients (plan control-channel-stealth-always-on)
+
 namespace IdNet.Tests;
 
 public class ClientConfigTests

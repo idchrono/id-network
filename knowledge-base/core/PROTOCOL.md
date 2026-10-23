@@ -4,7 +4,7 @@ title: Wire protocol (v1) normative spec
 description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors.
 tags: [protocol, wire-format, spec]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-17T16:39:57Z }
+generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
 sources:
   - id: control
     resource: src/IdNet.Core/Protocol/Control.cs
@@ -110,10 +110,12 @@ data-link (token = 00112233445566778899aabbccddeeff00112233445566778899aabbccdde
   writer refuses len 0 and len 65536; frames of 1, 1600 and 65535 bytes round-trip; EOF at a boundary = clean end
 ```
 
-## Obfuscation ("stealth", anti-DPI) — optional, per-network
+## Obfuscation ("stealth", anti-DPI) — always on
 
-Enabled by the client (`up --stealth`, Android checkbox); the server auto-detects and needs no flag. Keys derive from the mesh PSK: `SHA256(label || psk)` with labels `idnet-stealth-tcp-c2s-v1` / `-s2c-` (control, direction-separated) and `idnet-stealth-udp-v1`.
+ALWAYS ON in current builds: there is no client-side opt-out anymore (no flag, no checkbox, no profile field — `MeshNode.Options.Stealth` defaults to `true`, and the only remaining off-switches are internal: the embedded exit's loopback link and mixed-mode tests). Keys derive from the mesh PSK exactly as before: `SHA256(label || psk)` with labels `idnet-stealth-tcp-c2s-v1` / `-s2c-` (control, direction-separated) and `idnet-stealth-udp-v1`.
 
-* Control TCP: each frame becomes `[4-byte BE len][nonce(12)||ct||tag]` sealing the whole plain frame; server sniffs the first body byte (`{` = plain). Old clients unaffected.
+* Control TCP: sealed from byte one — the FIRST frame of every current-build client already arrives as `[4-byte BE len][nonce(12)||ct||tag]` sealing the whole plain frame.
+* UDP envelope: sealed as `[nonce][ct||tag]` over the full `Wire` datagram with 0..32 B random padding (also inside control seals, up to 64 B) so sizes stop fingerprinting. A node seals for any peer it has not heard from yet and afterwards mirrors that peer's mode (`LastRxSealed`): once a peer proves itself plain, replies stay plain, because an old stealth-off peer could never open a sealed frame. Receivers dual-parse — magic first, then box open — so mixed meshes work and the relay still forwards verbatim; a wrong PSK simply fails authentication like foreign traffic.
 * TCP data-link: the hello/accept pair is sealed like any control frame; the binary datagrams after it are NOT re-sealed — each carries the same stealth box it would carry on UDP.
-* UDP envelope: sealed as `[nonce][ct||tag]` over the full `Wire` datagram with 0..32 B random padding (also inside control seals, up to 64 B) so sizes stop fingerprinting. Receivers dual-parse — magic first, then box open — so mixed meshes work and the relay still forwards verbatim; a wrong PSK simply fails authentication like foreign traffic.
+
+**Interop.** Servers keep dual-mode acceptance so older plain members and the loopback embedded exit interoperate unchanged: on control TCP the server sniffs the first body byte (`{` = plain JSON, anything else = sealed), and on UDP `Wire.TryParseAny` dual-parses every datagram (plain magic first, then stealth-box open). The client flag `--stealth` is a deprecated no-op — accepted so old units/scripts still start, it logs one warning and is ignored. Minted configs still carry `"stealth": true`, purely as wire compat read by OLD clients (which then seal too); current builds ignore the field entirely.

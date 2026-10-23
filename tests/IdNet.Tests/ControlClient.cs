@@ -163,7 +163,7 @@ internal sealed class MeshServerFixture : IAsyncDisposable
     public (ClientConfig Cfg, KeyPair Kp) Mint(string? name = null)
     {
         name ??= UniqueName();
-        var cfg = Clients.CreateClient(name, stealth: false, serverHost: "127.0.0.1");
+        var cfg = Clients.CreateClient(name, serverHost: "127.0.0.1");
         return (cfg, KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)));
     }
 

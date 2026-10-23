@@ -102,7 +102,7 @@ public class StaleEndpointHandshakeTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, with: o => o with { Diag = l => diagA.Enqueue(l) });
+        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l) }); // PLAIN wire by choice: these tests count exact UdpTxBytes deltas and parse relayed HsInits raw — sealed padding would randomize both
         a.HandshakeRetryWindow = TimeSpan.FromMilliseconds(120); // shrink the 8 s window so each write re-initiates almost immediately
 
         await a.StartAsync(cts.Token);
@@ -140,7 +140,7 @@ public class StaleEndpointHandshakeTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, with: o => o with { Diag = l => diagA.Enqueue(l) }); // default 8 s retry window untouched — fresh-handshake behavior
+        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l) }); // plain wire (see first test): raw relay-count assertions — default 8 s retry window untouched, fresh-handshake behavior
 
         await a.StartAsync(cts.Token);
         using var ghost = await RegisterSilentMemberAsync(fx, cts.Token);
@@ -169,7 +169,7 @@ public class StaleEndpointHandshakeTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, with: o => o with { Diag = l => diagA.Enqueue(l), ForceRelay = true }); // FM4 rule's other half: relay-only regardless of endpoints
+        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l), ForceRelay = true }); // plain wire (see first test); FM4 rule's other half: relay-only regardless of endpoints
         a.HandshakeRetryWindow = TimeSpan.FromMilliseconds(120);
 
         await a.StartAsync(cts.Token);
@@ -208,7 +208,7 @@ public class StaleEndpointHandshakeTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, with: o => o with { Diag = l => diagA.Enqueue(l), FullTunnel = true });
+        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l), FullTunnel = true }); // plain wire (see first test)
         if (a.DirectSendsBypassTunnel)
         {
             return; // host exempted the socket (Linux + CAP_NET_ADMIN): relay-only mode not in effect here
@@ -241,7 +241,7 @@ public class StaleEndpointHandshakeTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, with: o => o with { Diag = l => diagA.Enqueue(l) }); // authenticated-frame resets are covered by code inspection (OnHandshakeReply/OnData stamp HandshakeRetryFailures=0); this test proves the endpoint-growth reset end-to-end
+        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l) }); // plain wire (see first test): exact byte-delta assertions. Authenticated-frame resets are covered by code inspection (OnHandshakeReply/OnData stamp HandshakeRetryFailures=0); this test proves the endpoint-growth reset end-to-end
         a.HandshakeRetryWindow = TimeSpan.FromMilliseconds(120);
 
         await a.StartAsync(cts.Token);

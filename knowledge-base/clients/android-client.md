@@ -4,7 +4,7 @@ title: Android client (IdNet.Client.Droid)
 description: .NET for Android client reusing IdNet.Core with platform-specific TUN, in-tunnel DNS answering (per-device direct-doh/system modes via TunDnsResponder), exit-node selection, a UDP/TCP data-plane transport switch, and the one-time join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
 sources:
   - id: dns-plan
     resource: plans/features/dns-two-mode-unification.md
@@ -123,7 +123,8 @@ Multiple named profiles live as one JSON array in SharedPreferences; a spinner s
 
 ## Joining a mesh (the one-time join link — the primary flow)
 
-1. On the server's web UI, **Add device** (name, optional stealth) → a **one-time join link**
+1. On the server's web UI, **Add device** (name only — every minted config is stealth-by-default; the legacy
+   `stealth` body field is still accepted but ignored) → a **one-time join link**
    (`http://<server>:<web-port>/join/<token>`) is shown with a **QR code** and a live expiry countdown
    (single-use, 10 minutes — the first import burns it; the admin UI never sees the key itself).
 2. **Scan the QR** (phone camera → browser → the join page) and tap **"Open in idnet app"**. The browser fires
@@ -155,7 +156,9 @@ Full-tunnel mode, per-app selection, the preferred exit-node, the **data-plane t
 The main screen shows a **Full tunnel** checkbox, a **Resolve names over DoH** checkbox, a **TCP transport** checkbox
 under them, an **Apps** label/button that opens the app picker, and (while connected)
 the **Exit node** spinner; the ⚙ Settings screen (`ProfileSettingsActivity`) carries the profile list plus a **Local subnets** field — comma-separated CIDRs saved with one button. All of it applies to whichever profile is currently selected. `ProfileEditActivity` no longer carries these
-fields — it edits only connection identity (name, host, ports, stealth).
+fields — it edits only connection identity (name, host, ports). Sealing is unconditional in current builds — there is
+no stealth checkbox or profile field anymore (`ProfileStore.Profile` has no `Stealth`; old profiles carrying one are
+ignored on load and dropped on the next save), and the connect log line prints `stealth=always`.
 The `ProfileStore` persists the settings as one JSON blob (`connection_settings_json`) in SharedPreferences alongside the active profile index, so they survive restarts independently of any single profile; a saved value without the newer key deserializes to its default.
 
 **TCP transport** (plan tcp-data-transport) — `ConnectionSettings.Transport` (`"udp"` default, `"tcp"`; a missing key, null or any other value reads as udp through the `[JsonIgnore] EffectiveTransport` property, normalized locally because Droid only references `IdNet.Core`). Ticking the checkbox ("TCP transport (relay all traffic over TCP; for networks where UDP is lossy or blocked)") saves immediately and applies at the **next connect**: `MainActivity.Connect` puts `EffectiveTransport` into `ConnectionConfig.Transport`, `IdNetVpnService` passes it as `MeshNode.Options.Transport` (reconnects reuse the same config), and the connect log line shows `transport=tcp|udp`. In tcp mode the phone sends no UDP at all — every frame rides one protected TCP data-link to the server (relay-only); a server without data-link support leaves it on UDP with the diag line `transport: server has no tcp data-link — using udp` in the app log. Mechanics: [node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link).

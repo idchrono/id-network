@@ -410,7 +410,7 @@ private bool? _lastShown;
         { Fail($"profile's DoH provider '{gs.DohProvider}' is not a preset or absolute http(s) URL — fix it in the DNS block"); return; }
 
         var cfg = new ConnectionConfig(
-            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, gs.FullTunnel, AllowedApps: [.. gs.AllowedApps], Stealth: p.Stealth,
+            new IPEndPoint(ip, p.TcpPort), new IPEndPoint(ip, p.UdpPort), psk, gs.FullTunnel, AllowedApps: [.. gs.AllowedApps],
             NodeKeyHex: p.NodeKeyHex, NetworkId: p.Network, Name: p.DeviceName, PreferredExitNodeId: gs.PreferredExitNodeId, LocalSubnets: [.. gs.LocalSubnets],
             Transport: gs.EffectiveTransport, DohUrl: gs.DohEnabled ? IdNet.Core.Dns.DohProviders.Resolve(gs.DohProvider) : null);
 

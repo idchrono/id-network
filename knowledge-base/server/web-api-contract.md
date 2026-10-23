@@ -4,7 +4,7 @@ title: Web management API contract
 description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, log queries over the day files + live ring, and the embedded exit node's merged status fields.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-19T10:40:36Z }
+generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
 sources:
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
@@ -55,8 +55,9 @@ registration naming any other network is refused with `single-network server —
 Clients are created ONLY through the web UI (plan SPLIT T6) — the old `POST …/invite` endpoint and the CLI
 `gen-config` are removed.
 
-Request `{ "name": "office-phone", "stealth": false }` — `stealth` optional (default `false`,
-toggles anti-DPI obfuscation in the generated config). `name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the
+Request `{ "name": "office-phone" }` — the legacy `stealth` body field is still accepted but IGNORED (deprecated;
+plan control-channel-stealth-always-on): sealing is unconditional in current builds, so nothing here can turn it off.
+`name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the
 device's DNS label and is unique among ACTIVE clients; invalid → `400`, duplicate → `409`.
 There is **no `serverHost` field** (plan auto-server-address): the address the device dials is the server's own
 auto-detected WAN address (`GET /api/server/address` below), with the request's `Host` header only as a last resort —
@@ -80,7 +81,7 @@ as the config — the auto-detected WAN address, request `Host` as last resort �
 The UI shows it
 with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
 carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **network's shared PSK**
-`pskHex`, `clientId`, `network`, `name`, `server`/ports, `stealth`) now leaves the server only through
+`pskHex`, `clientId`, `network`, `name`, `server`/ports, `stealth` — always `true`, minted only as wire compat read by OLD clients; current builds ignore it) now leaves the server only through
 `GET /join/{token}/config` below — **the link is a bearer credential: never log it, never cache it in proxies.**
 The server stores a record (node key fingerprint: `nodeIdHex` + `pubKeyHex`, no secrets) in clients.json; the client
 registers later with a MAC under the network PSK bound to `(network, nodeId, pubkey)`, so a leaked config

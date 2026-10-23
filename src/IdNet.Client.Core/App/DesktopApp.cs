@@ -341,7 +341,6 @@ public sealed class DesktopApp
                     TcpPort = imported.TcpPort,
                     UdpPort = imported.UdpPort,
                     PskHex = imported.PskHex,
-                    Stealth = imported.Stealth,
                     NodeKeyHex = imported.NodeKeyHex,
                     ClientId = imported.ClientId,
                     Network = imported.Network,
@@ -430,8 +429,8 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            Stealth: p.Stealth, ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it)
-                                                                                                                                         // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
+            ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it). No Stealth passed — sealing is unconditional since plan control-channel-stealth-always-on.
+                                                                                                                     // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
             DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider,
             // Plan mesh-only-mode: the machine-wide "Full tunnel" checkbox, read at connect time — mesh-only sessions
             // skip every platform routing/DNS call (zero host footprint) and conflict with the exit-node role.

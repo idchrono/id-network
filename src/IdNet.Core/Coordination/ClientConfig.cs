@@ -13,7 +13,7 @@ public sealed record ClientConfig
     [JsonPropertyName("tcpPort")] public int TcpPort { get; init; } = 7443;
     [JsonPropertyName("udpPort")] public int UdpPort { get; init; } = 7443;
     [JsonPropertyName("pskHex")] public required string PskHex { get; init; }          // the NETWORK's shared PSK, lowercase hex (authorization MAC + stealth key; same for every client of the network)
-    [JsonPropertyName("stealth")] public bool Stealth { get; init; }                    // anti-DPI obfuscation on by default when the server build supports it
+    [Obsolete("ignored by current builds — stealth is always on")][JsonPropertyName("stealth")] public bool Stealth { get; init; } // kept ONLY for wire compat: old clients read it and seal; server mints it as `true`; nobody gates behavior on it anymore (MeshNode keeps its own Options escape hatch)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][JsonPropertyName("name")] public string? Name { get; init; } // optional profile hint (also the device's DNS label)
     [JsonPropertyName("network")] public required string Network { get; init; } // target hosted network — the client registers into it (legacy configs without a network are rejected by Parse)
     [JsonPropertyName("clientId")] public required string ClientId { get; init; } // stable id from the server's clients store (the revocation target)

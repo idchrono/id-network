@@ -14,9 +14,8 @@ public sealed record Profile
     public int UdpPort { get; init; } = 7443;
     public string PskHex { get; init; } = "";
 
-    /// <summary>Obfuscate both planes against Deep Packet Inspection (ChaCha20-Poly1305 + random padding). The server
-    /// auto-detects this mode per connection, so the checkbox only needs to be set on clients.</summary>
-    public bool Stealth { get; init; }
+    // No Stealth here (plan control-channel-stealth-always-on): sealing is unconditional in current builds — old
+    // profiles with a "Stealth" field are ignored on load and dropped on the next save.
 
     // No DNS settings here (plan server-controlled-dns): the server is the mesh's DNS authority and delivers its
     // endpoint in Registered — old profiles with dns/doh* fields are ignored on load and dropped on the next save.

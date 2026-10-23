@@ -44,7 +44,7 @@ const string Usage = """
       --web [PORT]       embedded web UI (default port 8788, binds 127.0.0.1); --web off disables it
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
        --web-token TOKEN  UI token (default: generated and printed on start)
-       --stealth          with --config: force anti-DPI obfuscation on
+       --stealth          deprecated no-op — stealth is always on; accepted so old units/scripts still start
       --auto-update ON|OFF  unattended self-updates: apply newer announced versions without asking (default OFF).
                          Overrides %LOCALAPPDATA%\idnet\update-settings.json; env IDNET_AUTO_UPDATE sits between them.
       --transport UDP|TCP  data-plane transport for this run: tcp carries all mesh traffic over one TCP link to the

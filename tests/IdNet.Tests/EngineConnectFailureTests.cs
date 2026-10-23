@@ -29,7 +29,7 @@ public sealed class EngineConnectFailureTests
         try
         {
             // A deliberately dead control port on loopback: deterministic "never really connects" without a server fixture (the DesiredConnectionStateTests pattern)
-            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", 1, 1, ControlClient.PskDefault, new string('a', 64), NetworkInfo.DefaultNetworkId, null, false)));
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", 1, 1, ControlClient.PskDefault, new string('a', 64), NetworkInfo.DefaultNetworkId, null)));
 
             await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle);
 
@@ -61,7 +61,7 @@ public sealed class EngineConnectFailureTests
         engine.ConnectFailed += i => { Interlocked.Increment(ref fired); info = i; };
         try
         {
-            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", port, port, ControlClient.PskDefault, new string('a', 64), NetworkInfo.DefaultNetworkId, null, false)));
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", port, port, ControlClient.PskDefault, new string('a', 64), NetworkInfo.DefaultNetworkId, null)));
 
             await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle); // > MeshNode's hard-coded 10 s register timeout — the slowest path in this class by design
 
@@ -90,7 +90,7 @@ public sealed class EngineConnectFailureTests
         try
         {
             // A well-formed register with an unregistered keypair: the server's lookup misses before any MAC check and refuses it as unknown client (CoordinationServer.OnRegister)
-            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), new string('a', 64), cfg.Network, null, false)));
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), new string('a', 64), cfg.Network, null)));
 
             await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle);
 

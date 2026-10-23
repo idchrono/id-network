@@ -34,7 +34,7 @@ public sealed class DesiredConnectionSupervisorTests
         using var fx = new Fixture(n => TimeSpan.FromMilliseconds(2)); // constant ~ms schedule — production's curve caps at 30 s per attempt; this test must not wait for it. Several attempts are near-certain to land before the in-process server binds, which is what "repeated" asserts below
         var networks = new NetworkStore(null, ControlClient.PskDefault); // minted BEFORE any server exists — the record outlives it (the production case: clients.json on disk)
         var clients = new ClientStore(null, networks.Snapshot().Psk);
-        var cfg = clients.CreateClient("self-heal", stealth: false, serverHost: "127.0.0.1");
+        var cfg = clients.CreateClient("self-heal", serverHost: "127.0.0.1");
 
         var p = fx.App.UpsertProfile(new Profile { Name = "tunnel", Host = "127.0.0.1", TcpPort = tcpPort, UdpPort = udpPort, PskHex = cfg.PskHex, NodeKeyHex = cfg.NodeKeyHex, Network = cfg.Network });
 
@@ -170,7 +170,7 @@ public sealed class DesiredConnectionSupervisorTests
         // B's identity is minted BEFORE any server exists (the record outlives it, like clients.json on disk). A and B sit on different dead ports — the engine's connect log lines name their port, so each attempt stays attributable to its profile
         var networks = new NetworkStore(null, ControlClient.PskDefault);
         var clients = new ClientStore(null, networks.Snapshot().Psk);
-        var cfgB = clients.CreateClient("retarget-b", stealth: false, serverHost: "127.0.0.1");
+        var cfgB = clients.CreateClient("retarget-b", serverHost: "127.0.0.1");
 
         int aPort = FreeLoopbackPort();
         int bTcp = FreeLoopbackPort(), bUdp = FreeLoopbackPort(); // reserved now (dead), re-bound by the in-process server later — B's profile already points at them
@@ -205,7 +205,7 @@ public sealed class DesiredConnectionSupervisorTests
 
         var networks = new NetworkStore(null, ControlClient.PskDefault); // B's identity is minted BEFORE the server exists (same pattern as the self-heal test)
         var clients = new ClientStore(null, networks.Snapshot().Psk);
-        var cfgB = clients.CreateClient("guard-b", stealth: false, serverHost: "127.0.0.1");
+        var cfgB = clients.CreateClient("guard-b", serverHost: "127.0.0.1");
 
         // A points at a dead port (transient class — its credentials never matter because registration is never reached)
         int aPort = FreeLoopbackPort();

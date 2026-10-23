@@ -288,7 +288,7 @@ public class EmbeddedExitNodeTests : IDisposable
         // A STEALTH full-tunnel member of the same network: it seals its datagrams; the plain gateway must open them
         // (every member holds the PSK box — parse always, seal only when stealth is on) and answer plainly.
         var (tunC, obsC) = LoopbackTun.CreatePair();
-        var cfg = clients.CreateClient("stealth-client", stealth: true, serverHost: "127.0.0.1");
+        var cfg = clients.CreateClient("stealth-client", serverHost: "127.0.0.1");
         var client = new MeshNode(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)), Convert.FromHexString(cfg.PskHex), tunC,
             new MeshNode.Options(
                 ServerControlTcp: new IPEndPoint(IPAddress.Loopback, server.TcpPort),

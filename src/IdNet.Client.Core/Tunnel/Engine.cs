@@ -19,11 +19,13 @@ public enum TunnelState { Idle, Connecting, Connected }
 /// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.
 /// <see cref="DnsMode"/> decides where THIS client's foreign-name lookups go (plan dns-two-mode-unification: direct-doh
 /// | system, default system — don't touch system DNS unless the user opted into DoH).
-/// <see cref="ClientDnsMode.System"/> (plan client-dns-system-mode) leaves system DNS entirely alone: no pin, no redirect.</summary>
+/// <see cref="ClientDnsMode.System"/> (plan client-dns-system-mode) leaves system DNS entirely alone: no pin, no redirect.
+/// No stealth slot: control-channel + UDP sealing is unconditional since plan control-channel-stealth-always-on —
+/// the MeshNode built for every session seals by its own default; nothing here can turn it off.</summary>
 public sealed record ConnectParams(
     string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
     string NodeKeyHex, string NetworkId, string? DeviceName,
-    bool Stealth, bool ExitNode = false,
+    bool ExitNode = false,
     IReadOnlyList<string>? LocalSubnets = null,
     // Plan exit-node-lan-access: the LAN CIDRs this device can reach on its physical interfaces — advertised in Register only while
     // the exit role is active (the node gates it), so peers route per-subnet to us. Captured at connect like LocalSubnets; a settings
@@ -138,7 +140,13 @@ public sealed class Engine
     /// <summary>A tunnel session's identity + start time — for the stats session record. <see cref="FullTunnel"/> keeps
     /// its historical meaning "not an exit node" (plan mesh-only-mode risk #2): a mesh-only session records
     /// FullTunnel=true AND <see cref="MeshOnly"/>=true, so stats semantics never shift under existing rows.</summary>
-    public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel, bool Stealth, bool MeshOnly = false);
+    public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel, bool MeshOnly = false)
+    {
+        /// <summary>Deprecated compat field of the stats/session wire shape (plan control-channel-stealth-always-on):
+        /// current builds seal every session unconditionally, so this reports the constant TRUE — kept one release for
+        /// the shared SPA, then removed together with the other stealth status fields.</summary>
+        public bool Stealth => true;
+    }
 
     /// <summary>The session ended: the final status text IS the end reason
     /// ("disconnected" / "stopped" / "error: …"), plus the node's FINAL traffic counters (read while the node is
@@ -290,7 +298,10 @@ public sealed class Engine
         get { lock (_gate) { return _reconCts is not null; } }
     }
     public string? ProfileLabel => _session?.Params.ProfileLabel;
-    public bool Stealth => _session?.Params.Stealth ?? false;
+    /// <summary>Deprecated compat for /api/state (plan control-channel-stealth-always-on): every current-build session seals
+    /// its control channel and UDP plane unconditionally — this reports the constant TRUE so the shared SPA keeps showing a
+    /// sealed connection; removed one release later together with the field itself.</summary>
+    public bool Stealth => true;
     public bool ExitNode => _session?.Params.ExitNode ?? false;
     /// <summary>The LIVE session's effective mode (plan mesh-only-mode) — a settings flip applies at the next connect.</summary>
     public bool MeshOnly => _session?.Params.MeshOnly ?? false;
@@ -597,7 +608,7 @@ public sealed class Engine
                 AdvertiseGateway: p.ExitNode, // the exit role still advertises the gateway capability — only its DNS serving is gone (plan dns-two-mode-unification)
                 LanSubnets: p.AdvertisedLanSubnets, // plan exit-node-lan-access: advertised in Register only while AdvertiseGateway is on (the node gates it)
                                                     // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
-                FullTunnel: !p.ExitNode && !p.MeshOnly, Stealth: p.Stealth, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves, and mesh-only (plan mesh-only-mode): the node then skips the SO_MARK loop-avoidance, and direct sends bypass the TUN — peers stay reachable purely through the interface's overlay-subnet route
+                FullTunnel: !p.ExitNode && !p.MeshOnly, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves, and mesh-only (plan mesh-only-mode): the node then skips the SO_MARK loop-avoidance, and direct sends bypass the TUN — peers stay reachable purely through the interface's overlay-subnet route. No Stealth option passed: sealing is unconditional (MeshNode.Options default), plan control-channel-stealth-always-on.
                 Diag: m => AppLog.Add($"[diag] {m}"),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
@@ -645,13 +656,13 @@ public sealed class Engine
             AppLog.Add($"connect: profile '{p.ProfileLabel}' -> {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})" +
                 // Plan mesh-only-mode: the mesh-only token replaces "full tunnel" AND the dns token reports the EFFECTIVE
                 // resolver shape (zone-only — system DNS is never touched), not the stored mode this session ignores.
-                (p.MeshOnly ? " · mesh only · dns zone-only" : !p.ExitNode ? $" · full tunnel · dns {dnsMode.ToWire()}" : "") + (p.Stealth ? " · stealth" : "") +
+                (p.MeshOnly ? " · mesh only · dns zone-only" : !p.ExitNode ? $" · full tunnel · dns {dnsMode.ToWire()}" : "") + " · stealth" + // sealed unconditionally (plan control-channel-stealth-always-on) — the token is now a constant of every desktop session line
                 (p.Transport == DataTransport.Tcp ? " · tcp" : "") + // plan tcp-data-transport: the REQUESTED transport; "mesh up" reports the effective one once registered
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
             FireStateChanged();
-            // Plan mesh-only-mode: FullTunnel keeps its historical "not an exit node" meaning (stats rows unchanged); MeshOnly rides along as its own slot.
-            SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, !p.ExitNode, p.Stealth, p.MeshOnly));
+            // Plan mesh-only-mode: FullTunnel keeps its historical "not an exit node" meaning (stats rows unchanged); MeshOnly rides along as its own slot. SessionInfo.Stealth reports the compat constant TRUE (sealed unconditionally).
+            SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, !p.ExitNode, p.MeshOnly));
             _ = Task.Run(() => PumpAsync(session));
             return null;
         }

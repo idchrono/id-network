@@ -128,11 +128,7 @@ public static class ClientHost
             try { cfg = isUrl ? await ClientConfig.FetchAsync(opts.ConfigPath) : ClientConfig.LoadFile(opts.ConfigPath); }
             catch (Exception ex) { Console.Error.WriteLine($"error: bad --config '{opts.ConfigPath}': {ex.Message}"); return 2; }
 
-            var profile = app.ImportConfig(cfg.ToJson());
-            if (opts.Stealth)
-            {
-                profile = app.UpsertProfile(profile with { Stealth = true });
-            }
+            var profile = app.ImportConfig(cfg.ToJson()); // the imported config decides nothing about sealing — every current-build session seals (plan control-channel-stealth-always-on)
 
             var err = app.RequestConnect(profile);
             if (err is not null)
