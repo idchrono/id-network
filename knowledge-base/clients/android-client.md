@@ -182,7 +182,7 @@ mode ignores the list entirely.
 
 ## Build & usage
 
-Toolchain, commands and current limits: see [`src/IdNet.Client.Droid/README.md`](../../src/IdNet.Client.Droid/README.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Core changes it relies on (`ProtectSocket`, `DeferredTun`, `ForceReconnect`, `TunDnsResponder`) are covered by unit/integration tests in the main suite.
+Toolchain, commands and current limits: see [`src/IdNet.Client.Droid/README.md`](../../src/IdNet.Client.Droid/README.md). Setting up an emulator or a real phone for checks and tests (adb, camera-less join, logcat, scenario knobs): [android-test-device.md](../guides/android-test-device.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Core changes it relies on (`ProtectSocket`, `DeferredTun`, `ForceReconnect`, `TunDnsResponder`) are covered by unit/integration tests in the main suite.
 
 The byte-level contract both sides must honor lives in [PROTOCOL.md](../core/PROTOCOL.md), pinned by golden vectors in `tests/IdNet.Tests/ProtocolVectorsTests.cs`.
 
