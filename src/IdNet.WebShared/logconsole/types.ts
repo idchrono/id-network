@@ -4,7 +4,7 @@
 // Defaults are absent fields — buildParams omits them so a plain search stays a minimal request.
 
 /** Lowercase level tokens as they appear on the wire and in day files. */
-export type LogLevelToken = "info" | "warn" | "error";
+export type LogLevelToken = "debug" | "info" | "warn" | "error";
 
 /** One log row as served by GET /api/logs; tsUtc is canonical UTC ISO (`...Z`), level may be null for unparseable lines. */
 export interface WireLogEntry {

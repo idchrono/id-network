@@ -91,7 +91,7 @@ public sealed class PublicSuffixList
 
     private static PublicSuffixList Fallback(string why)
     {
-        AppLog.Add($"capture: public suffix list unavailable ({why}) — captured domains group by their last two labels");
+        AppLog.Warn($"capture: public suffix list unavailable ({why}) — captured domains group by their last two labels");
         return new PublicSuffixList(fallback: true);
     }
 

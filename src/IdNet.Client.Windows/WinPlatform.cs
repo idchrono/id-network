@@ -257,7 +257,7 @@ public sealed class WinPlatform : IClientPlatform
                 if (OldLeftoverLocked(target) && StagedBytesAreAlreadyInstalled(target, stagedFile))
                 {
                     try { File.Delete(stagedFile); } catch { /* best effort — the staged bytes are redundant from here on */ }
-                    AppLog.Add("self-update: the previous update is already in place (its binary still runs from the parked <exe>.old) — restarting to complete the install");
+                    AppLog.Info("self-update: the previous update is already in place (its binary still runs from the parked <exe>.old) — restarting to complete the install");
                     break;
                 }
 
@@ -270,8 +270,8 @@ public sealed class WinPlatform : IClientPlatform
             }
         }
 
-        AppLog.Add($"self-update installed at {target}");
-        AppLog.Add($"[diag] self-update: planning the restart (service mode = {ServiceRuntime.IsServiceMode})"); // the live 05:54 press stalled silently somewhere between this line and the self-stop — every step of the gap must announce itself
+        AppLog.Info($"self-update installed at {target}");
+        AppLog.Debug($"self-update: planning the restart (service mode = {ServiceRuntime.IsServiceMode})"); // the live 05:54 press stalled silently somewhere between this line and the self-stop — every step of the gap must announce itself
         // The restart-plan decision: a service process KNOWS it is the service (ServiceRuntime.IsServiceMode, set by
         // the --service dispatch) — its answer wins outright and the restart takes the SCM self-stop branch. The
         // `sc.exe` probe stays for interactive runs only: its child spawn can fail under AV pressure at the worst
@@ -351,7 +351,7 @@ public sealed class WinPlatform : IClientPlatform
 
     private string? RunRestartPlan(SelfRestart plan) // production path — tests replace RestartRunner/RestartRequester so nothing here ever runs in CI
     {
-        AppLog.Add($"[diag] restart plan: viaService={plan.ViaService}, service={plan.ServiceName ?? "<none>"}, exe={plan.Executable}"); // the 06:15 press threw FileNotFoundException inside this method with the throw site hidden — every step must announce itself
+        AppLog.Debug($"restart plan: viaService={plan.ViaService}, service={plan.ServiceName ?? "<none>"}, exe={plan.Executable}"); // the 06:15 press threw FileNotFoundException inside this method with the throw site hidden — every step must announce itself
         if (!plan.ViaService)
         {
             try
@@ -399,7 +399,7 @@ public sealed class WinPlatform : IClientPlatform
     /// anyway (an unprivileged interactive run simply cannot change them — and never reaches this branch).</summary>
     private void EnsureRecoveryActions(string serviceName)
     {
-        AppLog.Add($"[diag] self-update: ensuring the recovery actions of {serviceName} (spawning sc.exe)"); // the spawns+waits are the only blocking steps between "installed" and the self-stop — their stall would look exactly like the 05:54 press
+        AppLog.Debug($"self-update: ensuring the recovery actions of {serviceName} (spawning sc.exe)"); // the spawns+waits are the only blocking steps between "installed" and the self-stop — their stall would look exactly like the 05:54 press
         RunRecoveryCommand(RecoveryFailureArguments(serviceName));
         RunRecoveryCommand(RecoveryFailureFlagArguments(serviceName));
     }
@@ -408,12 +408,12 @@ public sealed class WinPlatform : IClientPlatform
     {
         try
         {
-            if ((RecoveryActionsRunner ?? RunScCommand)(arguments)) { AppLog.Add($"[diag] self-update: sc.exe {arguments} exited 0"); return; }
-            AppLog.Add($"self-update: sc.exe {arguments} failed (nonzero exit) — the restart proceeds anyway (the installer configured the same recovery)");
+            if ((RecoveryActionsRunner ?? RunScCommand)(arguments)) { AppLog.Debug($"self-update: sc.exe {arguments} exited 0"); return; }
+            AppLog.Warn($"self-update: sc.exe {arguments} failed (nonzero exit) — the restart proceeds anyway (the installer configured the same recovery)");
         }
         catch (Exception ex)
         {
-            AppLog.Add($"self-update: sc.exe {arguments} failed ({ex.Message}) — the restart proceeds anyway (the installer configured the same recovery)");
+            AppLog.Warn($"self-update: sc.exe {arguments} failed ({ex.Message}) — the restart proceeds anyway (the installer configured the same recovery)");
         }
     }
 
@@ -437,7 +437,7 @@ public sealed class WinPlatform : IClientPlatform
     /// SCM" — nothing else happens in-process.</summary>
     private static string? RequestSelfRestart(int exitCode)
     {
-        AppLog.Add($"[diag] self-update: requesting the self-stop (code {exitCode})"); // the last line before the teardown — its presence + the missing "shutting down." would pin the cancel machinery itself
+        AppLog.Debug($"self-update: requesting the self-stop (code {exitCode})"); // the last line before the teardown — its presence + the missing "shutting down." would pin the cancel machinery itself
         ServiceRuntime.RequestRestart(exitCode);
         return null;
     }

@@ -4,7 +4,7 @@ title: Web management API contract
 description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, log queries over the day files + live ring, and the embedded exit node's merged status fields.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-24T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
 sources:
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
@@ -376,13 +376,13 @@ The day files under `<data>/logs/server-YYYYMMDD.log` plus `ServerLog`'s live ri
   "truncated": false, "nextCursor": "MjAyNjEwMTk6MTA0ODU3Ng==" }
 ```
 
-`tsUtc` is the canonical file timestamp form (byte-for-byte what a rendered day-file line carries), `level` one of `info|warn|error`; `nextCursor` appears ONLY on paged `sort=newest` answers with older content remaining (`WhenWritingNull` keeps every pre-existing response byte-identical). **No params** → newest ~500 lines: today's whole file tail merged with the live ring, deduped on exact `(timestamp-ms, level, message)`, chronological; when more existed beyond that window they are dropped from the top and `truncated` is true. Any filter param switches to a query over ALL day files via `LogFileReader`. Params (all parsed before any file IO beyond day-file-name selection):
+`tsUtc` is the canonical file timestamp form (byte-for-byte what a rendered day-file line carries), `level` one of `debug|info|warn|error`; `nextCursor` appears ONLY on paged `sort=newest` answers with older content remaining (`WhenWritingNull` keeps every pre-existing response byte-identical). **No params** → newest ~500 lines: today's whole file tail merged with the live ring, deduped on exact `(timestamp-ms, level, message)`, chronological; when more existed beyond that window they are dropped from the top and `truncated` is true. Any filter param switches to a query over ALL day files via `LogFileReader`. Params (all parsed before any file IO beyond day-file-name selection):
 
 | param | contract | invalid → |
 |---|---|---|
 | `from`, `to` | inclusive UTC ISO timestamps (naive values read as UTC) | `400 bad 'from'/'to' — expected a UTC ISO timestamp like 2026-10-19T12:33:05.123Z` |
-| `level` | floor: `warn` matches warn AND error (case-insensitive token) | `400 bad 'level' — expected info\|warn\|error` |
-| `levels` | explicit comma set of `info,warn,error` (tokens trimmed); wins over the floor when both present; empty segments rejected | `400 bad 'levels' — expected comma-separated info\|warn\|error` |
+| `level` | floor: `warn` matches warn AND error, `info` excludes debug, `debug` = everything (case-insensitive token) | `400 bad 'level' — expected debug\|info\|warn\|error` |
+| `levels` | explicit comma set of `debug,info,warn,error` (tokens trimmed; `levels=debug` = diagnostics only); wins over the floor when both present; empty segments rejected | `400 bad 'levels' — expected comma-separated debug\|info\|warn\|error` |
 | `q` | ordinal case-sensitive substring; with `re=1` a .NET regex (`Compiled \| NonBacktracking`) over the MESSAGE only | `400 bad 'q' — invalid regular expression` |
 | `qnot` | substring exclusion under the ci comparison — even in regex mode | — |
 | `ci`, `re` | flags: presence means on, an explicit `0` keeps them off | — |

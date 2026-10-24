@@ -4,11 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-24T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
 sources:
   - id: app-log
     resource: src/IdNet.Client.Core/AppLog.cs
-    title: AppLog — leveled ring buffer (Add=Info/Warn/Error, legacy `HH:mm:ss.fff` render kept) + desktop-only FileLogSink attach at `<config dir>/logs/idnet-YYYYMMDD.log`; Android has its own buffer-only class and never attaches a sink
+    title: AppLog — leveled ring buffer (Debug/Info/Warn/Error, MinimumLevel from --log-level / IDNET_LOG_LEVEL, legacy `HH:mm:ss.fff` render kept, stderr mirror info+) + desktop-only Serilog day-file attach at `<config dir>/logs/idnet-YYYYMMDD.log`; Android has its own buffer-only class and never attaches a file
   - id: web-stats-log-endpoints
     resource: src/IdNet.Client.Core/Web/StatsLogEndpoints.cs
     title: GET /api/stats + GET /api/logs (legacy {lines} vs filtered {entries:[{tsUtc,level,message}]}, ring+files merged/deduped; additive qnot/re/ci/levels/sort/limit/cursor params with paged nextCursor answers) + GET /api/logs/download text attachment (~64 MiB cap)
@@ -183,7 +183,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
  | `POST /api/gateway/select` | `{nodeIdHex?}` → 200 `{ok}` — switch the preferred exit-node **at runtime, no reconnect**: null/absent clears it back to auto-pick; the node id must be in the current gateway list (**400** otherwise). Triggers immediate re-routing of traffic (see [Exit-node selection](#exit-node-selection)) |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
- | `GET /api/logs` | no filter params and no `sort=newest` → `{lines}` — legacy ring buffer (500 lines) snapshot, mirrored to stderr (the journal). With any of `from`/`to` (inclusive UTC ISO), `level` (floor), `levels` (comma set, wins over the floor), `q`/`qnot` (substring match/exclusion, `ci=1` case-insensitive, `re=1` makes q a message-only regex) → `{entries:[{tsUtc,level,message}]}` — daily files under `<config dir>/logs/idnet-YYYYMMDD.log` merged with the live ring, deduped, chronological, capped by `limit`; `sort=newest` answers newest-first pages `{entries,truncated[,nextCursor]}` (`cursor=<token>&sort=newest` resumes "load older"; works without other filters too); bad param → 400 with `bad '<param>' — …` — [file logging](../features/logging/file-logging.md) |
+ | `GET /api/logs` | no filter params and no `sort=newest` → `{lines}` — legacy ring buffer (500 lines) snapshot, mirrored to stderr (the journal). With any of `from`/`to` (inclusive UTC ISO), `level` (floor, `debug\|info\|warn\|error`), `levels` (comma set of the same tokens, wins over the floor; `levels=debug` = diagnostics only), `q`/`qnot` (substring match/exclusion, `ci=1` case-insensitive, `re=1` makes q a message-only regex) → `{entries:[{tsUtc,level,message}]}` — daily files under `<config dir>/logs/idnet-YYYYMMDD.log` merged with the live ring, deduped, chronological, capped by `limit`; `sort=newest` answers newest-first pages `{entries,truncated[,nextCursor]}` (`cursor=<token>&sort=newest` resumes "load older"; works without other filters too); entries' `level` is `debug\|info\|warn\|error`; bad param → 400 with `bad '<param>' — …` (e.g. `expected debug\|info\|warn\|error`) — [file logging](../features/logging/file-logging.md) |
 | `GET /api/logs/download` | streams matching rendered lines as a `text/plain` attachment `idnet-client-<utcstamp>.log` (same filters; `sort/limit/cursor` ignored; ~64 MiB cap then a `[truncated at 64 MiB]` line; Android buffer-only still streams the ring part) — no UI button wires it yet ([file logging](../features/logging/file-logging.md)) |
 | `GET/POST /api/port-forwards`, `PUT/DELETE /api/port-forwards/{id}` | the [port forwards](../features/port-forwarding/port-forwarding.md) rules: `GET` → `{forwards}`; `POST` `{listenPort,targetIp,targetPort}` (all three required) → 201 `{rule}`, **409** duplicate listen port, **400** shared validation messages; `PUT` tri-state `{listenPort?,targetIp?,targetPort?}` (absent keeps, empty body 400) → 200 `{rule}` / 404 unknown id / 409 collision; `DELETE` → 204 / 404. Persisted to `port-forwards.json`; the `Changed` event reconciles a live relay without reconnect |
  | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` and `transport` shape the NEXT connect only; a `transport` other than the string `udp`/`tcp` is a 400). Persisted to `routing.json` |
@@ -423,7 +423,11 @@ full tunnel by default (all of this host's traffic routes through the mesh's adv
 failed initial connect **stays up**: the web UI can fix the profile (bad PSK/host) and retry without restarting the
 service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP; anything else is a
 config file. The `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules (also wired as the
-systemd `ExecStopPost`). `--stealth` is a deprecated no-op — still accepted so existing units/scripts start, it logs
+systemd `ExecStopPost`). `--log-level debug|info|warn|error` sets the minimum kept in the ring, the day files and the web
+UI log (env `IDNET_LOG_LEVEL` when the flag is absent; default `debug` during trial operation; invalid value = usage error,
+exit 2); the stderr mirror — the journal for a service — always starts at info, so debug lines are read from the files /
+Logs page ([file logging](../features/logging/file-logging.md#levels), [deploy-run](../guides/deploy-run.md#log-level)).
+Diagnostics are plain `AppLog.Debug` lines (no `[diag]` prefix). `--stealth` is a deprecated no-op — still accepted so existing units/scripts start, it logs
 one warning line per run (`--stealth is deprecated — stealth is always on`) and is otherwise ignored.
 
 ## Deep link (`idnet://`) + single instance

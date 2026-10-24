@@ -50,6 +50,8 @@ const string Usage = """
                          Overrides ~/.config/idnet/update-settings.json; env IDNET_AUTO_UPDATE sits between them.
       --transport UDP|TCP  data-plane transport for this run: tcp carries all mesh traffic over one TCP link to the
                          server (relay-only; for networks where UDP is lossy/blocked). Overrides ~/.config/idnet/routing.json (default udp).
+      --log-level LEVEL  minimum level kept in the log files + web ui log: debug|info|warn|error (default debug);
+                         env IDNET_LOG_LEVEL applies when the flag is absent. The stderr mirror always shows info and above.
       -v, --version      print the version and exit
       -h, --help         show this help
 

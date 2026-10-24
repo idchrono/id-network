@@ -36,6 +36,25 @@ describe("LogConsole smoke (server host)", () => {
     await waitFor(() => expect(rowsWith(container, "boom matched").length).toBe(1));
     expect(window.location.hash).toBe("#/logs?q=boom");
   });
+
+  it("debug rows get the dim lr-debug class and a [debug] tag; the debug facet unchecks into an explicit levels set", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ({
+      entries: [{ tsUtc: new Date(Date.UTC(2026, 9, 19, 8, 0, 5)).toISOString(), level: "debug", message: "probe detail" }],
+    }));
+    const { container } = render(<LogConsole fetchPage={fetchPage} hashBase="#/logs" storageKeyPrefix="srv-smoke-debug" />);
+
+    await waitFor(() => expect(rowsWith(container, "probe detail").length).toBe(1));
+    const row = rowsWith(container, "probe detail")[0];
+    expect(row.classList.contains("lr-debug")).toBe(true);
+    expect(row.textContent).toContain("[debug]");
+
+    const facet = screen.getByLabelText("level debug") as HTMLInputElement;
+    expect(facet.checked).toBe(true); // all four checked by default
+    fireEvent.click(facet);
+    fireEvent.click(screen.getByText("search"));
+    await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
+    expect(fetchPage.mock.calls[1][0]).toEqual({ levels: ["info", "warn", "error"] });
+  });
 });
 
 const rowsWith = (container: HTMLElement, text: string): Element[] =>

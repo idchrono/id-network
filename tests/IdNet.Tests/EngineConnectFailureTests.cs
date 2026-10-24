@@ -38,6 +38,7 @@ public sealed class EngineConnectFailureTests
             Assert.False(info.Reason.StartsWith("registration rejected by server:", StringComparison.Ordinal));
             Assert.Equal($"error: {info.Reason}", engine.Status); // the status line keeps today's exact wording, built from the SAME text the event carries
             Assert.Contains($"connect failed: {info.Reason}", AppLog.Snapshot()); // FailAsync's log line — unchanged by this feature
+            Assert.Contains(AppLog.Entries(), e => e.Message == $"connect failed: {info.Reason}" && e.Level == IdNet.Core.Logging.LogLevel.Error); // a failed connect is an error, not info
             Assert.Equal(1, fired); // exactly one emission per failed attempt
         }
         finally { engine.Shutdown(); }

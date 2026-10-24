@@ -57,7 +57,7 @@ public class StaleEndpointRecoveryTests
         var diagA = new ConcurrentQueue<string>();
         var controlChurn = new ConcurrentQueue<ControlLinkLost>(); // any entry on either side would be a reconnect — recovery must not need one
 
-        await using var a = fx.Node(tunA, name: "stale-a", with: o => o with { Diag = l => diagA.Enqueue(l) });
+        await using var a = fx.Node(tunA, name: "stale-a", with: o => o with { Diag = l => diagA.Enqueue(l), SendRouteTrace = StaleEndpointHandshakeTests.RouteTrace(diagA) });
         a.HandshakeRetryWindow = TimeSpan.FromMilliseconds(120); // task-01 hook (set before StartAsync): each TUN write re-initiates almost immediately
 
         await using var b = fx.Node(tunB, name: "stale-b");
@@ -185,7 +185,7 @@ public class StaleEndpointRecoveryTests
 
         var (tunA, _) = LoopbackTun.CreatePair(); // NEVER written — A's TUN stays silent for the whole test: no queued traffic exists by construction
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, name: "hint-watcher", with: o => o with { Diag = l => diagA.Enqueue(l) });
+        await using var a = fx.Node(tunA, name: "hint-watcher", with: o => o with { Diag = l => diagA.Enqueue(l), SendRouteTrace = StaleEndpointHandshakeTests.RouteTrace(diagA) });
 
         var (tunB, _) = LoopbackTun.CreatePair(); // B live but idle — no app traffic either direction
         await using var b = fx.Node(tunB, name: "hint-target");

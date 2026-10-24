@@ -6,6 +6,7 @@ using IdNet.Core.Dns;
 using IdNet.Core.Net;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
+using IdNet.Core.Logging;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading.Channels;
@@ -66,7 +67,21 @@ public sealed class MeshNode : IAsyncDisposable
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
         string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null,
         Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
-        TimeSpan? PingInterval = null);
+        TimeSpan? PingInterval = null)
+    {
+        /// <summary>Test seam: which path <see cref="SendFrameAsync"/> took for each non-Data frame (handshakes, pings…) — the
+        /// structured replacement for the per-frame route diag lines, which are no longer logged. Null in production.</summary>
+        internal Action<UdpType, string, SendRoute, IPEndPoint?>? SendRouteTrace { get; init; }
+    }
+
+    /// <summary>The path a frame left by (<see cref="Options.SendRouteTrace"/>).</summary>
+    internal enum SendRoute
+    {
+        ConfirmedEndpoint, // raw UDP to the peer's confirmed direct endpoint
+        CandidateEndpoint, // raw UDP to the newest known candidate endpoint
+        DataLink,          // tcp transport: over the data-link, relayed by the server
+        ServerRelay,       // UDP to the server's relay port
+    }
 
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
@@ -130,6 +145,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     // Traffic accounting lives in its own type (TrafficCounters) — the hot paths increment, hosts sample a snapshot.
     private readonly TrafficCounters _stats = new();
+    private readonly DiagThrottle _diagThrottle = new(); // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
     private int _reconnects;                           // supervisor reconnect count for log lines
     private DateTime _linkUpAtUtc = DateTime.UtcNow;   // last (re)registration — the clock for link-uptime on drop
     private DateTime? _linkLostAtUtc;                  // pending downtime for the next LinkRestored
@@ -530,7 +546,7 @@ public sealed class MeshNode : IAsyncDisposable
         {
             try { await OnTunPacketAsync(pkt, len, c).ConfigureAwait(false); }
             catch (OperationCanceledException) { throw; }
-            catch (Exception e) { Diag?.Invoke($"tun: packet handler failed: {e.Message} — data plane continues"); }
+            catch (Exception e) { _diagThrottle.Log(Diag, "tun-packet-handler", $"tun: packet handler failed: {e.Message} — data plane continues"); }
         }, ct), CancellationToken.None);
     }
 
@@ -666,11 +682,6 @@ public sealed class MeshNode : IAsyncDisposable
         Peer? peer;
         var directPeerHit = false; // addressed to a specific mesh member (vs routed via an exit gateway)
         var isDns = _dnsServers?.Contains(ip) == true;
-        if (isDns && _ipToNode.ContainsKey(ip))
-        {
-            Diag?.Invoke($"tun: DNS {ip} found in both _ipToNode and _dnsServers — routing via exit peer");
-        }
-
         if (!isDns && _ipToNode.TryGetValue(ip, out var nodeIdHex))
         {
             peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(Array.Empty<byte>()) { NodeIdHex = id });
@@ -681,20 +692,13 @@ public sealed class MeshNode : IAsyncDisposable
             peer = PickExitPeer(ip); // the policy's rule for this destination (plan exit-node-domain-rules), when one exists
             if (peer is null)
             {
-                if (isDns)
-                {
-                    Diag?.Invoke($"tun: drop DNS {ip} — no exit peer available (full-tunnel mode requires a gateway)");
-                }
-
                 if (IpV4.IsOverlaySpace(ip))
                 {
-                    _stats.DropNoPeer();
-                    Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)");
+                    _stats.DropNoPeer(); // counted, not logged per packet — the minute `stats:` heartbeat shows it
                 }
                 else
                 {
                     _stats.DropNoExit();
-                    Diag?.Invoke($"tun: drop {ip} — no exit nodes in the mesh (internet stays down until one joins)");
                 }
                 return;
             }
@@ -704,7 +708,6 @@ public sealed class MeshNode : IAsyncDisposable
             if (IpV4.IsOverlaySpace(ip))
             {
                 _stats.DropNoPeer();
-                Diag?.Invoke($"tun: drop {ip} — no such peer in directory (stale overlay IP or member left)");
             }
             else
             {
@@ -967,31 +970,19 @@ public sealed class MeshNode : IAsyncDisposable
         // DirectSendsAllowed also folds in ForceRelay and the tcp transport (relay-only over the data-link).
         if (DirectSendsAllowed && peer?.DirectEp is not null)
         {
-            if (type != UdpType.Data)
-            {
-                Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: direct to confirmed endpoint {peer.DirectEp}");
-            }
-
+            TraceRoute(type, dstNodeIdHex, SendRoute.ConfirmedEndpoint, peer.DirectEp);
             await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
         }
         else if (DirectSendsAllowed && peer is not null && !peer.LastRxViaRelay && FirstRoutableEndpoint(peer) is { } ep)
         {
-            if (type != UdpType.Data)
-            {
-                Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: direct to candidate endpoint {ep}"); // try first known candidate directly
-            }
-
+            TraceRoute(type, dstNodeIdHex, SendRoute.CandidateEndpoint, ep);
             await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false);
         }
         else if (ActiveTransport == DataTransport.Tcp)
         {
             // Tcp transport (plan tcp-data-transport): the same datagram rides the data-link; the server relays it as
             // if it had arrived on UDP. A down link drops it (counted) — handshake retries and keepalives heal that.
-            if (type != UdpType.Data)
-            {
-                Diag?.Invoke($"tcp: {type} -> {dstNodeIdHex}: relay via data-link");
-            }
-
+            TraceRoute(type, dstNodeIdHex, SendRoute.DataLink, null);
             if (_link is { } link && link.TryEnqueue(datagram))
             {
                 _stats.LinkFrameSent(datagram.Length);
@@ -1005,14 +996,19 @@ public sealed class MeshNode : IAsyncDisposable
         }
         else
         {
-            if (type != UdpType.Data)
-            {
-                Diag?.Invoke($"udp: {type} -> {dstNodeIdHex}: relay via server {_opt.ServerUdp}"); // relay through the server
-            }
-
+            TraceRoute(type, dstNodeIdHex, SendRoute.ServerRelay, _opt.ServerUdp);
             await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);
         }
         _stats.UdpFrameSent(datagram.Length); // post-seal length: the bytes that actually went out
+    }
+
+    /// <summary>Reports a non-Data frame's route to the <see cref="Options.SendRouteTrace"/> test seam (never logged: per-frame).</summary>
+    private void TraceRoute(UdpType type, string dstNodeIdHex, SendRoute route, IPEndPoint? ep)
+    {
+        if (type != UdpType.Data)
+        {
+            _opt.SendRouteTrace?.Invoke(type, dstNodeIdHex, route, ep);
+        }
     }
 
     /// <summary>Candidate endpoint for a direct send: the MOST RECENTLY learned non-loopback address. Endpoints are only
@@ -1075,7 +1071,7 @@ public sealed class MeshNode : IAsyncDisposable
             {
                 // This loop runs fire-and-forget: letting a socket error escape would end ALL receives silently (the
                 // symptom: every handshake "went unanswered"). Log it, back off briefly so a persistent error can't spin, go on.
-                Diag?.Invoke($"udp: receive failed ({e.SocketErrorCode}: {e.Message}) — loop continues");
+                _diagThrottle.Log(Diag, "udp-receive", $"udp: receive failed ({e.SocketErrorCode}: {e.Message}) — loop continues");
                 try { await Task.Delay(100, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
                 continue;
             }
@@ -1087,7 +1083,7 @@ public sealed class MeshNode : IAsyncDisposable
             catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; } // teardown in flight — end the loop cleanly
             catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; } // tun/udp disposed by a racing teardown
-            catch (Exception e) { Diag?.Invoke($"udp: receive handler faulted ({e.GetType().Name}: {e.Message}) — frame dropped, loop continues"); }
+            catch (Exception e) { _diagThrottle.Log(Diag, "udp-receive-handler", $"udp: receive handler faulted ({e.GetType().Name}: {e.Message}) — frame dropped, loop continues"); }
         }
     }
 
@@ -1206,8 +1202,7 @@ public sealed class MeshNode : IAsyncDisposable
 
         if (ipPacket is null)
         {
-            _stats.RxAuthFailed();
-            Diag?.Invoke($"udp: data from {nodeIdHex} failed auth/replay (recv={(peer.Recv is null ? "null" : "set")}) — dropped");
+            _stats.RxAuthFailed(); // counted, not logged per frame — the minute `stats:` heartbeat shows it
             return;
         }
 
@@ -1621,12 +1616,22 @@ public sealed class MeshNode : IAsyncDisposable
 
             if (_opt.Diag is not null && tick % 6 == 5) // ~every minute: a heartbeat of the data plane so "connected but silent" is visible in logs
             {
-                var linkPart = tcp ? $", link tx={_stats.LinkFramesSent} rx={_stats.LinkFramesReceived} drop={_stats.DataLinkDrops} {(_link is not null ? "up" : "down")}" : "";
-                Diag?.Invoke($"stats: udp tx={_stats.UdpFramesSent} rx={_stats.UdpFramesReceived}{linkPart}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}, transport={(tcp ? "tcp" : "udp")}");
+                Diag?.Invoke(FormatStatsHeartbeat(tcp));
             }
 
             try { await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
         }
+    }
+
+    /// <summary>The minute data-plane heartbeat line (<see cref="WhoAmILoopAsync"/>): frame counters, the data-link state on the tcp
+    /// transport, and the local drop counters that replaced the per-packet drop lines (no-peer, no-exit, auth-failed, spoofed,
+    /// data-link).</summary>
+    internal string FormatStatsHeartbeat(bool tcp)
+    {
+        var linkPart = tcp ? $", link tx={_stats.LinkFramesSent} rx={_stats.LinkFramesReceived} {(_link is not null ? "up" : "down")}" : "";
+        var t = _stats.Snapshot();
+        return $"stats: udp tx={_stats.UdpFramesSent} rx={_stats.UdpFramesReceived}{linkPart}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}, transport={(tcp ? "tcp" : "udp")}"
+            + $", drops no-peer={t.DropNoPeer} no-exit={t.DropNoExit} auth-failed={t.RxAuthFailed} spoofed={t.DropSpoofedSource} data-link={_stats.DataLinkDrops}";
     }
 
     // ---- TCP data-link (plan tcp-data-transport) -----------------------------------------
@@ -1850,7 +1855,7 @@ public sealed class MeshNode : IAsyncDisposable
                 catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; }
-                catch (Exception e) { Diag?.Invoke($"tcp: data-link receive handler faulted ({e.GetType().Name}: {e.Message}) — frame dropped, link continues"); }
+                catch (Exception e) { _diagThrottle.Log(Diag, "link-receive-handler", $"tcp: data-link receive handler faulted ({e.GetType().Name}: {e.Message}) — frame dropped, link continues"); }
             }
         }
         catch (Exception e) when (!ct.IsCancellationRequested) { reason = $"{e.GetType().Name}: {e.Message}"; }

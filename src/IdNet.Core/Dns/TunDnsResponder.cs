@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Core.Coordination;
+using IdNet.Core.Logging;
 
 namespace IdNet.Core.Dns;
 
@@ -159,6 +160,7 @@ public sealed class TunDnsResponder : IDisposable
     private readonly DohClient? _doh;
     private readonly Action<byte[]> _write;
     private readonly Action<string>? _diag;
+    private readonly DiagThrottle _diagThrottle = new(); // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
     private readonly string? _pinnedName;
     private readonly string _pinnedNameNorm;
     private readonly IPAddress[]? _pinnedIps;
@@ -211,7 +213,7 @@ public sealed class TunDnsResponder : IDisposable
         }
         else
         {
-            _diag?.Invoke("dns: dropped malformed query (answered FORMERR)");
+            _diagThrottle.Log(_diag, "dns-malformed", "dns: dropped malformed query (answered FORMERR)");
             response = FormErr(query.Length >= 2 ? (ushort)((query[0] << 8) | query[1]) : (ushort)0);
         }
         try { _write(TunIp.BuildResponse(source, response)); }
@@ -265,12 +267,11 @@ public sealed class TunDnsResponder : IDisposable
         {
             if (_pinnedIps is { Length: > 0 } ips)
             {
-                _diag?.Invoke($"dns: {name} -> {ips[0]} (pre-resolved DoH provider)");
                 return qtype == DnsWire.TypeA
                     ? DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 300, ips[0])
                     : DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 0, null);
             }
-            _diag?.Invoke($"dns: {name} -> SERVFAIL (DoH provider was not pre-resolved at connect time)");
+            _diagThrottle.Log(_diag, "dns-pinned-unresolved", $"dns: {name} -> SERVFAIL (DoH provider was not pre-resolved at connect time)");
             return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
         }
 
@@ -281,14 +282,13 @@ public sealed class TunDnsResponder : IDisposable
                 var viaDoh = await _doh.ResolveAsync(query, CancellationToken.None).ConfigureAwait(false);
                 if (viaDoh is not null)
                 {
-                    _diag?.Invoke($"dns: {name} -> DoH");
                     return viaDoh;
                 }
             }
-            catch (Exception ex) { _diag?.Invoke($"dns: DoH forward failed: {ex.Message}"); }
+            catch (Exception ex) { _diagThrottle.Log(_diag, "dns-doh-forward", $"dns: DoH forward failed: {ex.Message}"); }
         }
 
-        _diag?.Invoke($"dns: {name} -> SERVFAIL (DoH failed — no plain-UDP fallback, plan dns-two-mode-unification)");
+        _diagThrottle.Log(_diag, "dns-doh-servfail", $"dns: {name} -> SERVFAIL (DoH failed — no plain-UDP fallback, plan dns-two-mode-unification)");
         return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
     }
 

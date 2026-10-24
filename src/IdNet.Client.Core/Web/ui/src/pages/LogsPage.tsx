@@ -29,7 +29,7 @@ import { adjacentIncident, effectiveLogLevel, incidentCopyText, incidentFetchRan
 // A filtered /api/logs entry (task-02 shape): chronological {tsUtc, level, message}, cap 5000.
 interface WireLogEntry {
   tsUtc?: string | null;
-  level?: "info" | "warn" | "error" | null;
+  level?: "debug" | "info" | "warn" | "error" | null;
   message: string;
 }
 
@@ -262,7 +262,7 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
               return (
                 <div key={k} className={"log-line incident-row" + (level ? " " + level : "")}>
                   <span className="ir-ts">{r.tsUtc || "—"}</span>
-                  {level && <b className="ir-lvl">{level === "err" ? "[error]" : "[warn]"}</b>}
+                  {level && <b className="ir-lvl">{level === "err" ? "[error]" : level === "debug" ? "[debug]" : "[warn]"}</b>}
                   <span className={"ir-msg" + (k === clickedInWindow ? " ir-current" : "")} role={jumpable ? "button" : undefined} tabIndex={jumpable ? 0 : -1} onClick={() => jumpable && setSel(si)} onKeyDown={(e) => { if (!jumpable) return; if (e.key === "Enter") setSel(si); else if (e.key === " ") { e.preventDefault(); setSel(si); } }}>
                     {r.message}
                   </span>

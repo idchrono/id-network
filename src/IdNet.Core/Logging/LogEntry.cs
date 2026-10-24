@@ -93,6 +93,7 @@ public sealed record LogEntry
 
     private static string Token(LogLevel level) => level switch
     {
+        LogLevel.Debug => "debug",
         LogLevel.Info => "info",
         LogLevel.Warn => "warn",
         LogLevel.Error => "error",
@@ -101,6 +102,7 @@ public sealed record LogEntry
 
     private static LogLevel? ParseLevel(string token) => token switch
     {
+        "debug" => LogLevel.Debug,
         "info" => LogLevel.Info,
         "warn" => LogLevel.Warn,
         "error" => LogLevel.Error,

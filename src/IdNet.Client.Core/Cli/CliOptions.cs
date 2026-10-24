@@ -1,4 +1,5 @@
 using System.Net;
+using IdNet.Core.Logging;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 
@@ -15,7 +16,9 @@ public sealed record StartOptions(
     bool? AutoUpdate = null,
     // Plan tcp-data-transport: --transport udp|tcp overrides routing.json's machine-wide choice for this run (any role,
     // exit node included); null = not given, so routing.json decides at each connect.
-    DataTransport? Transport = null);
+    DataTransport? Transport = null,
+    // Plan log-levels-serilog: file/ring/UI minimum — explicit --log-level beats env IDNET_LOG_LEVEL, default debug (both resolved here).
+    LogLevel LogLevel = IdNetLogging.DefaultLevel);
 
 /// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
 /// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
@@ -27,9 +30,12 @@ internal static class CliOptions
     /// <summary>Parses the start-up arguments. Returns the options, or an error message (printed verbatim by the
     /// caller). <paramref name="usage"/> is the calling binary's own help text, appended to an unknown-option error.
     /// <paramref name="deprecationLog"/> receives deprecation warnings instead of the process-wide AppLog when given
-    /// (test seam — the shared ring buffer evicts lines under full-suite load).</summary>
-    public static (StartOptions? Options, string? Error) Parse(string[] args, string usage, Action<string>? deprecationLog = null)
+    /// (test seam — the shared ring buffer evicts lines under full-suite load). <paramref name="getEnv"/> replaces the process
+    /// environment for the env fallbacks (test seam — env vars are process-wide and the suite runs in parallel).</summary>
+    public static (StartOptions? Options, string? Error) Parse(string[] args, string usage, Action<string>? deprecationLog = null,
+        Func<string, string?>? getEnv = null)
     {
+        getEnv ??= Environment.GetEnvironmentVariable;
         string? configPath = null;
         var webPort = DefaultWebPort;
         var webOff = false;
@@ -39,6 +45,7 @@ internal static class CliOptions
         var exitNodeFlag = false;
         bool? autoUpdateFlag = null; // plan client-auto-update: explicit --auto-update on|off — wins over IDNET_AUTO_UPDATE, which wins over update-settings.json
         DataTransport? transport = null; // plan tcp-data-transport: explicit --transport udp|tcp — wins over routing.json for this run
+        string? logLevelFlag = null; // plan log-levels-serilog: explicit --log-level — wins over IDNET_LOG_LEVEL
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -111,6 +118,14 @@ internal static class CliOptions
                     }
 
                     break;
+                case "--log-level": // plan log-levels-serilog: file/ring/UI minimum for this run; validated below together with the env fallback
+                    if (++i >= args.Length)
+                    {
+                        return (null, $"error: --log-level needs {IdNetLogging.LevelTokens}");
+                    }
+
+                    logLevelFlag = args[i];
+                    break;
                 default:
                     if (args[i].StartsWith('-'))
                     {
@@ -140,9 +155,17 @@ internal static class CliOptions
 
         // Plan client-auto-update precedence: explicit flag > env IDNET_AUTO_UPDATE (an unrecognized value reads as unset,
         // like the exit-node env) > persisted file — null here means "the file decides" (DesktopApp.IsAutoUpdateEnabled).
-        var autoUpdate = autoUpdateFlag ?? ParseBoolFlag(Environment.GetEnvironmentVariable("IDNET_AUTO_UPDATE"));
+        var autoUpdate = autoUpdateFlag ?? ParseBoolFlag(getEnv("IDNET_AUTO_UPDATE"));
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport), null);
+        // Plan log-levels-serilog precedence: explicit --log-level > env IDNET_LOG_LEVEL > default debug; an invalid value in the
+        // deciding source is a usage error (exit 2), unlike the lenient bool envs above — a typo must not silently log everything.
+        var (logLevel, logLevelError) = IdNetLogging.ResolveLevel(logLevelFlag, getEnv(IdNetLogging.LevelEnvVar));
+        if (logLevelError is not null)
+        {
+            return (null, $"{logLevelError}\n{usage}");
+        }
+
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, logLevel), null);
     }
 
     /// <summary>Tri-state boolean flag value shared by the --auto-update argument and the IDNET_AUTO_UPDATE env var:

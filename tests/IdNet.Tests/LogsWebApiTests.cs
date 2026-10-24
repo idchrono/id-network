@@ -75,6 +75,7 @@ public class LogsWebApiTests : IAsyncLifetime
 
     private static string LevelToken(LogLevel level) => level switch
     {
+        LogLevel.Debug => "debug",
         LogLevel.Info => "info",
         LogLevel.Warn => "warn",
         _ => "error",
@@ -148,7 +149,7 @@ public class LogsWebApiTests : IAsyncLifetime
         // ... and one that lands in BOTH sources: the ring immediately, today's file once the async sink flushes it.
         ServerLog.Info($"dup-{mark}");
         var todayPath = Path.Combine(_dataDir, "logs", $"server-{DateTime.UtcNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.log");
-        await WaitUntilAsync(() => File.ReadAllText(todayPath).Contains($"dup-{mark}", StringComparison.Ordinal));
+        await WaitUntilAsync(() => LogFileReader.Query(Path.GetDirectoryName(todayPath)!, "server").Any(e => e.Message == $"dup-{mark}")); // the live-file reader (FileShare.ReadWrite) — a FileShare.Read poll would lock the writer out of its own open on Windows.
 
         using var doc = await GetAsync("/api/logs");
         Assert.False(doc.RootElement.GetProperty("truncated").GetBoolean()); // far below the newest-window cap.
@@ -272,6 +273,36 @@ public class LogsWebApiTests : IAsyncLifetime
 
         using var onlyErrors = await GetAsync("/api/logs?level=error");
         Assert.Equal(["l-error"], Messages(onlyErrors));
+    }
+
+    [Fact]
+    public async Task Debug_Level_Flows_Through_Floor_Set_And_400_Text()
+    {
+        ServerLog.Initialize(_dataDir);
+        var yesterday = DateTime.UtcNow.Date.AddDays(-1);
+        WriteDayFile(yesterday,
+            Line(On(yesterday, 9), LogLevel.Debug, "d-debug"),
+            Line(On(yesterday, 10), LogLevel.Info, "d-info"),
+            Line(On(yesterday, 11), LogLevel.Warn, "d-warn"),
+            Line(On(yesterday, 12), LogLevel.Error, "d-error"));
+
+        using var all = await GetAsync("/api/logs?level=debug"); // debug floor = every level.
+        Assert.Equal(["d-debug", "d-info", "d-warn", "d-error"], Messages(all));
+        Assert.Equal("debug", all.RootElement.GetProperty("entries")[0].GetProperty("level").GetString()); // wire token is the lowercase name.
+        Assert.Equal(["d-info", "d-warn", "d-error"], Messages(await GetAsync("/api/logs?level=info"))); // info floor excludes debug.
+        Assert.Equal(["d-debug", "d-error"], Messages(await GetAsync("/api/logs?levels=debug,error"))); // set membership with debug.
+        Assert.Equal(["d-error", "d-debug"], Messages(await GetAsync("/api/logs?sort=newest&levels=DEBUG,error"))); // paged reader + case-insensitive.
+        Assert.Equal(["d-error", "d-warn", "d-info"], Messages(await GetAsync("/api/logs?sort=newest&level=info"))); // floor expansion excludes debug there too.
+
+        async Task<string> Assert400Async(string path)
+        {
+            using var res = await _http.SendAsync(Req(HttpMethod.Get, path));
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            return System.Text.Json.JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString()!;
+        }
+
+        Assert.Equal("bad 'level' — expected debug|info|warn|error", await Assert400Async("/api/logs?level=trace"));
+        Assert.Equal("bad 'levels' — expected comma-separated debug|info|warn|error", await Assert400Async("/api/logs?levels=debug,trace"));
     }
 
     [Fact]

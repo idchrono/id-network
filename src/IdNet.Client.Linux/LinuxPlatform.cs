@@ -24,7 +24,7 @@ public sealed class LinuxPlatform : IClientPlatform
 
     public ITun CreateTun()
     {
-        try { return new LinuxTun("idnet%d", diag: m => AppLog.Add($"[diag] {m}")); }
+        try { return new LinuxTun("idnet%d", diag: m => AppLog.Debug(m)); }
         catch (Exception ex) { throw new Exception($"{ex.Message} (run as root or grant CAP_NET_ADMIN)", ex); }
     }
 
@@ -87,7 +87,7 @@ public sealed class LinuxPlatform : IClientPlatform
         var replaceError = SelfInstall.ReplaceExecutable(stagedFile, target); // write-new + chmod 0755 + rename-over (atomic)
         if (replaceError is not null) { return Task.FromResult<string?>(replaceError); } // a non-root install gets an actionable error, never a crash
 
-        AppLog.Add($"self-update installed at {target}");
+        AppLog.Info($"self-update installed at {target}");
         var plan = PlanSelfRestart(target, SelfInstall.OwnArguments(), (UnitActiveProbe ?? IsUnitActive)(ServiceUnitFor(target)));
         return Task.FromResult((RestartRunner ?? RunRestartPlan)(plan)); // the old instance exits itself as part of this — nothing must follow a successful call
     }
@@ -118,14 +118,14 @@ public sealed class LinuxPlatform : IClientPlatform
             catch (Exception ex) { return $"installed, but could not start the new binary ({plan.Executable}): {ex.Message} — start it manually"; }
 
             RaiseSigterm(); // our own SIGTERM handler does the graceful teardown + exit (ClientHost); the spawned child is a separate process and keeps running
-            AppLog.Add("self-update: re-exec started, shutting down this instance");
+            AppLog.Info("self-update: re-exec started, shutting down this instance");
         }
         else
         {
             try { RunTool("systemctl", $"restart --no-block {plan.ServiceName}"); } // enqueued with systemd — its stop phase then sends us KillSignal=SIGINT (the unit's own config), which our handler turns into a graceful shutdown; the new binary starts right after
             catch (Exception ex) { return $"installed, but could not restart the service ({plan.ServiceName}): {ex.Message}"; }
 
-            AppLog.Add($"self-update: restarting via systemctl ({plan.ServiceName})");
+            AppLog.Info($"self-update: restarting via systemctl ({plan.ServiceName})");
         }
 
         return null; // installed + restart triggered — the old instance exits itself as part of this

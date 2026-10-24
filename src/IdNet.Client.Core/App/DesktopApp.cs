@@ -313,7 +313,7 @@ public sealed class DesktopApp
                 clearedDesired = true;   // …and any in-flight supervisor retry for it must die too — "no longer wanted" until the next user Connect
             }
 
-            AppLog.Add($"profile '{name}' deleted");
+            AppLog.Info($"profile '{name}' deleted");
         }
         if (clearedDesired) { BumpDesireGeneration(); }
         return true;
@@ -358,7 +358,7 @@ public sealed class DesktopApp
             _activeId = result.Id;
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
         }
-        AppLog.Add($"imported config '{result.Name}' (server {cfg.Server}, network '{cfg.Network}')");
+        AppLog.Info($"imported config '{result.Name}' (server {cfg.Server}, network '{cfg.Network}')");
         return result;
     }
 
@@ -469,7 +469,7 @@ public sealed class DesktopApp
         Task.Run(async () =>
         {
             try { await Engine.DisconnectAsync(); }
-            catch (Exception e) { AppLog.Add($"disconnect: {e.Message}"); }
+            catch (Exception e) { AppLog.Warn($"disconnect: {e.Message}"); }
         });
     }
 
@@ -501,15 +501,22 @@ public sealed class DesktopApp
             if (desired is null)
             {
                 ConnectionState.Clear(); // the desired profile is gone — the desire dies with it
-                AppLog.Add("restart: desired profile is gone — desired connect cleared");
+                AppLog.Warn("restart: desired profile is gone — desired connect cleared");
                 return null;
             }
         }
 
         var err = RequestConnect(desired);
-        AppLog.Add(err is null
-            ? "restart: restoring the previously active profile (desired connection state)"
-            : $"restart: desired connect failed: {err} (staying up — fix it in the web ui)"); // a SYNCHRONOUS refusal only marks no new desire; an accepted request that fails later during registration self-heals via the supervisor while its standing desire holds
+        // A SYNCHRONOUS refusal only marks no new desire; an accepted request that fails later during registration self-heals via the supervisor while its standing desire holds.
+        if (err is null)
+        {
+            AppLog.Info("restart: restoring the previously active profile (desired connection state)");
+        }
+        else
+        {
+            AppLog.Warn($"restart: desired connect failed: {err} (staying up — fix it in the web ui)");
+        }
+
         return err;
     }
 
@@ -606,7 +613,7 @@ public sealed class DesktopApp
             if (target is null)   // desire names a profile that vanished mid-process — same rule as the start-up restore: the desire dies with it, logged once; clearing makes this self-limiting
             {
                 ConnectionState.Clear();
-                AppLog.Add("desired connect stopped — its profile is gone (desire cleared)");
+                AppLog.Warn("desired connect stopped — its profile is gone (desire cleared)");
                 _retryScheduled = false; _scheduledGeneration = 0; _retryAtUtc = null;
                 return;
             }
@@ -619,7 +626,7 @@ public sealed class DesktopApp
 
             if (failure.Fatal)   // explicit server-side rejection: only fixing the profile helps. Log the reason ONCE for this generation and stop pacing until a new user Connect starts one — the engine's status line already carries it verbatim ("error: registration rejected by server: …")
             {
-                AppLog.Add($"desired connect will not retry (fatal): {failure.Reason}");
+                AppLog.Error($"desired connect will not retry (fatal): {failure.Reason}");
                 _lastConnectFailure = null; // consumed — later wake-ups no-op instead of re-reporting the same rejection
                 return;
             }
@@ -643,11 +650,11 @@ public sealed class DesktopApp
             long genNow; lock (_desiredGate) { genNow = _desireGeneration; }   // final re-check: user intent may have moved between the read above and this call — a superseded decision dies silently here, no half-fired connect against an abandoned desire
             if (genNow != genAtRead || ct.IsCancellationRequested) { return; }
 
-            AppLog.Add($"desired connect retry {attemptNumber} after backoff — attempting");   // one line per supervisor attempt, stable wording for journal greps (the status line itself stays engine-owned: Engine.Status has no host-writable seam)
+            AppLog.Info($"desired connect retry {attemptNumber} after backoff — attempting");   // one line per supervisor attempt, stable wording for journal greps (the status line itself stays engine-owned: Engine.Status has no host-writable seam)
             var err = RequestConnect(target);    // success branch bumps the generation + marks the desire again — a new failure sequence starts on its own events; validation refusals return an error string instead of throwing
             if (err is not null)   // treated as fatal-stop for this generation per the plan's decision record: log once, stop pacing until a fresh user Connect. Self-correcting even in the "already connected or connecting" race — that session's own outcome re-emits events and re-arms us
             {
-                AppLog.Add($"desired connect stopped (request refused): {err}");
+                AppLog.Warn($"desired connect stopped (request refused): {err}");
                 lock (_desiredGate) { _lastConnectFailure = null; } // consumed for this generation
             }
         }

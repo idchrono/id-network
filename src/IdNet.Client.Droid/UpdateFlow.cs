@@ -63,7 +63,7 @@ public static class UpdateFlow
             }
 
             _offer = offer;
-            AppLog.Add(offer is null ? "update: no android artifact offered (or this build is current)" : $"update: server offers v{offer.Version} — pre-downloading");
+            AppLog.Info(offer is null ? "update: no android artifact offered (or this build is current)" : $"update: server offers v{offer.Version} — pre-downloading");
         }
 
         Changed?.Invoke(); // marshal happens in the UI subscriber — fire outside the lock
@@ -120,7 +120,7 @@ public static class UpdateFlow
 
         if (staged is null || !File.Exists(staged))
         {
-            AppLog.Add("update: install requested but no verified APK is staged — ignoring"); // defensive: the UI only offers Install when StagedApkPath is set
+            AppLog.Warn("update: install requested but no verified APK is staged — ignoring"); // defensive: the UI only offers Install when StagedApkPath is set
             return null;
         }
 
@@ -138,7 +138,7 @@ public static class UpdateFlow
 
         if (error is not null)
         {
-            AppLog.Add($"update: {error}");
+            AppLog.Error($"update: {error}");
         }
 
         Changed?.Invoke();
@@ -215,7 +215,7 @@ public static class UpdateFlow
                 _error = null;         // a successful run clears any previous failure message
             }
 
-            AppLog.Add($"update: v{offer.Version} downloaded + hash-verified — staged at {path}; install prompt ready");
+            AppLog.Info($"update: v{offer.Version} downloaded + hash-verified — staged at {path}; install prompt ready");
         }
         catch (Exception ex) // network/IO fault mid-download: visible error, offer kept for retry — never an unobserved task fault
         {
@@ -242,7 +242,7 @@ public static class UpdateFlow
             {
                 if (ProtectSocket is { } protect && !protect(socket))
                 {
-                    AppLog.Add($"update: could not protect the download socket to {address} — it may loop into the tunnel");
+                    AppLog.Warn($"update: could not protect the download socket to {address} — it may loop into the tunnel");
                 }
 
                 await socket.ConnectAsync(new IPEndPoint(address, ep.Port), ct).ConfigureAwait(false);
@@ -261,7 +261,7 @@ public static class UpdateFlow
     private static void Fail(string message)
     {
         lock (Gate) { _error = message; } // the offer itself stays — a failed run is retryable without a fresh announcement
-        AppLog.Add($"update: {message}");
+        AppLog.Error($"update: {message}");
     }
 
     private static void Finish()

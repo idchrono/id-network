@@ -246,6 +246,7 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 }
 #log .log-line.warn { color: var(--warn); }
 #log .log-line.err { color: var(--err); }
+#log .log-line.debug { color: var(--dim); } /* explicit debug token: dimmed diagnostic detail, never an incident */
 /* incident entry points (plan file-logging-incident-analysis): warn/err rows open the ±50 window modal — cursor/focus cues only, no class change on the row */
 #log .log-line[role="button"] { cursor: pointer; }
 #log .log-line[role="button"]:hover { background: var(--panel-2); }
@@ -258,6 +259,7 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 .incident-log { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5; max-height: min(430px, 55vh); overflow: auto; margin-top: 8px; }
 .incident-row { display: flex; gap: 8px; align-items: baseline; white-space: pre-wrap; word-break: break-word; }
 .incident-row.warn { color: var(--warn); }
+.incident-row.debug { color: var(--dim); }
 .incident-row.err { color: var(--err); }
 .ir-ts { flex-shrink: 0; font-size: 11.5px; opacity: .75; }
 .ir-lvl { flex-shrink: 0; width: 48px; text-align: right; }

@@ -82,6 +82,7 @@ public sealed class DesiredConnectionSupervisorTests
         var stopLines = () => AppLog.Snapshot().Split('\n').Count(l => l.Contains("desired connect will not retry (fatal):"));
         await ControlClient.WaitUntilAsync(() => stopLines() >= 1, CancellationToken.None, 20_000); // the supervisor's evaluation runs on its own task after this wake-up — wait for it before counting (AC "reason visible in log")
         Assert.Equal(1, stopLines()); // logged ONCE for this generation — the reason rides along verbatim
+        Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith("desired connect will not retry (fatal):", StringComparison.Ordinal) && e.Level == IdNet.Core.Logging.LogLevel.Error); // a fatal stop does not heal by itself
 
         await Task.Delay(300); // well past several backoff periods: a would-be retry had ample opportunity to fire if fatal did not stop it
         Assert.Equal(1, fx.Platform.TunCreations); // exactly ONE attempt per desire generation (AC) — nothing retried the rejection

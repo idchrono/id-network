@@ -129,6 +129,25 @@ public class LogFileReaderPagingTests : IDisposable
     }
 
     [Fact]
+    public void Debug_Entries_Page_Backward_And_Respect_The_Levels_Set()
+    {
+        Write("t-20261019.log",
+            new LogEntry(Day19.AddHours(1), LogLevel.Debug, "debug line"),
+            new LogEntry(Day19.AddHours(2), LogLevel.Info, "info line"),
+            new LogEntry(Day19.AddHours(3), LogLevel.Error, "error line"));
+
+        var all = LogFileReader.QueryBackward(_dir, "t", new LogPageQuery()); // null set -> debug included, newest first.
+        Assert.Equal(new[] { "error line", "info line", "debug line" }, all.Entries.Select(e => e.Message));
+        Assert.Equal(LogLevel.Debug, all.Entries[^1].Level);
+
+        var debugAndError = LogFileReader.QueryBackward(_dir, "t", new LogPageQuery(Levels: new HashSet<LogLevel> { LogLevel.Debug, LogLevel.Error }));
+        Assert.Equal(new[] { "error line", "debug line" }, debugAndError.Entries.Select(e => e.Message));
+
+        var noDebug = LogFileReader.QueryBackward(_dir, "t", new LogPageQuery(Levels: new HashSet<LogLevel> { LogLevel.Info, LogLevel.Warn, LogLevel.Error }));
+        Assert.Equal(new[] { "error line", "info line" }, noDebug.Entries.Select(e => e.Message));
+    }
+
+    [Fact]
     public void Contains_And_Exclude_AND_Together()
     {
         Write("t-20261019.log",
@@ -282,7 +301,7 @@ public class LogFileReaderPagingTests : IDisposable
     {
         const int Lines = 500_000; // ~23 MB single day file — far more than one backward block.
         var path = Path.Combine(_dir, "big-20261019.log");
-        using (var writer = new StreamWriter(path)) // default UTF-8 without BOM, same on-disk shape as FileLogSink.
+        using (var writer = new StreamWriter(path)) // default UTF-8 without BOM, same on-disk shape as the Serilog engine.
         {
             for (var i = 0; i < Lines; i++)
             {

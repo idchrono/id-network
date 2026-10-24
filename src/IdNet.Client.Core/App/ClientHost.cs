@@ -64,6 +64,10 @@ public static class ClientHost
         var (opts, parseError) = CliOptions.Parse(args, o.Usage);
         if (parseError is not null || opts is null) { Console.Error.WriteLine(parseError!); return 2; }
 
+        // plan log-levels-serilog: --log-level / IDNET_LOG_LEVEL (resolved by CliOptions, default debug) gates the ring, the web UI
+        // live tail and the daily file; the stderr mirror shows max(info, that level).
+        AppLog.MinimumLevel = opts.LogLevel;
+
         // ---- single instance (plan join-links) ---------------------------------------------------------------
         // The idnet:// URL-scheme handler spawns a second process, so exactly one process may own the app: the owner
         // binds its control channel (AF_UNIX socket on Unix, named pipe + mutex on Windows — InstanceChannels picks).
@@ -94,7 +98,7 @@ public static class ClientHost
         // binary and service mode runs through here; Android's IdNetVpnService has its own buffer-only AppLog and never does.
         AppLog.AttachFileSink();
 
-        AppLog.Add($"{o.Binary} v{AppVersion.Current} starting on {o.Platform.Name}");
+        AppLog.Info($"{o.Binary} v{AppVersion.Current} starting on {o.Platform.Name}");
         var app = new DesktopApp(platform: o.Platform);
         app.ExitNode = opts.ExitNode || Environment.GetEnvironmentVariable("IDNET_EXIT_NODE") == "1";
 
@@ -113,9 +117,9 @@ public static class ClientHost
             {
                 var cfg = await ClientConfig.FetchAsync(url);
                 var profile = app.ImportConfig(cfg.ToJson());
-                AppLog.Add($"deep link: imported '{profile.Name}' (a running instance only imports — press Connect in the web ui to switch)");
+                AppLog.Info($"deep link: imported '{profile.Name}' (a running instance only imports — press Connect in the web ui to switch)");
             }
-            catch (Exception e) { AppLog.Add($"deep link: import failed: {e.Message}"); }
+            catch (Exception e) { AppLog.Error($"deep link: import failed: {e.Message}"); }
         });
 
         // ---- service mode: --config FILE|URL — import + connect immediately --------------------
@@ -134,7 +138,7 @@ public static class ClientHost
             if (err is not null)
             {
                 // Stay up: the web UI can fix the profile (bad PSK/host) and retry without restarting the service.
-                AppLog.Add($"initial connect failed: {err} (staying up — fix it in the web ui)");
+                AppLog.Warn($"initial connect failed: {err} (staying up — fix it in the web ui)");
                 Console.Error.WriteLine($"initial connect failed: {err} (staying up — fix it in the web ui)");
             }
         }
@@ -164,7 +168,7 @@ public static class ClientHost
             }
             catch (Exception ex)
             {
-                AppLog.Add($"web ui failed to start: {ex.Message}");
+                AppLog.Error($"web ui failed to start: {ex.Message}");
                 Console.Error.WriteLine($"web ui failed to start: {ex.Message}");
             }
         }
@@ -199,12 +203,12 @@ public static class ClientHost
                 return;
             }
 
-            AppLog.Add("shutting down…");
+            AppLog.Info("shutting down…");
             app.Engine.Shutdown();
             app.Stats.FinalFlush(); // the session-end flush races the async teardown; the force-write is the backstop
             app.Dispose();          // stop the access-rules file watcher (plan mesh-inter-device-access)
             instance.Dispose();     // stop the control listener + unlink the socket (the next start re-probes either way)
-            AppLog.DetachFileSink(); // flush-and-stop the daily log sink so every line up to here is on disk before exit.
+            AppLog.DetachFileSink(); // flush + close the daily file log so every line up to here is on disk before exit.
             done.TrySetResult();
         }
 
@@ -213,8 +217,8 @@ public static class ClientHost
         // instance.Dispose → done). Disposed with the same lifetime discipline as the signal registrations below.
         using var stop = stopRequest?.Register(_ => Shutdown(), null);
 
-        using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; AppLog.Add("SIGINT received"); Shutdown(); });
-        using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; AppLog.Add("SIGTERM received"); Shutdown(); });
+        using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; AppLog.Info("SIGINT received"); Shutdown(); });
+        using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; AppLog.Info("SIGTERM received"); Shutdown(); });
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; Shutdown(); };
 
         await done.Task;
@@ -241,9 +245,9 @@ public static class ClientHost
         try
         {
             File.WriteAllText(path, $"{url}\n{token}");
-            AppLog.Add($"web token persisted to {path}");
+            AppLog.Info($"web token persisted to {path}");
         }
-        catch (Exception ex) { AppLog.Add($"web token file not written ({path}): {ex.Message}"); }
+        catch (Exception ex) { AppLog.Warn($"web token file not written ({path}): {ex.Message}"); }
     }
 
     internal static void DeleteTokenFile(string path)
@@ -256,8 +260,8 @@ public static class ClientHost
             }
 
             File.Delete(path);
-            AppLog.Add($"stale web token file removed ({path})");
+            AppLog.Info($"stale web token file removed ({path})");
         }
-        catch (Exception ex) { AppLog.Add($"stale web token file not removed ({path}): {ex.Message}"); }
+        catch (Exception ex) { AppLog.Warn($"stale web token file not removed ({path}): {ex.Message}"); }
     }
 }

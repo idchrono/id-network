@@ -90,8 +90,8 @@ internal static class UpdatesEndpoints
                 // exception reached Kestrel's generic 500 and a service's stderr goes nowhere — undiagnosable. Log it
                 // into AppLog (the one place the live log captures) — full ToString: stack + inner exceptions, the
                 // 06:15 press's single-frame line still hid the true throw site.
-                AppLog.Add($"update: the press failed with {e}");
-                AppLog.Add($"update: the press failed (summary) with {e.GetType().Name}: {e.Message}");
+                AppLog.Error($"update: the press failed with {e}");
+                AppLog.Error($"update: the press failed (summary) with {e.GetType().Name}: {e.Message}");
                 return ApiResults.Err(ctx, e.Message, StatusCodes.Status500InternalServerError);
             }
             finally

@@ -11,7 +11,7 @@ namespace IdNet.Server.Web;
 /// <summary>The server log query area (plan file-logging-incident-analysis task 04, extended by log-search-console phase 2): GET /api/logs
 /// exposes the day files under `<dataDir>/logs` plus <see cref="ServerLog"/>'s live ring to the loopback admin UI. Wire shape: every success
 /// answers `{ entries: [{ tsUtc, level, message }], truncated[, nextCursor] }` — `tsUtc` is the canonical file timestamp form
-/// (`2026-10-19T12:33:05.123Z`, byte-for-byte what a rendered day-file line carries), `level` is the lowercase token (info|warn|error, same
+/// (`2026-10-19T12:33:05.123Z`, byte-for-byte what a rendered day-file line carries), `level` is the lowercase token (debug|info|warn|error, same
 /// strings as the client's /api/logs), `truncated` says entries beyond the returned window exist (or may) and `nextCursor` appears ONLY on
 /// paged sort=newest answers. Legacy contract unchanged: no params → newest ~500 lines (today's file tail merged with the live ring); any of
 /// from/to/level/q (or the new filter params) switches to a filtered query over ALL day files via <see cref="LogFileReader"/> capped at 5000.
@@ -338,9 +338,10 @@ internal static class LogsEndpoints
         LogLevel floor = default; // only read when hasFloor is set above — the compiler needs it definite.
         if (HasValue(query["level"]))
         {
-            var token = query["level"].ToString(); // info|warn|error, case-insensitive — the same tokens the day files carry.
+            var token = query["level"].ToString(); // debug|info|warn|error, case-insensitive — the same tokens the day files carry.
             floor = token.ToLowerInvariant() switch
             {
+                "debug" => LogLevel.Debug,
                 "info" => LogLevel.Info,
                 "warn" => LogLevel.Warn,
                 "error" => LogLevel.Error,
@@ -350,7 +351,7 @@ internal static class LogsEndpoints
             if ((int)floor < 0)
             {
                 f = null!;
-                return ("bad 'level' — expected info|warn|error", StatusCodes.Status400BadRequest);
+                return ("bad 'level' — expected debug|info|warn|error", StatusCodes.Status400BadRequest);
             }
 
             hasFloor = true;
@@ -365,7 +366,7 @@ internal static class LogsEndpoints
                 if (!TryLevelToken(raw, out var lv))
                 {
                     f = null!;
-                    return ("bad 'levels' — expected comma-separated info|warn|error", StatusCodes.Status400BadRequest);
+                    return ("bad 'levels' — expected comma-separated debug|info|warn|error", StatusCodes.Status400BadRequest);
                 }
 
                 set.Add(lv);
@@ -374,7 +375,7 @@ internal static class LogsEndpoints
             if (set.Count == 0)
             {
                 f = null!;
-                return ("bad 'levels' — expected comma-separated info|warn|error", StatusCodes.Status400BadRequest);
+                return ("bad 'levels' — expected comma-separated debug|info|warn|error", StatusCodes.Status400BadRequest);
             }
 
             levels = set; // takes precedence over the floor when both are present.
@@ -434,6 +435,9 @@ internal static class LogsEndpoints
     {
         switch (token.Trim().ToLowerInvariant())
         {
+            case "debug":
+                level = LogLevel.Debug;
+                return true;
             case "info":
                 level = LogLevel.Info;
                 return true;
@@ -501,6 +505,7 @@ internal static class LogsEndpoints
     // Lowercase level tokens, identical to the day files and the client /api/logs enum-as-camelCase strings — stable regardless of JSON converter choices on this side.
     private static string Token(LogLevel level) => level switch
     {
+        LogLevel.Debug => "debug",
         LogLevel.Info => "info",
         LogLevel.Warn => "warn",
         LogLevel.Error => "error",

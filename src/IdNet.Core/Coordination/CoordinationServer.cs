@@ -650,7 +650,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                             Interlocked.Increment(ref _udpRelayed);
                             AccountExitTraffic(env.SrcId, env.DstId, r.Buffer.Length);
                         }
-                        else { Interlocked.Increment(ref _udpDropped); _diag?.Invoke($"udp: relay dropped — no destination for {Identity.Display(env.DstId)}"); }
+                        else { Interlocked.Increment(ref _udpDropped); } // counted, not logged per frame — the minute `dropped=` heartbeat shows it
                     }
                     break;
             }
@@ -815,7 +815,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     Interlocked.Increment(ref _linkRelayed);
                     AccountExitTraffic(env.SrcId, env.DstId, frame.Length);
                 }
-                else { Interlocked.Increment(ref _linkDropped); _diag?.Invoke($"data-link: relay dropped — no destination for {Identity.Display(env.DstId)}"); }
+                else { Interlocked.Increment(ref _linkDropped); } // counted, not logged per frame — the minute `dropped=` heartbeat shows it
             }
         }
         catch (InvalidDataException e) { _diag?.Invoke($"data-link: {remote} protocol error — {e.Message}"); }

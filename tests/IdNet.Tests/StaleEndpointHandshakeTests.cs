@@ -18,6 +18,17 @@ public class StaleEndpointHandshakeTests
 {
     private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("stale-endpoint-handshake-psk-0123456");
 
+    /// <summary>Feeds <see cref="MeshNode.Options.SendRouteTrace"/> into the same queue as the diag lines, rendered in the wording
+    /// the per-frame route diag used before it stopped being logged — so the route assertions below read as before.</summary>
+    internal static Action<UdpType, string, MeshNode.SendRoute, IPEndPoint?> RouteTrace(ConcurrentQueue<string> sink) =>
+        (type, dst, route, ep) => sink.Enqueue(route switch
+        {
+            MeshNode.SendRoute.ConfirmedEndpoint => $"udp: {type} -> {dst}: direct to confirmed endpoint {ep}",
+            MeshNode.SendRoute.CandidateEndpoint => $"udp: {type} -> {dst}: direct to candidate endpoint {ep}",
+            MeshNode.SendRoute.DataLink => $"tcp: {type} -> {dst}: relay via data-link",
+            _ => $"udp: {type} -> {dst}: relay via server {ep}",
+        });
+
     /// <summary>A registered member whose data plane answers NOTHING: the control connection stays open (never reaped, never
     /// PeerLeft) and its observed UDP endpoint is a raw socket that only ever sent one WhoAmI probe. Every handshake attempt
     /// toward it — candidate or relayed — goes unanswered forever, so retry counters climb deterministically.</summary>
@@ -102,7 +113,7 @@ public class StaleEndpointHandshakeTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l) }); // PLAIN wire by choice: these tests count exact UdpTxBytes deltas and parse relayed HsInits raw — sealed padding would randomize both
+        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l), SendRouteTrace = RouteTrace(diagA) }); // PLAIN wire by choice: these tests count exact UdpTxBytes deltas and parse relayed HsInits raw — sealed padding would randomize both
         a.HandshakeRetryWindow = TimeSpan.FromMilliseconds(120); // shrink the 8 s window so each write re-initiates almost immediately
 
         await a.StartAsync(cts.Token);
@@ -140,7 +151,7 @@ public class StaleEndpointHandshakeTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l) }); // plain wire (see first test): raw relay-count assertions — default 8 s retry window untouched, fresh-handshake behavior
+        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l), SendRouteTrace = RouteTrace(diagA) }); // plain wire (see first test): raw relay-count assertions — default 8 s retry window untouched, fresh-handshake behavior
 
         await a.StartAsync(cts.Token);
         using var ghost = await RegisterSilentMemberAsync(fx, cts.Token);
@@ -169,7 +180,7 @@ public class StaleEndpointHandshakeTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l), ForceRelay = true }); // plain wire (see first test); FM4 rule's other half: relay-only regardless of endpoints
+        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l), SendRouteTrace = RouteTrace(diagA), ForceRelay = true }); // plain wire (see first test); FM4 rule's other half: relay-only regardless of endpoints
         a.HandshakeRetryWindow = TimeSpan.FromMilliseconds(120);
 
         await a.StartAsync(cts.Token);
@@ -208,7 +219,7 @@ public class StaleEndpointHandshakeTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l), FullTunnel = true }); // plain wire (see first test)
+        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l), SendRouteTrace = RouteTrace(diagA), FullTunnel = true }); // plain wire (see first test)
         if (a.DirectSendsBypassTunnel)
         {
             return; // host exempted the socket (Linux + CAP_NET_ADMIN): relay-only mode not in effect here
@@ -241,7 +252,7 @@ public class StaleEndpointHandshakeTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var diagA = new ConcurrentQueue<string>();
-        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l) }); // plain wire (see first test): exact byte-delta assertions. Authenticated-frame resets are covered by code inspection (OnHandshakeReply/OnData stamp HandshakeRetryFailures=0); this test proves the endpoint-growth reset end-to-end
+        await using var a = fx.Node(tunA, with: o => o with { Stealth = false, Diag = l => diagA.Enqueue(l), SendRouteTrace = RouteTrace(diagA) }); // plain wire (see first test): exact byte-delta assertions. Authenticated-frame resets are covered by code inspection (OnHandshakeReply/OnData stamp HandshakeRetryFailures=0); this test proves the endpoint-growth reset end-to-end
         a.HandshakeRetryWindow = TimeSpan.FromMilliseconds(120);
 
         await a.StartAsync(cts.Token);

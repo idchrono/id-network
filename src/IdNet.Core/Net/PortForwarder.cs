@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using IdNet.Core.Logging;
 
 namespace IdNet.Core.Net;
 
@@ -169,6 +170,7 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
         private readonly PortForwardRule _rule;
         private readonly IPAddress _bindIp;
         private readonly Action<string> _diag;
+        private readonly DiagThrottle _diagThrottle = new(); // per-datagram failure lines: 1 per 30 s per kind, `(+N suppressed)`
         private readonly bool _allowLoopbackTests;
         private readonly TcpListener? _tcp;
         private readonly UdpClient? _udp;
@@ -300,7 +302,7 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    _diag($"port-forward: rule {_rule.Id} UDP receive failed — {ex.Message}");
+                    _diagThrottle.Log(_diag, "udp-receive", $"port-forward: rule {_rule.Id} UDP receive failed — {ex.Message}");
                 }
 
                 SweepIdleFlows();
@@ -337,7 +339,7 @@ public sealed class PortForwarder : IAsyncDisposable, IDisposable
                 catch (Exception ex)
                 {
                     outgoing.Dispose();
-                    _diag($"port-forward: rule {_rule.Id} UDP flow to target failed — {ex.Message}");
+                    _diagThrottle.Log(_diag, "udp-flow", $"port-forward: rule {_rule.Id} UDP flow to target failed — {ex.Message}");
                     return;
                 }
 

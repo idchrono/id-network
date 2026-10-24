@@ -205,6 +205,43 @@ public class DnsServerTests
         Assert.Equal(1, c.Forwarded); // the observation rides on successful forwards only
     }
 
+    [Fact]
+    public async Task A_Query_Burst_Logs_No_Per_Query_Lines_And_Malformed_Drops_Are_Throttled()
+    {
+        // plan log-levels-serilog (task 08): answers (zone hit, NXDOMAIN, forwarded) are never logged per query; a burst of
+        // malformed datagrams logs one line per 30 s window.
+        var (reg, _) = StartFixture();
+        var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var doh = new DohClient("https://doh.test/dns-query", TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false,
+            diag: null, handler: new ScriptedDohAnswer());
+        var dns = new DnsServer(reg, 0, diag: diag.Enqueue, forwardMode: DnsServer.ForwardMode.Doh, doh: doh);
+        dns.Start();
+        await using var _dns = dns;
+
+        for (var i = 0; i < 10; i++)
+        {
+            Query(dns, "alice.work.idnet");
+            Query(dns, "ghost.work.idnet");
+            Query(dns, "www.example.com");
+        }
+
+        Assert.Equal(30, dns.Counters.Queries);
+        Assert.Empty(diag);
+
+        using (var raw = new System.Net.Sockets.UdpClient())
+        {
+            for (var i = 0; i < 20; i++)
+            {
+                raw.Send([1, 2, 3], 3, new IPEndPoint(IPAddress.Loopback, dns.Port)); // too short to be a DNS query
+            }
+        }
+
+        await ControlClient.WaitUntilAsync(() => !diag.IsEmpty, CancellationToken.None, timeoutMs: 5_000);
+        Query(dns, "alice.work.idnet"); // let the rest of the garbage settle — the throttle holds them back whatever the order
+        var line = Assert.Single(diag);
+        Assert.StartsWith("dns: dropped malformed query", line);
+    }
+
     // ---- response codec: compression-pointer chains (plan dns-pointer-chain-parse-failure) -------------------
 
     /// <summary>Captured dns.google snapshots from 2026-10-13 — never fetched live by tests. Every record owner / CNAME target

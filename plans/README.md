@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Log levels cleanup on a Serilog engine](tasks/log-levels-serilog.md) | Add `debug` (all diag, no `[diag]` prefix), relevel every client/server/Android log call explicitly, delete/throttle per-packet diag, move the write engine to Serilog with `IDNET_LOG_LEVEL` | Implemented (uncommitted); manual checks remain: Android build + on-device logcat, osx/win trimmed publish, live journald/UTC-rotation/IDNET_LOG_LEVEL check, browser pass of both Logs UIs; follow-up: backup scheduler retries a failing run without back-off |
 
 ## Bugs
 

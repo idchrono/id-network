@@ -70,10 +70,10 @@ public sealed class LinuxTun : ITun
     public string Name { get; }
     private int _fd;                 // -1 once disposed (Interlocked-guarded)
     private readonly object _writeLock = new();
-    private readonly Action<string>? _diag; // optional [diag] sink (wired to AppLog by hosts; null = silent)
+    private readonly Action<string>? _diag; // optional diag sink (wired to AppLog.Debug by hosts; null = silent)
 
     /// <param name="desiredName">Interface name (kernel assigns an index if it ends in %d).</param>
-    /// <param name="diag">Receives diagnostic lines (e.g. read-buffer resizes); the caller prefixes them with [diag].</param>
+    /// <param name="diag">Receives diagnostic lines (e.g. read-buffer resizes); hosts log them at debug level.</param>
     public LinuxTun(string desiredName = "idnet%d", Action<string>? diag = null)
     {
         _diag = diag;

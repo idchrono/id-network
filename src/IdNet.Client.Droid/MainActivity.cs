@@ -157,7 +157,7 @@ public sealed class MainActivity : Activity
 
         IdNetVpnService.StateChanged += OnTunnelState;
         UpdateFlow.Changed += OnUpdateFlow; // offer/download/error transitions arrive from the control + download threads (named handler: unsubscribes symmetrically in OnDestroy)
-        AppLog.Add("app opened");
+        AppLog.Info("app opened");
 
         if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && (int)CheckSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
             RequestPermissions(["android.permission.POST_NOTIFICATIONS"], 0);
@@ -226,7 +226,7 @@ public sealed class MainActivity : Activity
         }
         ProfileStore.SaveConnectionSettings(this, settings with { PreferredExitNodeId = nodeIdHex });
         _gatewayLabel.Text = nodeIdHex is null ? "Exit node: auto" : $"Exit node: {name}";
-        AppLog.Add(nodeIdHex is null ? "gateway: preference cleared (auto)" : $"gateway: selected {nodeIdHex}");
+        AppLog.Info(nodeIdHex is null ? "gateway: preference cleared (auto)" : $"gateway: selected {nodeIdHex}");
         IdNetVpnService.ActiveNode?.SetPreferredGateway(nodeIdHex);
     }
 
@@ -331,7 +331,7 @@ public sealed class MainActivity : Activity
         {
             var staged = UpdateFlow.StagedApkForInstall();
             if (staged is null) { Fail("no verified update to install — retry"); return; }
-            AppLog.Add($"update: v{s.Offer?.Version} install requested from main screen");
+            AppLog.Info($"update: v{s.Offer?.Version} install requested from main screen");
             ApkInstaller.Install(this, staged); // PackageInstaller session; the SYSTEM dialog asks for confirmation — no silent install exists here
         }
         else
@@ -395,7 +395,7 @@ private bool? _lastShown;
     private void Connect()
     {
         if (_active >= _profiles.Count) return;
-        AppLog.Add("connect pressed");
+        AppLog.Info("connect pressed");
         var p = _profiles[_active];
         if (!IPAddress.TryParse(p.Host, out var ip)) { Fail($"profile '{p.Name}' has no valid IPv4 server host — fix it in ⚙ Settings → Edit"); return; }
         byte[] psk;
@@ -417,7 +417,7 @@ private bool? _lastShown;
         IdNetVpnService.PendingConfig = cfg;
 
         var prep = VpnService.Prepare(this);
-        AppLog.Add(prep is null ? "vpn already approved — starting service" : "requesting vpn consent from system");
+        AppLog.Info(prep is null ? "vpn already approved — starting service" : "requesting vpn consent from system");
         if (prep is not null) { StartActivityForResult(prep, VpnConsentRequest); return; }
         StartVpn();
     }
@@ -425,7 +425,7 @@ private bool? _lastShown;
     private void Disconnect()
     {
         _status.Text = "disconnecting…";
-        AppLog.Add("disconnect pressed");
+        AppLog.Info("disconnect pressed");
         StartService(new Intent(this, typeof(IdNetVpnService)).SetAction(IdNetVpnService.ActionStop));
     }
 
@@ -461,15 +461,15 @@ private bool? _lastShown;
 
     private void Fail(string message)
     {
-        _status.Text = message; AppLog.Add($"validation: {message}");
+        _status.Text = message; AppLog.Warn($"validation: {message}");
         Toast.MakeText(this, message, ToastLength.Short)?.Show();
     }
 
     private void StartVpn()
     {
         WasConnecting = true; _status.Text = "connecting…"; UpdateUi();
-        try { StartForegroundService(new Intent(this, typeof(IdNetVpnService))); AppLog.Add("vpn service started"); }
-        catch (Exception ex) { _status.Text = $"start failed: {ex.Message}"; Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show(); AppLog.Add($"ERROR starting service: {ex}"); }
+        try { StartForegroundService(new Intent(this, typeof(IdNetVpnService))); AppLog.Info("vpn service started"); }
+        catch (Exception ex) { _status.Text = $"start failed: {ex.Message}"; Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show(); AppLog.Error($"could not start the vpn service: {ex}"); }
     }
 
     private LinearLayout Row(LinearLayout parent)

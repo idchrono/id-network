@@ -47,10 +47,11 @@ public sealed class DesktopAlwaysSealedTests
                 Assert.Null(app.RequestConnect()); // the profile loaded from disk connects — its Stealth:false is simply gone (the property no longer exists to carry it)
                 await ControlClient.WaitUntilAsync(() => app.Engine.State == TunnelState.Connected, CancellationToken.None, 20_000);
 
-                // The proof on the wire: this connection negotiated a SEALED control channel ("[diag] control: sealing enabled (anti-DPI)"
-                // comes from ControlCryptoStream through the engine's diag sink on every sealed connect).
+                // The proof on the wire: this connection negotiated a SEALED control channel ("control: sealing enabled (anti-DPI)"
+                // comes from ControlCryptoStream through the engine's diag sink — logged at debug, no text prefix — on every sealed connect).
                 var newLines = AppLog.Snapshot().Split('\n').Where(l => !baseline.Contains(l)).ToList();
                 Assert.Contains(newLines, l => l.Contains("control: sealing enabled"));
+                Assert.Contains(AppLog.Entries(), e => e.Message.Contains("control: sealing enabled") && e.Level == IdNet.Core.Logging.LogLevel.Debug);
 
                 // /api/state keeps reporting the compat constant while connected (plan AC: one release for the shared SPA).
                 Assert.True(JsonSerializer.SerializeToElement(app.GetState()).GetProperty("stealth").GetBoolean());

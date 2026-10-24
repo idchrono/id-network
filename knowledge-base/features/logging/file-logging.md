@@ -1,38 +1,56 @@
 ---
 type: Component
 title: File logging + incident analysis (client & server)
-description: Shared async daily-rotated file sink with levels (info/warn/error, UTC line format), wired into the desktop client and the coordination server; per-side GET /api/logs query endpoints (facet filters q/qnot/re/ci/levels, newest-first cursor paging) plus GET /api/logs/download streaming attachments, and one shared LogConsole web component embedded in both SPAs' Logs views alongside the client's clickable ±50-line incident window.
+description: Leveled logging (debug < info < warn < error) on a Serilog engine — async UTC-dated daily files with 7-day retention and a 256 MiB daily cap, level set by --log-level / IDNET_LOG_LEVEL (default debug during trial operation, console mirror info+), wired into the desktop client and the coordination server; per-side GET /api/logs query endpoints (facet filters q/qnot/re/ci/levels, newest-first cursor paging) plus GET /api/logs/download streaming attachments, and one shared LogConsole web component embedded in both SPAs' Logs views alongside the client's clickable ±50-line incident window.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-24T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
 sources:
   - id: loglevel
     resource: src/IdNet.Core/Logging/LogLevel.cs
-    title: LogLevel enum (Info < Warn < Error)
+    title: LogLevel enum (Debug < Info < Warn < Error)
   - id: logentry
     resource: src/IdNet.Core/Logging/LogEntry.cs
     title: LogEntry record — canonical render `[<ISO-UTC ms>] [<level>] message` + exact round-trip TryParse
+  - id: engine
+    resource: src/IdNet.Core/Logging/IdNetLogging.cs
+    title: Serilog engine factory CreateDailyFileLog (Async 8192, blockWhenFull:false, LoggingLevelSwitch) + DailyFileLog; IDNET_LOG_LEVEL / DefaultLevel=Debug / ConsoleMinimumFor=max(info, level) / ResolveLevel(flag over env)
   - id: sink
-    resource: src/IdNet.Core/Logging/FileLogSink.cs
-    title: Async bounded-channel daily sink (8192, drop-newest counted, prune >7 days, flush-per-line)
+    resource: src/IdNet.Core/Logging/UtcDailyFileSink.cs
+    title: Own day-rolling sink over stock Sinks.File — file day from the event's UTC timestamp, 7-day prune at start + rotation, 256 MiB daily cap + marker, dropped-lines marker per drain, open/write failure = counted drop
+  - id: formatter
+    resource: src/IdNet.Core/Logging/CanonicalLogFormatter.cs
+    title: ITextFormatter = exactly LogEntry.Render(); Serilog↔LogLevel mapping; literal-template events (braces never parsed)
+  - id: throttle
+    resource: src/IdNet.Core/Logging/DiagThrottle.cs
+    title: Per-message-kind 30 s throttle for repeating debug lines, ` (+N suppressed)` suffix on the next emitted line
+  - id: stats-heartbeat
+    resource: src/IdNet.Core/Mesh/MeshNode.cs
+    title: FormatStatsHeartbeat — minute `stats:` line ending in `drops no-peer= no-exit= auth-failed= spoofed= data-link=` (replaces the deleted per-packet drop lines)
+  - id: droid-applog
+    resource: src/IdNet.Client.Droid/AppLog.cs
+    title: Android AppLog — Debug/Info/Warn/Error into a 500-line ring + Serilog logcat sink (tag idnet, priorities d/i/w/e); no file sink
+  - id: client-cli
+    resource: src/IdNet.Client.Core/Cli/CliOptions.cs
+    title: Desktop --log-level flag, IDNET_LOG_LEVEL fallback, default debug; invalid value = usage error
   - id: reader
     resource: src/IdNet.Core/Logging/LogFileReader.cs
     title: Static day-file query reader — forward Query (inclusive window, level floor/exact, ordinal contains, cap 5000), uncapped lazy Enumerate for downloads, reverse ~256 KiB-block QueryBackward with base64 `<yyyyMMdd>:<offset>` cursors + 32 MiB/1000 ms work caps (LogPageQuery options record)
   - id: applog
     resource: src/IdNet.Client.Core/AppLog.cs
-    title: Client AppLog — levels + dual-format ring buffer + desktop-only sink attach
+    title: Client AppLog — Debug/Info/Warn/Error + MinimumLevel switch shared with the file log, dual-format ring buffer, stderr mirror info+ (max(info, level)), desktop-only file attach
   - id: clienthost-attach
     resource: src/IdNet.Client.Core/App/ClientHost.cs
     title: THE attach/detach point for the client sink (desktop entry paths only)
   - id: serverlog
     resource: src/IdNet.Server/Logging/ServerLog.cs
-    title: Server logger — stdout mirror + 500-entry ring + <data>/logs/server-YYYYMMDD.log sink
+    title: Server logger — Debug/Info/Warn/Error, stdout mirror info+ (max(info, level)) + 500-entry ring + <data>/logs/server-YYYYMMDD.log
   - id: program-init
     resource: src/IdNet.Server/Program.cs
-    title: ServerLog.Initialize(dataDir) right after --data resolves; every former Console.WriteLine site now leveled; the always-on connection-lifecycle channel wired to ServerLog.Info/Warn/Error (default → Error), diag sink still IDNET_VERBOSE-gated
+    title: --log-level / IDNET_LOG_LEVEL resolved before the data dir (bad value = exit 2); ServerLog.Initialize(dataDir) right after --data resolves; every diag sink wired to ServerLog.Debug unconditionally; --verbose / IDNET_VERBOSE accepted and ignored
   - id: coord-server-log
     resource: src/IdNet.Core/Coordination/CoordinationServer.cs
-    title: Always-on leveled log channel — per-control-connection lifecycle lines (accept, close incl. `(never registered)`, first-frame-timeout close) + handler-fault Warn WITHOUT IDNET_VERBOSE; first control-frame read bounded by ctor timeout (null → 30 s, non-positive → no bound); `_diag` stays verbose-gated
+    title: Always-on leveled log channel — per-control-connection lifecycle lines (accept, close incl. `(never registered)`, first-frame-timeout close) + handler-fault Warn; first control-frame read bounded by ctor timeout (null → 30 s, non-positive → no bound); `_diag` telemetry lands at debug
   - id: client-api
     resource: src/IdNet.Client.Core/Web/StatsLogEndpoints.cs
     title: Client GET /api/logs — legacy {lines} vs filtered {entries:[{tsUtc,level,message}]} merged ring+files; additive qnot/re/ci/levels/sort/limit/cursor params + paged newest answers with nextCursor; GET /api/logs/download text attachment (~64 MiB cap)
@@ -69,27 +87,98 @@ impossible. Now **both sides write daily-rotated log files (7-day retention)** t
 clicks it, gets the ±50-line context window with UTC timestamps, copies a parseable `from=`/`to=` block, pastes it
 into the server admin UI's Logs tab, and refines with level facets / text filters / preset windows over paged
 newest-first queries — downloading any filtered slice as a file. The classic flow still works exactly as designed;
-the plan log-search-console added the structured search surface, cursor paging and downloads on top. The wire
-protocol is untouched; Android stays buffer-only by design (plan file-logging-incident-analysis).
+the plan log-search-console added the structured search surface, cursor paging and downloads on top. The plan
+log-levels-serilog then moved the writer onto **Serilog**, added a fourth level **`debug`** (all former `[diag]`
+telemetry), made the level configurable (`--log-level` / `IDNET_LOG_LEVEL`), capped daily file volume and deleted the
+per-packet / per-query lines. The wire protocol is untouched; Android stays buffer-only by design (plan
+file-logging-incident-analysis).
+
+# Levels
+
+`debug < info < warn < error` — one ordered `LogLevel` enum on every side; the token in files and on the wire is the
+lowercase name. What lands where:
+
+| level | used for | files + ring + web UI | stdout/stderr mirror (journald) | Android logcat |
+|---|---|---|---|---|
+| `debug` | diagnostics: every former `[diag]` channel (MeshNode handshakes/endpoints/stale sessions, the minute `stats:` heartbeat, DNS/DoH, port-forward, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded exit-node bootstrap) | yes while the configured level is `debug` | **never** | `d` |
+| `info` | lifecycle: connect/disconnect, mesh up, presence, listeners, banners | yes | yes | `i` |
+| `warn` | degradation that self-heals or falls back: retries, refusals, fallbacks, reconnects | yes | yes | `w` |
+| `error` | did not happen and will not heal this session: failed connect, failed NAT, unhandled exception | yes | yes | `e` |
+
+* **No `[diag]` prefix, no `ERROR:` text** — severity is the level. Component prefixes stay (`[dns]`, `[exit-node]`,
+  `port-forward:`, `udp:`).
+* **Configured level** (`--log-level LEVEL` flag, else env `IDNET_LOG_LEVEL`, else the code default **`debug`**;
+  tokens case-insensitive): it is the minimum kept in the ring, the day files and the web UI (client SSE included). A
+  missing or invalid value in the deciding source is a usage error (exit 2; the server checks it before touching the data
+  dir) — a bad env value is ignored only when the flag decides. Desktop clients (`CliOptions`) and the server
+  (`Program.cs`) resolve it identically (`IdNetLogging.ResolveLevel`: flag over env, blank env = unset).
+* **Console mirror minimum** = `max(info, configured)` (`IdNetLogging.ConsoleMinimumFor`): debug never reaches
+  stdout/stderr, so **journald holds no debug lines** — read them from the files or the Logs UI. `--log-level warn`
+  also drops info from the mirror.
+* **Repeating debug lines are throttled** (`DiagThrottle`): one line per message kind per **30 s**; the next emitted
+  line of that kind carries ` (+N suppressed)`. Covers tun packet-handler / UDP-receive / data-link handler faults,
+  DNS handle/malformed/upstream-failed/DoH-forward/SERVFAIL lines, `DohClient` errors and port-forward UDP failures.
+* **Per-packet / per-query lines are gone** (they flooded files at debug): the MeshNode `{type} -> {peer}: direct
+  to … / relay via …` route lines, `no such peer in directory`, `no exit nodes in the mesh`, `failed auth/replay`,
+  the tun DNS-drop line, the server's `relay dropped — no destination`, and the DNS per-query `-> upstream` /
+  `-> <ip>|NXDOMAIN` / `-> DoH` answers. Their counters still count: the client's minute heartbeat reads
+  `stats: udp tx=… rx=…[, link tx=… rx=… up|down], peers=…, control=up|down, transport=udp|tcp, drops no-peer=N
+  no-exit=N auth-failed=N spoofed=N data-link=N` (data-link drops moved out of the link part — there is no `drop=`
+  there anymore); the server's minute diag keeps its `dropped=` counters.
+
+## Current stage — trial operation
+
+The project is in **stabilization / trial operation**, so the code default is **`debug`** and debug lines are
+written always, on every side, with no flag needed: post-incident analysis gets the full diagnostic trail from the
+files and the Logs UIs. The 256 MiB daily cap (below) bounds what this costs on disk.
+
+## Switching to `info` (end of trial operation)
+
+An operator decision, no code change involved:
+
+1. At the end of trial operation set **`IDNET_LOG_LEVEL=info`** on each deployed node and restart it — no rebuild
+   (server: systemd `Environment=IDNET_LOG_LEVEL=info`; desktop clients: env or `--log-level info` in the service
+   arguments — exact commands in [deploy-run](../../guides/deploy-run.md#log-level)). Debug lines stop being written;
+   the console mirror is unchanged (it never carried debug).
+2. A later release flips the code default (`IdNetLogging.DefaultLevel`) to `info` — a separate future task; nodes
+   that already set the env keep working unchanged.
+3. **Android has no flag or env**: its level only changes with a release that ships a different default.
+
+To debug one node later, start it with `--log-level debug` (or `IDNET_LOG_LEVEL=debug`) again.
 
 # Interface
 
 ## Core (`src/IdNet.Core/Logging/`, namespace `IdNet.Core.Logging`)
 
-* **`LogLevel`** — `Info < Warn < Error`; the on-disk/on-wire token is the lowercase name.
+* **`LogLevel`** — `Debug < Info < Warn < Error`; the on-disk/on-wire token is the lowercase name.
 * **`LogEntry`** — immutable `(TimestampUtc, Level, Message)`; timestamps normalize to UTC at construction.
   `Render()` produces the canonical line `[2026-10-19T12:33:05.123Z] [warn] message` (ISO-8601 UTC with ms — fixed
   width, so cross-machine timestamp matching works); `TryParse` reads exactly that form back and rejects anything
   else as corrupt. Render → parse is an exact round-trip even for empty messages.
-* **`FileLogSink(directory, prefix)`** — the async writer shared by both sides: callers hand entries to
-  `Enqueue`, which never blocks (bounded channel capacity 8192; when full the **newest entry is dropped and counted**,
-  and one `[warn] log writer: dropped N line(s)…` marker lands in the file once per queue drain). One background task appends
-  `<dir>/<prefix>-YYYYMMDD.log` named by UTC date, rotates on day rollover, prunes files older than **7 whole days** at startup
-  and after each rotation, flushes every line as written (correctness over throughput), opens with `FileShare.Read` so the query
-  reader can tail a live file. IO failure never escapes: writes degrade to counted drops; `Dispose` drains what was accepted then closes.
+* **Serilog engine** (`Serilog` 4.4, `Serilog.Sinks.Async` 2.1, `Serilog.Sinks.File` 7.0; code-based config only) —
+  `IdNetLogging.CreateDailyFileLog(dir, prefix, LoggingLevelSwitch?)` returns a `DailyFileLog` (`Write`,
+  `TotalDroppedLines`, `TotalCappedLines`, `Dispose`) shared by both sides:
+  * **`CanonicalLogFormatter`** writes exactly `LogEntry.Render()` + `\n` (Verbose/Debug → `debug`, Information → `info`,
+    Warning → `warn`, Error/Fatal → `error`); events are built from one literal text token, so `{…}` in a message is
+    never parsed as a template.
+  * **Async pipeline**: `WriteTo.Async` with a **8192**-event buffer and `blockWhenFull: false` — `Write` never blocks;
+    overflow drops are counted and one `[warn] log writer: dropped N line(s)…` marker is written once per queue drain (and
+    on `Dispose`). `MinimumLevel.ControlledBy(switch)` applies the configured level.
+  * **`UtcDailyFileSink`** (own, because the stock rolling sink names files by LOCAL time): the file is
+    `<dir>/<prefix>-YYYYMMDD.log` chosen from **each event's UTC timestamp**, one stock Sinks.File sink per day
+    (unbuffered — every line hits the disk as written, no BOM, never `_NNN` sequence files). Files older than **7 whole
+    days** are pruned at startup and on every rotation (foreign prefixes untouched). A failed open or write is a counted
+    drop and the next event retries; IO failure never escapes.
+  * **Daily size cap 256 MiB** (`DailySizeCapBytes`): the line that crosses it is still written whole, followed by one
+    `[warn] log writer: daily size cap of 256 MiB reached — further lines today go to the live buffer only` marker;
+    the rest of that UTC day stays out of the file (counted as capped, not dropped) but still reaches the ring / web
+    UI. A file already at the cap when reopened stays capped without a second marker; the next UTC day starts fresh.
+  * `Dispose` drains what was accepted, writes the final drop marker, closes; writes after `Dispose` count as drops.
 * **`LogFileReader.Query(dir, prefix, fromUtc?, toUtc?, minLevel?, exactLevel?, contains?, maxEntries=5000)`** — static
   query over the day files: inclusive UTC window (only intersecting day files are opened), level floor and/or exact
   level, ordinal case-sensitive substring match; corrupt lines skipped silently, missing directory yields empty. Results chronological, hard cap `DefaultMaxEntries = 5000`.
+  Every reader path opens day files with `FileShare.ReadWrite | FileShare.Delete`, so the live file the engine holds open
+  is readable on Windows too.
 * **`LogFileReader.Enumerate(dir, prefix, fromUtc?, toUtc?)`** — uncapped forward lazy stream over the same file selection
   (the download counterpart of `Query`): no entry cap, no materialization, only the timestamp window pre-filters — level/text predicates
   ride caller-side so one pass serves every combination. Used by both `/api/logs/download` endpoints.
@@ -103,31 +192,48 @@ protocol is untouched; Android stays buffer-only by design (plan file-logging-in
 
 ## Client (`AppLog`, namespace `IdNet.Client`)
 
-* `Add(string)` is **Info** (source-compatible with every legacy call site); new `Warn`/`Error` mark severity.
+* `Debug`/`Info`/`Warn`/`Error(string)` — every call site names its level (the old `Add` is gone). `MinimumLevel`
+  (set by `ClientHost` from `--log-level` / `IDNET_LOG_LEVEL` right after parsing) is one `LoggingLevelSwitch` shared
+  with the file log: a line below it is dropped from the ring, the file and the SSE `log` frame alike.
 * The ring buffer keeps BOTH renderings per line: the byte-identical legacy `HH:mm:ss.fff message` for
   `Snapshot()` / stderr mirror / SSE `line`, and a structured UTC-ms entry for files and queries — so they can never drift,
-  and buffer/file entries dedupe identically in `/api/logs`.
-* The sink is attached **only from desktop process entry paths** (`ClientHost.RunAsync` calls
+  and buffer/file entries dedupe identically in `/api/logs`. The stderr mirror (journald for the service) shows only
+  `max(info, MinimumLevel)` and up.
+* The file log is attached **only from desktop process entry paths** (`ClientHost.RunAsync` calls
   `AttachFileSink()`; graceful shutdown calls `DetachFileSink()`) at `<ConfigPaths.Directory>/logs/idnet-YYYYMMDD.log` — on Linux
-  `$XDG_CONFIG_HOME/idnet/logs/`, defaulting to `~/.config/idnet/logs/`. **Android has its own separate buffer-only
-  `AppLog` class** (`src/IdNet.Client.Droid/AppLog.cs`) and never writes files. The stderr mirror (journald for the service) is unchanged.
+  `$XDG_CONFIG_HOME/idnet/logs/`, defaulting to `~/.config/idnet/logs/`.
+
+## Android (`src/IdNet.Client.Droid/AppLog.cs`)
+
+Its own class, still **buffer-only** (no file, no `/api/logs`): `Debug/Info/Warn/Error` feed a 500-line ring
+(`Snapshot()` = the unmarked legacy text used by copy/share) and a Serilog logger whose only sink is logcat — tag
+`idnet`, priorities `d`/`i`/`w`/`e` (`adb logcat -s idnet`). The level switch defaults to `IdNetLogging.DefaultLevel`
+(debug) and gates ring + logcat; there is no flag or env on Android. The in-app log panel (`LogActivity`) prefixes each
+line with a `D`/`I`/`W`/`E` marker column and colours it (debug dimmed grey, warn amber, error red).
 
 ## Server (`ServerLog`, namespace `IdNet.Server.Logging`)
 
-* Public `Info/Warn/Error(string)`; every former `Console.WriteLine` log site in `Program.cs` goes through it while
-  mirroring to **stdout byte-identically** — journald output keeps the same text and order. Five runtime-failure lines moved from
-  stderr to stdout (the NetworkStore drift-warning callback → Warn, mesh-listener bind/rebind failures + web-ui/download-endpoint start
-  failures → Error); merged journal output is unchanged in content. Lifecycle = Info; `[diag]` still rides the `--verbose` gate at Info; refusals/revocations and named failure paths are Warn/Error. Before
-  `Initialize(dataDir)` (called right after `--data` resolves) calls mirror + buffer only; `Shutdown()` flushes last in teardown.
+* Public `Debug/Info/Warn/Error(string)`; every former `Console.WriteLine` log site in `Program.cs` goes through it while
+  mirroring to **stdout byte-identically** for `max(info, configured level)` and up. Lifecycle = Info; refusals/revocations
+  and named failure paths are Warn/Error. All diag sinks (CoordinationServer `diag`, `PublicAddress` diag, the embedded
+  exit node's `nodeDiag`) are wired to `ServerLog.Debug` **unconditionally**; whether they are kept is the level's call.
+  `BackupService` (created = Info, failed run = Error, scheduler retry = Warn), `EmbeddedExitNode` (up/NAT on = Info, NAT
+  failure = Error, unavailable/degraded = Warn, identity bootstrap `[exit-node] …` = Debug) and `NetworkStore` (drift
+  notice = Warn) log through leveled `Action<LogLevel, string>` channels. Before `Initialize(dataDir)` (called right
+  after `--data` resolves) calls mirror + buffer only; `Shutdown()` flushes last in teardown.
+* `--log-level LEVEL` / `IDNET_LOG_LEVEL` (default debug). **`--verbose` / `IDNET_VERBOSE` are deprecated and
+  ignored** — still accepted so old units start, but nothing reads them; diagnostics follow the level.
 * Per-control-connection lifecycle lines — the accept line (`tcp: connection from …`), the close line with its WHY-suffix
   (`(never registered)` / `(data-link node=…)`), and a no-first-frame-within-Ns timeout close — plus handler-fault warnings now land at
-  Info/Warn **WITHOUT verbose** through an always-on leveled channel (plan startup-connect-self-heal task 03): the incident that motivated it
-  was undiagnosable precisely because every line sat behind a gate. The per-connection `_diag` telemetry stays behind `IDNET_VERBOSE=1`. Each
+  Info/Warn through an always-on leveled channel (plan startup-connect-self-heal task 03): the incident that motivated it
+  was undiagnosable precisely because every line sat behind a gate. The per-connection `_diag` telemetry (presence evictions,
+  data-link refusals, the minute `dropped=` stats) lands at Debug. Each
   connection's first control-frame read is bounded by a constructor timeout (default **30 s**; non-positive = legacy unbounded) so an
   accepted-but-silent client cannot hold the socket forever — later reads stay unbounded.
 * Files: `<data>/logs/server-YYYYMMDD.log`. Live ring ≤500 entries (`Recent()`, internal). **Accepted trade-off:** the startup banner —
   including `psk in use` and the admin token line — now also lands in the file, which is operator-owned on a loopback admin host.
-* **Deploy note**: set `IDNET_VERBOSE=1` on service units when debugging reachability/NAT issues — it turns on the `[diag]` per-frame telemetry (where frames actually went, relay counters); without verbose you see control connections come and go (and why) but not where their data-plane traffic flowed.
+* **Deploy note**: during trial operation the debug telemetry is in `<data>/logs` and the admin Logs tab by default — not in
+  the journal. A node switched to `IDNET_LOG_LEVEL=info` no longer keeps it; set `debug` again to diagnose reachability/NAT issues.
 
 ## Query endpoints (both sides)
 
@@ -144,8 +250,8 @@ Paged answers carry `nextCursor` only while older content remains (null omitted 
 | param | behavior (as parsed in code) | invalid value |
 |---|---|---|
 | `from`, `to` | **inclusive** UTC ISO timestamps; any ISO-8601 instant parses, naive values read as UTC | `400 bad 'from'/'to' — expected a UTC ISO timestamp …` |
-| `level` | **floor**: `warn` matches warn AND error; tokens case-insensitive | `400 bad 'level' — expected info\|warn\|error` |
-| `levels` | explicit comma set (`info,warn,error`), each token trimmed + lowercased; takes precedence over the floor when both present (the floor must still parse); empty segments are invalid | `400 bad 'levels' — expected comma-separated info\|warn\|error` |
+| `level` | **floor**: `warn` matches warn AND error, `info` excludes debug, `debug` returns everything; tokens case-insensitive | `400 bad 'level' — expected debug\|info\|warn\|error` |
+| `levels` | explicit comma set (`debug,info,warn,error` or any subset, e.g. `levels=debug` for diagnostics only), each token trimmed + lowercased; takes precedence over the floor when both present (the floor must still parse); empty segments are invalid | `400 bad 'levels' — expected comma-separated debug\|info\|warn\|error` |
 | `q` | ordinal **case-sensitive substring** by default; with `re=1` a .NET regex (`Compiled \| NonBacktracking`) matched against the MESSAGE only (never the timestamp/level prefix) | `400 bad 'q' — invalid regular expression` (regex mode only) |
 | `qnot` | exclusion: rows whose message contains it never appear. Always a substring compare under ci — even in regex mode, and never highlighted | — |
 | `ci`, `re` | flag params: presence means on (`ci=1`), an explicit `0` keeps them off so copied URLs stay valid | — |
@@ -175,21 +281,21 @@ fetcher plus optional context/follow sources. Behavior contract: searches commit
 server error texts show verbatim, `truncated` renders as a flag-only banner. The display is always newest-first (chronological answers are reversed client-side);
 committed queries persist to localStorage per host and are written into the URL hash via replaceState (`#/logs?…`, Back/Forward friendly, shareable links).
 
-Controls: level facet checkboxes (all-checked = default sends no `levels`; empty normalizes back to all), contains/exclude inputs, ci + re toggles,
+Controls: level facet checkboxes `debug | info | warn | error` (all checked by default — debug is shown unless unchecked; all-checked sends no `levels`; empty normalizes back to all; debug rows render dimmed), contains/exclude inputs, ci + re toggles,
 time-preset chips `15m | 1h | 6h | today | custom` (relative chips resolve against fetch-time now in UTC; custom reveals a naive-UTC datetime-local pair),
 a search button, and — only where the host supplies a poll source — a **follow** toggle (~2 s interval prepending deduped newer rows, scroll-position anchored so reading position doesn't jump).
 With a committed `q`: every match highlights and a `n/m` counter with prev/next buttons cycles matches across loaded pages (Enter / Shift+Enter inside the focused results strip does the same).
 Clicking a row opens a pinned detail pane below the list: full message plus ±20 context lines fetched through the host's contextFetcher (second click collapses).
 When the last paged answer carried `nextCursor`, a **load older** button appends the next older page (deduped) without disturbing scroll position.
 
-* **Client Logs page** — split into **Live | Search** sub-tabs (active sub mirrored in the store as `#/logs/search`; bare `#/logs` = live; both panels stay mounted, Search lazy-mounts on first visit so entering the app never fires an unasked request). Live is exactly the old buffer view: SSE tail, follow/pause on scroll, substring filter, copy-all + local `.log` download; warn/error rows remain clickable → incident modal of ±50 lines around the clicked line (UTC stamp + level marker per row, prev/next walk loaded warn/error occurrences, deeper file-backed context auto-fetches when clipped, **copy** emits the `from=<ISO>` / `to=<ISO>` block). Search embeds the shared LogConsole against `/api/logs` with no follow source (SSE lives in Live); a plain load hits the frozen legacy `{lines}` endpoint and renders "no matching lines" until filters are set.
+* **Client Logs page** — split into **Live | Search** sub-tabs (active sub mirrored in the store as `#/logs/search`; bare `#/logs` = live; both panels stay mounted, Search lazy-mounts on first visit so entering the app never fires an unasked request). Live is exactly the old buffer view: SSE tail (debug lines included, dimmed — an explicit `[debug]` token is never treated as an incident, whatever its text), follow/pause on scroll, substring filter, copy-all + local `.log` download; warn/error rows remain clickable → incident modal of ±50 lines around the clicked line (UTC stamp + level marker per row, prev/next walk loaded warn/error occurrences, deeper file-backed context auto-fetches when clipped, **copy** emits the `from=<ISO>` / `to=<ISO>` block). Search embeds the shared LogConsole against `/api/logs` with no follow source (SSE lives in Live); a plain load hits the frozen legacy `{lines}` endpoint and renders "no matching lines" until filters are set.
 * **Server admin SPA Logs tab** — rebuilt on the shared LogConsole (`components/LogsPage.tsx`). The **paste box stays above the controls**: a client copy block or a lone ISO timestamp (±30 min fallback window unchanged) seeds the console's custom window through a remount, filling the fields AND firing one load of that slice. Follow polls newest-first pages (`from=<lastTs>&sort=newest&limit=200`) ~ every 2 s while toggled; the **download .log** button sends the current committed filters to `/api/logs/download` as an authorized blob fetch. Opening the tab still runs one default-view load (newest ~500).
 
 # Dependencies
 
 * Used by: [desktop-client](../../clients/desktop-client.md) (AppLog wiring + Logs page),
   [server](../../server/server.md) / [web-api-contract](../../server/web-api-contract.md) (`/api/logs`, ServerLog in `Program.cs`).
-* No third-party logging library — levels, rotation and querying are hand-rolled on `System.Threading.Channels` + plain files by design.
+* NuGet `Serilog` 4.4.0, `Serilog.Sinks.Async` 2.1.0, `Serilog.Sinks.File` 7.0.0 (referenced by `IdNet.Core`, flowing transitively to every client incl. Android; no new trim warnings in the self-contained trimmed publish). Day-file naming/pruning/cap (`UtcDailyFileSink`), the line format and querying (`LogFileReader`) stay own code.
 
 # Examples
 
@@ -197,6 +303,7 @@ When the last paged answer carried `nextCursor`, a **load older** button appends
 $ tail ~/.config/idnet/logs/idnet-20261019.log
 [2026-10-19T12:33:05.123Z] [info] idnet-client-linux v… starting on linux
 [2026-10-19T12:33:07.401Z] [warn] exit-rules inert: DNS observation not running (…)
+[2026-10-19T12:34:05.002Z] [debug] stats: udp tx=812 rx=790, peers=3, control=up, transport=udp, drops no-peer=0 no-exit=0 auth-failed=0 spoofed=0 data-link=0
 
 $ curl -s -H "Authorization: Bearer $TOKEN" \
     'http://127.0.0.1:8787/api/logs?from=2026-10-19T12:32:55Z&to=2026-10-19T12:34:05Z&level=warn'
@@ -207,7 +314,7 @@ $ curl -s -H "Authorization: Bearer $TOKEN" \
     'http://127.0.0.1:8787/api/logs?q=refused&levels=warn,error&sort=newest&limit=200'
 { "entries": [ …newest first… ], "truncated": true, "nextCursor": "MjAyNjEwMTk6MTA0ODU3Ng==" }
 $ curl -s -OJ -H "Authorization: Bearer $TOKEN" \
-    'http://127.0.0.1:8787/api/logs/download?from=2026-10-19T12:00:00Z&qnot=[diag]'
+    'http://127.0.0.1:8787/api/logs/download?from=2026-10-19T12:00:00Z&levels=info,warn,error'   # everything but debug
 ```
 
 Operator workflow end to end: [incident log analysis](../../guides/incident-log-analysis.md).

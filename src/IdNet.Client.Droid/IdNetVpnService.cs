@@ -11,6 +11,7 @@ using Android.OS;
 using OperationCanceledException = System.OperationCanceledException;
 using System.Net;
 using IdNet.Core;
+using IdNet.Core.Logging;
 
 namespace IdNet.Client.Droid;
 
@@ -82,11 +83,11 @@ public sealed class IdNetVpnService : VpnService
 
     private StartCommandResult StartCore(Intent? intent, StartCommandFlags flags)
     {
-        AppLog.Add($"service start: action={intent?.Action ?? "<connect>"} flags={flags}");
+        AppLog.Info($"service start: action={intent?.Action ?? "<connect>"} flags={flags}");
         PortForwardRules.Load(this); // seed the accessor from prefs — every start (fresh or reconnect) sees the persisted forwards
         if (intent?.Action == ActionStop)
         {
-            AppLog.Add("stop requested — tearing down tunnel");
+            AppLog.Info("stop requested — tearing down tunnel");
             CancelReconnectLoop("user disconnect"); // a user Disconnect at any point cancels the loop: no further attempts, no notification spam
             _ = Task.Run(async () => { await _transitionGate.WaitAsync().ConfigureAwait(false); try { await TeardownAsync().ConfigureAwait(false); } finally { _transitionGate.Release(); } }); // gate-serialized so we can't tear down mid-transition and leave a half-built session behind
             StopSelf();
@@ -97,7 +98,7 @@ public sealed class IdNetVpnService : VpnService
 
         if (_cts is not null)
         {
-            AppLog.Add("connection already active — restarting with the new request");
+            AppLog.Info("connection already active — restarting with the new request");
             CancelReconnectLoop("new connect request"); // a user Connect supersedes an armed loop (its in-flight attempt, if any, gets torn down below)
             if (cfg is not null) _ = Task.Run(() => TransitionAsync(cfg));
             return StartCommandResult.NotSticky;
@@ -105,7 +106,7 @@ public sealed class IdNetVpnService : VpnService
 
         CancelReconnectLoop("new connect request"); // loop in a backoff delay with the tunnel down: supersede it before starting fresh, so its next attempt can't race this one
 
-        if (cfg is null) { AppLog.Add("ERROR: no connection config supplied (process was killed?) — stopping"); StopSelf(); return StartCommandResult.NotSticky; }
+        if (cfg is null) { AppLog.Error("no connection config supplied (process was killed?) — stopping"); StopSelf(); return StartCommandResult.NotSticky; }
         _ = Task.Run(() => TransitionAsync(cfg));
         return StartCommandResult.NotSticky;
     }
@@ -116,19 +117,19 @@ public sealed class IdNetVpnService : VpnService
         _activeCfg = cfg;
         try
         {
-            AppLog.Add($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} transport={(cfg.Transport == DataTransport.Tcp ? "tcp" : "udp")} stealth=always apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} lan={(cfg.LocalSubnets is { Count: > 0 } l ? string.Join(",", l) : "none")} app v{AppVersion.Current} network: {DescribeNetwork()}");
-            PostNotification("idnet: connecting…");
+            AppLog.Info($"connecting to {cfg.ServerEp} (udp {cfg.UdpEp}) fullTunnel={cfg.FullTunnel} transport={(cfg.Transport == DataTransport.Tcp ? "tcp" : "udp")} stealth=always apps={(cfg.AllowedApps is { Count: > 0 } a ? string.Join(",", a) : "ALL")} lan={(cfg.LocalSubnets is { Count: > 0 } l ? string.Join(",", l) : "none")} app v{AppVersion.Current} network: {DescribeNetwork()}");
+            PostNotification("idnet: connecting…", LogLevel.Info);
 
             KeyPair kp;
             var priv = Convert.FromHexString(cfg.NodeKeyHex);
             if (priv.Length != 32) throw new FormatException("node key is not a 32-byte X25519 private key");
             kp = KeyPair.FromPrivate(priv);
-            AppLog.Add($"using imported per-client key (network: {cfg.NetworkId})");
+            AppLog.Info($"using imported per-client key (network: {cfg.NetworkId})");
 
             _cts = new CancellationTokenSource();
             _deferred = new DeferredTun("idnet");
 
-            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Add, NetworkId: cfg.NetworkId, Name: cfg.Name, PreferredGatewayNodeId: cfg.PreferredExitNodeId, Access: PeerAccessRules.Policy, Transport: cfg.Transport);
+            var opt = new MeshNode.Options(cfg.ServerEp, cfg.UdpEp, FullTunnel: cfg.FullTunnel, ProtectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, Diag: AppLog.Debug, NetworkId: cfg.NetworkId, Name: cfg.Name, PreferredGatewayNodeId: cfg.PreferredExitNodeId, Access: PeerAccessRules.Policy, Transport: cfg.Transport);
             _node = new MeshNode(kp, cfg.Psk, _deferred, opt);
             _activeNodeRef = _node;
             UpdateFlow.ProtectSocket = s => { try { return Protect((int)s.Handle); } catch { return false; } }; // the APK download must bypass the full tunnel like the control link (no server escape route on Android)
@@ -146,12 +147,12 @@ public sealed class IdNetVpnService : VpnService
                 pinnedTask = ResolveProviderAsync(providerHost, _cts!.Token);
             }
 
-            AppLog.Add("registering with coordination server…");
+            AppLog.Info("registering with coordination server…");
             await _node.StartAsync(_cts.Token).ConfigureAwait(false);
             UpdateFlow.OnAnnouncement(_node.Update); // seed from the (re)registration's announcement — idempotent for a repeat, catches the value if it landed before subscription settled
 
             var ip = _node.OverlayIp ?? throw new InvalidOperationException("server did not assign an overlay IP");
-            AppLog.Add($"registered — overlay IP {ip}, server v{_node.ServerVersion ?? "?"}; establishing platform tunnel…");
+            AppLog.Info($"registered — overlay IP {ip}, server v{_node.ServerVersion ?? "?"}; establishing platform tunnel…");
             var builder = new Builder(this)!;
             builder.SetSession("idnet")
                 .AddAddress($"{ip}", 16)
@@ -174,36 +175,36 @@ TunDnsResponder? dns = null;
                 var host = new System.Uri(url).Host;
                 var pinnedIps = Array.Empty<IPAddress>();
                 try { pinnedIps = await (pinnedTask ?? Task.FromResult(pinnedIps)).ConfigureAwait(false); }
-                catch (Exception ex) { AppLog.Add($"doh: could not pre-resolve provider '{host}': {ex.Message} — its name answers SERVFAIL until reconnected"); }
-                if (pinnedIps.Length > 0) AppLog.Add($"doh: provider {host} pre-resolved -> {string.Join(", ", pinnedIps)}");
+                catch (Exception ex) { AppLog.Warn($"doh: could not pre-resolve provider '{host}': {ex.Message} — its name answers SERVFAIL until reconnected"); }
+                if (pinnedIps.Length > 0) AppLog.Info($"doh: provider {host} pre-resolved -> {string.Join(", ", pinnedIps)}");
 
                 var dohClient = new DohClient(url, TimeSpan.FromSeconds(5), retries: 2, useSocketMark: false,
-                    m => AppLog.Add($"[doh] {m}"),
+                    m => AppLog.Debug($"[doh] {m}"),
                     protectSocket: s => { try { return Protect((int)s.Handle); } catch { return false; } }, // protect() = direct egress, before the connect
                     pinnedAddresses: pinnedIps); // recursion guard: the provider's own name never resolves through this responder
                 dns = new TunDnsResponder(
                     new MeshDeviceDirectory(() => node.GetPeers(), () => (Name: node.RegisteredName, OverlayIp: node.OverlayIp)),
                     dohClient,
                     pkt => { var t = androidTun; if (t is not null) try { t.Write(pkt); } catch { /* tunnel gone */ } },
-                    pinnedProviderName: host, pinnedProviderIps: pinnedIps, m => AppLog.Add($"[dns] {m}"));
+                    pinnedProviderName: host, pinnedProviderIps: pinnedIps, m => AppLog.Debug($"[dns] {m}"));
                 _dnsResponder = dns;
                 builder.AddDnsServer("127.0.0.1"); // the phone's resolver points at us — we answer it on the tunnel fd
                 if (!cfg.FullTunnel) builder.AddRoute("127.0.0.1", 32); // split mode: declare the route or the queries never reach the tunnel
-                AppLog.Add($"doh on (direct-doh): phone DNS answered on the tunnel fd — provider {url}, no plain-UDP fallback");
+                AppLog.Info($"doh on (direct-doh): phone DNS answered on the tunnel fd — provider {url}, no plain-UDP fallback");
             }
             else
             {
-                AppLog.Add("dns: system — the phone's resolvers are left exactly as they are (nothing intercepts or steers :53)");
+                AppLog.Info("dns: system — the phone's resolvers are left exactly as they are (nothing intercepts or steers :53)");
             }
 
             if (cfg.AllowedApps is { Count: > 0 })
                 foreach (var pkg in cfg.AllowedApps)
-                    try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Add($"skipping app {pkg}: {ex.Message}"); }
+                    try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Warn($"skipping app {pkg}: {ex.Message}"); }
 
             var swTun = System.Diagnostics.Stopwatch.StartNew();
             var pfd = builder.Establish();
             if (pfd is null) throw new InvalidOperationException("VpnService.Builder established nothing — another VPN holds the slot?");
-            AppLog.Add($"tun interface up in {swTun.ElapsedMilliseconds} ms");
+            AppLog.Info($"tun interface up in {swTun.ElapsedMilliseconds} ms");
 
             // A non-null pfd is not proof the tunnel works: on some Android builds netd's wiring of the fresh interface races and fails ("No such device"), leaving a fd whose read loop dies within milliseconds. Attach first (the pump can only exit once it has this fd), then wait for that death to show up — failing THIS attempt lets the supervisor retry with a fresh Establish() instead of declaring success over a dead data plane (the FM3 "connected but tx=0" trap).
             // With direct-doh on, the tunnel fd ALSO carries the phone's DNS (UDP/53 -> 127.0.0.1): the consume
@@ -231,31 +232,31 @@ TunDnsResponder? dns = null;
             // peers reach the phone's forwarded targets through it; listeners close again on teardown. Failure-safe
             // like the access-policy plumbing: a relay problem must never fail the connect.
             var sessionNode = _node!; // captured: teardown nulls the field while an in-flight apply may still read the overlay IP
-            _forwarder = new PortForwarder(() => PortForwardRules.Current, () => sessionNode.OverlayIp, AppLog.Add);
+            _forwarder = new PortForwarder(() => PortForwardRules.Current, () => sessionNode.OverlayIp, AppLog.Debug); // the relay's diag lines already carry the "port-forward:" prefix
             try { _forwarder.Apply(); }
-            catch (Exception ex) { AppLog.Add($"port-forward: apply failed: {ex.Message}"); }
+            catch (Exception ex) { AppLog.Error($"port-forward: apply failed: {ex.Message}"); }
             _forwarderChangedHandler = () =>
             {
                 if (_cts is null) return; // teardown took the session down — nothing left to reconcile
                 try { _forwarder?.Apply(); }
-                catch (Exception ex) { AppLog.Add($"port-forward: reconcile failed: {ex.Message}"); }
+                catch (Exception ex) { AppLog.Warn($"port-forward: reconcile failed: {ex.Message}"); }
             };
             PortForwardRules.Changed += _forwarderChangedHandler;
 
             _livePeerSource = _node; // peer panel source from here until teardown
-            AppLog.Add("tunnel established — traffic flows");
+            AppLog.Info("tunnel established — traffic flows");
             SetState(true, ip.ToString());
-            PostNotification($"idnet: connected — {ip}");
+            PostNotification($"idnet: connected — {ip}", LogLevel.Info);
             return true;
         }
-        catch (OperationCanceledException) { AppLog.Add("connection cancelled (disconnect/teardown)"); return false; }
+        catch (OperationCanceledException) { AppLog.Info("connection cancelled (disconnect/teardown)"); return false; }
         catch (Exception ex)
         {
             var msg = FriendlyError(ex, cfg.ServerEp.Address);
-            AppLog.Add($"FAILED: {ex}");
+            if (reestablishing || ex is TunnelDeadOnArrivalException) { AppLog.Warn($"connect failed: {ex}"); } else { AppLog.Error($"connect failed: {ex}"); } // a retried failure (loop attempt / netd race re-arm below) is degradation; a user connect that failed is final
             await TeardownAsync().ConfigureAwait(false); // nulls _activeCfg — so the retry below passes the config explicitly
             if (!reestablishing && ex is TunnelDeadOnArrivalException) ArmReconnect("tunnel died immediately after establish (netd wiring race)", cfg); // transient netd race: retry automatically instead of dead-ending on a failure screen
-            else if (!reestablishing) PostNotification($"idnet: failed — {msg}"); // loop-initiated failures are surfaced by the loop's own "reconnecting…" line
+            else if (!reestablishing) PostNotification($"idnet: failed — {msg}", LogLevel.Info); // loop-initiated failures are surfaced by the loop's own "reconnecting…" line
             return false;
         }
     }
@@ -295,7 +296,7 @@ TunDnsResponder? dns = null;
                 var parts = cidr.Split('/');
                 builder.ExcludeRoute(new IpPrefix(Java.Net.InetAddress.GetByAddress(IPAddress.Parse(parts[0]).GetAddressBytes()), (short)(parts.Length > 1 ? int.Parse(parts[1]) : 32)));
             }
-            catch (Exception ex) { AppLog.Add($"skipping local subnet {cidr}: {ex.Message}"); }
+            catch (Exception ex) { AppLog.Warn($"skipping local subnet {cidr}: {ex.Message}"); }
     }
 
     internal static string FriendlyError(Exception ex, System.Net.IPAddress host)
@@ -318,8 +319,8 @@ TunDnsResponder? dns = null;
     {
         _cm = (ConnectivityManager?)GetSystemService(ConnectivityService);
         _netCb = new NetworkCallback(
-            net => { if (IsVpn(net)) return; AppLog.Add($"network available ({DescribeNetwork()})"); ReconnectOnNewNetwork(); },   // plan auto-reconnect: re-arm the loop on a fresh default network
-            net => { if (IsVpn(net)) return; AppLog.Add($"network change ({DescribeNetwork()}) — forcing reconnect"); _node?.ForceReconnect(); });
+            net => { if (IsVpn(net)) return; AppLog.Info($"network available ({DescribeNetwork()})"); ReconnectOnNewNetwork(); },   // plan auto-reconnect: re-arm the loop on a fresh default network
+            net => { if (IsVpn(net)) return; AppLog.Info($"network change ({DescribeNetwork()}) — forcing reconnect"); _node?.ForceReconnect(); });
         try { _cm?.RegisterDefaultNetworkCallback(_netCb); } catch { }
     }
 
@@ -364,15 +365,15 @@ TunDnsResponder? dns = null;
         CancellationTokenSource cts; ConnectionConfig? single;
         lock (_reconLock)
         {
-            if (_reconCts is not null) { AppLog.Add($"auto-reconnect already running ({reason}) — deferring to it"); return; } // never silently: an unlogged death here was the FM3 "connected but dead" trap that left tx=0 with no trace
+            if (_reconCts is not null) { AppLog.Info($"auto-reconnect already running ({reason}) — deferring to it"); return; } // never silently: an unlogged death here was the FM3 "connected but dead" trap that left tx=0 with no trace
             single = cfgOverride ?? _activeCfg;
-            if (single is null) { AppLog.Add($"reconnect: tunnel died ({reason}) but no active config to re-establish — not arming"); return; }
+            if (single is null) { AppLog.Warn($"reconnect: tunnel died ({reason}) but no active config to re-establish — not arming"); return; }
             cts = new CancellationTokenSource();
             _reconCts = cts;
         }
         _reconAttempts = 0; // one 10-attempt budget per failure sequence (reset only by a Connected state that held, or OnAvailable re-arm)
-        AppLog.Add($"auto-reconnect armed ({reason}) — up to {MeshNode.MaxReconnectAttempts} attempts");
-        PostNotification($"idnet: reconnecting…");
+        AppLog.Warn($"auto-reconnect armed ({reason}) — up to {MeshNode.MaxReconnectAttempts} attempts");
+        PostNotification($"idnet: reconnecting…", LogLevel.Info);
         _ = Task.Run(() => ReestablishLoopAsync(cts, single));
     }
 
@@ -386,11 +387,11 @@ TunDnsResponder? dns = null;
             {
                 // One atomic gate-serialized transition (teardown + connect), so a user Connect landing mid-attempt can't interleave on the shared session fields. The gate is released again during backoff below, keeping user actions responsive between attempts.
                 bool ok = await TransitionAsync(cfg, reestablishing: true).ConfigureAwait(false);
-                if (ok) { _reconAttempts = 0; AppLog.Add("auto-reconnect: tunnel re-established"); return; } // success — a fresh budget for the next failure sequence
+                if (ok) { _reconAttempts = 0; AppLog.Info("auto-reconnect: tunnel re-established"); return; } // success — a fresh budget for the next failure sequence
 
                 if (ct.IsCancellationRequested) return;   // user Stop/Connect landed mid-attempt: no further attempts, no notification spam
                 _reconAttempts++;
-                PostNotification($"idnet: reconnecting… (attempt {_reconAttempts}/{MeshNode.MaxReconnectAttempts})");
+                PostNotification($"idnet: reconnecting… (attempt {_reconAttempts}/{MeshNode.MaxReconnectAttempts})", LogLevel.Warn);
 
                 // Backoff — cut short when a new default network appears (OnAvailable resets the counter and pokes us). A cancelled delay must abort, not loop once more.
                 var delay = Task.Delay(MeshNode.ReconnectBackoff(_reconAttempts), ct);
@@ -407,7 +408,7 @@ TunDnsResponder? dns = null;
 
             if (ct.IsCancellationRequested) return; // user intent — silent exit
             SetState(false);
-            PostNotification($"idnet: reconnect failed after {MeshNode.MaxReconnectAttempts} attempts — press Connect");
+            PostNotification($"idnet: reconnect failed after {MeshNode.MaxReconnectAttempts} attempts — press Connect", LogLevel.Error);
         }
         finally
         {
@@ -436,7 +437,7 @@ TunDnsResponder? dns = null;
             {
                 try { await Task.Delay(TimeSpan.FromSeconds(5), cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
                 var cur0 = _node?.OverlayIp; // null-safe: a racing teardown may have nulled the node — its cancellation ends us on the next tick anyway
-                if (cur0 is not null && !cur0.Equals(ip0)) { AppLog.Add($"overlay IP reassigned: was {ip0}, now {cur0} — re-establishing tunnel"); ArmReconnect("overlay IP reassigned"); return; }
+                if (cur0 is not null && !cur0.Equals(ip0)) { AppLog.Warn($"overlay IP reassigned: was {ip0}, now {cur0} — re-establishing tunnel"); ArmReconnect("overlay IP reassigned"); return; }
             }
         });
     }
@@ -459,7 +460,7 @@ TunDnsResponder? dns = null;
                 else
                 {
                     fails++;
-                    AppLog.Add($"tun self-test: no echo reply ({fails} in a row) — TUN read loop may be dead");
+                    AppLog.Warn($"tun self-test: no echo reply ({fails} in a row) — TUN read loop may be dead");
                     if (fails >= 2) ArmReconnect("tun self-test failed twice in a row"); // bounded by the loop's own attempt budget and visible, not silent
                 }
             }
@@ -471,7 +472,7 @@ TunDnsResponder? dns = null;
     {
         if (_reconCts is null || TunnelUp) return; // loop not armed, or tunnel already up: nothing to re-arm
         _reconAttempts = 0;
-        AppLog.Add("new default network available — resetting reconnect attempts and retrying now");
+        AppLog.Info("new default network available — resetting reconnect attempts and retrying now");
         _pokeTcs?.TrySetResult(true);   // no poke pending (loop between attempts) → the next iteration starts immediately anyway
     }
 
@@ -480,7 +481,7 @@ TunDnsResponder? dns = null;
     {
         CancellationTokenSource? cts;
         lock (_reconLock) { if (_reconCts is null) return; cts = _reconCts; _reconCts = null; }
-        AppLog.Add($"auto-reconnect loop stopped ({why})");
+        AppLog.Info($"auto-reconnect loop stopped ({why})");
         try { cts.Cancel(); } catch (ObjectDisposedException) { /* already gone */ }
     }
 
@@ -510,8 +511,8 @@ TunDnsResponder? dns = null;
             if (node is not null)
             {
                 try { node.UpdateChanged -= UpdateFlow.OnAnnouncement; } catch { } // the flow itself keeps its offer across sessions (persistent prompt) — only the event source goes away here
-                try { await node.DisposeAsync(); } catch (Exception ex) { AppLog.Add($"teardown: node dispose failed: {ex.Message}"); }
-                AppLog.Add($"teardown: mesh node closed in {swTd.ElapsedMilliseconds} ms");
+                try { await node.DisposeAsync(); } catch (Exception ex) { AppLog.Warn($"teardown: node dispose failed: {ex.Message}"); }
+                AppLog.Info($"teardown: mesh node closed in {swTd.ElapsedMilliseconds} ms");
             }
             _tunProbe = null; // stop the self-test timer from probing a device we are about to close (a probe racing Dispose just fails and is absorbed by its two-strikes policy)
             _deferred?.Dispose();
@@ -522,7 +523,7 @@ TunDnsResponder? dns = null;
             _cts = null; _node = null;
             _activeCfg = null;
             _activeNodeRef = null;
-            AppLog.Add($"teardown complete in {swTd.ElapsedMilliseconds} ms");
+            AppLog.Info($"teardown complete in {swTd.ElapsedMilliseconds} ms");
         }
         finally { _tdGate.Release(); }
     }
@@ -536,9 +537,9 @@ TunDnsResponder? dns = null;
         base.OnDestroy();
     }
 
-    private void PostNotification(string text)
+    private void PostNotification(string text, LogLevel level)
     {
-        AppLog.Add(text);
+        AppLog.Log(level, text); // the notification text doubles as the log line, at the caller's level
         var nm = NotificationManager.FromContext(this)!;
         const string ChannelId = "idnet-vpn";
         if (nm.GetNotificationChannel(ChannelId) is null)

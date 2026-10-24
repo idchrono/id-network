@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using IdNet.Core.Logging;
 
 namespace IdNet.Server.Backup;
 
@@ -73,16 +74,16 @@ public class BackupService
     private StoredFile _file;
     private readonly Func<DateTimeOffset> _clock;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
-    private readonly Action<string>? _log;
+    private readonly Action<LogLevel, string>? _log;
     private int _creating; // 0/1 single-flight gate
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
     /// <param name="dataDir">The server's data dir — the thing being backed up (backups.json lives in it).</param>
-    /// <param name="log">Console sink (the server's [backup] lines); null = silent.</param>
+    /// <param name="log">Leveled sink (the server's [backup] lines: lifecycle Info, failed run Error, skipped scheduled run Warn); null = silent.</param>
     /// <param name="clock">Injectable clock (tests); default UtcNow.</param>
     /// <param name="delay">Injectable scheduler delay (tests); default Task.Delay.</param>
-    public BackupService(string dataDir, Action<string>? log = null, Func<DateTimeOffset>? clock = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    public BackupService(string dataDir, Action<LogLevel, string>? log = null, Func<DateTimeOffset>? clock = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         _dataDir = Path.GetFullPath(dataDir);
         _manifest = Path.Combine(_dataDir, ManifestName);
@@ -197,13 +198,13 @@ public class BackupService
         try
         {
             var info = await CreateCoreAsync(ct).ConfigureAwait(false);
-            Log($"created {info.FileName} ({info.SizeBytes} bytes)");
+            Log(LogLevel.Info, $"created {info.FileName} ({info.SizeBytes} bytes)");
             result = new BackupResult(true, info.FileName, null);
             return info;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Log($"backup failed: {ex.Message}");
+            Log(LogLevel.Error, $"backup failed: {ex.Message}");
             result = new BackupResult(false, null, ex.Message);
             throw;
         }
@@ -303,7 +304,7 @@ public class BackupService
             }
 
             try { await CreateAsync(ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { Log($"scheduled run failed: {ex.Message}"); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { Log(LogLevel.Warn, $"scheduled run failed: {ex.Message}"); }
         }
     }
 
@@ -478,11 +479,11 @@ public class BackupService
         File.Move(tmp, _manifest, overwrite: true); // atomic on POSIX, same convention as the other stores
     }
 
-    private void Log(string message)
+    private void Log(LogLevel level, string message)
     {
         if (_log is not null)
         {
-            _log($"[backup] {message}");
+            _log(level, $"[backup] {message}");
         }
     }
 

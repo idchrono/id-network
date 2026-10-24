@@ -26,7 +26,7 @@ export const LOG_SEED_KEY = "/api/logs:paged";
 
 interface SeedEntry {
   tsUtc?: string | null;
-  level?: "info" | "warn" | "error" | null;
+  level?: "debug" | "info" | "warn" | "error" | null;
   message: string;
 }
 

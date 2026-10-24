@@ -1,11 +1,11 @@
 // Console control state + URL-hash round-trip + preset time-window math (plan log-search-console, Phase 3 core). Param names/values mirror
 // the GET /api/logs contract of both hosts exactly (LogsEndpoints.cs / StatsLogEndpoints.cs): inclusive UTC ISO from/to, `levels` as a
-// comma set over info|warn|error, q/qnot substring-or-regex text predicates under ci/re flags, sort newest|oldest defaulting to oldest.
+// comma set over debug|info|warn|error, q/qnot substring-or-regex text predicates under ci/re flags, sort newest|oldest defaulting to oldest.
 // Defaults are omitted everywhere — serializeQuery keeps plain searches minimal, buildParams never sends a param the server would default.
 import type { LogLevelToken, PageParams } from "./types";
 
 /** Canonical level order; serialization always emits subsets in this order so hashes stay stable/copy-pasteable. */
-export const ALL_LEVELS: readonly LogLevelToken[] = ["info", "warn", "error"];
+export const ALL_LEVELS: readonly LogLevelToken[] = ["debug", "info", "warn", "error"];
 
 const PRESETS = new Set<string>(["15m", "1h", "6h", "today", "custom"]);
 
