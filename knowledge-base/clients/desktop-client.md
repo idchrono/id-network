@@ -205,8 +205,9 @@ history, plus a "clear" button that resets the persistent journal), **Updates** 
 `#page-updates`: the self-update card on its own tab — version state + Update button; its 10 s `/api/update` poll and SSE refetch keep running while hidden)
 and **Logs** (follow/pause on scroll, substring filter, warn/err line colouring — warn/error rows are clickable: activating one opens an ±50-line incident window with per-row UTC stamps + level markers, prev/next incident navigation and a copy button emitting the `from=`/`to=` block for the server admin UI ([file logging](../features/logging/file-logging.md)) — plus copy-all and a `.log` download). All views share one SSE stream, so log lines, stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
-navigation. At ≥1200px Connection and Firewall lay out as a two-column grid — the hero and connect bar span both columns and
-only `#gateway-panel` (the Exit Node panel) is pinned to column 2 — while DNS, Routing, Logs, Statistics and Updates keep one centred column (below that
+navigation. At ≥1200px Connection and Firewall lay out as a two-column grid — on Connection the hero and connect bar span both columns and
+only `#gateway-panel` (the Exit Node panel) is pinned to column 2; on Firewall the first card (Devices) spans the whole first row
+(`grid-column: 1 / -1`) and Access rules and Port forwards share the second row at half-container widths — while DNS, Routing, Logs, Statistics and Updates keep one centred column (below that
 width everything is single-column; `style.css` media block).
 
 ### SPA architecture (`Web/ui/src`)

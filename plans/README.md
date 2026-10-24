@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Firewall page: Devices block full width](tasks/firewall-devices-full-width.md) | Span the Devices card across the full row at ≥1200px (replacing the broken a7d98fa cap) and rebuild the embedded static/index.html so it actually ships; Access rules / Port forwards keep their widths | Implemented, uncommitted; manual browser pass at 1200/1440/1920px pending |
 
 ## Bugs
 
