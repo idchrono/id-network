@@ -49,7 +49,7 @@ public sealed class JoinActivity : Activity
                     var imp = ProfileImport.FromConfig(this, profiles, cfg); // persists it as the active profile
                     if (imp.Error is not null) { FinishWithError(imp.Error); return; }
                     Toast.MakeText(this, $"profile '{imp.Profile!.Name}' imported — press Connect", ToastLength.Long)?.Show();
-                    AppLog.Add($"deep link: imported '{imp.Profile!.Name}'");
+                    AppLog.Info($"deep link: imported '{imp.Profile!.Name}'");
                     FinishWithMain();
                 });
             }
@@ -77,7 +77,7 @@ public sealed class JoinActivity : Activity
 
     private void FinishWithError(string message)
     {
-        AppLog.Add($"deep link import failed: {message}");
+        AppLog.Error($"deep link import failed: {message}");
         Toast.MakeText(this, message, ToastLength.Long)?.Show();
         FinishWithMain();
     }

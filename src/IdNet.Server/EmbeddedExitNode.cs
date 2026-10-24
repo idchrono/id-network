@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
+using IdNet.Core.Logging;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
@@ -259,8 +260,8 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
     /// overlay-IP watch keeps running on its own task after this; Program.cs fire-and-forgets Startup.</summary>
     public Task Startup => _startup ?? Task.CompletedTask;
 
-    private readonly Action<string>? _log;          // lifecycle lines ([exit-node]) — always on in production
-    private readonly Action<string>? _nodeDiag;     // MeshNode's own event diag (verbose-gated by the caller, like every other [diag] sink)
+    private readonly Action<LogLevel, string>? _log; // leveled lifecycle lines ([exit-node]) — always on in production
+    private readonly Action<string>? _nodeDiag;     // MeshNode's own event diag (the caller routes it to the debug level, like every other diag sink)
     private readonly Func<ITun> _createTun;
     private readonly bool _applyHostShape;          // false when the tun factory was overridden (tests): host routing is never touched then
     private readonly Action? _setupNat;             // host NAT (ExitNode.SetupNat); null when the tun factory was overridden — tests never touch iptables
@@ -273,7 +274,7 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
     private ITun? _tun;                             // owned from creation on: our device to close alongside the node
     private int _disposed;                          // 0/1 via Interlocked — Serve()'s finally and test teardown can both reach DisposeAsync
 
-    private EmbeddedExitNode(Action<string>? log, Action<string>? nodeDiag, Func<ITun> createTun, bool applyHostShape, Action? setupNat, TimeSpan registrationTimeout)
+    private EmbeddedExitNode(Action<LogLevel, string>? log, Action<string>? nodeDiag, Func<ITun> createTun, bool applyHostShape, Action? setupNat, TimeSpan registrationTimeout)
     {
         _log = log; _nodeDiag = nodeDiag; _createTun = createTun; _applyHostShape = applyHostShape; _setupNat = setupNat;
         _registrationTimeout = registrationTimeout;
@@ -284,8 +285,9 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
     /// PSK from the networks store, join our own server over loopback with <see cref="DataTransport.Tcp"/>, then apply
     /// host shape and NAT once the overlay IP is up. Never throws: expected failures land as Disabled + a
     /// logged reason.</summary>
-    /// <param name="log">Lifecycle lines ([exit-node]) — always on in production.</param>
-    /// <param name="nodeDiag">MeshNode's own event diag — verbose-gated by the caller, like every other [diag] sink.</param>
+    /// <param name="log">Leveled lifecycle lines ([exit-node]) — always on in production: up/nat on/IP reassigned Info, degradations Warn,
+    /// NAT setup failure Error. The identity bootstrap's diag lines ride it at <see cref="LogLevel.Debug"/>.</param>
+    /// <param name="nodeDiag">MeshNode's own event diag — the caller routes it to the debug level, like every other diag sink.</param>
     /// <param name="tunFactoryOverride">Test seam: supplies the tun instead of <c>LinuxTun("idnetE%d")</c> AND skips host
     /// shape AND NAT entirely, so CI never touches host routing. Production passes null.</param>
     /// <param name="natSetupOverride">Test seam: invoked instead of <see cref="ExitNode.SetupNat"/> after the overlay IP
@@ -293,7 +295,7 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
     /// <param name="registrationTimeout">Test seam: shrinks the 15 s overlay-IP budget so refused/timeout cases settle
     /// fast; null = the engine's budget.</param>
     public static EmbeddedExitNode Launch(ClientStore clients, string dataDir, NetworkStore networks, int serverTcpPort, int serverUdpPort,
-        Action<string>? log = null, Action<string>? nodeDiag = null,
+        Action<LogLevel, string>? log = null, Action<string>? nodeDiag = null,
         Func<ITun>? tunFactoryOverride = null, Action? natSetupOverride = null, TimeSpan? registrationTimeout = null)
     {
         var applyHostShape = tunFactoryOverride is null;
@@ -314,10 +316,10 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
         State.SetStarting(); // observable while bootstrap + registration are in flight; a failure flips it back to Disabled with the reason
         try
         {
-            var identity = ExitNodeIdentity.TryLoadOrCreate(clients, dataDir, _log); // logs its own [exit-node] lines; null on expected failures (corrupt file, names exhausted) — never throws
+            var identity = ExitNodeIdentity.TryLoadOrCreate(clients, dataDir, _log is null ? null : m => _log(LogLevel.Debug, m)); // its own [exit-node] lines are a diag channel → Debug; null on expected failures (corrupt file, names exhausted) — never throws
             if (identity is null)
             {
-                Disable("could not load or create the exit node identity — see '[exit-node]' lines above");
+                Disable("could not load or create the exit node identity — see the '[exit-node]' debug lines above");
                 return;
             }
 
@@ -376,11 +378,11 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
                 try
                 {
                     nat();
-                    _log?.Invoke($"[exit-node] nat on: forwarding + MASQUERADE for {ExitNode.OverlaySpace} enabled");
+                    _log?.Invoke(LogLevel.Info, $"[exit-node] nat on: forwarding + MASQUERADE for {ExitNode.OverlaySpace} enabled");
                 }
                 catch (Exception ex)
                 {
-                    _log?.Invoke($"[exit-node] NAT/forwarding setup failed: {ex.Message} (needs root/CAP_NET_ADMIN — exit egress will not work until fixed; the node stays registered)");
+                    _log?.Invoke(LogLevel.Error, $"[exit-node] NAT/forwarding setup failed: {ex.Message} (needs root/CAP_NET_ADMIN — exit egress will not work until fixed; the node stays registered)");
                 }
             }
 
@@ -389,7 +391,7 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
             // web mesh listener follows the reassignment —
             // it lives for the node's lifetime on its own task (Startup settles first, dispose cancels the watch via _cts).
             State.SetUp(ip); // the status surface (step 2.3) reads this
-            _log?.Invoke($"[exit-node] exit node up at {ip}");
+            _log?.Invoke(LogLevel.Info, $"[exit-node] exit node up at {ip}");
             _watch = Task.Run(() => WatchIpAsync(node, tun, ip), _cts.Token);
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -430,18 +432,18 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
                     }
 
                     State.SetUp(cur);
-                    _log?.Invoke($"[exit-node] overlay IP reassigned: {tun.Name} = {cur}/{NetConfig.Prefix(node.OverlaySubnet)}");
+                    _log?.Invoke(LogLevel.Info, $"[exit-node] overlay IP reassigned: {tun.Name} = {cur}/{NetConfig.Prefix(node.OverlaySubnet)}");
 
                     RaiseOverlayIpChanged(cur); // the web mesh listener follows the reassignment (best-effort — see the event)
                     configured = cur; // baseline refresh, Engine.ConfiguredIp discipline — the next poll compares against the APPLIED address (a failed apply above skips this, so it retries)
                 }
                 catch (Exception e)
                 {
-                    _log?.Invoke($"[exit-node] could not apply the new overlay IP {cur}: {e.Message}");
+                    _log?.Invoke(LogLevel.Warn, $"[exit-node] could not apply the new overlay IP {cur}: {e.Message}");
                 }
             }
         }
-        catch (Exception ex) { _log?.Invoke($"[exit-node] ip watch stopped: {ex.Message}"); } // the node itself keeps running — a dead watch must not take the exit down silently though, hence the line
+        catch (Exception ex) { _log?.Invoke(LogLevel.Warn, $"[exit-node] ip watch stopped: {ex.Message}"); } // the node itself keeps running — a dead watch must not take the exit down silently though, hence the line
     }
 
     /// <summary>Best-effort raise of <see cref="OverlayIpChanged"/> with per-subscriber isolation: a throwing handler is
@@ -463,7 +465,7 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                _log?.Invoke($"[exit-node] overlay-ip change handler failed: {ex.Message} — ignored (the mesh listener keeps its last bind)");
+                _log?.Invoke(LogLevel.Warn, $"[exit-node] overlay-ip change handler failed: {ex.Message} — ignored (the mesh listener keeps its last bind)");
             }
         }
     }
@@ -471,7 +473,7 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
     private void Disable(string reason)
     {
         State.SetDisabled(reason);
-        _log?.Invoke($"[exit-node] embedded exit unavailable — {reason}");
+        _log?.Invoke(LogLevel.Warn, $"[exit-node] embedded exit unavailable — {reason}");
     }
 
     /// <summary>The real registration fault from a faulted StartAsync task — its root exception's message, so the disabled

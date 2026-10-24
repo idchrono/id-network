@@ -142,7 +142,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Logs_Endpoint_Returns_The_Ring()
     {
-        AppLog.Add("desktop test line " + Guid.NewGuid().ToString("N")[..8]);
+        AppLog.Info("desktop test line " + Guid.NewGuid().ToString("N")[..8]);
         var res = await SendAsync(HttpMethod.Get, "/api/logs");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         Assert.Contains("desktop test line", await res.Content.ReadAsStringAsync());

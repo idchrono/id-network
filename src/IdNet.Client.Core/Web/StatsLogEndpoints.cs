@@ -307,9 +307,10 @@ internal static class StatsLogEndpoints
         LogLevel floor = default; // only read when hasFloor is set above — the compiler needs it definite.
         if (HasValue(query["level"]))
         {
-            var token = query["level"].ToString(); // info|warn|error, case-insensitive — the same tokens the day files carry.
+            var token = query["level"].ToString(); // debug|info|warn|error, case-insensitive — the same tokens the day files carry.
             floor = token.ToLowerInvariant() switch
             {
+                "debug" => LogLevel.Debug,
                 "info" => LogLevel.Info,
                 "warn" => LogLevel.Warn,
                 "error" => LogLevel.Error,
@@ -319,7 +320,7 @@ internal static class StatsLogEndpoints
             if ((int)floor < 0)
             {
                 f = null!;
-                return ("bad 'level' — expected info|warn|error", StatusCodes.Status400BadRequest);
+                return ("bad 'level' — expected debug|info|warn|error", StatusCodes.Status400BadRequest);
             }
 
             hasFloor = true;
@@ -334,7 +335,7 @@ internal static class StatsLogEndpoints
                 if (!TryLevelToken(raw, out var lv))
                 {
                     f = null!;
-                    return ("bad 'levels' — expected comma-separated info|warn|error", StatusCodes.Status400BadRequest);
+                    return ("bad 'levels' — expected comma-separated debug|info|warn|error", StatusCodes.Status400BadRequest);
                 }
 
                 set.Add(lv);
@@ -343,7 +344,7 @@ internal static class StatsLogEndpoints
             if (set.Count == 0)
             {
                 f = null!;
-                return ("bad 'levels' — expected comma-separated info|warn|error", StatusCodes.Status400BadRequest);
+                return ("bad 'levels' — expected comma-separated debug|info|warn|error", StatusCodes.Status400BadRequest);
             }
 
             levels = set; // takes precedence over the floor when both are present.
@@ -403,6 +404,9 @@ internal static class StatsLogEndpoints
     {
         switch (token.Trim().ToLowerInvariant())
         {
+            case "debug":
+                level = LogLevel.Debug;
+                return true;
             case "info":
                 level = LogLevel.Info;
                 return true;

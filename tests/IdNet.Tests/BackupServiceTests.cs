@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using IdNet.Core.Logging;
 using IdNet.Server.Backup;
 using Xunit;
 
@@ -254,6 +255,31 @@ public class BackupServiceTests
 
         var info = await run;
         Assert.True(info.SizeBytes > 1500 * 1024 * 1024, $"archive {info.SizeBytes} bytes");
+    }
+
+    [Fact]
+    public async Task Log_Levels_Created_Is_Info_And_A_Failed_Run_Is_Error()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var lines = new List<(LogLevel Level, string Message)>();
+
+        var ok = new BackupService(td.Path, log: (l, m) => lines.Add((l, m)));
+        var info = await ok.CreateAsync();
+        Assert.Contains(lines, e => e.Level == LogLevel.Info && e.Message == $"[backup] created {info.FileName} ({info.SizeBytes} bytes)"); // lifecycle → Info
+
+        lines.Clear();
+        var failing = new FailingBackupService(td.Path, (l, m) => lines.Add((l, m)));
+        await Assert.ThrowsAsync<IOException>(() => failing.CreateAsync());
+        var (level, message) = Assert.Single(lines);
+        Assert.Equal(LogLevel.Error, level); // the backup did not happen and will not heal by itself → Error
+        Assert.Equal("[backup] backup failed: simulated disk full", message);
+    }
+
+    /// <summary>A run that always fails — pins the failure path's log level without filling a real disk.</summary>
+    private sealed class FailingBackupService(string dataDir, Action<LogLevel, string> log) : BackupService(dataDir, log)
+    {
+        protected override Task<BackupInfo> CreateCoreAsync(CancellationToken ct) => Task.FromException<BackupInfo>(new IOException("simulated disk full"));
     }
 
     // ---- scheduler ---------------------------------------------------------------------------

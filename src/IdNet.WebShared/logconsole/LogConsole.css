@@ -33,6 +33,7 @@
 .log-console-row:hover { background: var(--panel-2); }
 .log-console-row.lr-warn { color: var(--warn); } /* level colouring on the hosts' own tokens, like their current log cards */
 .log-console-row.lr-error { color: var(--err); }
+.log-console-row.lr-debug { color: var(--dim); } /* diagnostic detail reads dimmed in both hosts */
 .log-console-row .lr-ts { flex: none; color: var(--dim); }
 .log-console-row .lr-lvl { flex: none; }
 .log-console-row mark.lc-hit { background: var(--accent-dim); color: inherit; border-radius: 2px; }
@@ -50,4 +51,5 @@
 .log-console-detail .lc-ctx-row { font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; color: var(--text); }
 .log-console-detail .lc-ctx-row.lr-warn { color: var(--warn); }
 .log-console-detail .lc-ctx-row.lr-error { color: var(--err); }
+.log-console-detail .lc-ctx-row.lr-debug { color: var(--dim); }
 .log-console-detail .lc-ctx-current { text-decoration: underline; }

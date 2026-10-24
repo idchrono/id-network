@@ -108,7 +108,7 @@ export interface DownloadsResponse {
 // matches exist beyond what this page returned (narrow the window).
 export interface LogEntryRow {
     tsUtc: string;
-    level: "info" | "warn" | "error";
+    level: "debug" | "info" | "warn" | "error";
     message: string;
 }
 

@@ -9,10 +9,16 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The leveled client log (plan file-logging-incident-analysis): the legacy snapshot format survives byte-for-byte,
-/// Warn/Error carry levels through the structured API and into an attached FileLogSink's day file, unattached AppLog writes no
+/// Warn/Error carry levels through the structured API and into the attached Serilog daily file log's day file, unattached AppLog writes no
 /// files (the Android path stays buffer-only), and GET /api/logs keeps its legacy payload without filters while answering merged
 /// { entries } from files + live buffer with them. One class on purpose: it mutates the process-wide AppLog sink state, so every
-/// test here runs serialized against each other; foreign lines logged by parallel classes are dodged via GUID markers.</summary>
+/// test here runs serialized against each other; foreign lines logged by parallel classes are dodged via GUID markers.
+/// [Collection("engine-session")]: the level-switch test flips the process-wide AppLog.MinimumLevel to info, which would silently
+/// drop the debug (diag-channel) lines the engine-session classes assert on (e.g. DesktopAlwaysSealedTests' sealing line).
+/// Tests that hand-write a day file the sink could also open use <see cref="PointLogDirectoryAt"/> (no live writer) or write it
+/// BEFORE attaching: the Serilog writer holds the current day file with FileShare.Read, so ANY foreign parallel-class line flushed
+/// while attached makes a later File.AppendAllLines on that file fail with a sharing violation (the old midwalk flake).</summary>
+[Collection("engine-session")]
 public class AppLogFileLoggingTests : IAsyncLifetime
 {
     private const string Token = "sink-test-token";
@@ -51,7 +57,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     public void Add_Renders_The_Legacy_Line_Unchanged_And_Maps_To_Info()
     {
         var mark = Mark();
-        AppLog.Add($"legacy-{mark}");
+        AppLog.Info($"legacy-{mark}");
 
         var line = Assert.Single(SnapshotLines(), l => l.EndsWith($" legacy-{mark}", StringComparison.Ordinal)); // the ring holds exactly one line for this marker…
         Assert.Matches(@"^\d{2}:\d{2}:\d{2}\.\d{3} ", line);            // …and it is today's `HH:mm:ss.fff message` format: local-clock prefix, no level token anywhere on the line.
@@ -84,7 +90,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     public void Message_Without_Spaces_Still_Renders_As_One_Legacy_Line()
     {
         var mark = Mark();
-        AppLog.Add(mark); // no spaces at all — the rendering must still be exactly `HH:mm:ss.fff <msg>`.
+        AppLog.Info(mark); // no spaces at all — the rendering must still be exactly `HH:mm:ss.fff <msg>`.
         Assert.Matches($@"^\d{{2}}:\d{{2}}:\d{{2}}\.\d{{3}} {mark}$", SnapshotLines().Single(l => l.EndsWith(mark, StringComparison.Ordinal)));
     }
 
@@ -99,7 +105,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         AppLog.AttachFileSink(dir); // test override of the default `<config>/logs` — production attaches with no argument.
         try
         {
-            AppLog.Add($"fs-info-{mark}");
+            AppLog.Info($"fs-info-{mark}");
             AppLog.Warn($"fs-warn-{mark}");
             AppLog.Error($"fs-err-{mark}");
         }
@@ -121,6 +127,69 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     }
 
     [Fact]
+    public void Console_Minimum_Info_Keeps_Debug_Off_Stderr_But_In_Ring_And_File_At_The_Default_Level()
+    {
+        Assert.Equal(LogLevel.Debug, AppLog.MinimumLevel); // default while stabilizing (no --log-level / IDNET_LOG_LEVEL in tests).
+        var dir = Path.Combine(Path.GetTempPath(), "idnet-sink-" + Guid.NewGuid().ToString("N"));
+        var mark = Mark();
+        var capture = new StringWriter();
+        var originalErr = Console.Error;
+
+        AppLog.AttachFileSink(dir);
+        try
+        {
+            Console.SetError(capture); // foreign stderr lines from parallel classes are filtered out by the GUID marker below.
+            AppLog.Debug($"cm-debug-{mark}");
+            AppLog.Info($"cm-info-{mark}");
+        }
+        finally
+        {
+            Console.SetError(originalErr);
+            AppLog.DetachFileSink();
+        }
+
+        var mirrored = capture.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+            .Where(l => l.Contains(mark, StringComparison.Ordinal)).ToList();
+        Assert.Single(mirrored);                                                         // the stderr mirror (journal) keeps info…
+        Assert.EndsWith($" cm-info-{mark}", mirrored[0], StringComparison.Ordinal);       // …in the legacy `HH:mm:ss.fff message` form,
+
+        Assert.Equal(LogLevel.Debug, EntriesFor($"cm-debug-{mark}").Level);               // …while debug still lands in the ring
+        Assert.Contains(SnapshotLines(), l => l.EndsWith($" cm-debug-{mark}", StringComparison.Ordinal)); // (legacy snapshot too)
+        var lines = LogFileReader.Query(dir, AppLog.FilePrefix);
+        Assert.Contains(lines, e => e.Message == $"cm-debug-{mark}" && e.Level == LogLevel.Debug);     // …and in the day file.
+
+        Directory.Delete(dir, recursive: true);
+    }
+
+    [Fact]
+    public void Level_Switch_At_Info_Drops_Debug_From_Ring_And_File()
+    {
+        // Only debug is filtered here, and no production code logs at debug yet — parallel classes counting info lines are unaffected.
+        var dir = Path.Combine(Path.GetTempPath(), "idnet-sink-" + Guid.NewGuid().ToString("N"));
+        var mark = Mark();
+
+        AppLog.MinimumLevel = LogLevel.Info; // what `--log-level info` / IDNET_LOG_LEVEL=info sets at start-up (ClientHost).
+        AppLog.AttachFileSink(dir);
+        try
+        {
+            AppLog.Debug($"ls-debug-{mark}");
+            AppLog.Info($"ls-info-{mark}");
+        }
+        finally
+        {
+            AppLog.MinimumLevel = LogLevel.Debug;
+            AppLog.DetachFileSink();
+        }
+
+        Assert.DoesNotContain(AppLog.Entries(), e => e.Message == $"ls-debug-{mark}");                 // not in the ring / UI…
+        Assert.Equal(LogLevel.Info, EntriesFor($"ls-info-{mark}").Level);
+        var messages = LogFileReader.Query(dir, AppLog.FilePrefix).Select(e => e.Message).Where(m => m.Contains(mark, StringComparison.Ordinal));
+        Assert.Equal([$"ls-info-{mark}"], messages);                                                    // …and not in the file.
+
+        Directory.Delete(dir, recursive: true);
+    }
+
+    [Fact]
     public void Unattached_AppLog_Writes_No_Files_And_Keeps_Buffer_Behavior()
     {
         var dir = Path.Combine(Path.GetTempPath(), "idnet-nosink-" + Guid.NewGuid().ToString("N"));
@@ -129,7 +198,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         AppLog.AttachFileSink(dir); // prove the pipeline works once, then detach and show later lines never reach disk…
         try
         {
-            AppLog.Add($"ns-pre-{mark}");
+            AppLog.Info($"ns-pre-{mark}");
         }
         finally
         {
@@ -139,7 +208,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         var path = Path.Combine(dir, $"idnet-{DateTime.UtcNow:yyyyMMdd}.log");
         Assert.Contains(EntriesFor($"ns-pre-{mark}").Render(), File.ReadAllText(path)); // the attached line landed.
 
-        AppLog.Add($"ns-post-{mark}");  // …and it does not: an unattached AppLog only touches buffer + stderr, exactly as before files existed (the Android path).
+        AppLog.Info($"ns-post-{mark}");  // …and it does not: an unattached AppLog only touches buffer + stderr, exactly as before files existed (the Android path).
 
         Assert.DoesNotContain("ns-post", File.ReadAllText(path));
         Assert.Single(Directory.GetFiles(dir)); // still just the one day file — nothing opened or created while detached.
@@ -158,7 +227,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         var mark = Mark();
 
         AppLog.AttachFileSink(dirA);
-        AppLog.Add($"ra-{mark}");
+        AppLog.Info($"ra-{mark}");
         try
         {
             AppLog.AttachFileSink(dirB); // re-attach flushes and disposes A's sink first; from here writes go to B only.
@@ -168,7 +237,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
         finally
         {
-            AppLog.Add($"rb-{mark}"); // still attached (to B) until the detach below.
+            AppLog.Info($"rb-{mark}"); // still attached (to B) until the detach below.
         }
 
         var pathA = Path.Combine(dirA, $"idnet-{DateTime.UtcNow:yyyyMMdd}.log");
@@ -187,7 +256,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     public async Task Logs_Endpoint_Without_Params_Returns_Legacy_Lines_Payload()
     {
         var mark = Mark();
-        AppLog.Add($"plain-{mark}");
+        AppLog.Info($"plain-{mark}");
 
         using var doc = JsonDocument.Parse(await BodyAsync("/api/logs"));
         Assert.True(doc.RootElement.TryGetProperty("lines", out var lines)); // byte-compatible legacy shape…
@@ -205,7 +274,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         AppLog.AttachFileSink(dir); // the endpoint reads exactly this directory (AppLog.LogDirectory).
         try
         {
-            AppLog.Add($"mq-info-{mark}");
+            AppLog.Info($"mq-info-{mark}");
             AppLog.Warn($"mq-warn-{mark}");
             AppLog.Error($"mq-err-{mark}");
 
@@ -236,7 +305,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     {
         var mark = Mark();
         var now = DateTime.UtcNow; // buffer entries carry ms-truncated UTC stamps — the window brackets them inclusively.
-        AppLog.Add($"win-{mark}");
+        AppLog.Info($"win-{mark}");
 
         using (var hit = JsonDocument.Parse(await BodyAsync($"/api/logs?q=win-{mark}&from={ApiIso(now.AddMinutes(-5))}&to={ApiIso(now.AddMinutes(5))}")))
         {
@@ -319,6 +388,46 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Logs_Endpoint_Debug_Level_Flows_Through_Floor_Set_And_400_Text()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "idnet-dbg-" + Guid.NewGuid().ToString("N"));
+        var mark = Mark();
+        AppLog.AttachFileSink(dir); // the endpoint reads exactly this directory (AppLog.LogDirectory).
+        try
+        {
+            WriteDayFile(dir, DateTime.UtcNow.Date.AddDays(-1),
+                RawLine(OnYesterday(9), LogLevel.Debug, $"d-{mark}"),
+                RawLine(OnYesterday(10), LogLevel.Info, $"i-{mark}"),
+                RawLine(OnYesterday(12), LogLevel.Error, $"e-{mark}"));
+
+            using var all = await GetDocAsync($"/api/logs?level=debug&q={mark}"); // debug floor = every level.
+            Assert.Equal([$"d-{mark}", $"i-{mark}", $"e-{mark}"], Messages(all));
+            Assert.Equal("debug", all.RootElement.GetProperty("entries")[0].GetProperty("level").GetString()); // camelCase enum -> "debug".
+            Assert.Equal([$"i-{mark}", $"e-{mark}"], Messages(await GetDocAsync($"/api/logs?level=info&q={mark}"))); // info floor excludes debug.
+            Assert.Equal([$"d-{mark}", $"e-{mark}"], Messages(await GetDocAsync($"/api/logs?levels=debug,error&q={mark}"))); // set membership with debug.
+            Assert.Equal([$"e-{mark}", $"d-{mark}"], Messages(await GetDocAsync($"/api/logs?sort=newest&levels=Debug,error&q={mark}"))); // paged reader + case-insensitive.
+            Assert.Equal([$"e-{mark}", $"i-{mark}"], Messages(await GetDocAsync($"/api/logs?sort=newest&level=info&q={mark}"))); // floor expansion excludes debug.
+
+            foreach (var (path, text) in new[]
+            {
+                ("/api/logs?level=trace", "bad 'level' — expected debug|info|warn|error"),
+                ("/api/logs?levels=debug,trace", "bad 'levels' — expected comma-separated debug|info|warn|error"),
+            })
+            {
+                var res = await GetAsync(path);
+                Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+                using var err = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+                Assert.Equal(text, err.RootElement.GetProperty("error").GetString());
+            }
+        }
+        finally
+        {
+            AppLog.DetachFileSink();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Logs_Endpoint_Qnot_Ci_Re_Filter_Messages_And_Bad_Regex_Is_400()
     {
         var dir = Path.Combine(Path.GetTempPath(), "idnet-tx-" + Guid.NewGuid().ToString("N"));
@@ -378,7 +487,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     {
         var dir = Path.Combine(Path.GetTempPath(), "idnet-pg-" + Guid.NewGuid().ToString("N"));
         var mark = Mark();
-        AppLog.AttachFileSink(dir); // sink attached but never written through — the raw file below owns today until the mid-walk append.
+        PointLogDirectoryAt(dir); // directory only, NO live writer: the raw file below owns today, and the mid-walk append must never race a foreign line's flush for the file handle.
         try
         {
             var today = DateTime.UtcNow.Date;
@@ -427,7 +536,6 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
         finally
         {
-            AppLog.DetachFileSink();
             Directory.Delete(dir, recursive: true);
         }
     }
@@ -437,14 +545,14 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     {
         var dir = Path.Combine(Path.GetTempPath(), "idnet-rm-" + Guid.NewGuid().ToString("N"));
         var mark = Mark();
+        var today = DateTime.UtcNow.Date;
+        WriteDayFile(dir, today, // BEFORE attaching: once the writer holds today's file, this append could hit a sharing violation.
+            RawLine(new DateTime(today.Ticks + TimeSpan.TicksPerSecond, DateTimeKind.Utc), LogLevel.Info, $"diskold-{mark}"),
+            RawLine(new DateTime(today.Ticks + 2 * TimeSpan.TicksPerSecond, DateTimeKind.Utc), LogLevel.Info, $"disknew-{mark}")); // timestamps at the day's start so any real-time ring entry is strictly newer.
         AppLog.AttachFileSink(dir);
         try
         {
-            var today = DateTime.UtcNow.Date;
-            WriteDayFile(dir, today,
-                RawLine(new DateTime(today.Ticks + TimeSpan.TicksPerSecond, DateTimeKind.Utc), LogLevel.Info, $"diskold-{mark}"),
-                RawLine(new DateTime(today.Ticks + 2 * TimeSpan.TicksPerSecond, DateTimeKind.Utc), LogLevel.Info, $"disknew-{mark}")); // timestamps at the day's start so any real-time ring entry is strictly newer.
-            AppLog.Add($"livehead-{mark}"); // in the ring now, in the file once the sink flushes — dedupe must collapse both worlds to ONE occurrence.
+            AppLog.Info($"livehead-{mark}"); // in the ring now, in the file once the sink flushes — dedupe must collapse both worlds to ONE occurrence.
 
             using var first = await GetDocAsync($"/api/logs?q={mark}&sort=newest&limit=1"); // limit=1 keeps pages small enough that disknew lands on page 1 OR 2 depending purely on when the async flush hits disk — both are legal, the invariants below are what matter.
             var firstMessages = Messages(first);
@@ -471,7 +579,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     public async Task Logs_Endpoint_Legacy_Shapes_Provably_Unchanged_And_Paging_Keys_Additive()
     {
         var mark = Mark();
-        AppLog.Add($"shape-{mark}");
+        AppLog.Info($"shape-{mark}");
 
         using (var legacy = await GetDocAsync("/api/logs")) // raw JSON keys of the no-param answer stay exactly { lines }.
         {
@@ -510,7 +618,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         Assert.False(Directory.Exists(dir));
 
         var mark = Mark();
-        AppLog.Add($"ro-{mark}"); // buffered with nowhere to flush.
+        AppLog.Info($"ro-{mark}"); // buffered with nowhere to flush.
 
         using var oldest = await GetDocAsync($"/api/logs?q=ro-{mark}"); // filtered forward path: empty file part, ring entry served.
         Assert.Equal([$"ro-{mark}"], Messages(oldest));
@@ -526,7 +634,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     {
         var dir = Path.Combine(Path.GetTempPath(), "idnet-dl-" + Guid.NewGuid().ToString("N"));
         var mark = Mark();
-        AppLog.AttachFileSink(dir);
+        PointLogDirectoryAt(dir); // no live writer: today's hand-written file below must not race a foreign line's flush.
         try
         {
             var yesterday = DateTime.UtcNow.Date.AddDays(-1);
@@ -566,7 +674,6 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
         finally
         {
-            AppLog.DetachFileSink();
             Directory.Delete(dir, recursive: true);
         }
 
@@ -622,10 +729,19 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
     private static string LevelToken(LogLevel level) => level switch
     {
+        LogLevel.Debug => "debug",
         LogLevel.Info => "info",
         LogLevel.Warn => "warn",
         _ => "error",
     };
+
+    /// <summary>Points AppLog.LogDirectory (what /api/logs reads) at <paramref name="dir"/> WITHOUT leaving a writer attached —
+    /// attach sets the directory seam, the immediate detach closes the writer before any line can open a day file there.</summary>
+    private static void PointLogDirectoryAt(string dir)
+    {
+        AppLog.AttachFileSink(dir);
+        AppLog.DetachFileSink();
+    }
 
     /// <summary>Appends raw canonical lines to `<dir>/idnet-<day>.log` — safe for any day the sink's writer never appends within the test
     /// beyond foreign parallel-class flushes, which never carry this test's GUID marker and thus never match its queries.</summary>

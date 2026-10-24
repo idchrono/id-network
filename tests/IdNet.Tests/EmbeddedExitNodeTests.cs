@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Runtime.Versioning;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
+using IdNet.Core.Logging;
 using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
@@ -94,7 +95,7 @@ public class EmbeddedExitNodeTests : IDisposable
         var natCalls = 0;
         var (watcher, nextPeer) = await WatchDirectoryAsync(server, clients, cts.Token, lines.Add);
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
-            log: m => lines.Add(m),
+            log: (_, m) => lines.Add(m),
             tunFactoryOverride: FakeTun,
             natSetupOverride: () => Interlocked.Increment(ref natCalls));
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
@@ -169,13 +170,16 @@ public class EmbeddedExitNodeTests : IDisposable
         await using var server = MakeServer(networks, clients);
 
         // Simulated missing /dev/net/tun: the factory throws exactly what LinuxTun would throw without root/CAP_NET_ADMIN.
+        var leveled = new List<(LogLevel Level, string Message)>();
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
-            log: lines.Add, tunFactoryOverride: () => throw new TunException(2, "open /dev/net/tun failed (need root/CAP_NET_ADMIN?)"));
+            log: (l, m) => { lines.Add(m); leveled.Add((l, m)); }, tunFactoryOverride: () => throw new TunException(2, "open /dev/net/tun failed (need root/CAP_NET_ADMIN?)"));
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
 
         Assert.Equal(ExitNodeStatus.Disabled, runner.State.Status);   // degraded state holder …
         Assert.NotNull(runner.State.Reason);                          // … with the reason …
         Assert.Contains(lines, l => l.Contains("[exit-node] embedded exit unavailable")); // … and its log line (AC wording)
+        Assert.Contains(leveled, e => e.Level == LogLevel.Warn && e.Message.Contains("[exit-node] embedded exit unavailable")); // a degradation (coordination keeps running) → Warn
+        Assert.Contains(leveled, e => e.Level == LogLevel.Debug && e.Message.StartsWith("[exit-node] registered device")); // identity bootstrap = diag channel → Debug (component prefix kept)
 
         // The failure happened AFTER bootstrap: identity persisted, but no member named exit-node is online.
         Assert.True(File.Exists(Path.Combine(_dataDir, "exit-node-key.json")));
@@ -207,7 +211,7 @@ public class EmbeddedExitNodeTests : IDisposable
             $$"""{"nodeKeyHex":"{{kp.Private.ToHex()}}","name":"exit-node"}""" + "\n"); // the exact file shape the runner persists
 
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
-            log: lines.Add, tunFactoryOverride: FakeTun,
+            log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun,
             registrationTimeout: TimeSpan.FromSeconds(5));
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
 
@@ -249,7 +253,7 @@ public class EmbeddedExitNodeTests : IDisposable
         {
             var holePort = ((IPEndPoint)hole.LocalEndpoint).Port;
             await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, holePort, server.UdpPort,
-                log: lines.Add, tunFactoryOverride: FakeTun,
+                log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun,
                 registrationTimeout: TimeSpan.FromSeconds(2));
             await runner.Startup.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
 
@@ -304,6 +308,30 @@ public class EmbeddedExitNodeTests : IDisposable
     }
 
     [Fact]
+    public async Task Nat_Setup_Failure_Logs_An_Error_And_The_Node_Stays_Up()
+    {
+        // Rubric: a NAT/forwarding setup that throws did not happen and will not heal → Error; the node itself still comes up (Info).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var leveled = new List<(LogLevel Level, string Message)>();
+        var networks = Networks();
+        var clients = Clients(networks);
+        await using var server = MakeServer(networks, clients);
+
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
+            log: (l, m) => { lock (leveled) { leveled.Add((l, m)); } }, tunFactoryOverride: FakeTun,
+            natSetupOverride: () => throw new InvalidOperationException("simulated iptables failure"));
+        await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+
+        Assert.True(runner.State.Status == ExitNodeStatus.Up, $"exit node did not come up (status {runner.State.Status}, reason '{runner.State.Reason}')");
+        lock (leveled)
+        {
+            Assert.Contains(leveled, e => e.Level == LogLevel.Error && e.Message.StartsWith("[exit-node] NAT/forwarding setup failed: simulated iptables failure"));
+            Assert.Contains(leveled, e => e.Level == LogLevel.Info && e.Message.StartsWith("[exit-node] exit node up at"));
+            Assert.DoesNotContain(leveled, e => e.Message.Contains("nat on:"));
+        }
+    }
+
+    [Fact]
     public async Task Corrupt_Key_File_Disables_And_Is_Never_Overwritten()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -316,7 +344,7 @@ public class EmbeddedExitNodeTests : IDisposable
         File.WriteAllText(path, "{ not json"); // torn/corrupt credential file: refuse rather than overwrite (recreating would orphan the device record)
 
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
-            log: lines.Add, tunFactoryOverride: FakeTun);
+            log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun);
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
 
         Assert.Equal(ExitNodeStatus.Disabled, runner.State.Status);
@@ -372,7 +400,7 @@ public class EmbeddedExitNodeTests : IDisposable
 
         var server1 = MakeServer(networks, clients);
         await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server1.TcpPort, server1.UdpPort,
-            log: lines.Add, tunFactoryOverride: FakeTun);
+            log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun);
         var tcpPort = server1.TcpPort;
         var udpPort = server1.UdpPort;
         IPAddress ip1;

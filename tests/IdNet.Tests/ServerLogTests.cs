@@ -5,7 +5,7 @@ namespace IdNet.Tests;
 
 /// <summary>The server file-logging helper (plan file-logging-incident-analysis task 03): Info/Warn/Error mirror to stdout EXACTLY the
 /// message text a raw Console.WriteLine would have written — no prefix ever leaks, journald output unchanged — while entries land in the
-/// live ring AND the shared FileLogSink day file (`server-YYYYMMDD.log` under `<data>/logs`) whose lines round-trip through LogEntry's
+/// live ring AND the shared Serilog daily file log (`server-YYYYMMDD.log` under `<data>/logs`) whose lines round-trip through LogEntry's
 /// parser with their levels. Before Initialize and after Shutdown there is no sink: mirror + ring only, never a write to any directory.
 /// One class on purpose: it mutates the process-wide ServerLog state AND swaps Console.Out briefly (captured text filtered by GUID
 /// markers against foreign output), so its tests run serialized; every test resets before and after via ctor/Dispose.</summary>
@@ -126,6 +126,126 @@ public class ServerLogTests : IDisposable
 
             Assert.DoesNotContain(ParsedLines(path), e => e.Message == $"after-shutdown-{mark}"); // the closed sink wrote nothing more,
             Assert.Contains(ServerLog.Recent(), e => e.Message == $"after-shutdown-{mark}");      // but the live line is still in the ring for /api/logs.
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Console_Minimum_Info_Keeps_Debug_Off_Stdout_But_In_Ring_And_File_At_The_Default_Level()
+    {
+        Assert.Equal(LogLevel.Debug, ServerLog.MinimumLevel); // default while stabilizing: everything is kept.
+        var root = TempRoot("console-min");
+        ServerLog.Initialize(root);
+
+        var mark = Guid.NewGuid().ToString("N")[..8];
+        var capture = new StringWriter();
+        var originalOut = Console.Out;
+        try
+        {
+            Console.SetOut(capture);
+            ServerLog.Debug($"dbg-{mark}");
+            ServerLog.Info($"inf-{mark}");
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+        }
+
+        ServerLog.Shutdown();
+        try
+        {
+            var mirrored = capture.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(l => l.Contains(mark, StringComparison.Ordinal)).ToList();
+            Assert.Equal([$"inf-{mark}"], mirrored); // journald never sees debug (console minimum = max(info, debug) = info)…
+
+            Assert.Contains(ServerLog.Recent(), e => e.Message == $"dbg-{mark}" && e.Level == LogLevel.Debug); // …the ring does…
+            var path = Path.Combine(root, "logs", $"server-{DateTime.UtcNow:yyyyMMdd}.log");
+            Assert.Contains(ParsedLines(path), e => e.Message == $"dbg-{mark}" && e.Level == LogLevel.Debug);  // …and so does the file.
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Level_Switch_At_Warn_Filters_Ring_File_And_The_Console_Mirror()
+    {
+        var root = TempRoot("level");
+        ServerLog.MinimumLevel = LogLevel.Warn; // what `--log-level warn` / IDNET_LOG_LEVEL=warn sets before Initialize.
+        ServerLog.Initialize(root);
+
+        var mark = Guid.NewGuid().ToString("N")[..8];
+        var capture = new StringWriter();
+        var originalOut = Console.Out;
+        try
+        {
+            Console.SetOut(capture);
+            ServerLog.Debug($"lv-debug-{mark}");
+            ServerLog.Info($"lv-info-{mark}");
+            ServerLog.Warn($"lv-warn-{mark}");
+            ServerLog.Error($"lv-error-{mark}");
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+        }
+
+        ServerLog.Shutdown();
+        try
+        {
+            var ring = ServerLog.Recent().Where(e => e.Message.Contains(mark, StringComparison.Ordinal)).Select(e => e.Message).ToList();
+            Assert.Equal([$"lv-warn-{mark}", $"lv-error-{mark}"], ring); // below the switch: not buffered for the web ui…
+
+            var path = Path.Combine(root, "logs", $"server-{DateTime.UtcNow:yyyyMMdd}.log");
+            var file = ParsedLines(path).Where(e => e.Message.Contains(mark, StringComparison.Ordinal)).Select(e => e.Message).ToList();
+            Assert.Equal([$"lv-warn-{mark}", $"lv-error-{mark}"], file); // …and not written.
+
+            var mirrored = capture.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(l => l.Contains(mark, StringComparison.Ordinal)).ToList();
+            Assert.Equal([$"lv-warn-{mark}", $"lv-error-{mark}"], mirrored); // console minimum = max(info, warn): no info on journald either.
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Size_Cap_Keeps_The_Ring_Filling_After_The_Day_File_Is_Full()
+    {
+        var root = TempRoot("cap");
+        ServerLog.Initialize(root, sizeCapBytes: 2_000);
+
+        var mark = Guid.NewGuid().ToString("N")[..8];
+        var originalOut = Console.Out;
+        try
+        {
+            Console.SetOut(TextWriter.Null);
+            for (var i = 0; i < 200; i++)
+            {
+                ServerLog.Debug($"cap-{mark}-{i:D3}");
+            }
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+        }
+
+        ServerLog.Shutdown();
+        try
+        {
+            var ring = ServerLog.Recent().Where(e => e.Message.Contains(mark, StringComparison.Ordinal)).ToList();
+            Assert.Equal(200, ring.Count); // every line still reaches the live ring (/api/logs, UI)…
+
+            var path = Path.Combine(root, "logs", $"server-{DateTime.UtcNow:yyyyMMdd}.log");
+            var file = ParsedLines(path);
+            Assert.InRange(file.Count(e => e.Message.Contains(mark, StringComparison.Ordinal)), 1, 199); // …the file only up to the cap…
+            Assert.Single(file, e => e.Level == LogLevel.Warn && e.Message.StartsWith("log writer: daily size cap of 2000 bytes reached", StringComparison.Ordinal));
+            Assert.InRange(new FileInfo(path).Length, 2_000, 2_300); // …± one line plus the marker.
         }
         finally
         {

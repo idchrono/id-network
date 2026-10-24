@@ -46,7 +46,7 @@ public static class ApkInstaller
                 var result = new Intent(context, typeof(InstallResultReceiver));
                 var pending = PendingIntent.GetBroadcast(context, sessionId, result, PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Mutable)!;
                 session.Commit(pending.IntentSender);
-                AppLog.Add($"update: install session {sessionId} committed for {Path.GetFileName(apkPath)} — waiting for the system");
+                AppLog.Info($"update: install session {sessionId} committed for {Path.GetFileName(apkPath)} — waiting for the system");
                 UpdateFlow.ReportInstall(null);
             }
             catch (Exception ex)
@@ -76,7 +76,7 @@ public sealed class InstallResultReceiver : BroadcastReceiver
 
         var status = intent.GetIntExtra(ApkUpdate.ExtraStatus, int.MinValue);
         var message = intent.GetStringExtra(ApkUpdate.ExtraStatusMessage);
-        AppLog.Add($"update: install status {status}{(string.IsNullOrWhiteSpace(message) ? "" : $" ({message})")}");
+        AppLog.Info($"update: install status {status}{(string.IsNullOrWhiteSpace(message) ? "" : $" ({message})")}");
 
         if (status == ApkUpdate.StatusPendingUserAction)
         {
@@ -98,7 +98,7 @@ public sealed class InstallResultReceiver : BroadcastReceiver
 
         if (status == ApkUpdate.StatusFailureAborted)
         {
-            AppLog.Add("update: install cancelled by the user — Install stays available");
+            AppLog.Info("update: install cancelled by the user — Install stays available");
         }
 
         UpdateFlow.ReportInstall(ApkUpdate.DescribeInstallFailure(status, message));

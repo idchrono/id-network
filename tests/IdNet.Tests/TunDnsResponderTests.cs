@@ -83,11 +83,71 @@ public class TunDnsResponderTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(_next(request));
     }
 
-    private static TunDnsResponder Responder(Sink sink, DohClient? doh, string? pinned = null, IPAddress[]? pinnedIps = null)
+    private static TunDnsResponder Responder(Sink sink, DohClient? doh, string? pinned = null, IPAddress[]? pinnedIps = null,
+        Action<string>? diag = null)
     {
         var peers = new List<MeshPeer> { new("aa", "Alice PC", "100.64.0.10", false, "1.0") };
         var directory = new MeshDeviceDirectory(() => peers);
-        return new TunDnsResponder(directory, doh, sink.Write, pinned, pinnedIps);
+        return new TunDnsResponder(directory, doh, sink.Write, pinned, pinnedIps, diag);
+    }
+
+    /// <summary>Consumes <paramref name="queries"/> one by one and waits until the responder wrote that many answers.</summary>
+    private static void ConsumeAll(TunDnsResponder r, Sink sink, IEnumerable<byte[]> queries)
+    {
+        var expected = 0;
+        foreach (var q in queries)
+        {
+            Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 4000 + expected), q)));
+            expected++;
+        }
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (true)
+        {
+            lock (sink.All)
+            {
+                if (sink.All.Count >= expected)
+                {
+                    return;
+                }
+            }
+
+            Assert.True(DateTime.UtcNow < deadline, "the responder did not answer every query in time");
+            Thread.Sleep(10);
+        }
+    }
+
+    [Fact]
+    public void A_Query_Burst_Logs_No_Per_Query_Success_Lines()
+    {
+        // plan log-levels-serilog (task 08): successful answers (zone, DoH, pinned provider) are never logged per query.
+        var sink = new Sink();
+        var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var doh = DohClient(AnswerIp, out _);
+        using var r = Responder(sink, doh, pinned: "doh.test", pinnedIps: [IPAddress.Parse("198.51.100.53")], diag: diag.Enqueue);
+
+        ConsumeAll(r, sink, Enumerable.Range(0, 30).Select(i => (i % 3) switch
+        {
+            0 => DnsWire.BuildQuery((ushort)i, $"host{i}.example.com", DnsWire.TypeA),
+            1 => DnsWire.BuildQuery((ushort)i, i % 2 == 0 ? "alice-pc.work.idnet" : "ghost.work.idnet", DnsWire.TypeA),
+            _ => DnsWire.BuildQuery((ushort)i, "doh.test", DnsWire.TypeA),
+        }));
+
+        Assert.Empty(diag);
+    }
+
+    [Fact]
+    public void A_Failure_Burst_Logs_One_Throttled_Line()
+    {
+        var sink = new Sink();
+        var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var doh = DohClient(AnswerIp, out _, HttpStatusCode.InternalServerError);
+        using var r = Responder(sink, doh, diag: diag.Enqueue);
+
+        ConsumeAll(r, sink, Enumerable.Range(0, 20).Select(i => DnsWire.BuildQuery((ushort)i, $"host{i}.example.com", DnsWire.TypeA)));
+
+        var line = Assert.Single(diag); // 20 SERVFAILs inside one 30 s window -> one line; the rest wait for the next emission
+        Assert.Contains("SERVFAIL (DoH failed", line);
     }
 
     // ---- TunIp codec ---------------------------------------------------------------

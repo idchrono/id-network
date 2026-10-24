@@ -1,4 +1,5 @@
 using System.Text.Json;
+using IdNet.Core.Logging;
 
 namespace IdNet.Core.Coordination;
 
@@ -89,8 +90,8 @@ public sealed class NetworkStore
     /// <param name="path">Where to persist (networks.json); null keeps everything in memory (tests).</param>
     /// <param name="defaultPsk">PSK of the implicit default network (its authorization + stealth key). An existing
     /// file's default row wins over this argument for that network only.</param>
-    /// <param name="log">Startup warnings sink (created-network rows being dropped); null = silent (tests).</param>
-    public NetworkStore(string? path, byte[] defaultPsk, Action<string>? log = null)
+    /// <param name="log">Leveled startup sink — the config-drift notice (created-network rows being dropped) is Warn; null = silent (tests).</param>
+    public NetworkStore(string? path, byte[] defaultPsk, Action<LogLevel, string>? log = null)
     {
         _path = path;
         lock (_gate)
@@ -111,7 +112,7 @@ public sealed class NetworkStore
                 dropped = file.Networks.Any(r => r.Id != NetworkInfo.DefaultNetworkId); // created networks are gone as a concept: their rows (and the configs that point at them) are dead weight — dropped, warned about, never fatal
                 if (dropped)
                 {
-                    log?.Invoke($"networks file: ignored {file.Networks.Count(r => r.Id != NetworkInfo.DefaultNetworkId)} created network row(s) — this server hosts only '{NetworkInfo.DefaultNetworkId}'; affected clients need a config re-imported from the server web ui");
+                    log?.Invoke(LogLevel.Warn, $"networks file: ignored {file.Networks.Count(r => r.Id != NetworkInfo.DefaultNetworkId)} created network row(s) — this server hosts only '{NetworkInfo.DefaultNetworkId}'; affected clients need a config re-imported from the server web ui");
                 }
             }
             row.Subnet = DefaultSubnet; // the overlay range is fixed now, whatever an old file claimed

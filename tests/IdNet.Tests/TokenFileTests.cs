@@ -54,6 +54,7 @@ public class TokenFileTests : IDisposable
 
         Assert.False(File.Exists(path));
         Assert.Contains("web token file not written", AppLog.Snapshot());
+        Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith("web token file not written", StringComparison.Ordinal) && e.Level == IdNet.Core.Logging.LogLevel.Warn);
     }
 
     [Fact]
@@ -91,6 +92,7 @@ public class TokenFileTests : IDisposable
 
             Assert.True(File.Exists(path)); // the stale file survived — the failure was logged, never fatal
             Assert.Contains("stale web token file not removed", AppLog.Snapshot());
+            Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith("stale web token file not removed", StringComparison.Ordinal) && e.Level == IdNet.Core.Logging.LogLevel.Warn);
         }
         finally { File.SetAttributes(path, FileAttributes.Normal); } // the temp-dir cleanup must be able to delete it again
     }

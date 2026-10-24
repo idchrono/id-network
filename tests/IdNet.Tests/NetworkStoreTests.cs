@@ -1,4 +1,5 @@
 using IdNet.Core.Coordination;
+using IdNet.Core.Logging;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -87,23 +88,24 @@ public class NetworkStoreTests
         // An old networks.json (or a restored old backup) carries created-network rows: they are IGNORED — the
         // default row's PSK is used, nothing crashes, and the warning says how many were dropped.
         var path = TempPath();
-        var warnings = new List<string>();
+        var warnings = new List<(LogLevel Level, string Message)>();
         try
         {
             File.WriteAllText(path,
                 """{"networks":[{"id":"default","name":"Default","pskHex":"ff11","subnet":"100.64.0.0/16"},{"id":"office","name":"Office","pskHex":"aa22","subnet":"100.65.1.0/24"},{"id":"lab","name":"Lab","pskHex":"bb33","subnet":"100.65.2.0/24"}]}""");
-            var store = new NetworkStore(path, DefaultPsk, log: warnings.Add);
+            var store = new NetworkStore(path, DefaultPsk, log: (l, m) => warnings.Add((l, m)));
 
             var def = Assert.Single(new[] { store.Snapshot() });
             Assert.Equal(Convert.FromHexString("ff11"), def.Psk); // the default row's PSK is what the server uses
             Assert.Equal(NetworkStore.DefaultSubnet, def.Subnet); // the subnet is fixed now
 
-            var warning = Assert.Single(warnings);
+            var (level, warning) = Assert.Single(warnings);
+            Assert.Equal(LogLevel.Warn, level); // config drift: a degradation the server works around, not a failure
             Assert.Contains("2", warning); // how many created rows were dropped
             Assert.Contains("ignored", warning);
 
             // The cleaned file persisted: a restart does not warn again and the created rows are really gone.
-            var reloaded = new NetworkStore(path, new byte[32], log: warnings.Add);
+            var reloaded = new NetworkStore(path, new byte[32], log: (l, m) => warnings.Add((l, m)));
             Assert.Empty(warnings.Skip(1));
             Assert.Equal(Convert.FromHexString("ff11"), reloaded.Snapshot().Psk);
             Assert.DoesNotContain("\"office\"", File.ReadAllText(path));

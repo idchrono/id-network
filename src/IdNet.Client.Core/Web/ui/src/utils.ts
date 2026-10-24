@@ -542,7 +542,7 @@ export function dnsModeLineView(d: { dnsMode?: string | null; dohProvider?: stri
 // ---- logs page ------------------------------------------------------------------------------
 // AppLog lines are "HH:mm:ss.fff <message>" with no level token, so the level is a keyword guess: an error/failure
 // beats a warning, case-insensitively ("initial connect failed: …" → err, "warning: …" → warn).
-export type LogLevel = "err" | "warn" | "";
+export type LogLevel = "err" | "warn" | "debug" | ""; // "debug" only ever comes from an explicit token — the keyword heuristic never guesses it
 
 export function logLevel(line: string): LogLevel {
   if (/error|fail/i.test(line)) return "err";
@@ -566,20 +566,21 @@ export const INCIDENT_CONTEXT_LINES = 50; // n around the clicked line (the plan
 /** The store's parallel metadata for one log line: SSE frames carry both fields; legacy seed lines have neither. */
 export interface LogLineMeta {
   tsUtc?: string | null;
-  level?: "info" | "warn" | "error" | null;
+  level?: "debug" | "info" | "warn" | "error" | null;
 }
 
 /** A row of the incident view — a loaded store line (clickable when its effective level is warn/err) or fetched context. */
 export interface IncidentViewRow {
   text: string; // message for copy, whole legacy rendering otherwise
   tsUtc?: string | null;
-  explicitLevel?: "info" | "warn" | "error" | null;
+  explicitLevel?: "debug" | "info" | "warn" | "error" | null;
   incident: boolean; // clickable / counted by prev-next (fetched context rows are display-only)
 }
 
 export function effectiveLogLevel(line: string, meta?: LogLineMeta | null): LogLevel {
   if (meta?.level === "error") return "err";
   if (meta?.level === "warn") return "warn";
+  if (meta?.level === "debug") return "debug"; // dim, never an incident — even when the message says "failed"
   if (meta?.level === "info") return ""; // an explicit info token beats the keyword heuristic
   return logLevel(line);
 }

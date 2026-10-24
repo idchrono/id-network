@@ -78,7 +78,7 @@ public sealed class ProfileSettingsActivity : Activity
         var list = (_localSubnetsEdit.Text?.ToString() ?? "").Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
         var settings = ProfileStore.LoadConnectionSettings(this);
         ProfileStore.SaveConnectionSettings(this, settings with { LocalSubnets = list });
-        AppLog.Add($"local subnets: {(list.Count == 0 ? "cleared" : string.Join(", ", list))}");
+        AppLog.Info($"local subnets: {(list.Count == 0 ? "cleared" : string.Join(", ", list))}");
         Toast.MakeText(this, $"local subnets saved ({list.Count})", ToastLength.Short)?.Show();
     }
 
@@ -132,7 +132,7 @@ public sealed class ProfileSettingsActivity : Activity
         pick.SetType("*/*");
         pick.PutExtra(Intent.ExtraMimeTypes, ["application/json", "text/plain", "text/json"]);
         try { StartActivityForResult(pick, FilePickRequest); }
-        catch (Exception ex) { AppLog.Add($"file picker error: {ex}"); Toast.MakeText(this, "no file picker available", ToastLength.Long)?.Show(); }
+        catch (Exception ex) { AppLog.Error($"file picker error: {ex}"); Toast.MakeText(this, "no file picker available", ToastLength.Long)?.Show(); }
     }
 
     private void ImportFromUri(global::Android.Net.Uri uri)
@@ -145,7 +145,7 @@ public sealed class ProfileSettingsActivity : Activity
         }
         catch (Exception ex)
         {
-            AppLog.Add($"config import error: {ex}");
+            AppLog.Error($"config import error: {ex}");
             Toast.MakeText(this, "bad config file", ToastLength.Long)?.Show();
             return;
         }
@@ -153,7 +153,7 @@ public sealed class ProfileSettingsActivity : Activity
         {
             ClientConfig cfg;
             try { cfg = ClientConfig.Parse(json); }
-            catch (Exception ex) { AppLog.Add($"config import error: {ex}"); RunOnUiThread(() => Toast.MakeText(this, "bad config file", ToastLength.Long)?.Show()); return; }
+            catch (Exception ex) { AppLog.Error($"config import error: {ex}"); RunOnUiThread(() => Toast.MakeText(this, "bad config file", ToastLength.Long)?.Show()); return; }
             var imp = ProfileImport.FromConfig(this, _profiles, cfg);
             RunOnUiThread(() => ApplyImport(imp));
         });
@@ -186,7 +186,7 @@ public sealed class ProfileSettingsActivity : Activity
         }
         catch (Exception ex)
         {
-            AppLog.Add($"paste import: {ex.Message}");
+            AppLog.Error($"paste import: {ex.Message}");
             Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show();
             return;
         }
@@ -198,7 +198,7 @@ public sealed class ProfileSettingsActivity : Activity
     {
         if (imp.Error is not null)
         {
-            AppLog.Add($"import: {imp.Error}");
+            AppLog.Error($"import: {imp.Error}");
             Toast.MakeText(this, imp.Error, ToastLength.Long)?.Show();
             return;
         }

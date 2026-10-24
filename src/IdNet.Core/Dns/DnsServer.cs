@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using IdNet.Core.Coordination;
+using IdNet.Core.Logging;
 using IdNet.Core.Net;
 using System.Text;
 
@@ -356,6 +357,7 @@ public sealed class DnsServer : IAsyncDisposable
     private readonly UdpClient _udp;
     private readonly CancellationTokenSource _cts = new();
     private readonly Action<string>? _diag;
+    private readonly DiagThrottle _diagThrottle = new(); // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
     private int _started;
 
     private readonly ForwardMode _forwardMode;
@@ -493,7 +495,7 @@ public sealed class DnsServer : IAsyncDisposable
             _ = Task.Run(async () =>
             {
                 try { await HandleAsync(r).ConfigureAwait(false); }
-                catch { _diag?.Invoke("dns: failed to handle a query"); }
+                catch { _diagThrottle.Log(_diag, "dns-handle", "dns: failed to handle a query"); }
                 finally { gate.Release(); }
             });
         }
@@ -503,7 +505,7 @@ public sealed class DnsServer : IAsyncDisposable
     {
         if (!DnsWire.TryParseQuery(r.Buffer, out var id, out var name, out var qtype, out var rd))
         {
-            _diag?.Invoke($"dns: dropped malformed query from {r.RemoteEndPoint}");
+            _diagThrottle.Log(_diag, "dns-malformed", $"dns: dropped malformed query from {r.RemoteEndPoint}");
             return;
         }
         Interlocked.Increment(ref _queries);
@@ -519,7 +521,6 @@ public sealed class DnsServer : IAsyncDisposable
                 {
                     Interlocked.Increment(ref _forwarded);
                     NoteForwardedAnswer(name, forwarded); // plan exit-node-domain-rules: feed the host's IP→domain map
-                    _diag?.Invoke($"dns: {name} -> upstream ({_forwardMode})");
                     try { await _udp.SendAsync(forwarded, r.RemoteEndPoint).ConfigureAwait(false); }
                     catch (SocketException) { /* responder vanished */ }
                     return;
@@ -531,7 +532,7 @@ public sealed class DnsServer : IAsyncDisposable
                 else
                 {
                     Interlocked.Increment(ref _failed);
-                    _diag?.Invoke($"dns: {name} -> upstream failed, SERVFAIL");
+                    _diagThrottle.Log(_diag, "dns-upstream-failed", $"dns: {name} -> upstream failed, SERVFAIL");
                     reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
                 }
             }
@@ -569,7 +570,6 @@ public sealed class DnsServer : IAsyncDisposable
                 reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 0, null); // AAAA/anything else: NODATA — the overlay is IPv4
             }
 
-            _diag?.Invoke($"dns: {name} -> {(ip is null ? "NXDOMAIN" : ip)}");
         }
 
         try { await _udp.SendAsync(reply, r.RemoteEndPoint).ConfigureAwait(false); }
@@ -632,10 +632,10 @@ public sealed class DnsServer : IAsyncDisposable
                     return viaDoh;
                 }
             }
-            catch (Exception ex) { _diag?.Invoke($"dns: DoH forward failed: {ex.Message}"); }
+            catch (Exception ex) { _diagThrottle.Log(_diag, "dns-doh-forward", $"dns: DoH forward failed: {ex.Message}"); }
             // No plain upstreams anywhere since the gateway modes died (plan dns-two-mode-unification):
             // a provider failure is a SERVFAIL, never a plaintext leak.
-            _diag?.Invoke("dns: DoH failed — no plain upstreams configured, answering SERVFAIL");
+            _diagThrottle.Log(_diag, "dns-doh-servfail", "dns: DoH failed — no plain upstreams configured, answering SERVFAIL");
         }
 
         return null;

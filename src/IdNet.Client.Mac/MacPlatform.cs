@@ -168,7 +168,7 @@ public sealed class MacPlatform : IClientPlatform
         var replaceError = SelfInstall.ReplaceExecutable(stagedFile, target); // write-new + chmod 0755 + rename-over (atomic) at the install path
         if (replaceError is not null) { return Task.FromResult<string?>(replaceError); } // a non-root install gets an actionable error, never a crash
 
-        AppLog.Add($"self-update installed at {target}");
+        AppLog.Info($"self-update installed at {target}");
         var plan = PlanSelfRestart(target, SelfInstall.OwnArguments(), (DaemonActiveProbe ?? IsDaemonLoaded)(LaunchDaemonLabel));
         return Task.FromResult((RestartRunner ?? RunRestartPlan)(plan)); // the old instance exits itself as part of this — nothing must follow a successful call
     }
@@ -199,14 +199,14 @@ public sealed class MacPlatform : IClientPlatform
             catch (Exception ex) { return $"installed, but could not start the new binary ({plan.Executable}): {ex.Message} — start it manually"; }
 
             RaiseSigterm(); // our own SIGTERM handler does the graceful teardown + exit (ClientHost); the spawned child is a separate process and keeps running
-            AppLog.Add("self-update: re-exec started, shutting down this instance");
+            AppLog.Info("self-update: re-exec started, shutting down this instance");
         }
         else
         {
             try { RunTool("launchctl", KickstartCommand(plan.ServiceName!)); } // -k kills our job (SIGTERM → the graceful handler) and starts it again from the plist — which now points at the replaced binary; if we die mid-wait, launchd has already committed to the restart
             catch (Exception ex) { return $"installed, but could not restart the daemon ({plan.ServiceName}): {ex.Message}"; }
 
-            AppLog.Add($"self-update: restarting via launchctl ({KickstartCommand(plan.ServiceName!)})");
+            AppLog.Info($"self-update: restarting via launchctl ({KickstartCommand(plan.ServiceName!)})");
         }
 
         return null; // installed + restart triggered — the old instance exits itself as part of this

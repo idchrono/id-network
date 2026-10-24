@@ -68,6 +68,6 @@ public sealed class AndroidTun : ITun
         try { _output.Close(); } catch (Exception e) { Log("output close", e); }
     }
 
-    private static void Log(string what, Exception e) => Android.Util.Log.Info("idnet", $"AndroidTun.{what} threw: {e.GetType().Name}: {e.Message}");
+    private static void Log(string what, Exception e) => Android.Util.Log.Warn(AppLog.Tag, $"AndroidTun.{what} threw: {e.GetType().Name}: {e.Message}");
 
 }

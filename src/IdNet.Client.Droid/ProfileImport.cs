@@ -50,7 +50,7 @@ public sealed class ProfileImport
         };
         profiles.Add(profile);
         ProfileStore.Save(ctx, profiles, profiles.Count - 1);
-        AppLog.Add($"imported config for {host} (stealth=always, network={cfg.Network})");
+        AppLog.Info($"imported config for {host} (stealth=always, network={cfg.Network})");
         return new ProfileImport { Profile = profile, Index = profiles.Count - 1 };
     }
 }

@@ -18,7 +18,7 @@ const string Usage = """
     idnet-server — lightweight self-hosted mesh VPN, server side (Linux)
 
       idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
-                    [--data DIR] [--networks PATH] [--verbose] [--public-ip IP]
+                    [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
                     [--web [PORT]] [--web-token TOKEN]
                     [--dl [PORT]] [--dl-dir DIR]
 
@@ -38,11 +38,15 @@ const string Usage = """
         --public-ip IP         pin the server's WAN address for new client configs + join links (env
                                IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
                                regardless, but a pin always wins — the escape hatch for VPN / CGNAT / multiple egress.
-        --verbose              per-connection + UDP counter diagnostics ([diag] lines)
+        --log-level LEVEL      minimum level kept in <data>/logs + the web ui log: debug|info|warn|error (env IDNET_LOG_LEVEL;
+                               the flag wins; default debug). stdout (journald) always gets info and above only.
+        --verbose              DEPRECATED and ignored — accepted so old units/scripts still start; diagnostics are debug lines
+                               (see --log-level)
 
         Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
         (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
-         IDNET_WEB_TOKEN, IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_VERBOSE (0/1).
+         IDNET_WEB_TOKEN, IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL,
+         IDNET_VERBOSE (deprecated, ignored).
 
          Internet exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — a full mesh node
        with its own TUN that advertises the gateway role and NATs members' traffic out this host. No flag turns it
@@ -72,6 +76,7 @@ switch (args[0])
     case "--dl":
     case "--dl-dir":
     case "--public-ip":
+    case "--log-level":
     case "--verbose": return Serve(serveArgs);
     case "-h":
     case "--help": Console.WriteLine(Usage); return 0;
@@ -86,6 +91,14 @@ switch (args[0])
 // ---- serve -------------------------------------------------------------------------
 int Serve(string[] a)
 {
+    // Log level (plan log-levels-serilog): --log-level beats IDNET_LOG_LEVEL, default debug; gates <data>/logs + the ring (web ui), never
+    // the stdout mirror (constant info minimum). Resolved first so a typo fails before anything starts — exit 2 with usage, like other bad options.
+    var logLevelFlag = GetVal(a, "--log-level");
+    if (HasFlag(a, "--log-level") && logLevelFlag is null) { Console.Error.WriteLine($"error: --log-level needs {IdNetLogging.LevelTokens}\n" + Usage); return 2; }
+    var (logLevel, logLevelError) = IdNetLogging.ResolveLevel(logLevelFlag, Environment.GetEnvironmentVariable(IdNetLogging.LevelEnvVar));
+    if (logLevelError is not null) { Console.Error.WriteLine(logLevelError + "\n" + Usage); return 2; }
+    ServerLog.MinimumLevel = logLevel;
+
     // Flags win; service installs and manual runs can set IDNET_* env vars instead.
     int tcp = GetInt(a, "--tcp", EnvInt("IDNET_TCP_PORT", 7443));
     int udp = GetInt(a, "--udp", EnvInt("IDNET_UDP_PORT", 7443));
@@ -116,7 +129,7 @@ int Serve(string[] a)
     try
     {
         var networksPath = GetVal(a, "--networks") ?? Path.Combine(dataDir, "networks.json");
-        store = new NetworkStore(networksPath, psk, log: m => ServerLog.Warn(m)); // config drift ("ignored created network row(s)") is a warn — was stderr; journald merged output keeps the same text/order.
+        store = new NetworkStore(networksPath, psk, log: ServerLog.Log); // leveled: config drift ("ignored created network row(s)") arrives as Warn — journald merged output keeps the same text/order.
         network = store.Snapshot();
     }
     catch (Exception ex) { ServerLog.Shutdown(); Console.Error.WriteLine($"networks store: {ex.Message}\n" + Usage); return 2; } // flush whatever warned before the fatal config error, then keep the raw usage echo on stderr.
@@ -129,7 +142,7 @@ int Serve(string[] a)
     // In-server backups (plan container-deploy): the server snapshots its own data directory on a schedule —
     // a tar.gz of the whole dir (every network's PSK + all client records). The web UI (when up) is the
     // management surface; the same binary serves the plain deploy, so the feature is always constructed.
-    var backups = new BackupService(dataDir, log: m => ServerLog.Info(m)); // string-only channel — [backup] lifecycle + failure lines land at Info (leveling them needs a callback change in BackupService itself).
+    var backups = new BackupService(dataDir, log: ServerLog.Log); // leveled [backup] lines: created Info, failed run Error, skipped scheduled run Warn.
 
 
     using var cts = new CancellationTokenSource();
@@ -138,12 +151,13 @@ int Serve(string[] a)
     IdNet.Server.Web.WebServer? web = null;
     IdNet.Server.Web.DownloadsServer? downloads = null; // the public /downloads endpoint (plan client-auto-update) — only when enabled
 
-    var verbose = HasFlag(args, "--verbose") || IsTruthyEnv("IDNET_VERBOSE"); // per-connection + UDP counter diagnostics for debugging reachability/NAT issues
+    // --verbose / IDNET_VERBOSE are still accepted (old units/scripts keep starting) but ignored: every diag channel below is
+    // wired to ServerLog.Debug unconditionally; --log-level / IDNET_LOG_LEVEL decides whether those lines are kept.
     // The server's own WAN address (plan auto-server-address): pin (--public-ip / IDNET_PUBLIC_IP) > http echo >
     // observed client UDP source; null = the request's Host header (the pre-feature fallback, warned about in the ui).
     var pinnedIp = GetVal(a, "--public-ip") ?? Environment.GetEnvironmentVariable("IDNET_PUBLIC_IP");
     PublicAddress publicAddress;
-    try { publicAddress = PublicAddress.Create(pinnedIp, diag: verbose ? m => ServerLog.Info($"[diag] {m}") : null); }
+    try { publicAddress = PublicAddress.Create(pinnedIp, diag: ServerLog.Debug); }
     catch (ArgumentException ex) { ServerLog.Shutdown(); Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; } // flush anything queued, then keep the raw usage echo on stderr — argument-validation surface next to --help.
     publicAddress.Changed += () => ServerLog.Info($"[net] server ip: {publicAddress.Current} (source: {publicAddress.Source}) — stamped into new client configs and join links");
     publicAddress.StartRefreshLoop(cts.Token);
@@ -206,16 +220,17 @@ int Serve(string[] a)
     IdNet.Server.Proxy.ProxyService? proxy = null;  // constructed after the exit node launches; disposed before it
 
     var server = new CoordinationServer(network, tcp, udp,
-        diag: verbose ? m => ServerLog.Info($"[diag] {m}") : null, // untouched — still IDNET_VERBOSE-gated; lifecycle/fault lines moved to the always-on channel below (incident 2026-10-20)
+        diag: ServerLog.Debug, // per-connection + UDP counter diagnostics — always on at the debug level (--verbose no longer gates it); lifecycle/fault lines ride the leveled channel below (incident 2026-10-20)
         clientLookup: clients.FindByNodeId,
         persistAssignedIp: clients.SetAssignedIp,
         assignedIps: clients.GetAssignedIps(),
         endpointObserved: publicAddress.Observe,
         updateAnnouncement: updateAnnouncement,
-        log: (level, message) => // always-on connection lifecycle + fault lines — visible WITHOUT IDNET_VERBOSE; ServerLog mirrors to journal AND the daily file like every other line
+        log: (level, message) => // always-on connection lifecycle + fault lines; ServerLog mirrors to journal AND the daily file like every other line
             {
                 switch (level)
                 {
+                    case LogLevel.Debug: ServerLog.Debug(message); break;
                     case LogLevel.Info: ServerLog.Info(message); break;
                     case LogLevel.Warn: ServerLog.Warn(message); break;
                     default: ServerLog.Error(message); break; // any future level maps loudly rather than silently
@@ -273,11 +288,11 @@ int Serve(string[] a)
         // Embedded exit node (plan server-embedded-exit-node step 2.2): ALWAYS on, no flag or env gate — the server
         // itself is the mesh's internet exit, and (plan single-server-mesh-identity) its only embedded member: the SAME
         // node's overlay IP hosts the web UI's mesh listener. Lifecycle lines always visible ([exit-node] bootstrap +
-        // up/unavailable), MeshNode's diag on --verbose. NEVER fatal: a failed launch logs its disabled state and
+        // up/unavailable), MeshNode's diag at the debug level. NEVER fatal: a failed launch logs its disabled state and
         // coordination keeps running (graceful-degradation AC).
         exitNode = IdNet.Server.EmbeddedExitNode.Launch(clients, dataDir, store, server.TcpPort, server.UdpPort,
-            log: m => ServerLog.Info(m), // lifecycle lines always visible ([exit-node] bootstrap + up/unavailable) — string-only channel, so even its failure notices land at Info until the callback gains levels.
-            nodeDiag: verbose ? m => ServerLog.Info($"[diag] {m}") : null); // MeshNode's own event diag rides the same --verbose gate as every other sink
+            log: ServerLog.Log, // leveled lifecycle lines ([exit-node] up/nat Info, degradations Warn, NAT failure Error; identity bootstrap at Debug)
+            nodeDiag: ServerLog.Debug); // MeshNode's own event diag — debug, like every other diag sink
 
         // Backups (plan container-deploy): start the schedule loop under the main CTS and echo the persisted
         // settings — the web ui (when up) edits them; the loop re-reads the config every pass.
@@ -304,6 +319,7 @@ int Serve(string[] a)
             {
                 switch (level)
                 {
+                    case LogLevel.Debug: ServerLog.Debug(message); break;
                     case LogLevel.Info: ServerLog.Info(message); break;
                     case LogLevel.Warn: ServerLog.Warn(message); break;
                     default: ServerLog.Error(message); break;

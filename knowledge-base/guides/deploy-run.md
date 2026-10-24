@@ -1,10 +1,20 @@
 ---
 type: Guide
 title: Deploy and run
-description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, backups/restore, update/rollback, migrating the legacy container deploys in place.
+description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, setting the log level (IDNET_LOG_LEVEL / --log-level), backups/restore, update/rollback, migrating the legacy container deploys in place.
 tags: [deployment, operations, guide, systemd, sudo]
 status: stable
-{ by: agent/opencode, at: 2026-10-17T16:39:57Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
+sources:
+  - id: logging-engine
+    resource: src/IdNet.Core/Logging/IdNetLogging.cs
+    title: IDNET_LOG_LEVEL, default debug, console minimum max(info, level), flag-over-env resolution
+  - id: server-program
+    resource: src/IdNet.Server/Program.cs
+    title: server --log-level / IDNET_LOG_LEVEL; --verbose / IDNET_VERBOSE deprecated and ignored
+  - id: client-cli
+    resource: src/IdNet.Client.Core/Cli/CliOptions.cs
+    title: desktop client --log-level / IDNET_LOG_LEVEL
 ---
 
 # Deploy and run
@@ -89,8 +99,8 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   start (install-only — never removed on shutdown).
 - **VPS sizing**: exit traffic transits the server TWICE (public in → relay → loopback data-link out) with an extra
   encrypt/decrypt per frame versus a remote gateway. Public-NIC bandwidth is unchanged either way, but CPU per frame
-  roughly doubles — and the exit is always on. Size CPU (not just bandwidth) accordingly; `--verbose`'s per-minute
-  counters and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
+  roughly doubles — and the exit is always on. Size CPU (not just bandwidth) accordingly; the per-minute stats counters
+  (debug lines in `<data>/logs` and the admin Logs tab while the [log level](#log-level) is `debug`) and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
   show whether the exit is up.
 
 - The **server address** stamped into new configs and join links is auto-detected (IP-echo, then the observed
@@ -221,6 +231,30 @@ Likewise, **containerization is removed**: `Dockerfile` / `Dockerfile.server`, `
 install migrate in place — server via section 2's migration note; client by re-running
 `install-service-linux.sh desktop` (see below; the consumer role deploy uses `deploy-client-node.sh`), which replaces the legacy `idnet-client.service`, moves its state from
 `/var/lib/idnet-client` to `/root/.config/idnet` and reuses `/etc/idnet/client.json`.
+
+## Log level
+
+Every node keeps `debug | info | warn | error` lines; the configured level is the minimum written to its day files,
+ring and web UI Logs view ([file logging](../features/logging/file-logging.md#levels)). Resolution: `--log-level LEVEL`
+flag, else env **`IDNET_LOG_LEVEL`**, else the code default **`debug`**. An invalid value refuses to start (usage
+error, exit 2). The stdout/stderr mirror — what journald sees — never carries debug (minimum `info`, or the configured
+level if higher), so read debug lines from the files or the Logs UIs.
+
+**Current stage: stabilization / trial operation.** The default `debug` is deliberate — every node writes the full
+diagnostic trail without any setting. **At the end of trial operation** (operator decision) switch deployed nodes to
+`info` by setting `IDNET_LOG_LEVEL=info` and restarting them — no rebuild, no redeploy. A later release will flip the
+code default to `info` (separate future task); nodes that already set the env are unaffected by it.
+
+| node | how to set the level |
+|---|---|
+| server (systemd) | drop-in so re-deploys keep it: `sudo systemctl edit idnet-server` → `[Service]` / `Environment=IDNET_LOG_LEVEL=info`, then `sudo systemctl restart idnet-server` (or add `--log-level info` to `ExecStart` for a manual run) |
+| Linux desktop client (systemd) | same drop-in on `idnet-client-linux`: `Environment=IDNET_LOG_LEVEL=info`; foreground runs: `--log-level info` or the env |
+| macOS client | `--log-level info` on the command line, or `IDNET_LOG_LEVEL` in the environment of the process (e.g. the LaunchDaemon's `EnvironmentVariables`) |
+| Windows service | add `"--log-level","info"` to the generated `service-args.json` beside the exe (re-running the installer regenerates the file, dropping the edit), or set the service's own environment: `reg add HKLM\SYSTEM\CurrentControlSet\Services\idnet-client-win /v Environment /t REG_MULTI_SZ /d IDNET_LOG_LEVEL=info`; restart the service |
+| Android | not configurable — changes only with a release that ships a different default |
+
+**`IDNET_VERBOSE` / `--verbose` are deprecated and ignored**: still accepted so old units start, but they no longer
+change anything — diagnostics follow the log level. Remove them from units at the next touch.
 
 ## Notes & troubleshooting
 

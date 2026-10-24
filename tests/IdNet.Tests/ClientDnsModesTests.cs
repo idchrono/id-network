@@ -331,6 +331,7 @@ public sealed class ClientDnsModesTests
             Assert.False(st.RedirectInstalled);
             Assert.Equal(0, platform.Count("dns-redirect"));
             Assert.Contains("exit-rules inert: DNS observation not running (DNS mode 'system'", AppLog.Snapshot());
+            Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith("exit-rules inert: DNS observation not running (DNS mode 'system'", StringComparison.Ordinal) && e.Level == IdNet.Core.Logging.LogLevel.Warn);
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
@@ -405,6 +406,7 @@ public sealed class ClientDnsModesTests
             var log = AppLog.Snapshot();
             Assert.Contains("falls back to system DNS", log);
             Assert.Contains("reconnect to retry direct-doh", log);
+            Assert.Contains(AppLog.Entries(), e => e.Message.Contains("falls back to system DNS") && e.Level == IdNet.Core.Logging.LogLevel.Warn); // a DNS fallback is a degradation, the tunnel continues
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }

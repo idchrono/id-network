@@ -108,14 +108,14 @@ public static class ServiceRuntime
     {
         var args = ServiceArgs.Load(ArgsPath());
         Report(ServiceRunning, ServiceAcceptStop | ServiceAcceptShutdown | ServiceAcceptPreshutdown);
-        _ = Task.Run(async () => // [diag] the SCM-delivery probe: the reports channel is proven to work at start — this keeps re-asserting RUNNING+accepts every minute, both refreshing the SCM's accepted-controls record and marking the report channel alive mid-life
+        _ = Task.Run(async () => // debug: the SCM-delivery probe: the reports channel is proven to work at start — this keeps re-asserting RUNNING+accepts every minute, both refreshing the SCM's accepted-controls record and marking the report channel alive mid-life
         {
             while (true)
             {
                 try { await Task.Delay(TimeSpan.FromSeconds(60), StopCts.Token); }
                 catch (OperationCanceledException) { return; }
                 Report(ServiceRunning, ServiceAcceptStop | ServiceAcceptShutdown | ServiceAcceptPreshutdown);
-                AppLog.Add("[diag] status re-report sent (RUNNING, stop/shutdown/preshutdown accepted)");
+                AppLog.Debug("status re-report sent (RUNNING, stop/shutdown/preshutdown accepted)");
             }
         });
         return await ClientHost.RunAsync(args, new ClientHostOptions(WinPlatform.ServiceName, usage, new WinPlatform())
@@ -130,14 +130,14 @@ public static class ServiceRuntime
         if (handle == IntPtr.Zero)
         {
             var error = Marshal.GetLastWin32Error();
-            AppLog.Add($"--service: registering with the SCM failed (Win32 error {error})");
+            AppLog.Error($"--service: registering with the SCM failed (Win32 error {error})");
             Console.Error.WriteLine($"--service: registering with the SCM failed (Win32 error {error})");
             _exitCode = 1;
             return; // no status handle → nothing can be reported to the SCM; the process ends nonzero
         }
 
         lock (StatusGate) { _statusHandle = handle; }
-        AppLog.Add($"--service: control handler registered (handle {handle})"); // the delivery investigation needs to know the registration itself took
+        AppLog.Info($"--service: control handler registered (handle {handle})"); // the delivery investigation needs to know the registration itself took
 
         // START_PENDING while the payload comes up, with STOP/PRESHUTDOWN/SHUTDOWN accepted from the very start so a
         // stop during startup cancels the payload instead of timing out (checkpoint/waitHint per the plan).
@@ -151,12 +151,12 @@ public static class ServiceRuntime
         {
             // A payload failure (unusable service-args.json, engine crash, …) is a REAL failure: log it (the web log
             // tail + stderr) and report STOPPED nonzero so the SCM's recovery actions count it (intended).
-            AppLog.Add($"--service: {ex.Message}");
+            AppLog.Error($"--service: {ex.Message}");
             Console.Error.WriteLine($"--service: {ex.Message}");
             _exitCode = 1;
         }
 
-        AppLog.Add($"--service: payload completed (exit {_exitCode})"); // the second fact of any stop investigation (after the control-arrival line): did the payload EVER unwind
+        AppLog.Info($"--service: payload completed (exit {_exitCode})"); // the second fact of any stop investigation (after the control-arrival line): did the payload EVER unwind
         DisarmWatchdog(); // plan windows-service-self-update-restart: the payload completed — the FailFast fallback is no longer wanted (the STOPPED report is next)
 
         // plan windows-service-self-update-restart: a self-requested restart wins over the payload's own verdict —
@@ -192,18 +192,18 @@ public static class ServiceRuntime
                 // The arrival log goes FIRST, before anything that could block: the live 2026-10-18 capture showed
                 // SCM stops that never produced a single in-process line — knowing whether the control ARRIVED at
                 // all is the first fact any stop investigation needs.
-                AppLog.Add($"--service: SCM stop control received (type {control})");
+                AppLog.Info($"--service: SCM stop control received (type {control})");
                 ArmWatchdog(WatchdogTimeout);
                 StopCts.Cancel(); // the registered Shutdown() callback runs inline on this thread — its "shutting down…" log line is the confirmation it started
                 return NoError;
 
             case ServiceControlInterrogate:
-                AppLog.Add("--service: SCM interrogate received"); // the no-rights probe: `sc control <name> interrogate` needs no admin and proves whether ANY control reaches this handler
+                AppLog.Info("--service: SCM interrogate received"); // the no-rights probe: `sc control <name> interrogate` needs no admin and proves whether ANY control reaches this handler
                 lock (StatusGate) { SetServiceStatus(_statusHandle, ref _status); } // just re-report the current status
                 return NoError;
 
             default:
-                AppLog.Add($"--service: unexpected SCM control {control} (ignored)"); // rare — but if the SCM ever sends one we were not told about, the log must say so
+                AppLog.Warn($"--service: unexpected SCM control {control} (ignored)"); // rare — but if the SCM ever sends one we were not told about, the log must say so
                 return ErrorCallNotImplemented;
         }
     }
@@ -342,7 +342,7 @@ public static class ServiceRuntime
         }
 
         var message = $"--service: the teardown exceeded {WatchdogTimeoutSeconds}s — failing fast so the SCM's recovery actions restart the service";
-        AppLog.Add(message);
+        AppLog.Error(message);
         Console.Error.WriteLine(message);
         Environment.FailFast(message);
     }
@@ -380,7 +380,7 @@ public static class ServiceRuntime
             _status.WaitHint = waitHint;
             if (!SetServiceStatus(_statusHandle, ref _status))
             {
-                AppLog.Add($"--service: SetServiceStatus({currentState}) failed (Win32 error {Marshal.GetLastWin32Error()})");
+                AppLog.Warn($"--service: SetServiceStatus({currentState}) failed (Win32 error {Marshal.GetLastWin32Error()})");
             }
         }
     }

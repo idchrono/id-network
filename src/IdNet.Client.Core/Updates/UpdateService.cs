@@ -163,7 +163,7 @@ public sealed class UpdateService
                     _available = new Available(announcement.Version, sha256, BuildDownloadUrl(announcement.BaseUrl, announcement.Version, rid!));
                     _error = null;
                     _stagedFile = null;
-                    AppLog.Add($"update available: v{announcement.Version} (this client is v{CurrentVersion})");
+                    AppLog.Info($"update available: v{announcement.Version} (this client is v{CurrentVersion})");
                     offerLive = true;
                 }
 
@@ -210,7 +210,7 @@ public sealed class UpdateService
         try
         {
             var offer = Update;
-            AppLog.Add($"update(auto): applying v{offer?.Version} — download started from {offer?.Url}"); // step 1: the run begins (bytes/hash-ok are logged by DownloadAsync itself)
+            AppLog.Info($"update(auto): applying v{offer?.Version} — download started from {offer?.Url}"); // step 1: the run begins (bytes/hash-ok are logged by DownloadAsync itself)
 
             var staged = await DownloadAsync().ConfigureAwait(false); // streams + verifies against the ANNOUNCEMENT hash; a mismatch aborts, deletes the temp file and sets Error with the reason already logged
             if (staged is null)
@@ -225,7 +225,7 @@ public sealed class UpdateService
                 return;
             }
 
-            AppLog.Add($"update(auto): installing over {SelfInstall.CurrentExecutablePath() ?? "<unknown executable>"} via the platform installer"); // step 3: install target — the runner inside each platform logs its exact restart command as it triggers it
+            AppLog.Info($"update(auto): installing over {SelfInstall.CurrentExecutablePath() ?? "<unknown executable>"} via the platform installer"); // step 3: install target — the runner inside each platform logs its exact restart command as it triggers it
             var err = await installer(staged).ConfigureAwait(false);   // null = installed + restart triggered (the service manager / re-exec brings the new binary up; in tests a recorder stands in and nothing exits)
             if (err is not null)
             {
@@ -233,7 +233,7 @@ public sealed class UpdateService
                 return;
             }
 
-            AppLog.Add($"update(auto): installed v{Update?.Version} — restart triggered, this instance hands over to the new binary now"); // success normally never returns here in production: the process is on its way out via service manager / re-exec
+            AppLog.Info($"update(auto): installed v{Update?.Version} — restart triggered, this instance hands over to the new binary now"); // success normally never returns here in production: the process is on its way out via service manager / re-exec
         }
         catch (Exception e) // an unattended run must NEVER take the tunnel down with it — log and settle into Error state instead
         {
@@ -294,7 +294,7 @@ public sealed class UpdateService
         _status = Status.Error;
         _error = message;
         _stagedFile = null; // a failed run leaves nothing usable on disk
-        AppLog.Add($"update: {message}");
+        AppLog.Error($"update: {message}");
         return !before.Equals(SnapshotLocked()); // the same error twice in a row is silent — only new content notifies (plan update-push-on-publish task 03)
     }
 
@@ -382,7 +382,7 @@ public sealed class UpdateService
 
                 if (recovered) { StateChanged?.Invoke(); } // outside _gate: the SSE "update" frame carries the cleared state
 
-                AppLog.Add($"update: downloaded + hash-verified v{target.Version} ({total:N0} bytes, sha256 ok) -> staged at {tempPath}");
+                AppLog.Info($"update: downloaded + hash-verified v{target.Version} ({total:N0} bytes, sha256 ok) -> staged at {tempPath}");
                 succeeded = true;
                 return tempPath;
             }

@@ -104,6 +104,45 @@ public class MeshStatsTests
         Assert.Equal(1, b.GetTrafficStats().DropNoExit);
     }
 
+    /// <summary>Plan log-levels-serilog (task 08): drops are counted, never logged per packet — a burst toward a vanished overlay IP
+    /// and toward the internet with no exit node leaves no diag line naming the destination, and the minute `stats:` heartbeat
+    /// carries the drop counters instead.</summary>
+    [Fact]
+    public async Task A_Drop_Burst_Logs_No_Per_Packet_Line_And_Shows_In_The_Stats_Heartbeat()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var diagA = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var diagB = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+        await using var a = fx.Node(tunA, with: o => o with { Diag = diagA.Enqueue }); // split mode
+        await using var b = fx.Node(tunB, with: o => o with { FullTunnel = true, Diag = diagB.Enqueue }); // full tunnel, no exit in the mesh
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+
+        const int Burst = 50;
+        for (var i = 0; i < Burst; i++)
+        {
+            obsA.Write(FakeIpv4(IPAddress.Parse("100.64.99.99"), "x", src: a.OverlayIp)); // no such peer
+            obsB.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "x", src: b.OverlayIp)); // no exit node
+        }
+
+        await WaitUntilAsync(() => a.GetTrafficStats().DropNoPeer >= Burst && b.GetTrafficStats().DropNoExit >= Burst, 5_000);
+
+        Assert.Equal(Burst, a.GetTrafficStats().DropNoPeer);
+        Assert.Equal(Burst, b.GetTrafficStats().DropNoExit);
+        Assert.DoesNotContain(diagA, l => l.Contains("100.64.99.99") || l.StartsWith("tun: drop", StringComparison.Ordinal));
+        Assert.DoesNotContain(diagB, l => l.Contains("8.8.8.8") || l.StartsWith("tun: drop", StringComparison.Ordinal));
+
+        var statsA = a.FormatStatsHeartbeat(tcp: false);
+        Assert.StartsWith("stats: udp tx=", statsA);
+        Assert.Contains($"drops no-peer={Burst} no-exit=0 auth-failed=0 spoofed=0 data-link=0", statsA);
+        Assert.Contains($"no-exit={Burst}", b.FormatStatsHeartbeat(tcp: false));
+        Assert.Contains(", link tx=", a.FormatStatsHeartbeat(tcp: true)); // the tcp transport adds the data-link part; drops stay in one place
+    }
+
     /// <summary>Regression: an empty-Data keepalive probe must not be answered with another probe. An echo is itself
     /// a probe, so two answering nodes bounced empty frames at line rate forever (megabytes per second on a perfectly
     /// idle mesh). Liveness is maintained by each node's own sweep probing on its own cadence instead.</summary>

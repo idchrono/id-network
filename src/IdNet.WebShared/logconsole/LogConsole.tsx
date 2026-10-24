@@ -311,7 +311,7 @@ export default function LogConsole(props: LogConsoleProps) {
     if (pos < message.length) out.push(message.slice(pos));
     return out;
   };
-  const rowClass = (e: WireLogEntry): string => e.level === "warn" || e.level === "error" ? `log-console-row lr-${e.level}` : "log-console-row";
+  const rowClass = (e: WireLogEntry): string => e.level === "debug" || e.level === "warn" || e.level === "error" ? `log-console-row lr-${e.level}` : "log-console-row";
 
   const shownMatches = matchIndex !== null && matchIndex < matchInfo.total ? matchIndex + 1 : 0;
   const visible = entries.slice(start, end);
@@ -395,7 +395,7 @@ export default function LogConsole(props: LogConsoleProps) {
           <p className="lc-ctx-head">{detail.ctxErr || (detail.lines === null ? `fetching ±${CONTEXT_LINES} context lines…` : `±${CONTEXT_LINES} context lines around ${detail.entry.tsUtc ?? "?"}`)}</p>
           {(detail.lines ?? []).map((e, i) => (
             // key on position: a context slice may legitimately contain identical repeated lines
-            <div key={`${String(e.tsUtc)}|${i}`} className={`lc-ctx-row${e.level === "warn" || e.level === "error" ? ` lr-${e.level}` : ""}${entryKey(e) === detail.key ? " lc-ctx-current" : ""}`}>
+            <div key={`${String(e.tsUtc)}|${i}`} className={`lc-ctx-row${e.level === "debug" || e.level === "warn" || e.level === "error" ? ` lr-${e.level}` : ""}${entryKey(e) === detail.key ? " lc-ctx-current" : ""}`}>
               {`${e.tsUtc ?? ""} ${e.level && e.level !== "info" ? `[${e.level}] ` : ""}${e.message}`}
             </div>
           ))}

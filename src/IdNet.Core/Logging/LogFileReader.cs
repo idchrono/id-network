@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace IdNet.Core.Logging;
 
-/// <summary>Static query reader over the day files written by <see cref="FileLogSink"/>: filters `<dir>/<prefix>-YYYYMMDD.log` by an
+/// <summary>Static query reader over the day files written by <see cref="UtcDailyFileSink"/> (via <see cref="IdNetLogging"/>): filters `<dir>/<prefix>-YYYYMMDD.log` by an
 /// optional inclusive UTC from/to window, a level floor and/or exact level, and an ordinal (case-sensitive) substring match. Only files
 /// whose date intersects the requested window are opened when `fromUtc`/`toUtc` are present; corrupt lines are skipped silently and a
 /// missing directory yields an empty result rather than throwing — incident tooling must stay usable over half-written or damaged logs.</summary>
@@ -57,7 +57,7 @@ public static class LogFileReader
         {
             foreach (var path in Directory.GetFiles(directory, $"{prefix}-*.log"))
             {
-                if (!FileLogSink.TryParseDayFromFileName(Path.GetFileName(path), prefix, out var day)
+                if (!UtcDailyFileSink.TryParseDayFromFileName(Path.GetFileName(path), prefix, out var day)
                     || (fromInstant.HasValue && day < fromInstant.Value.Date)
                     || (toInstant.HasValue && day > toInstant.Value.Date))
                 {
@@ -79,7 +79,7 @@ public static class LogFileReader
             var path = Path.Combine(directory, $"{prefix}-{day:yyyyMMdd}.log");
             try
             {
-                foreach (var line in File.ReadLines(path))
+                foreach (var line in ReadLiveLines(path))
                 {
                     if (!LogEntry.TryParse(line, out var entry) || !Matches(entry!, fromInstant, toInstant, minLevel, exactLevel, contains))
                     {
@@ -130,7 +130,7 @@ public static class LogFileReader
         {
             foreach (var path in Directory.GetFiles(directory, $"{prefix}-*.log"))
             {
-                if (!FileLogSink.TryParseDayFromFileName(Path.GetFileName(path), prefix, out var day)
+                if (!UtcDailyFileSink.TryParseDayFromFileName(Path.GetFileName(path), prefix, out var day)
                     || (fromInstant.HasValue && day < fromInstant.Value.Date)
                     || (toInstant.HasValue && day > toInstant.Value.Date))
                 {
@@ -187,7 +187,7 @@ public static class LogFileReader
 
     private static IEnumerable<LogEntry> ReadDayFiltered(string path, DateTime? fromInstant, DateTime? toInstant)
     {
-        foreach (var line in File.ReadLines(path))
+        foreach (var line in ReadLiveLines(path))
         {
             if (!LogEntry.TryParse(line, out var entry))
             {
@@ -321,7 +321,7 @@ public static class LogFileReader
         {
             foreach (var path in Directory.GetFiles(directory, $"{prefix}-*.log"))
             {
-                if (!FileLogSink.TryParseDayFromFileName(Path.GetFileName(path), prefix, out var day)
+                if (!UtcDailyFileSink.TryParseDayFromFileName(Path.GetFileName(path), prefix, out var day)
                     || (fromInstant.HasValue && day < fromInstant.Value.Date)
                     || (toInstant.HasValue && day > toInstant.Value.Date))
                 {
@@ -360,7 +360,7 @@ public static class LogFileReader
             var path = Path.Combine(directory, $"{prefix}-{dayKey}.log");
             try
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var stream = OpenLive(path);
                 long hi = upperBound < 0 ? stream.Length : Math.Min(upperBound, stream.Length); // clamp defensively against truncation.
                 var carry = Array.Empty<byte>(); // physically [hi, hi + carry.Length): tail half of one line that starts below `hi`.
 
@@ -469,7 +469,7 @@ public static class LogFileReader
             var textEnd = terminated ? pos - 1 : pos; // drop the '\n' delimiter…
             if (textEnd > 0 && view[textEnd - 1] == '\r')
             {
-                textEnd--; // …and a CR before it (tolerate CRLF files even though FileLogSink writes LF on Linux).
+                textEnd--; // …and a CR before it (tolerate CRLF files even though the engine writes LF on Linux).
             }
 
             var nl = LastIndexOfNewline(view, textEnd); // start boundary: terminator of the NEXT-older line.
@@ -594,6 +594,22 @@ public static class LogFileReader
 
         dayKey = parts[0];
         return true;
+    }
+
+    /// <summary>Opens a day file for reading while the engine may still hold it open for appending: Windows refuses a
+    /// `FileShare.Read` reader once a writer owns the handle (the live file then read as empty), so readers share ReadWrite +
+    /// Delete (retention may prune the file underneath a long scan).</summary>
+    private static FileStream OpenLive(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+    /// <summary>`File.ReadLines` with the live-file share mode of <see cref="OpenLive"/> (UTF-8, BOM-tolerant, lazy).</summary>
+    private static IEnumerable<string> ReadLiveLines(string path)
+    {
+        using var reader = new StreamReader(OpenLive(path), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        while (reader.ReadLine() is { } line)
+        {
+            yield return line;
+        }
     }
 }
 

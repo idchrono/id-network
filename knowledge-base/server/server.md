@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP — the server's ONE embedded mesh node), and data-dir backups.
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
 sources:
   - id: embedded-exit-node
     resource: src/IdNet.Server/EmbeddedExitNode.cs
@@ -15,6 +15,9 @@ sources:
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
     title: WebServer.StartMeshListener — the mesh admin listener
+  - id: serverlog
+    resource: src/IdNet.Server/Logging/ServerLog.cs
+    title: ServerLog — Debug/Info/Warn/Error, stdout mirror info+, ring + <data>/logs day files (Serilog engine)
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -61,6 +64,17 @@ the join route serves its bytes verbatim after the dead-link 404 check (the page
 `location.pathname`), and the downloads index is a static shell that renders live `/downloads/manifest.json` in the
 browser. **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — dotnet builds never
 invoke Node, so commit the regenerated files together with any `Web/ui` change or binaries keep shipping the old UI.
+
+## Logging
+
+`ServerLog` writes `debug | info | warn | error` lines to a 500-entry ring (the admin Logs tab, `GET /api/logs`) and
+`<data>/logs/server-YYYYMMDD.log` (UTC dates, 7-day retention, 256 MiB daily cap), mirroring info and above to stdout
+(journald). `--log-level LEVEL` / env `IDNET_LOG_LEVEL` sets the minimum kept (default `debug` during trial operation;
+an invalid value exits 2 before the data dir is touched). Every diag channel — CoordinationServer telemetry (presence
+evictions, data-link refusals, the minute `dropped=` stats), public-address detection, the embedded exit node's
+bootstrap — goes to `ServerLog.Debug` unconditionally, so it is in the files and the Logs tab but never in the journal.
+`--verbose` / `IDNET_VERBOSE` are deprecated and ignored. Details: [file logging](../features/logging/file-logging.md),
+level switch procedure: [deploy-run](../guides/deploy-run.md#log-level).
 
 ## Embedded exit node (`EmbeddedExitNode`)
 

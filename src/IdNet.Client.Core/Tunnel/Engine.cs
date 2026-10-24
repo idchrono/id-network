@@ -284,8 +284,8 @@ public sealed class Engine
             return; // idle, or a teardown already owns this session — nothing live to re-apply on
         }
 
-        AppLog.Add("exit routing: settings changed mid-session — re-applying local DNS plumbing");
-        _ = Task.Run(() => { try { EnsureLocalDns(s); if (s.LocalExit is { } le) { le.Apply(); FireStateChanged(); /* plan local-exit-node: the default may have crossed the local boundary — report the new active gateway once applied */ } } catch (Exception e) { AppLog.Add($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
+        AppLog.Info("exit routing: settings changed mid-session — re-applying local DNS plumbing");
+        _ = Task.Run(() => { try { EnsureLocalDns(s); if (s.LocalExit is { } le) { le.Apply(); FireStateChanged(); /* plan local-exit-node: the default may have crossed the local boundary — report the new active gateway once applied */ } } catch (Exception e) { AppLog.Warn($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
     }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
@@ -497,10 +497,10 @@ public sealed class Engine
 
         // Plan rules-override-gateway-pick: the pick is the fallback for traffic NO rule matches — matched domains follow their rule whatever is selected (MeshNode's RuleGatewaysFor + the router's per-IP routes); a real pick replaces the policy default, "local" and auto-pick leave it in charge. Either way the effective default may have flipped — re-derive per-destination routes on a worker thread so route commands never block this call.
         s.Node.SetPreferredGateway(nodeIdHex, notifyServer: !isLocal);
-        AppLog.Add(isLocal ? "gateway: local exit node selected (this machine's own internet)" : nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: selected exit-node {nodeIdHex}");
+        AppLog.Info(isLocal ? "gateway: local exit node selected (this machine's own internet)" : nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: selected exit-node {nodeIdHex}");
         if (s.LocalExit is { } le)
         {
-            _ = Task.Run(() => { try { le.Apply(); FireStateChanged(); /* plan local-exit-node: the mode may have just flipped — push a fresh frame so the UI reports the new active gateway once the kernel has switched */ } catch (Exception e) { AppLog.Add($"local-exit: could not re-apply after the gateway change: {e.Message} — the next observation retry will pick it up"); } });
+            _ = Task.Run(() => { try { le.Apply(); FireStateChanged(); /* plan local-exit-node: the mode may have just flipped — push a fresh frame so the UI reports the new active gateway once the kernel has switched */ } catch (Exception e) { AppLog.Warn($"local-exit: could not re-apply after the gateway change: {e.Message} — the next observation retry will pick it up"); } });
         }
 
         FireStateChanged();
@@ -572,11 +572,11 @@ public sealed class Engine
                     throw new Exception("no IPv4 address");
                 }
 
-                AppLog.Add($"dns: {dnsMode.ToWire()} — DoH provider {host} pinned to {string.Join(", ", dohPins)} (resolved before the tunnel exists; never re-resolved through the local resolver)");
+                AppLog.Info($"dns: {dnsMode.ToWire()} — DoH provider {host} pinned to {string.Join(", ", dohPins)} (resolved before the tunnel exists; never re-resolved through the local resolver)");
             }
             catch (Exception ex)
             {
-                AppLog.Add($"dns: could not pre-resolve the DoH provider {host} ({ex.Message}) — this session falls back to system DNS (names resolve as ordinary tunnel traffic); reconnect to retry {dnsMode.ToWire()}");
+                AppLog.Warn($"dns: could not pre-resolve the DoH provider {host} ({ex.Message}) — this session falls back to system DNS (names resolve as ordinary tunnel traffic); reconnect to retry {dnsMode.ToWire()}");
                 dnsMode = ClientDnsMode.System; dohUrl = null; dohPins = null;
             }
         }
@@ -609,7 +609,7 @@ public sealed class Engine
                 LanSubnets: p.AdvertisedLanSubnets, // plan exit-node-lan-access: advertised in Register only while AdvertiseGateway is on (the node gates it)
                                                     // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
                 FullTunnel: !p.ExitNode && !p.MeshOnly, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves, and mesh-only (plan mesh-only-mode): the node then skips the SO_MARK loop-avoidance, and direct sends bypass the TUN — peers stay reachable purely through the interface's overlay-subnet route. No Stealth option passed: sealing is unconditional (MeshNode.Options default), plan control-channel-stealth-always-on.
-                Diag: m => AppLog.Add($"[diag] {m}"),
+                Diag: m => AppLog.Debug(m),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
                 Access: Access, // per-peer access rules (plan mesh-inter-device-access); null = allow all
@@ -653,7 +653,7 @@ public sealed class Engine
             }
             State = TunnelState.Connecting;
             Status = $"connecting to {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})…";
-            AppLog.Add($"connect: profile '{p.ProfileLabel}' -> {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})" +
+            AppLog.Info($"connect: profile '{p.ProfileLabel}' -> {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})" +
                 // Plan mesh-only-mode: the mesh-only token replaces "full tunnel" AND the dns token reports the EFFECTIVE
                 // resolver shape (zone-only — system DNS is never touched), not the stored mode this session ignores.
                 (p.MeshOnly ? " · mesh only · dns zone-only" : !p.ExitNode ? $" · full tunnel · dns {dnsMode.ToWire()}" : "") + " · stealth" + // sealed unconditionally (plan control-channel-stealth-always-on) — the token is now a constant of every desktop session line
@@ -724,19 +724,19 @@ public sealed class Engine
 
     private void ForwardPresence(MeshPresence p)
     {
-        AppLog.Add(p.Joined ? $"[mesh] + {p.Name} joined  ({p.OverlayIp})" : $"[mesh] - {p.Name} left");
+        AppLog.Info(p.Joined ? $"[mesh] + {p.Name} joined  ({p.OverlayIp})" : $"[mesh] - {p.Name} left");
         PresenceChanged?.Invoke(p);
     }
 
     private void ForwardLinkLost(ControlLinkLost d)
     {
-        AppLog.Add($"control link lost ({d.Reason}: {d.Detail}) after {d.LinkUptime:hh\\:mm\\:ss} — reconnecting (attempt #{d.ReconnectAttempt})");
+        AppLog.Warn($"control link lost ({d.Reason}: {d.Detail}) after {d.LinkUptime:hh\\:mm\\:ss} — reconnecting (attempt #{d.ReconnectAttempt})");
         LinkLost?.Invoke(d);
     }
 
     private void ForwardLinkRestored(ControlLinkRestored d)
     {
-        AppLog.Add($"control link restored after {d.Downtime.TotalSeconds:0.#}s down");
+        AppLog.Info($"control link restored after {d.Downtime.TotalSeconds:0.#}s down");
         LinkRestored?.Invoke(d);
     }
 
@@ -759,7 +759,7 @@ public sealed class Engine
             return;
         }
 
-        _ = Task.Run(() => { try { le.Apply(); FireStateChanged(); /* plan local-exit-node: LAN destinations may now follow a different gateway — push a fresh frame once applied */ } catch (Exception e) { AppLog.Add($"local-exit: could not re-apply after an advertised-subnet change: {e.Message} — the next observation retry will pick it up"); } });
+        _ = Task.Run(() => { try { le.Apply(); FireStateChanged(); /* plan local-exit-node: LAN destinations may now follow a different gateway — push a fresh frame once applied */ } catch (Exception e) { AppLog.Warn($"local-exit: could not re-apply after an advertised-subnet change: {e.Message} — the next observation retry will pick it up"); } });
     }
 
     /// <summary>The registration's artifact announcement changed on this node (plan client-auto-update): forward it to the host app. No-op when the node no longer owns a session.</summary>
@@ -776,7 +776,7 @@ public sealed class Engine
             return; // the node no longer owns a session — same guard as the DNS policy handler
         }
 
-        AppLog.Add(announcement is null ? "update: the server publishes no client artifacts" : $"update announcement from the server: v{announcement.Version} ({announcement.Artifacts.Count} artifact(s))");
+        AppLog.Info(announcement is null ? "update: the server publishes no client artifacts" : $"update announcement from the server: v{announcement.Version} ({announcement.Artifacts.Count} artifact(s))");
         UpdateChanged?.Invoke(announcement);
     }
 
@@ -893,7 +893,7 @@ public sealed class Engine
                     s.DnsBindReuse = selection.ReuseAddress;
                     if (selection.IsMarkerAlias)
                     {
-                        AppLog.Add($"dns: loopback :{dnsPort} is held by another service — the resolver took the marker alias {selection.Address}:{dnsPort} (system DNS will point at it; teardown removes the alias)");
+                        AppLog.Info($"dns: loopback :{dnsPort} is held by another service — the resolver took the marker alias {selection.Address}:{dnsPort} (system DNS will point at it; teardown removes the alias)");
                     }
                 }
 
@@ -908,26 +908,26 @@ public sealed class Engine
                     // Plan dns-two-mode-unification: foreign names over DoH to the pinned provider — direct-doh escapes the
                     // full tunnel (Linux: SO_MARK; macOS/Windows: the provider host routes installed at routing setup).
                     // ForwardQueryAsync has nothing to fall back to: a provider outage is SERVFAIL, never plaintext :53 on the WAN.
-                    Action<string> dohDiag = m => AppLog.Add($"[dns] {m}");
+                    Action<string> dohDiag = m => AppLog.Debug($"[dns] {m}");
                     doh = DohClientFactory is { } f ? f(s.DohUrl!, s.DohPins!, dohDiag)
                         : new DohClient(s.DohUrl!, TimeSpan.FromSeconds(5), retries: 1, useSocketMark: OperatingSystem.IsLinux(), dohDiag, pinnedAddresses: s.DohPins);
                     try
                     {
-                        dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), DnsServer.ForwardMode.Doh, doh: doh, bind: dnsBind,
+                        dns = new DnsServer(directory, dnsPort, m => AppLog.Debug($"[dns] {m}"), DnsServer.ForwardMode.Doh, doh: doh, bind: dnsBind,
                             onForwardedAnswer: (name, ips, ttl) => { if (ExitRouting is { WantsObservation: true }) { s.Domains?.Record(name, ips, ttl); } }, reuseAddress: s.DnsBindReuse); // decision 4: observation reads the live wish — no rebuild when it flips
                     }
                     catch { doh.Dispose(); throw; } // a failed bind must not leak the client (the server owns it only once constructed)
                 }
                 else
                 {
-                    dns = new DnsServer(directory, dnsPort, m => AppLog.Add($"[dns] {m}"), bind: IPAddress.Loopback);
+                    dns = new DnsServer(directory, dnsPort, m => AppLog.Debug($"[dns] {m}"), bind: IPAddress.Loopback);
                 }
 
                 dns.Start();
                 s.Dns = dns;
                 s.Doh = doh;
                 s.DnsKind = kind;
-                AppLog.Add(kind switch
+                AppLog.Info(kind switch
                 {
                     ResolverKind.Doh => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh, foreign names via DoH to {s.DohUrl} (straight out this machine's own connection; no plain-UDP fallback)" + (observe ? observeOnly ? " · observe-only capture for rule creation — no rules active" : " · answers feed per-domain exit routing" : ""),
                     _ when systemMode => $"local dns: udp {dnsBind}:{dns.Port} — *.idnet from the mesh only, nothing points at it; system DNS untouched (mode system)",
@@ -948,7 +948,7 @@ public sealed class Engine
             // The Windows bind-fallback chain itself threw on a session that is not a doh session: no resolver observes anything now.
             // The chain's own message names every candidate it tried, so quoting it is the whole diagnosis.
             inertReason = rulesInert ? $"the local resolver could not bind: {ex.Message}" : null;
-            AppLog.Add($"local dns: could not apply the local DNS plumbing: {ex.Message} — continuing without it (the tunnel stays up)");
+            AppLog.Error($"local dns: could not apply the local DNS plumbing: {ex.Message} — continuing without it (the tunnel stays up)");
         }
 
         // The redirection follows the resolver's actual state, in reverse on teardown. Only installed while a live
@@ -965,7 +965,7 @@ public sealed class Engine
                 {
                     _platform.SetupDnsRedirect(liveDns.Port, s.DnsBindAddress);
                     s.DnsRedirectInstalled = true;
-                    AppLog.Add(attempt > 1 ? $"dns: system DNS redirection installed on retry (attempt {attempt}) — an earlier attempt failed" : $"dns: system DNS redirected through the local DoH resolver ({s.DnsMode.ToWire()})");
+                    AppLog.Info(attempt > 1 ? $"dns: system DNS redirection installed on retry (attempt {attempt}) — an earlier attempt failed" : $"dns: system DNS redirected through the local DoH resolver ({s.DnsMode.ToWire()})");
                 }
                 catch (Exception ex) { lastError = ex; }
 
@@ -976,7 +976,7 @@ public sealed class Engine
 
                 if (attempt < maxAttempts)
                 {
-                    AppLog.Add($"dns: could not install system-DNS redirection (attempt {attempt} of {maxAttempts}): {lastError!.Message} — retrying in 2 s");
+                    AppLog.Warn($"dns: could not install system-DNS redirection (attempt {attempt} of {maxAttempts}): {lastError!.Message} — retrying in 2 s");
                     try { Task.Delay(TimeSpan.FromSeconds(2), s.Cts.Token).GetAwaiter().GetResult(); } catch (OperationCanceledException) { break; } // session torn down mid-retry — teardown owns the rest
                 }
             }
@@ -1015,7 +1015,7 @@ public sealed class Engine
         }
 
         s.DnsInertLogged = true;
-        AppLog.Add($"exit-rules inert: DNS observation not running ({why}) — per-domain rules cannot match");
+        AppLog.Warn($"exit-rules inert: DNS observation not running ({why}) — per-domain rules cannot match");
     }
 
     /// <summary>Removes the session's system-DNS redirection when installed (caller holds <c>_dnsGate</c>; best effort).
@@ -1028,8 +1028,8 @@ public sealed class Engine
             return;
         }
 
-        try { _platform.TeardownDnsRedirect(); AppLog.Add(logLine); }
-        catch (Exception ex) { AppLog.Add($"dns: could not remove system-DNS redirection: {ex.Message} — cleanup-routing will retry"); }
+        try { _platform.TeardownDnsRedirect(); AppLog.Info(logLine); }
+        catch (Exception ex) { AppLog.Warn($"dns: could not remove system-DNS redirection: {ex.Message} — cleanup-routing will retry"); }
         s.DnsRedirectInstalled = false;
         s.DnsBindAddress = null;
         s.DnsBindReuse = false;
@@ -1044,13 +1044,13 @@ public sealed class Engine
             return false; // system: nothing to degrade from
         }
 
-        AppLog.Add($"dns: {s.DnsMode.ToWire()} unavailable — {why}; this session falls back to system DNS (names resolve as ordinary tunnel traffic, nothing is redirected). Reconnect to retry.");
+        AppLog.Warn($"dns: {s.DnsMode.ToWire()} unavailable — {why}; this session falls back to system DNS (names resolve as ordinary tunnel traffic, nothing is redirected). Reconnect to retry.");
         s.DnsMode = ClientDnsMode.System;
         if (s.ProviderRoutes is { } r)
         {
             s.ProviderRoutes = null;
             try { r.Dispose(); } catch { /* best effort */ }
-            try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Add($"local-exit: re-apply after the DNS degrade failed: {e.Message}"); }
+            try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Warn($"local-exit: re-apply after the DNS degrade failed: {e.Message}"); }
         }
         return true;
     }
@@ -1076,8 +1076,8 @@ public sealed class Engine
             IReadOnlyList<IPAddress>? fresh;
             try { fresh = await doh.ResolveAddressesAsync(doh.Host, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
-            catch (Exception e) { AppLog.Add($"dns: DoH provider re-pin failed ({e.Message}) — keeping {string.Join(", ", s.DohPins ?? [])}"); continue; }
-            if (fresh is null) { AppLog.Add($"dns: DoH provider re-pin got no answer — keeping {string.Join(", ", s.DohPins ?? [])}"); continue; }
+            catch (Exception e) { AppLog.Warn($"dns: DoH provider re-pin failed ({e.Message}) — keeping {string.Join(", ", s.DohPins ?? [])}"); continue; }
+            if (fresh is null) { AppLog.Warn($"dns: DoH provider re-pin got no answer — keeping {string.Join(", ", s.DohPins ?? [])}"); continue; }
             ApplyDohPins(s, fresh);
         }
     }
@@ -1103,11 +1103,11 @@ public sealed class Engine
             if (s.ProviderRoutes is { } r)
             {
                 r.SetPins(s.DohPins);
-                try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Add($"local-exit: re-apply after the DoH re-pin failed: {e.Message}"); }
+                try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Warn($"local-exit: re-apply after the DoH re-pin failed: {e.Message}"); }
                 r.Apply();
             }
             s.Doh?.UpdatePinnedAddresses(s.DohPins);
-            AppLog.Add($"dns: DoH provider re-pinned to {string.Join(", ", s.DohPins)}");
+            AppLog.Info($"dns: DoH provider re-pinned to {string.Join(", ", s.DohPins)}");
             FireStateChanged();
         }
     }
@@ -1150,7 +1150,7 @@ public sealed class Engine
 
             _platform.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet);
             s.ConfiguredIp = ip;
-            AppLog.Add($"mesh up: {s.Tun.Name} = {ip}/{NetConfig.Prefix(s.Node.OverlaySubnet)} (server v{s.Node.ServerVersion ?? "?"})" + TransportToken(s.Params.Transport, s.Node.ActiveTransport));
+            AppLog.Info($"mesh up: {s.Tun.Name} = {ip}/{NetConfig.Prefix(s.Node.OverlaySubnet)} (server v{s.Node.ServerVersion ?? "?"})" + TransportToken(s.Params.Transport, s.Node.ActiveTransport));
 
             // Plan port-forwarding: the session's relay binds the store's rules on the JUST-CONFIGURED overlay IP —
             // started BEFORE the mesh-only/full-tunnel branching, so mesh-only sessions carry forwards too. The relay
@@ -1161,18 +1161,18 @@ public sealed class Engine
             {
                 try
                 {
-                    s.Forwards = new PortForwarder(() => fw.Forwards, () => s.Node.OverlayIp, AppLog.Add); // the relay's diag lines already carry the "port-forward:" prefix
+                    s.Forwards = new PortForwarder(() => fw.Forwards, () => s.Node.OverlayIp, AppLog.Debug); // the relay's diag lines already carry the "port-forward:" prefix
                     s.Forwards.Apply(); // binds the listeners on the just-configured overlay IP
                     Action onChange = () =>
                     {
                         if (s.Cts.IsCancellationRequested) { return; }
                         try { s.Forwards?.Apply(); }
-                        catch (Exception e) { AppLog.Add($"port-forward: reconcile failed: {e.Message}"); }
+                        catch (Exception e) { AppLog.Warn($"port-forward: reconcile failed: {e.Message}"); }
                     };
                     s.ForwardsChangedHandler = onChange; // exact-delegate rule: teardown unsubscribes THIS reference
                     fw.Changed += onChange;
                 }
-                catch (Exception ex) { AppLog.Add($"port-forward: could not start the relay: {ex.Message}"); } // a failed relay start must not kill an otherwise-good connect
+                catch (Exception ex) { AppLog.Error($"port-forward: could not start the relay: {ex.Message}"); } // a failed relay start must not kill an otherwise-good connect
             }
 
             if (s.Params.ExitNode)
@@ -1180,15 +1180,15 @@ public sealed class Engine
                 try
                 {
                     _platform.SetupExitNodeNat();
-                    AppLog.Add($"exit-node ON: this device advertises internet exit; forwarding + NAT for {IdNet.Core.Net.ExitNode.OverlaySpace} enabled");
+                    AppLog.Info($"exit-node ON: this device advertises internet exit; forwarding + NAT for {IdNet.Core.Net.ExitNode.OverlaySpace} enabled");
                 }
                 catch (Exception ex)
                 {
-                    AppLog.Add($"exit-node: NAT/forwarding setup failed: {ex.Message} (needs root/CAP_NET_ADMIN — exit egress will not work until fixed)");
+                    AppLog.Error($"exit-node: NAT/forwarding setup failed: {ex.Message} (needs root/CAP_NET_ADMIN — exit egress will not work until fixed)");
                 }
             }
             var peers = s.Node.GetPeers();
-            AppLog.Add(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}): " +
+            AppLog.Info(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}): " +
                 string.Join(", ", peers.Select(x => $"{(string.IsNullOrEmpty(x.Name) ? x.NodeIdHex[..Math.Min(8, x.NodeIdHex.Length)] : x.Name)} {x.OverlayIp}")));
 
             // Plan mesh-only-mode: zero host footprint — no default route / global rule, no local-exit base, no DoH
@@ -1198,13 +1198,13 @@ public sealed class Engine
             // refuses the combination), so this branch never steals an exit node's path.
             if (s.Params.MeshOnly)
             {
-                AppLog.Add($"mesh only ON: no routes beyond {s.Node.OverlaySubnet} — internet and system DNS untouched");
+                AppLog.Info($"mesh only ON: no routes beyond {s.Node.OverlaySubnet} — internet and system DNS untouched");
             }
             else if (!s.Params.ExitNode) // an exit-node forwards other members' packets out its physical NIC; a default route via this TUN would capture those forwarded packets and loop them back into the mesh (its own PickExitPeer) instead of letting NAT send them out
             {
                 var wantLocalBase = EffectiveDefault(s.Params.PreferredExitNodeId) == Gateway.Local; // plan local-exit-node: effective default "local" → everything exits directly unless carved per-destination into the tunnel
                 if (wantLocalBase && _platform.LocalExitUnsupported is { } noLe)
-                { AppLog.Add($"local exit node not supported on {_platform.Name}: {noLe} — falling back to full tunnel"); wantLocalBase = false; } // never dead-end this host's internet because the OS lacks per-destination routing
+                { AppLog.Warn($"local exit node not supported on {_platform.Name}: {noLe} — falling back to full tunnel"); wantLocalBase = false; } // never dead-end this host's internet because the OS lacks per-destination routing
 
                 try
                 {
@@ -1217,14 +1217,14 @@ public sealed class Engine
                         _platform.SetupFullTunnel(s.Routing);
                     }
 
-                    AppLog.Add(wantLocalBase
+                    AppLog.Info(wantLocalBase
                         ? "local exit node ON: default route stays on the physical interface — only domains routed to a mesh node enter the tunnel"
                         : s.Node.HasGateway
                             ? "full-tunnel ON: default route via exit gateway"
                             : "full-tunnel armed, but no exit node advertised yet — internet stays down until one joins");
                     if (s.Params.LocalSubnets is { Count: > 0 } ls)
                     {
-                        AppLog.Add($"local subnet bypass: {string.Join(", ", ls)}");
+                        AppLog.Info($"local subnet bypass: {string.Join(", ", ls)}");
                     }
 
                     // Plan dns-two-mode-unification (decision 7): the DoH provider routes — created BEFORE the local-exit
@@ -1234,25 +1234,25 @@ public sealed class Engine
                     if (s.DnsMode == ClientDnsMode.DirectDoh && s.DohPins is { Count: > 0 } pins && !SocketMarkEscapes)
                     {
                         s.ProviderRoutes = new DohProviderRoutes(_platform,
-                            DohProviderRoutesStatePath ?? ConfigPaths.File(DohProviderRoutes.StateFileName), m => AppLog.Add($"dns: {m}"));
+                            DohProviderRoutesStatePath ?? ConfigPaths.File(DohProviderRoutes.StateFileName), m => AppLog.Debug($"dns: {m}"));
                         s.ProviderRoutes.SetPins(pins);
                     }
 
                     // Plan local-exit-node: the per-destination router takes over from here. It re-applies itself on every map change, policy hot-reload and gateway pick; created only where the platform can do it (the fallback above already ruled out unsupported ones).
                     if (_platform.LocalExitUnsupported is null)
                     {
-                        s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Add($"local-exit: {m}"), LocalExitStatePath ?? ConfigPaths.File("local-exit-routes.json"), wantLocalBase,
+                        s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Debug($"local-exit: {m}"), LocalExitStatePath ?? ConfigPaths.File("local-exit-routes.json"), wantLocalBase,
                             excluded: ip => s.ProviderRoutes?.Owns(ip) == true, // plan client-dns-modes: pinned provider IPs belong to the provider routes — never both owners on one route
                             advertisedSubnetsProvider: () => s.Node.AdvertisedSubnetRoutes.Select(r => r.Cidr).ToList()); // plan exit-node-lan-access: the directory's LANs, read live at every apply (the node's event re-applies when they move)
                     }
 
-                    try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Add($"local-exit: initial apply failed: {e.Message} — the next observation change retries"); } // idempotent; a failure here must not kill an otherwise-good connect
+                    try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Warn($"local-exit: initial apply failed: {e.Message} — the next observation change retries"); } // idempotent; a failure here must not kill an otherwise-good connect
                     s.ProviderRoutes?.Apply(); // never throws — a failed add is logged and retried on the next re-pin / base switch
                 }
                 catch (Exception ex)
                 {
                     _platform.TeardownFullTunnel(s.Routing); // converges both bases: removes the global rule and flushes table 200 / the /1s
-                    AppLog.Add($"could not enable {(wantLocalBase ? "local exit node" : "full-tunnel")} routing: {ex.Message} (the tunnel stays up without it — only mesh traffic is routed)");
+                    AppLog.Error($"could not enable {(wantLocalBase ? "local exit node" : "full-tunnel")} routing: {ex.Message} (the tunnel stays up without it — only mesh traffic is routed)");
                 }
             }
 
@@ -1286,11 +1286,11 @@ public sealed class Engine
                     _platform.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet);
                     s.ConfiguredIp = cur;
                     s.Forwards?.Apply(); // plan port-forwarding: the bind-IP provider now returns the new overlay IP — Apply rebinds the listeners (no additional timer: this loop already exists)
-                    AppLog.Add($"overlay IP reassigned: {s.Tun.Name} = {cur}/{NetConfig.Prefix(s.Node.OverlaySubnet)}");
+                    AppLog.Info($"overlay IP reassigned: {s.Tun.Name} = {cur}/{NetConfig.Prefix(s.Node.OverlaySubnet)}");
 
                     if (State == TunnelState.Connected) { Status = $"connected — {cur}"; FireStateChanged(); }
                 }
-                catch (Exception e) { AppLog.Add($"could not apply new overlay IP {cur}: {e.Message}"); }
+                catch (Exception e) { AppLog.Warn($"could not apply new overlay IP {cur}: {e.Message}"); }
             }
 
             await Task.Delay(Timeout.Infinite, ct);
@@ -1300,7 +1300,7 @@ public sealed class Engine
         {
             if (!ct.IsCancellationRequested)
             {
-                AppLog.Add($"ERROR: {ex}");
+                AppLog.Error($"{ex}");
                 await FailConnectAsync(s, ex, ex.Message); // same classification as the registration-fault path — no silent failure route left in Engine
                 return;
             }
@@ -1343,7 +1343,7 @@ public sealed class Engine
     /// <summary>Registration/connect failure: tear everything down and surface the error in the status line.</summary>
     private async Task FailAsync(Session s, string message)
     {
-        AppLog.Add($"connect failed: {message}");
+        AppLog.Error($"connect failed: {message}");
         s.Cts.Cancel();
         await TeardownAsync(s, $"error: {message}");
     }
@@ -1372,7 +1372,7 @@ public sealed class Engine
                 catch (Exception e) // an unlogged fault here is undiagnosable: "tun pump exited" must say WHY the read loop died
                 {
                     var why = e.InnerException is { } i ? $"{e.GetType().Name}: {e.Message} — inner: {i.GetType().Name}: {i.Message}" : $"{e.GetType().Name}: {e.Message}";
-                    AppLog.Add($"tun pump exited unexpectedly: {why}"); // a dead read loop means the tunnel died either way — re-establish below
+                    AppLog.Warn($"tun pump exited unexpectedly: {why}"); // a dead read loop means the tunnel died either way — re-establish below
                 }
             }
             catch (OperationCanceledException) { return; } // session torn down while waiting for registration to finish
@@ -1406,11 +1406,11 @@ public sealed class Engine
 
             var cur = _session;
             single = cur?.Params;
-            if (single is null) { AppLog.Add($"reconnect: tunnel died ({reason}) but no active session to re-establish — not arming"); return; }
+            if (single is null) { AppLog.Warn($"reconnect: tunnel died ({reason}) but no active session to re-establish — not arming"); return; }
             cts = new CancellationTokenSource(); _reconCts = cts;
         }
         _reconAttempts = 0; // one budget per failure sequence (reset only by a Connected state that held, or on arm for the next sequence)
-        AppLog.Add($"tunnel lost mid-session ({reason}) — auto-reconnecting (up to {MeshNode.MaxReconnectAttempts} attempts)");
+        AppLog.Warn($"tunnel lost mid-session ({reason}) — auto-reconnecting (up to {MeshNode.MaxReconnectAttempts} attempts)");
         State = TunnelState.Connecting; Status = "reconnecting…"; FireStateChanged();
         _ = Task.Run(() => ReconnectAsync(cts, single));
     }
@@ -1430,9 +1430,9 @@ public sealed class Engine
                 FireStateChanged();
 
                 string? err = ConnectCore(single);
-                if (err is not null) { AppLog.Add($"reconnect attempt {_reconAttempts + 1} failed: {err}"); _reconAttempts++; }
-                else if (!await AwaitSessionSettledAsync(ct).ConfigureAwait(false)) { AppLog.Add($"reconnect attempt {_reconAttempts + 1} did not reach a connected session (registration failure or teardown)"); _reconAttempts++; }
-                else if (CurrentTunDead()) { AppLog.Add($"reconnect attempt {_reconAttempts + 1} reached Connected but its TUN pump is already dead — retrying"); _reconAttempts++; }
+                if (err is not null) { AppLog.Warn($"reconnect attempt {_reconAttempts + 1} failed: {err}"); _reconAttempts++; }
+                else if (!await AwaitSessionSettledAsync(ct).ConfigureAwait(false)) { AppLog.Warn($"reconnect attempt {_reconAttempts + 1} did not reach a connected session (registration failure or teardown)"); _reconAttempts++; }
+                else if (CurrentTunDead()) { AppLog.Warn($"reconnect attempt {_reconAttempts + 1} reached Connected but its TUN pump is already dead — retrying"); _reconAttempts++; }
                 else
                 {
                     return; // live and Connected with a living data plane — its own pump watch re-arms on the next death, budget already reset there
@@ -1517,7 +1517,7 @@ public sealed class Engine
     private void DisarmReconnectLoop(string why)
     {
         CancellationTokenSource? cts; lock (_gate) { if (_reconCts is null) { return; } cts = _reconCts; _reconCts = null; }
-        AppLog.Add($"auto-reconnect loop stopped ({why})");
+        AppLog.Info($"auto-reconnect loop stopped ({why})");
         try { cts.Cancel(); } catch (ObjectDisposedException) { /* already gone */ }
     }
 
@@ -1551,7 +1551,7 @@ public sealed class Engine
                 s.Doh = null; // disposed with its DnsServer above
                 if (s.DnsRedirectInstalled)
                 {
-                    try { _platform.TeardownDnsRedirect(); AppLog.Add("dns: system DNS redirection removed"); }
+                    try { _platform.TeardownDnsRedirect(); AppLog.Info("dns: system DNS redirection removed"); }
                     catch { /* best effort — cleanup-routing retries on the next start */ }
                     s.DnsRedirectInstalled = false;
                     s.DnsBindAddress = null;
@@ -1584,14 +1584,14 @@ public sealed class Engine
             catch { /* never subscribed */ }
             await s.Node.DisposeAsync();
         }
-        catch (Exception e) { AppLog.Add($"teardown: {e.Message}"); }
+        catch (Exception e) { AppLog.Warn($"teardown: {e.Message}"); }
         try { s.Tun.Dispose(); } catch { /* best effort */ }
 
         State = TunnelState.Idle;
         Status = finalStatus;
         if (logFinal)
         {
-            AppLog.Add(finalStatus);
+            AppLog.Info(finalStatus);
         }
 
         FireStateChanged();

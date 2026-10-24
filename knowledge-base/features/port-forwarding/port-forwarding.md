@@ -4,7 +4,7 @@ title: Port forwards (Firewall page — mesh → LAN relay)
 description: A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, so mesh peers reach LAN devices through a connected member without OS NAT.
 tags: [client, firewall, relay, storage]
 status: draft
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-18T23:17:20Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
 sources:
   - id: rules
     resource: src/IdNet.Core/Net/PortForward.cs
@@ -129,7 +129,7 @@ does, like the routing settings' apply-at-connect discipline.
 1. **At connect** — right after the interface is configured and the overlay IP is confirmed, the engine creates
    the session's relay with three live inputs: a rules accessor (`() => Engine.Forwards` — the store read at every
    apply, so store mutations between applies are seen next time), the bind-IP provider (`() => s.Node.OverlayIp`)
-   and the diag sink (`AppLog.Add` — relay lines already carry the `port-forward:` prefix). A failed relay start
+   and the diag sink (`AppLog.Debug` — relay lines already carry the `port-forward:` prefix; repeating UDP receive / flow failures are throttled per rule to one line per 30 s with ` (+N suppressed)`). A failed relay start
    must not kill an otherwise-good connect; it is logged and the next apply retries.
 2. **Reconcile on edit** — `PortForwardStore.Changed` → `Apply()` → open/close only the deltas (rule ids tracked
    against the last-applied set; an unchanged (bind IP, rules) pair is a no-op). Adding or removing a rule while

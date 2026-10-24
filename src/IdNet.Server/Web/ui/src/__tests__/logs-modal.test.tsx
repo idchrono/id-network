@@ -110,7 +110,8 @@ describe("logs page (shared LogConsole host)", () => {
         expect(p.get("from")).toBe("2026-10-19T13:35:23.000Z"); // naive field values stated as explicit UTC instants…
         expect(p.get("to")).toBe("2026-10-19T14:12:37.000Z");
         expect(p.get("q")).toBe("handshake fail");
-        expect(p.has("levels")).toBe(false); // all three checked is the default → never ships (like the UI-only "all" before it)
+        expect((document.querySelector('input[aria-label="level debug"]') as HTMLInputElement).checked).toBe(true); // debug is a facet too, checked by default
+        expect(p.has("levels")).toBe(false); // all four checked is the default → never ships (like the UI-only "all" before it)
         expect(p.has("sort")).toBe(false); // oldest is the server default and stays out of requests
 
         fireEvent.click(document.querySelector('input[aria-label="level info"]')!); // drop info from the facet set…
@@ -118,7 +119,7 @@ describe("logs page (shared LogConsole host)", () => {
         await settle();
         expect(logUrls(fetchMock)).toHaveLength(3); // mount + two submitted searches — submits are the only fetch triggers, one GET each
         const p2 = paramsOf(logUrls(fetchMock)[2]);
-        expect(p2.get("levels")).toBe("warn,error"); // …and the explicit subset travels in canonical order
+        expect(p2.get("levels")).toBe("debug,warn,error"); // …and the explicit subset travels in canonical order (debug lowest)
     });
 
     it("pasting an incident copy block fills the console's custom window and searching ships those exact values", async () => {

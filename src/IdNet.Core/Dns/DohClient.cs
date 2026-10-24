@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using IdNet.Core.Logging;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 
@@ -28,6 +29,7 @@ public sealed class DohClient : IDisposable
     private readonly int _retries;
     private readonly bool _useSocketMark;
     private readonly Action<string>? _diag;
+    private readonly DiagThrottle _diagThrottle = new(); // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
     private readonly HttpMessageHandler? _injectedHandler;
     private readonly Func<Socket, bool>? _protectSocket;
 
@@ -251,7 +253,7 @@ public sealed class DohClient : IDisposable
             _lastErrorAtUtc = DateTime.UtcNow;
             _lastErrorMessage = message;
         }
-        _diag?.Invoke($"doh: {message}");
+        _diagThrottle.Log(_diag, "doh-error", $"doh: {message}"); // the error counters above still see every failure
     }
 
     /// <summary>Builds a fresh client: the injected handler in tests, or a pooled <see cref="SocketsHttpHandler"/>

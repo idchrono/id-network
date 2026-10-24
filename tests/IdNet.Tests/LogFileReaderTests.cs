@@ -57,6 +57,19 @@ public class LogFileReaderTests : IDisposable
     }
 
     [Fact]
+    public void Debug_Entries_Are_Read_And_Filtered_By_Floor_And_Exact_Level()
+    {
+        Write("t-20261019.log", new LogEntry(Day19.AddHours(1), LogLevel.Debug, "debug line"));
+        Write("t-20261019.log", new LogEntry(Day19.AddHours(2), LogLevel.Info, "info line"));
+        Write("t-20261019.log", new LogEntry(Day19.AddHours(3), LogLevel.Error, "error line"));
+
+        Assert.Equal(new[] { "debug line", "info line", "error line" }, LogFileReader.Query(_dir, "t").Select(e => e.Message)); // no filter -> debug included.
+        Assert.Equal(new[] { "debug line", "info line", "error line" }, LogFileReader.Query(_dir, "t", minLevel: LogLevel.Debug).Select(e => e.Message)); // debug floor = all.
+        Assert.Equal(new[] { "info line", "error line" }, LogFileReader.Query(_dir, "t", minLevel: LogLevel.Info).Select(e => e.Message)); // info floor excludes debug.
+        Assert.Equal(new[] { "debug line" }, LogFileReader.Query(_dir, "t", exactLevel: LogLevel.Debug).Select(e => e.Message));
+    }
+
+    [Fact]
     public void Level_Floor_And_Exact_Match_Filter()
     {
         Write("t-20261019.log", new LogEntry(Day19.AddHours(1), LogLevel.Info, "info line"));

@@ -4,7 +4,7 @@ title: Android client (IdNet.Client.Droid)
 description: .NET for Android client reusing IdNet.Core with platform-specific TUN, in-tunnel DNS answering (per-device direct-doh/system modes via TunDnsResponder), exit-node selection, a UDP/TCP data-plane transport switch, and the one-time join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
 sources:
   - id: dns-plan
     resource: plans/features/dns-two-mode-unification.md
@@ -18,6 +18,12 @@ sources:
   - id: service
     resource: src/IdNet.Client.Droid/IdNetVpnService.cs
     title: AddDnsServer + responder wiring, provider pre-resolve before Establish()
+  - id: applog
+    resource: src/IdNet.Client.Droid/AppLog.cs
+    title: AppLog — Debug/Info/Warn/Error ring (500) + Serilog logcat sink (tag idnet, d/i/w/e), level fixed by the release default
+  - id: logactivity
+    resource: src/IdNet.Client.Droid/LogActivity.cs
+    title: log panel — D/I/W/E marker column + per-level colour
 ---
 
 # Android client (IdNet.Client.Droid) — architecture
@@ -179,6 +185,15 @@ In full-tunnel mode each configured subnet becomes a **disallowed route** on `Vp
 establish), so traffic to it stays on the phone's physical interface — Android's equivalent of the desktop client's
 LAN-bypass routes (`routing.json`). A bad CIDR is logged and skipped per entry instead of failing the tunnel; split
 mode ignores the list entirely.
+
+## Logging
+
+Buffer-only by design — no day files, no web API. `AppLog.Debug/Info/Warn/Error` feed a 500-line ring and logcat
+(tag `idnet`, priorities `d`/`i`/`w`/`e`, through a Serilog logger with one logcat sink; messages are literal text).
+The in-app log panel (`LogActivity`) shows each line with a `D`/`I`/`W`/`E` marker and colour (debug dimmed grey, warn
+amber, error red); **copy** still exports the unmarked legacy text. Diagnostics (MeshNode, DNS/DoH, port-forward) are
+debug lines. The level comes from `IdNetLogging.DefaultLevel` (`debug` during trial operation) — there is no flag or
+env on Android; it only changes with a release. See [file logging](../features/logging/file-logging.md#android-srcidnetclientdroidapplogcs).
 
 ## Build & usage
 

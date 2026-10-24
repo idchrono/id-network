@@ -73,8 +73,20 @@ describe("buildParams omission rules", () => {
   });
 
   it("all-checked levels normalize away (no explicit-set param)", () => {
-    const shuffled = [ALL_LEVELS[2], ALL_LEVELS[0], ALL_LEVELS[1]]; // any order covering all three must omit `levels`
+    const shuffled = [ALL_LEVELS[2], ALL_LEVELS[0], ALL_LEVELS[3], ALL_LEVELS[1]]; // any order covering all four must omit `levels`
     expect(buildParams({ ...defaultQueryState(), levels: shuffled }, undefined, NOW)).toEqual({});
+  });
+
+  it("debug is a first-class level: canonical order, default set, hash round-trip", () => {
+    expect(ALL_LEVELS).toEqual(["debug", "info", "warn", "error"]); // lowest first, the server's ordering
+    expect(defaultQueryState().levels).toEqual(["debug", "info", "warn", "error"]); // all checked by default…
+    expect(serializeQuery(defaultQueryState())).toBe(""); // …and the default never travels in the hash…
+    expect(buildParams(defaultQueryState(), undefined, NOW)).toEqual({}); // …nor as a `levels` param
+    const s = { ...defaultQueryState(), levels: ["debug", "error"] as typeof ALL_LEVELS[number][] };
+    expect(parseQuery(serializeQuery(s))).toEqual(s); // a subset with debug round-trips
+    expect(parseQuery("#/logs?levels=error,DEBUG").levels).toEqual(["debug", "error"]); // case-insensitive, re-ordered canonically
+    expect(buildParams(s, undefined, NOW)).toEqual({ levels: ["debug", "error"] });
+    expect(buildParams({ ...defaultQueryState(), levels: ["info", "warn", "error"] }, undefined, NOW)).toEqual({ levels: ["info", "warn", "error"] }); // unchecking debug IS a subset now
   });
 });
 

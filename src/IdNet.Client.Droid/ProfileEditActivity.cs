@@ -87,7 +87,7 @@ public sealed class ProfileEditActivity : Activity
 
     private void Fail(string message)
     {
-        AppLog.Add($"profile validation: {message}");
+        AppLog.Warn($"profile validation: {message}");
         Toast.MakeText(this, message, ToastLength.Short)?.Show();
     }
 

@@ -194,6 +194,7 @@ public class AutoUpdatePathTests
         var lines = NewLogLines(baseline);
         Assert.Contains(lines, l => l.Contains("update(auto)") && l.Contains("download started")); // it really ran unattended up to the download…
         Assert.Contains(lines, l => l.Contains("mismatch"));                                        // …and logged the failure
+        Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith("update: ", StringComparison.Ordinal) && e.Message.Contains("mismatch") && e.Level == IdNet.Core.Logging.LogLevel.Error); // a failed run is an error
 
         Assert.Empty(fx.Restarts);                                     // nothing was installed — the install seam was never reached
         Assert.Equal(new byte[] { 0 }, File.ReadAllBytes(fx.ExePath)); // and the installed binary is untouched
