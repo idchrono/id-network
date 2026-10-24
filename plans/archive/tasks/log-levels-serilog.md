@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-24
 updated: 2026-10-24
 ---
 
 # Log levels cleanup (debug/info/warn/error) on a Serilog engine
+
+## Status: Completed (2026-10-24 — b810c7e)
 
 ## Summary
 
@@ -199,7 +201,7 @@ Record results in this plan. **If 1, 2 or 5 cannot be met, stop and switch to op
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-24 · **Commit:** uncommitted
+**Status:** completed · **Date:** 2026-10-24 · **Commit:** b810c7e
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|
