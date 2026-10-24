@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-24
 updated: 2026-10-24
 ---
 
 # Firewall page: Devices block full width, Access rules / Port forwards unchanged
+
+## Status: Completed (2026-10-24 — 3d32064)
 
 ## Summary
 
@@ -90,7 +92,7 @@ Excluded:
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-24 · **Commit:** uncommitted
+**Status:** completed · **Date:** 2026-10-24 · **Commit:** 3d32064
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|
