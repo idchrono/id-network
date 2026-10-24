@@ -1,5 +1,9 @@
 // Shared jsdom fakes for the App-level tests: a fetch that answers /api/* from a canned table (method-agnostic — a PUT
 // gets the same body as the GET, which is all the UI reads back) and an EventSource whose frames the test pushes.
+// Exact-table lookup wins first; unmatched GET /api/logs?<filters> requests are answered FROM the seeded entries of
+// LOG_SEED_KEY by a small mirror of task-04's contract (levels/q/qnot/ci/re/from/to/sort/limit + offset-encoded cursor
+// → {entries[, truncated][, nextCursor]}), so Search-console paging can be tested without a real server. The legacy
+// no-param "/api/logs" row keeps answering its frozen shape untouched for every existing consumer.
 import { act, render, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { expect, vi } from "vitest";
@@ -17,13 +21,85 @@ export const RESPONSES: Record<string, unknown> = {
   "/api/update": {},
 };
 
+/** Override key holding the WireLogEntry[] seed that paged GET /api/logs?<filters> answers are computed from ([] default). */
+export const LOG_SEED_KEY = "/api/logs:paged";
+
+interface SeedEntry {
+  tsUtc?: string | null;
+  level?: "info" | "warn" | "error" | null;
+  message: string;
+}
+
+const stampOf = (e: SeedEntry): number => (e.tsUtc ? Date.parse(e.tsUtc) : NaN);
+
+// Mirror of StatsLogEndpoints' filter/sort/page semantics over the in-memory seed (task-04 contract): inclusive UTC ISO
+// from/to (stamp-less rows drop when a bound is set), explicit levels set (a row without one counts as info), q substring
+// or regex under ci/re, qnot exclusion under ci, sort newest|oldest (default oldest), limit clamped to [1,5000] (default
+// 5000), cursor = base64 "<tag>:<offset>" honored only with sort=newest. Returns either an error marker or the page body.
+function servePagedLogs(q: URLSearchParams, seed: SeedEntry[]): { status: number; error?: string; body?: Record<string, unknown> } {
+  let rows = [...seed];
+  const levels = q.get("levels");
+  if (levels) {
+    const set = new Set(levels.split(",").map((s) => s.trim().toLowerCase()));
+    rows = rows.filter((e) => set.has(String(e.level ?? "info")));
+  }
+  const from = q.get("from");
+  if (from) rows = rows.filter((e) => !Number.isNaN(stampOf(e)) && stampOf(e) >= Date.parse(from));
+  const to = q.get("to");
+  if (to) rows = rows.filter((e) => !Number.isNaN(stampOf(e)) && stampOf(e) <= Date.parse(to));
+
+  const ci = q.get("ci") === "1";
+  const sub = (text: string, needle: string): boolean => (ci ? text.toLowerCase().includes(needle.toLowerCase()) : text.includes(needle));
+  const qText = q.get("q");
+  if (qText) {
+    if (q.get("re") === "1") {
+      try {
+        const re = new RegExp(qText, ci ? "i" : "");
+        rows = rows.filter((e) => re.test(e.message));
+      } catch {
+        return { status: 400, error: "bad 're' — invalid pattern" }; // api() surfaces this text verbatim, like the endpoint does
+      }
+    } else {
+      rows = rows.filter((e) => sub(e.message, qText));
+    }
+  }
+  const qnot = q.get("qnot");
+  if (qnot) rows = rows.filter((e) => !sub(e.message, qnot));
+
+  const newest = q.get("sort") === "newest";
+  rows.sort((a, b) => ((Number.isNaN(stampOf(a)) ? -Infinity : stampOf(a)) - (Number.isNaN(stampOf(b)) ? -Infinity : stampOf(b))) * (newest ? -1 : 1));
+
+  let offset = 0;
+  const cursor = q.get("cursor");
+  if (cursor && newest) {
+    let decoded = "";
+    try {
+      decoded = atob(cursor);
+    } catch {
+      /* falls through to the bad-cursor marker below */
+    }
+    const n = Number.parseInt(decoded.split(":")[1] ?? "", 10);
+    if (!Number.isFinite(n) || n < 0) return { status: 400, error: "bad 'cursor'" };
+    offset = n;
+  }
+  const limit = Math.min(Math.max(Number.parseInt(q.get("limit") ?? "5000", 10) || 5000, 1), 5000);
+  const page = rows.slice(offset, offset + limit);
+  const hasMore = rows.length > offset + page.length;
+  return {
+    status: 200,
+    body: { entries: page, ...(hasMore && { truncated: true }), ...(hasMore && newest && { nextCursor: btoa(`n:${offset + page.length}`) }) },
+  };
+}
+
 export class FakeEventSource {
   static last: FakeEventSource | null = null;
+  static constructed = 0; // total constructions since the last stubServer() — proves tab switches never re-subscribe SSE
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
   private listeners: Record<string, ((e: MessageEvent) => void)[]> = {};
   constructor(public url: string) {
     FakeEventSource.last = this;
+    FakeEventSource.constructed += 1;
   }
   addEventListener(type: string, fn: (e: MessageEvent) => void) {
     (this.listeners[type] ||= []).push(fn);
@@ -40,8 +116,20 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
   localStorage.setItem(TOKEN_KEY, "t"); // a stored token signs in on load
   history.replaceState(null, "", "/"); // no #/tab left over from a previous test — every test starts on connection
   const table = { ...RESPONSES, ...overrides };
+  const seed = (table[LOG_SEED_KEY] ?? []) as SeedEntry[];
+  FakeEventSource.last = null;
+  FakeEventSource.constructed = 0;
   const fetchMock = vi.fn(async (path: string, _init?: RequestInit) => {
     void _init; // recorded by the mock for request-body assertions
+    if (!(path in table)) {
+      const m = /^\/api\/logs\?(.*)$/.exec(path); // filtered console requests fall through to the seeded paged responder…
+      if (m) {
+        const res = servePagedLogs(new URLSearchParams(m[1]), seed);
+        return res.status === 200
+          ? { status: 200, ok: true, statusText: "OK", json: async () => res.body ?? {} }
+          : { status: res.status, ok: false, statusText: "Bad Request", json: async () => ({ error: res.error }) };
+      }
+    }
     return { status: 200, ok: true, statusText: "OK", json: async () => table[path] ?? {} };
   });
   vi.stubGlobal("EventSource", FakeEventSource);

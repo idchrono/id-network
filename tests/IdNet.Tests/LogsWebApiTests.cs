@@ -322,6 +322,252 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Equal(["healthy-line"], Messages(after));
     }
 
+    // ---- phase 2 (log-search-console): levels set / qnot / ci / re ---------------------------------------------------
+
+    [Fact]
+    public async Task Levels_Is_A_Set_And_Wins_Over_The_Floor()
+    {
+        ServerLog.Initialize(_dataDir);
+        var yesterday = DateTime.UtcNow.Date.AddDays(-1);
+        WriteDayFile(yesterday,
+            Line(On(yesterday, 10), LogLevel.Info, "s-info"),
+            Line(On(yesterday, 11), LogLevel.Warn, "s-warn"),
+            Line(On(yesterday, 12), LogLevel.Error, "s-error"));
+
+        Assert.Equal(["s-warn"], Messages(await GetAsync("/api/logs?levels=warn"))); // SET semantics — unlike the floor, warn excludes error.
+        Assert.Equal(["s-info", "s-error"], Messages(await GetAsync("/api/logs?levels=info,error"))); // multi-token membership, chronological.
+        Assert.Equal(["s-warn", "s-error"], Messages(await GetAsync("/api/logs?levels=WARN,Error"))); // tokens case-insensitive like `level`.
+
+        using var precedence = await GetAsync("/api/logs?level=error&levels=info,warn"); // both present → the set takes precedence over the floor.
+        Assert.Equal(["s-info", "s-warn"], Messages(precedence));
+
+        using var newestMode = await GetAsync("/api/logs?sort=newest&levels=info,warn"); // same precedence through QueryBackward…
+        Assert.Equal(["s-warn", "s-info"], Messages(newestMode)); // …and newest-first ordering.
+        using var newestFloor = await GetAsync("/api/logs?sort=newest&level=warn"); // floor expands to {warn,error} for the paged reader.
+        Assert.Equal(["s-error", "s-warn"], Messages(newestFloor));
+
+        async Task<string> Assert400Async(string path)
+        {
+            using var res = await _http.SendAsync(Req(HttpMethod.Get, path));
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            return System.Text.Json.JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString()!;
+        }
+
+        Assert.Contains("bad 'levels'", await Assert400Async("/api/logs?levels=critical")); // unknown token → 400 before any file IO.
+        Assert.Contains("bad 'levels'", await Assert400Async("/api/logs?levels=warn,,error")); // empty segments are invalid tokens too.
+    }
+
+    [Fact]
+    public async Task Qnot_Ci_And_Re_Filter_Messages_As_Documented()
+    {
+        ServerLog.Initialize(_dataDir);
+        var yesterday = DateTime.UtcNow.Date.AddDays(-1);
+        WriteDayFile(yesterday,
+            Line(On(yesterday, 10), LogLevel.Info, "Alpha beta"),
+            Line(On(yesterday, 11), LogLevel.Info, "gamma alpha"),
+            Line(On(yesterday, 12), LogLevel.Info, "plain text"),
+            Line(On(yesterday, 13), LogLevel.Warn, "PLAIN LOUD"));
+
+        Assert.Equal(["gamma alpha", "plain text", "PLAIN LOUD"], Messages(await GetAsync("/api/logs?qnot=beta"))); // exclusion alone (no q).
+        Assert.Equal(["Alpha beta", "gamma alpha"], Messages(await GetAsync("/api/logs?ci=1&q=alpha"))); // ci relaxes the ordinal default…
+        Assert.Equal(["gamma alpha"], Messages(await GetAsync("/api/logs?q=alpha"))); // …which stays case-sensitive without it.
+        Assert.Equal(["Alpha beta", "gamma alpha", "plain text"], Messages(await GetAsync("/api/logs?ci=1&q=a&qnot=loud"))); // q AND NOT qnot under one comparison — ci makes the lowercase exclude hit "PLAIN LOUD"…
+        Assert.Equal(["Alpha beta", "gamma alpha", "PLAIN LOUD"], Messages(await GetAsync("/api/logs?qnot=text"))); // …while plain qnot stays ordinal and only drops "plain text".
+    }
+
+    [Fact]
+    public async Task Re_Is_A_Message_Only_Regex_And_Bad_Patterns_Get_400()
+    {
+        ServerLog.Initialize(_dataDir);
+        var yesterday = DateTime.UtcNow.Date.AddDays(-1);
+        WriteDayFile(yesterday,
+            Line(On(yesterday, 10), LogLevel.Info, "Alpha beta"),
+            Line(On(yesterday, 11), LogLevel.Info, "gamma alpha"),
+            Line(On(yesterday, 12), LogLevel.Error, "error: boom"));
+
+        Assert.Equal(["Alpha beta", "gamma alpha"], Messages(await GetAsync($"/api/logs?re=1&q={Uri.EscapeDataString("(ga|Al)")}"))); // alternation over the raw message text, chronological.
+        Assert.Equal(["gamma alpha"], Messages(await GetAsync("/api/logs?re=1&ci=1&q=%5EGAMMA"))); // ci feeds IgnoreCase into the compiled pattern…
+        Assert.Empty(Messages(await GetAsync("/api/logs?re=1&q=%5EGAMMA"))); // …and without it re stays case-sensitive.
+        Assert.Equal(["error: boom"], Messages(await GetAsync("/api/logs?re=1&q=^error%3A.%2B"))); // anchors/quantifiers work on the message alone.
+        using var tsProbe = await GetAsync("/api/logs?re=1&q=%5C%5B%5Cd%7B4%7D-"); // `\[\d{4}-` hits EVERY rendered line's `[2026-` timestamp — and must match nothing: the pattern only ever sees the message.
+        Assert.Empty(Messages(tsProbe));
+
+        using var bad = await _http.SendAsync(Req(HttpMethod.Get, "/api/logs?re=1&q=%28unclosed"));
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode); // validation runs before any file IO beyond day-file selection.
+        Assert.Contains("invalid regular expression", System.Text.Json.JsonDocument.Parse(await bad.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Bad_Cursor_Limit_And_Sort_Are_400s_With_Established_Wording()
+    {
+        ServerLog.Initialize(_dataDir);
+
+        async Task<string> Assert400Async(string path)
+        {
+            using var res = await _http.SendAsync(Req(HttpMethod.Get, path));
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            return System.Text.Json.JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString()!;
+        }
+
+        Assert.Contains("bad 'cursor'", await Assert400Async($"/api/logs?sort=newest&cursor={Uri.EscapeDataString("not base64!!")}"));
+        Assert.Contains("bad 'cursor'", await Assert400Async($"/api/logs?sort=newest&cursor={Uri.EscapeDataString(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("20261301:5")))}")); // month 13 — shape-checked like the reader decodes it.
+        Assert.Contains("bad 'cursor'", await Assert400Async($"/api/logs?sort=newest&cursor={Uri.EscapeDataString(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("20261019:-2")))}")); // only -1 is legal-negative.
+        Assert.Contains("only valid with sort=newest", await Assert400Async($"/api/logs?cursor={Uri.EscapeDataString(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("20261019:-1")))}"));
+        Assert.Contains("bad 'limit'", await Assert400Async("/api/logs?limit=abc"));
+        Assert.Contains("bad 'limit'", await Assert400Async("/api/logs?limit=0"));
+        Assert.Contains("bad 'sort'", await Assert400Async("/api/logs?sort=latest"));
+
+        using var clamped = await GetAsync("/api/logs?level=info&limit=99999"); // over-cap limits clamp silently, they never error.
+        Assert.False(clamped.RootElement.GetProperty("entries").EnumerateArray().Any());
+    }
+
+    // ---- phase 2: newest-first cursor paging ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Sort_Newest_Pages_Backward_Without_Dupes_Gaps_While_Appending_Midwalk()
+    {
+        ServerLog.Initialize(_dataDir); // sink attached but never written — the raw file below owns today until the mid-walk append.
+        var today = DateTime.UtcNow.Date;
+        const int total = 50;
+        var seeded = new string[total];
+        for (var i = 0; i < total; i++)
+        {
+            seeded[i] = Line(today.AddSeconds(i + 1), LogLevel.Info, $"pg-{i:D2}"); // oldest first on disk, all inside "today".
+        }
+
+        WriteDayFile(today, seeded);
+
+        var collected = new List<string>();
+        string? cursor = null;
+        var pages = 0;
+        while (true)
+        {
+            using var page = await GetAsync($"/api/logs?q=pg-&sort=newest&limit=7{(cursor is null ? "" : $"&cursor={Uri.EscapeDataString(cursor)}")}");
+            var messages = Messages(page).ToList();
+            collected.AddRange(messages);
+            Assert.True(messages.Count <= 7); // limit holds per page (ring is empty here so there are no head additions).
+            pages++;
+            var root = page.RootElement;
+            var hasNext = root.TryGetProperty("nextCursor", out var nc);
+            if (!hasNext)
+            {
+                Assert.False(root.GetProperty("truncated").GetBoolean()); // final page: nothing beyond it exists…
+                break;
+            }
+
+            Assert.True(root.GetProperty("truncated").GetBoolean()); // …intermediate pages flag more matches behind them and carry the resume token.
+            cursor = nc.GetString();
+            if (pages == 1)
+            {
+                File.AppendAllLines( // an append lands BETWEEN pages and matches q — by design invisible to every older page (it sits above the issued cursor).
+                    Path.Combine(_dataDir, "logs", $"server-{today.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.log"),
+                    [Line(today.AddSeconds(total + 60), LogLevel.Info, "pg-late")]); // collection expression → the IEnumerable<string> overload.
+            }
+        }
+
+        Assert.Equal(8, pages); // ceil(50 / 7): seven full newest-first windows plus the single oldest line as the terminal page.
+        var expected = Enumerable.Range(0, total).Select(i => $"pg-{i:D2}").ToArray(); // oldest-first chronology…
+        Array.Reverse(expected); // …the concatenated newest-first pages must reproduce its exact reverse.
+        Assert.Equal(expected, collected.ToArray());
+        Assert.DoesNotContain("pg-late", collected); // never shown: newer than every issued cursor, deliberately not re-read from below.
+    }
+
+    [Fact]
+    public async Task Ring_Entry_Lands_Once_On_First_Page_Now_And_Never_On_Cursor_Pages()
+    {
+        ServerLog.Initialize(_dataDir);
+        var today = DateTime.UtcNow.Date;
+        WriteDayFile(today,
+            Line(On(today, 0, 0, 1), LogLevel.Info, "disk-old"),
+            Line(On(today, 0, 0, 2), LogLevel.Info, "disk-new")); // timestamps at the day's start so any real-time ring entry is strictly newer.
+        ServerLog.Info("live-head"); // in the ring now, in the file once the sink flushes — dedupe must collapse both worlds to ONE occurrence.
+
+        using var first = await GetAsync("/api/logs?sort=newest&limit=1"); // limit=1 keeps pages small enough that disk-new lands on page 1 OR 2 depending purely on when the async flush hits disk — both are legal, the invariants below are what matter.
+        var firstMessages = Messages(first);
+        Assert.Contains("live-head", firstMessages); // head-side merge puts the live line on the first page whose window reaches now…
+        Assert.Equal(1, firstMessages.Count(m => m == "live-head")); // …exactly once even though it may ALSO already be flushed into the file.
+        Assert.True(first.RootElement.TryGetProperty("nextCursor", out var nc)); // older content exists below this window…
+        var cursor = nc.GetString()!;
+
+        using var second = await GetAsync($"/api/logs?sort=newest&limit=5&cursor={Uri.EscapeDataString(cursor)}");
+        var secondMessages = Messages(second);
+        Assert.DoesNotContain("live-head", secondMessages); // pure-file page: no ring re-merge even though live-head is still buffered…
+        Assert.False(second.RootElement.TryGetProperty("nextCursor", out _)); // …and after it the walk is complete (nothing between the two windows).
+        var all = firstMessages.Concat(secondMessages);
+        Assert.Equal(["disk-new", "disk-old", "live-head"], all.OrderBy(m => m).ToArray()); // every logical line exactly once across the whole walk — no dupes from the double source, no gaps at the live edge.
+    }
+
+    [Fact]
+    public async Task Legacy_Responses_Never_Carry_A_NextCursor_Key()
+    {
+        ServerLog.Initialize(_dataDir);
+        WriteDayFile(DateTime.UtcNow.Date.AddDays(-1), Line(On(DateTime.UtcNow.Date.AddDays(-1), 9), LogLevel.Info, "legacy-line"));
+
+        foreach (var path in new[] { "/api/logs", "/api/logs?level=info", "/api/logs?q=legacy" })
+        {
+            using var doc = await GetAsync(path);
+            Assert.False(doc.RootElement.TryGetProperty("nextCursor", out _)); // byte-shape of every pre-phase-2 answer stays entries+truncated only.
+            Assert.True(doc.RootElement.TryGetProperty("entries", out _));
+            Assert.True(doc.RootElement.TryGetProperty("truncated", out _));
+        }
+    }
+
+    // ---- phase 2: /api/logs/download ----------------------------------------------------------------------------------
+
+    private static string[] RenderedFromQuery(System.Text.Json.JsonDocument doc) =>
+        doc.RootElement.GetProperty("entries").EnumerateArray()
+            .Select(e => $"[{e.GetProperty("tsUtc").GetString()}] [{e.GetProperty("level").GetString()}] {e.GetProperty("message").GetString()}")
+            .ToArray(); // the wire's own canonical rendering — equals LogEntry.Render() by contract.
+
+    [Fact]
+    public async Task Download_Streams_Rendered_Lines_Matching_The_Filtered_Query()
+    {
+        ServerLog.Initialize(_dataDir);
+        var yesterday = DateTime.UtcNow.Date.AddDays(-1);
+        WriteDayFile(yesterday,
+            Line(On(yesterday, 10), LogLevel.Info, "d-y-info"),
+            Line(On(yesterday, 11), LogLevel.Warn, "d-y-warn"));
+        WriteDayFile(DateTime.UtcNow.Date,
+            Line(On(DateTime.UtcNow.Date, 8), LogLevel.Error, "d-t-error"),
+            Line(On(DateTime.UtcNow.Date, 9), LogLevel.Info, "d-t-info"));
+
+        string[] warnLines;
+        using (var res = await _http.SendAsync(Req(HttpMethod.Get, "/api/logs/download?level=warn")))
+        {
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            Assert.Equal("text/plain; charset=utf-8", res.Content.Headers.ContentType?.ToString());
+            var disposition = res.Content.Headers.ContentDisposition!.ToString();
+            Assert.Matches("""^attachment; filename="server-logs-\d{8}T\d{6}Z\.log"$""", disposition); // attachment + utcstamp filename per the contract.
+            var body = await res.Content.ReadAsStringAsync();
+            warnLines = body.Split('\n', StringSplitOptions.RemoveEmptyEntries); // LF-rendered canonical lines...
+        }
+
+        Assert.Equal(2, warnLines.Length); // floor warn over both day files: exactly the warn + error lines...
+        Assert.StartsWith("[", warnLines[0]); // ...in chronological order, each byte-for-byte LogEntry.Render().
+        Assert.Contains("] [warn] d-y-warn", warnLines[0], StringComparison.Ordinal);
+        Assert.Contains("] [error] d-t-error", warnLines[1], StringComparison.Ordinal);
+
+        using (var combined = await GetAsync($"/api/logs?q=d-&qnot={Uri.EscapeDataString("t-info")}")) // same filters on the query route...
+        using (var res = await _http.SendAsync(Req(HttpMethod.Get, $"/api/logs/download?q=d-&qnot={Uri.EscapeDataString("t-info")}"))) // ...must stream exactly what it answers.
+        {
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            var renderedQuery = RenderedFromQuery(combined);
+            Assert.Equal(["d-y-info", "d-y-warn", "d-t-error"], Messages(combined).Select(m => m).ToArray());
+            var downloadLines = (await res.Content.ReadAsStringAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(renderedQuery, downloadLines); // rendered-lines equality between /api/logs and /api/logs/download for one filter set.
+        }
+    }
+
+    [Fact]
+    public async Task Download_Requires_Auth_Like_Every_Route()
+    {
+        using var anon = await _http.GetAsync("/api/logs/download");
+        Assert.Equal(HttpStatusCode.Unauthorized, anon.StatusCode);
+
+        using var badToken = await _http.GetAsync($"/api/logs/download?token=nope&level=info&q=x");
+        Assert.Equal(HttpStatusCode.Unauthorized, badToken.StatusCode); // filters never bypass auth — it runs first.
+    }
+
     // Stubs: the logs tests only need the registry for auth plumbing; the admin surfaces are never hit.
     private sealed class StubClientAdmin : IClientAdmin
     {

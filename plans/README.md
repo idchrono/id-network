@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Log search console (client & server Web UI)](features/log-search-console.md) | Shared vanilla-React log console: structured query panel, cursor-paged newest-first results from a new reverse reader over day files, highlighting + n/m nav, inline context, follow mode, download | Implemented 2026-10-24 — manual browser checks remain (see plan Implementation Result); uncommitted |
 
 ## Tasks
 

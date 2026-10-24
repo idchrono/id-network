@@ -276,6 +276,306 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
+    // ---- phase 2 (log-search-console task 04): additive params mirroring the server contract ------------------------------------
+
+    [Fact]
+    public async Task Logs_Endpoint_Levels_Is_A_Set_And_Wins_Over_The_Floor()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "idnet-lv-" + Guid.NewGuid().ToString("N"));
+        var mark = Mark();
+        AppLog.AttachFileSink(dir); // the endpoint reads exactly this directory (AppLog.LogDirectory).
+        try
+        {
+            WriteDayFile(dir, DateTime.UtcNow.Date.AddDays(-1),
+                RawLine(OnYesterday(10), LogLevel.Info, $"a-{mark}"),
+                RawLine(OnYesterday(11), LogLevel.Warn, $"b-{mark}"),
+                RawLine(OnYesterday(12), LogLevel.Error, $"c-{mark}"));
+
+            Assert.Equal([$"b-{mark}"], Messages(await GetDocAsync($"/api/logs?levels=warn&q={mark}"))); // SET semantics — unlike the floor, warn excludes error.
+            Assert.Equal([$"a-{mark}", $"c-{mark}"], Messages(await GetDocAsync($"/api/logs?levels=info,error&q={mark}"))); // multi-token membership, chronological.
+            Assert.Equal([$"b-{mark}", $"c-{mark}"], Messages(await GetDocAsync($"/api/logs?levels=WARN,Error&q={mark}"))); // tokens case-insensitive like `level`.
+
+            using var precedence = await GetDocAsync($"/api/logs?level=error&levels=info,warn&q={mark}"); // both present → the set takes precedence over the floor.
+            Assert.Equal([$"a-{mark}", $"b-{mark}"], Messages(precedence));
+
+            using var newestMode = await GetDocAsync($"/api/logs?sort=newest&levels=info,warn&q={mark}"); // same precedence through QueryBackward…
+            Assert.Equal([$"b-{mark}", $"a-{mark}"], Messages(newestMode)); // …and newest-first ordering.
+            using var newestFloor = await GetDocAsync($"/api/logs?sort=newest&level=warn&q={mark}"); // floor expands to {warn,error} for the paged reader.
+            Assert.Equal([$"c-{mark}", $"b-{mark}"], Messages(newestFloor));
+
+            foreach (var bad in new[] { "critical", "warn,,error" })
+            {
+                var res = await GetAsync($"/api/logs?levels={bad}");
+                Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode); // unknown/empty tokens → 400 before any file IO.
+                using var err = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+                Assert.Contains("bad 'levels'", err.RootElement.GetProperty("error").GetString());
+            }
+        }
+        finally
+        {
+            AppLog.DetachFileSink();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Logs_Endpoint_Qnot_Ci_Re_Filter_Messages_And_Bad_Regex_Is_400()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "idnet-tx-" + Guid.NewGuid().ToString("N"));
+        var mark = Mark();
+        AppLog.AttachFileSink(dir);
+        try
+        {
+            WriteDayFile(dir, DateTime.UtcNow.Date.AddDays(-1),
+                RawLine(OnYesterday(10), LogLevel.Info, $"Ax-{mark}"),
+                RawLine(OnYesterday(11), LogLevel.Info, $"ax-{mark}"),
+                RawLine(OnYesterday(12), LogLevel.Info, $"skipme-{mark}"),
+                RawLine(OnYesterday(13), LogLevel.Warn, $"keepit-{mark}"));
+
+            Assert.Equal([$"Ax-{mark}", $"ax-{mark}", $"skipme-{mark}"], Messages(await GetDocAsync($"/api/logs?q={mark}&qnot=keepit-"))); // exclusion alone alongside q.
+            Assert.Equal([$"Ax-{mark}", $"ax-{mark}"], Messages(await GetDocAsync($"/api/logs?ci=1&q=ax-{mark}"))); // ci relaxes the ordinal default…
+            Assert.Equal([$"ax-{mark}"], Messages(await GetDocAsync($"/api/logs?q=ax-{mark}"))); // …which stays case-sensitive without it.
+            Assert.Equal([$"Ax-{mark}", $"ax-{mark}"], Messages(await GetDocAsync($"/api/logs?re=1&q={Uri.EscapeDataString("^(Ax|ax)-")}"))); // anchors/alternation over the raw message text only…
+            Assert.Empty(Messages(await GetDocAsync("/api/logs?re=1&q=%5C%5B%5Cd%7B4%7D-"))); // `\\[\\d{4}-` hits EVERY rendered line's `[2026-` timestamp — and must match nothing: the pattern never sees the prefix.
+
+            var bad = await GetAsync($"/api/logs?re=1&q={Uri.EscapeDataString("(unclosed")}");
+            Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode); // validation runs before any file IO beyond day-file selection.
+            using var err = JsonDocument.Parse(await bad.Content.ReadAsStringAsync());
+            Assert.Contains("invalid regular expression", err.RootElement.GetProperty("error").GetString());
+        }
+        finally
+        {
+            AppLog.DetachFileSink();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Logs_Endpoint_Bad_Cursor_Limit_And_Sort_Are_400s_With_Established_Wording()
+    {
+        async Task<string> Assert400Async(string path)
+        {
+            var res = await GetAsync(path);
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            return doc.RootElement.GetProperty("error").GetString()!;
+        }
+
+        Assert.Contains("bad 'cursor'", await Assert400Async($"/api/logs?sort=newest&cursor={Uri.EscapeDataString("not base64!!")}"));
+        Assert.Contains("bad 'cursor'", await Assert400Async($"/api/logs?sort=newest&cursor={Uri.EscapeDataString(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("20261301:5")))}")); // month 13 — shape-checked like the reader decodes it.
+        Assert.Contains("bad 'cursor'", await Assert400Async($"/api/logs?sort=newest&cursor={Uri.EscapeDataString(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("20261019:-2")))}")); // only -1 is legal-negative.
+        Assert.Contains("only valid with sort=newest", await Assert400Async($"/api/logs?cursor={Uri.EscapeDataString(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("20261019:-1")))}"));
+        Assert.Contains("bad 'limit'", await Assert400Async("/api/logs?limit=abc"));
+        Assert.Contains("bad 'limit'", await Assert400Async("/api/logs?limit=0"));
+        Assert.Contains("bad 'sort'", await Assert400Async("/api/logs?sort=latest"));
+
+        using var clamped = await GetDocAsync("/api/logs?q=nosuchmarker-" + Mark() + "&limit=99999"); // over-cap limits clamp silently, they never error.
+        Assert.Empty(clamped.RootElement.GetProperty("entries").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Logs_Endpoint_Newest_Pages_Backward_Without_Dupes_Gaps_While_Appending_Midwalk()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "idnet-pg-" + Guid.NewGuid().ToString("N"));
+        var mark = Mark();
+        AppLog.AttachFileSink(dir); // sink attached but never written through — the raw file below owns today until the mid-walk append.
+        try
+        {
+            var today = DateTime.UtcNow.Date;
+            const int total = 50;
+            var seeded = new string[total];
+            for (var i = 0; i < total; i++)
+            {
+                seeded[i] = RawLine(today.AddSeconds(i + 1), LogLevel.Info, $"{mark}-pg{i:D2}"); // oldest first on disk, all inside "today".
+            }
+
+            WriteDayFile(dir, today, seeded);
+
+            var collected = new List<string>();
+            string? cursor = null;
+            var pages = 0;
+            while (true)
+            {
+                using var page = await GetDocAsync($"/api/logs?q={mark}-pg&sort=newest&limit=7{(cursor is null ? "" : $"&cursor={Uri.EscapeDataString(cursor)}")}");
+                var messages = Messages(page).ToList();
+                collected.AddRange(messages);
+                Assert.True(messages.Count <= 7); // limit holds per page (ring has no marker matches here so there are no head additions).
+                pages++;
+                var root = page.RootElement;
+                var hasNext = root.TryGetProperty("nextCursor", out var nc);
+                if (!hasNext)
+                {
+                    Assert.False(root.GetProperty("truncated").GetBoolean()); // final page: nothing beyond it exists…
+                    break;
+                }
+
+                Assert.True(root.GetProperty("truncated").GetBoolean()); // …intermediate pages flag more matches behind them and carry the resume token.
+                cursor = nc.GetString();
+                if (pages == 1)
+                {
+                    File.AppendAllLines( // an append lands BETWEEN pages and matches q — by design invisible to every older page (it sits above the issued cursor).
+                        Path.Combine(dir, $"idnet-{today.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture)}.log"),
+                        [RawLine(today.AddSeconds(total + 60), LogLevel.Info, $"{mark}-pglate")]); // collection expression → the IEnumerable<string> overload.
+                }
+            }
+
+            Assert.Equal(8, pages); // ceil(50 / 7): seven full newest-first windows plus the single oldest line as the terminal page.
+            var expected = Enumerable.Range(0, total).Select(i => $"{mark}-pg{i:D2}").ToArray(); // oldest-first chronology…
+            Array.Reverse(expected); // …the concatenated newest-first pages must reproduce its exact reverse.
+            Assert.Equal(expected, collected.ToArray());
+            Assert.DoesNotContain($"{mark}-pglate", collected); // never shown: newer than every issued cursor, deliberately not re-read from below.
+        }
+        finally
+        {
+            AppLog.DetachFileSink();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Logs_Endpoint_Newest_Ring_Entry_Lands_Once_On_First_Page_Now_And_Never_On_Cursor_Pages()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "idnet-rm-" + Guid.NewGuid().ToString("N"));
+        var mark = Mark();
+        AppLog.AttachFileSink(dir);
+        try
+        {
+            var today = DateTime.UtcNow.Date;
+            WriteDayFile(dir, today,
+                RawLine(new DateTime(today.Ticks + TimeSpan.TicksPerSecond, DateTimeKind.Utc), LogLevel.Info, $"diskold-{mark}"),
+                RawLine(new DateTime(today.Ticks + 2 * TimeSpan.TicksPerSecond, DateTimeKind.Utc), LogLevel.Info, $"disknew-{mark}")); // timestamps at the day's start so any real-time ring entry is strictly newer.
+            AppLog.Add($"livehead-{mark}"); // in the ring now, in the file once the sink flushes — dedupe must collapse both worlds to ONE occurrence.
+
+            using var first = await GetDocAsync($"/api/logs?q={mark}&sort=newest&limit=1"); // limit=1 keeps pages small enough that disknew lands on page 1 OR 2 depending purely on when the async flush hits disk — both are legal, the invariants below are what matter.
+            var firstMessages = Messages(first);
+            Assert.Contains($"livehead-{mark}", firstMessages); // head-side merge puts the live line on the first page whose window reaches now…
+            Assert.Equal(1, firstMessages.Count(m => m == $"livehead-{mark}")); // …exactly once even though it may ALSO already be flushed into the file.
+            Assert.True(first.RootElement.TryGetProperty("nextCursor", out var nc)); // older content exists below this window…
+            var cursor = nc.GetString()!;
+
+            using var second = await GetDocAsync($"/api/logs?q={mark}&sort=newest&limit=5&cursor={Uri.EscapeDataString(cursor)}");
+            var secondMessages = Messages(second);
+            Assert.DoesNotContain($"livehead-{mark}", secondMessages); // pure-file page: no ring re-merge even though livehead is still buffered…
+            Assert.False(second.RootElement.TryGetProperty("nextCursor", out _)); // …and after it the walk is complete (nothing between the two windows).
+            var all = firstMessages.Concat(secondMessages);
+            Assert.Equal(new[] { $"disknew-{mark}", $"diskold-{mark}", $"livehead-{mark}" }.OrderBy(m => m).ToArray(), all.OrderBy(m => m).ToArray()); // every logical line exactly once across the whole walk — no dupes from the double source, no gaps at the live edge.
+        }
+        finally
+        {
+            AppLog.DetachFileSink();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Logs_Endpoint_Legacy_Shapes_Provably_Unchanged_And_Paging_Keys_Additive()
+    {
+        var mark = Mark();
+        AppLog.Add($"shape-{mark}");
+
+        using (var legacy = await GetDocAsync("/api/logs")) // raw JSON keys of the no-param answer stay exactly { lines }.
+        {
+            Assert.Equal(["lines"], legacy.RootElement.EnumerateObject().Select(p => p.Name));
+        }
+
+        foreach (var path in new[] { "/api/logs?level=warn&q=x", $"/api/logs?q=shape-{mark}", $"/api/logs?q={mark}&from={ApiIso(DateTime.UtcNow.AddMinutes(-5))}&to={ApiIso(DateTime.UtcNow.AddMinutes(5))}" })
+        {
+            using var filtered = await GetDocAsync(path); // pre-phase-2 filtered answers keep their entries-only key set — no truncated/nextCursor leak in.
+            Assert.Equal(["entries"], filtered.RootElement.EnumerateObject().Select(p => p.Name));
+        }
+
+        using (var newest = await GetDocAsync($"/api/logs?q=shape-{mark}&sort=newest")) // the NEW paging mode is where the additive keys appear…
+        {
+            var keys = newest.RootElement.EnumerateObject().Select(p => p.Name).ToArray();
+            Assert.Contains("entries", keys);
+            Assert.Contains("truncated", keys);
+            Assert.DoesNotContain("nextCursor", keys); // null cursor omitted by WhenWritingNull until a page actually continues.
+            Assert.False(newest.RootElement.GetProperty("truncated").GetBoolean());
+        }
+
+        using (var legacyAfter = await GetDocAsync("/api/logs")) // …and never retroactively: the legacy gate still answers exactly as before.
+        {
+            Assert.Equal(["lines"], legacyAfter.RootElement.EnumerateObject().Select(p => p.Name));
+        }
+    }
+
+    [Fact]
+    public async Task Logs_Endpoint_Missing_Log_Directory_Answers_Ring_Only()
+    {
+        // Android posture: no sink files ever — point LogDirectory at a directory that does not exist and keep AppLog buffer-only.
+        var dir = Path.Combine(Path.GetTempPath(), "idnet-gone-" + Guid.NewGuid().ToString("N"));
+        AppLog.AttachFileSink(dir);
+        AppLog.DetachFileSink();
+        try { Directory.Delete(dir, recursive: true); } catch (DirectoryNotFoundException) { /* already gone — that is exactly the state we want */ }
+        Assert.False(Directory.Exists(dir));
+
+        var mark = Mark();
+        AppLog.Add($"ro-{mark}"); // buffered with nowhere to flush.
+
+        using var oldest = await GetDocAsync($"/api/logs?q=ro-{mark}"); // filtered forward path: empty file part, ring entry served.
+        Assert.Equal([$"ro-{mark}"], Messages(oldest));
+
+        using var newest = await GetDocAsync($"/api/logs?q=ro-{mark}&sort=newest"); // paged newest path over the missing dir: ring-only head answer.
+        Assert.Equal([$"ro-{mark}"], Messages(newest));
+        Assert.False(newest.RootElement.GetProperty("truncated").GetBoolean());
+        Assert.False(newest.RootElement.TryGetProperty("nextCursor", out _));
+    }
+
+    [Fact]
+    public async Task Logs_Endpoint_Download_Streams_Filtered_Rendered_Lines_And_Requires_Auth()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "idnet-dl-" + Guid.NewGuid().ToString("N"));
+        var mark = Mark();
+        AppLog.AttachFileSink(dir);
+        try
+        {
+            var yesterday = DateTime.UtcNow.Date.AddDays(-1);
+            WriteDayFile(dir, yesterday,
+                RawLine(OnYesterday(10), LogLevel.Info, $"dl-y-info-{mark}"),
+                RawLine(OnYesterday(11), LogLevel.Warn, $"dl-y-warn-{mark}"));
+            WriteDayFile(dir, DateTime.UtcNow.Date,
+                RawLine(new DateTime(DateTime.UtcNow.Date.Ticks + 8 * TimeSpan.TicksPerHour, DateTimeKind.Utc), LogLevel.Error, $"dl-t-error-{mark}"),
+                RawLine(new DateTime(DateTime.UtcNow.Date.Ticks + 9 * TimeSpan.TicksPerHour, DateTimeKind.Utc), LogLevel.Info, $"dl-t-info-{mark}"));
+
+            string[] warnLines;
+            using (var res = await GetAsync($"/api/logs/download?level=warn&q={mark}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+                Assert.Equal("text/plain; charset=utf-8", res.Content.Headers.ContentType?.ToString());
+                var disposition = res.Content.Headers.ContentDisposition!.ToString();
+                Assert.Matches("""^attachment; filename="idnet-client-\d{8}T\d{6}Z\.log"$""", disposition); // attachment + client-prefixed utcstamp filename per the contract.
+                warnLines = (await res.Content.ReadAsStringAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries); // LF-rendered canonical lines…
+            }
+
+            Assert.Equal(2, warnLines.Length); // floor warn over both day files: exactly the warn + error lines…
+            Assert.StartsWith("[", warnLines[0]); // …in chronological order, each byte-for-byte LogEntry.Render().
+            Assert.Contains($"] [warn] dl-y-warn-{mark}", warnLines[0], StringComparison.Ordinal);
+            Assert.Contains($"] [error] dl-t-error-{mark}", warnLines[1], StringComparison.Ordinal);
+
+            using (var combined = await GetDocAsync($"/api/logs?q={mark}&qnot=t-info-")) // same filters on the query route…
+            using (var res = await GetAsync($"/api/logs/download?q={mark}&qnot=t-info-")) // …must stream exactly what it answers.
+            {
+                Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+                var renderedQuery = combined.RootElement.GetProperty("entries").EnumerateArray()
+                    .Select(e => $"[{e.GetProperty("tsUtc").GetString()}] [{e.GetProperty("level").GetString()}] {e.GetProperty("message").GetString()}")
+                    .ToArray(); // the wire's own canonical rendering — equals LogEntry.Render() by contract.
+                Assert.Equal([$"dl-y-info-{mark}", $"dl-y-warn-{mark}", $"dl-t-error-{mark}"], Messages(combined));
+                var downloadLines = (await res.Content.ReadAsStringAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                Assert.Equal(renderedQuery, downloadLines); // rendered-lines equality between /api/logs and /api/logs/download for one filter set.
+            }
+        }
+        finally
+        {
+            AppLog.DetachFileSink();
+            Directory.Delete(dir, recursive: true);
+        }
+
+        using var anon = await GetAsync("/api/logs/download", authed: false);
+        Assert.Equal(HttpStatusCode.Unauthorized, anon.StatusCode);
+        using var err = JsonDocument.Parse(await anon.Content.ReadAsStringAsync());
+        Assert.Equal("unauthorized", err.RootElement.GetProperty("error").GetString()); // filters never bypass auth — it runs first.
+    }
+
     // ---- helpers -----------------------------------------------------------------------------------------------
 
     private async Task<string> BodyAsync(string path)
@@ -310,4 +610,38 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         => AppLog.Entries().Last(e => e.Message.Contains(messageContains, StringComparison.Ordinal)); // unique GUID markers ⇒ unambiguous even with parallel classes logging.
 
     private static string[] SnapshotLines() => AppLog.Snapshot().Split('\n');
+
+    // ---- phase 2 helpers (mirroring LogsWebApiTests' raw-seeding kit against the client's `idnet` prefix) --------------------------
+
+    /// <summary>An exact UTC instant on yesterday's day-file date.</summary>
+    private static DateTime OnYesterday(int h, int mi = 0, int s = 0, int ms = 0) =>
+        DateTime.UtcNow.Date.AddDays(-1).AddHours(h).AddMinutes(mi).AddSeconds(s).AddMilliseconds(ms); // `.Date` yields Kind=Utc and Add* preserve it.
+
+    private static string RawLine(DateTime utcMs, LogLevel level, string message) =>
+        $"[{ApiIso(utcMs)}] [{LevelToken(level)}] {message}"; // task 01's canonical line format; the reader parses it verbatim.
+
+    private static string LevelToken(LogLevel level) => level switch
+    {
+        LogLevel.Info => "info",
+        LogLevel.Warn => "warn",
+        _ => "error",
+    };
+
+    /// <summary>Appends raw canonical lines to `<dir>/idnet-<day>.log` — safe for any day the sink's writer never appends within the test
+    /// beyond foreign parallel-class flushes, which never carry this test's GUID marker and thus never match its queries.</summary>
+    private static void WriteDayFile(string dir, DateTime dayUtc, params string[] lines)
+    {
+        Directory.CreateDirectory(dir);
+        File.AppendAllLines(Path.Combine(dir, $"idnet-{dayUtc.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture)}.log"), lines);
+    }
+
+    private async Task<JsonDocument> GetDocAsync(string path)
+    {
+        var res = await GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        return JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+    }
+
+    private static string[] Messages(JsonDocument doc) =>
+        doc.RootElement.GetProperty("entries").EnumerateArray().Select(e => e.GetProperty("message").GetString()!).ToArray();
 }

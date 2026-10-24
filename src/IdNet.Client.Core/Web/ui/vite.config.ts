@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { viteSingleFile } from "vite-plugin-singlefile";
@@ -9,6 +10,13 @@ import { viteSingleFile } from "vite-plugin-singlefile";
 // exactly one file after every rebuild (the old vanilla files are removed from git by the swap commit).
 export default defineConfig({
   plugins: [react(), viteSingleFile()],
+  // @shared → src/IdNet.WebShared: TS sources shared with the server SPA (log-search-console Phase 0).
+  // Must mirror tsconfig paths; vitest inherits this config, so tests resolve @shared through it too.
+  resolve: {
+    alias: {
+      "@shared": fileURLToPath(new URL("../../../IdNet.WebShared", import.meta.url)),
+    },
+  },
   build: {
     outDir: "../static",
     emptyOutDir: true,

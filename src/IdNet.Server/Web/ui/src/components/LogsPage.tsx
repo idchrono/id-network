@@ -1,50 +1,76 @@
-// Logs page (plan file-logging-incident-analysis task 06, converted from a modal card to an inline tab): GET /api/logs with
-// a UTC window, level floor and substring filter over the day files + live ring. Manual search only by design — no auto-refresh;
-// mounting runs one default-view fetch (no params = newest ~500). The paste box takes the client's incident copy block
-// (`from=`/`to=` lines per task 05) or a single ISO timestamp and fills both fields from it. Auth flows through api() exactly
-// like every other admin fetch: a 401 bounces to the gate, a 400 renders the server's {error} text verbatim.
-import { useCallback, useEffect, useState } from "react";
-import type { LogEntryRow, LogsResponse } from "../types";
-import { logsQuery, parseLogPaste } from "../utils";
+// Server logs tab rebuilt on shared LogConsole (plan log-search-console task 08): every query control, page cursor, highlight and the
+// follow poll lives in the console now — this file wires auth'd fetchers around useAdmin().api against admin GET /api/logs (task-03
+// contract) and keeps the incident paste box ABOVE the console controls so old clients' copy blocks keep landing verbatim. parseLogPaste
+// fills the custom-window pair exactly as today (single-timestamp ±30 min fallback unchanged); because LogConsole restores state at MOUNT,
+// a recognized block is handed over through initialHashState + a key remount — the fields arrive filled AND one load of that window fires
+// right away (the plan's decision record supersedes manual-search-only; the hint wording stays "press search." for muscle memory). The
+// console writes each committed search into "#/logs?…" via replaceState (this SPA has no router to disturb), and download re-reads that
+// hash through parseQuery/buildParams so the attachment always carries exactly what is on screen. The token header means a plain link
+// cannot carry auth — like the client's buffer download it goes fetch-blob → object URL → programmatic click.
+import { useCallback, useMemo, useState } from "react";
+import LogConsole from "@shared/logconsole/LogConsole";
+import type { PageParams, PageResult, WireLogEntry } from "@shared/logconsole/types";
+import { buildParams, parseQuery } from "@shared/logconsole/queryState";
 import { useAdmin } from "../store";
+import { parseLogPaste } from "../utils";
+
+const HASH_BASE = "#/logs"; // route segment the console owns: committed queries serialize under it (replaceState only)
+const FOLLOW_LIMIT = 200; // small newest-first page per ~2 s tick — the interval itself lives inside LogConsole
 
 export default function LogsPage() {
-    const { api } = useAdmin();
-    // datetime-local fields are UTC wall-clock at second precision (the endpoint reads naive values as UTC; Z is appended on send).
-    const [from, setFrom] = useState("");
-    const [to, setTo] = useState("");
-    const [level, setLevel] = useState("all"); // "all" never ships — the server's level param is a FLOOR (warn matches warn AND error)
-    const [q, setQ] = useState("");
+    const { api, toast, showGate, store } = useAdmin();
+
+    // Mount-time boot snapshot for the console (a reloaded "#/logs?q=…" link restores); paste seeds replace it via remount below.
+    const [bootHash] = useState(() => window.location.hash || "");
+    const [seed, setSeed] = useState<{ n: number; hash: string } | null>(null);
     const [paste, setPaste] = useState("");
-    const [hint, setHint] = useState(""); // paste feedback only; errors live in .error like everywhere else
-    const [rows, setRows] = useState<LogEntryRow[]>([]);
-    const [truncated, setTruncated] = useState(false);
-    const [errText, setErr] = useState("");
-    const [loading, setLoading] = useState(false);
+    const [hint, setHint] = useState(""); // paste feedback only; search errors live in the console's own error line
 
-    // One search reads the controls as passed — explicit args keep mount and click paths identical (no stale-closure drift).
-    const search = useCallback(
-        async (f: string, t: string, lv: string, query: string): Promise<void> => {
-            setLoading(true);
-            setErr(""); // clear before every attempt, like the backups card (:489) — errors are passthrough text from api()
-            try {
-                const data = await api<LogsResponse>(logsQuery(f, t, lv, query));
-                setRows(data.entries ?? []);
-                setTruncated(data.truncated === true); // `truncated` is a flag only: the endpoint never reports M beyond this page
-            } catch (e) {
-                setErr((e as Error).message); // 401 → "unauthorized" (+ gate bounce in api()); 400 → server's own hint text
-            } finally {
-                setLoading(false);
-            }
-        },
-        [api],
-    );
+    // PageParams → query string using exactly task-05's buildParams output keys (the console already omits every default, so a plain
+    // load is the bare "/api/logs" whose legacy default view answers newest ~500). Mirrors the client host's fetchPage (task 07).
+    const fetchPage = useCallback(async (p: PageParams): Promise<PageResult> => {
+        const q = new URLSearchParams();
+        if (p.from) q.set("from", p.from);
+        if (p.to) q.set("to", p.to);
+        if (p.levels?.length) q.set("levels", p.levels.join(","));
+        if (p.q) q.set("q", p.q);
+        if (p.qnot) q.set("qnot", p.qnot);
+        if (p.ci) q.set("ci", "1"); // FlagOn semantics server-side: present means on — mirror serializeQuery's "1"
+        if (p.re) q.set("re", "1");
+        if (p.sort) q.set("sort", p.sort);
+        if (typeof p.limit === "number") q.set("limit", String(p.limit));
+        if (p.cursor) q.set("cursor", p.cursor);
+        const qs = q.toString();
+        const res = await api<{ entries?: WireLogEntry[]; truncated?: boolean; nextCursor?: string }>(`/api/logs${qs ? "?" + qs : ""}`);
+        return {
+            entries: Array.isArray(res?.entries) ? res.entries : [],
+            ...(res?.truncated !== undefined && { truncated: res.truncated }),
+            ...(res?.nextCursor !== undefined && { nextCursor: res.nextCursor }),
+        };
+    }, [api]);
 
-    // Open on the default view: no params = newest ~500 ring+today lines, so a reviewer sees something before touching controls.
-    useEffect(() => {
-        void search("", "", "all", "");
-    }, [search]);
+    // ± context for an expanded row: the same endpoint with a tight from/to window around its timestamp (oldest-first, exactly what
+    // LogConsole expects back from a contextFetcher).
+    const contextFetcher = useCallback(async (fromIso: string, toIso: string): Promise<WireLogEntry[]> => {
+        const q = new URLSearchParams({ from: fromIso, to: toIso });
+        const res = await api<{ entries?: WireLogEntry[] }>("/api/logs?" + q.toString());
+        return Array.isArray(res?.entries) ? res.entries : [];
+    }, [api]);
 
+    // Follow source: newest-since query (`from=<lastTs>&sort=newest&limit small`). `from` is inclusive server-side so the anchor row comes
+    // back too — LogConsole dedupes on ts|level|message before prepending. The endpoint answers newest-first; pollNewer's contract is
+    // chronological, hence the reverse. Poll ticks (~2 s while toggled) are owned by the console component.
+    const pollNewer = useCallback(async (sinceTs: string): Promise<WireLogEntry[]> => {
+        const q = new URLSearchParams({ sort: "newest", limit: String(FOLLOW_LIMIT) });
+        if (sinceTs) q.set("from", sinceTs);
+        const res = await api<{ entries?: WireLogEntry[] }>("/api/logs?" + q.toString());
+        const rows = Array.isArray(res?.entries) ? res.entries : [];
+        return [...rows].reverse();
+    }, [api]);
+    const followSource = useMemo(() => ({ pollNewer }), [pollNewer]); // stable identity — churn here would reset the console's interval
+
+    // Paste box (task-05 copy format): a `from=`/`to=` block or lone ISO stamp fills the console's custom window exactly as searched.
+    // Remounting with the seeded hash is how values reach a component that only reads state at mount; each recognized paste re-seeds.
     const onPasteChange = (text: string): void => {
         setPaste(text);
         if (!text.trim()) {
@@ -56,43 +82,59 @@ export default function LogsPage() {
             setHint("not a copy block or ISO timestamp yet");
             return;
         }
-        setFrom(w.from);
-        setTo(w.to);
-        setHint("window filled from the pasted timestamps — press search."); // filling only: searches stay manual (documented)
+        const qs = new URLSearchParams({ preset: "custom", from: w.from, to: w.to }).toString();
+        history.replaceState(null, "", location.pathname + location.search + `${HASH_BASE}?${qs}`); // download reads the current filters back off the hash
+        setSeed((s) => ({ n: (s?.n ?? 0) + 1, hash: `${HASH_BASE}?${qs}` }));
+        setHint("window filled from the pasted timestamps — press search."); // filling only: further searches stay manual (documented)
     };
 
-    // Level colouring reuses the SPA's --warn/--err tokens via dedicated row modifiers (the global .warn/.error carry
-    // paragraph-sized margins — wrong for list rows).
-    const rowClass = (r: LogEntryRow): string => r.level === "warn" || r.level === "error" ? `log-row lr-${r.level}` : "log-row";
+    // Download: GET /api/logs/download?<current filters> as an authorized blob fetch (a plain <a href> cannot carry the Bearer header).
+    // "Current filters" = the console's last committed search (or a seeded paste window), resolved through shared queryState so preset
+    // chips become concrete from/to bounds at click time. sort/limit/cursor are paging and ignored by the endpoint — never sent.
+    const download = useCallback(async (): Promise<void> => {
+        const p = buildParams(parseQuery(window.location.hash || ""), undefined, Date.now());
+        const q = new URLSearchParams();
+        if (p.from) q.set("from", p.from);
+        if (p.to) q.set("to", p.to);
+        if (p.levels?.length) q.set("levels", p.levels.join(","));
+        if (p.q) q.set("q", p.q);
+        if (p.qnot) q.set("qnot", p.qnot);
+        if (p.ci) q.set("ci", "1");
+        if (p.re) q.set("re", "1");
+        const qs = q.toString();
+        try {
+            // api() parses JSON — a text/plain attachment needs the raw fetch; 401 bounces to the gate exactly like every other route.
+            const res = await fetch(`/api/logs/download${qs ? "?" + qs : ""}`, { headers: { Authorization: "Bearer " + store.token } });
+            if (res.status === 401) {
+                showGate("token rejected — enter a valid admin token");
+                return;
+            }
+            if (!res.ok) {
+                let msg = "";
+                try {
+                    msg = ((await res.json()) as { error?: string })?.error ?? "";
+                } catch { /* non-JSON body — fall through to the status text */ }
+                throw new Error(msg || "HTTP " + res.status);
+            }
+            const url = URL.createObjectURL(await res.blob());
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `server-logs-${new Date().toISOString().replace(/[:.]/g, "-")}.log`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+        } catch (e) {
+            toast(`download failed: ${(e as Error).message}`, true); // passthrough of the server's own {error} text, like search errors
+        }
+    }, [store.token, toast, showGate]);
 
     return (
         <div className="card page">
             <h2>server logs</h2>
-            <p>{"Day files + live ring, queried in UTC. Leave the window empty for the newest ~500 lines; paste an incident block from a client's log view to jump straight to its timestamps."}</p>
+            <p>{"Day files + live ring, queried in UTC. Paste an incident block from a client's log view to jump straight to its timestamps; the console filters, pages and follows below."}</p>
 
-            {/* controls — every fetch is behind search(); opening did exactly one default-view GET */}
-            <div className="field">
-                <label htmlFor="logs-from">from (UTC)</label>
-                <input id="logs-from" type="datetime-local" step={1} value={from} onChange={(e) => setFrom(e.target.value)} />
-            </div>
-            <div className="field">
-                <label htmlFor="logs-to">to (UTC)</label>
-                <input id="logs-to" type="datetime-local" step={1} value={to} onChange={(e) => setTo(e.target.value)} />
-            </div>
-            <div className="field">
-                <label htmlFor="logs-level">level floor</label>
-                {/* the endpoint's level is a FLOOR — warn matches warn AND error; "all" simply omits the param */}
-                <select id="logs-level" value={level} onChange={(e) => setLevel(e.target.value)}>
-                    <option value="all">all</option>
-                    <option value="info">info and up</option>
-                    <option value="warn">warn and up</option>
-                    <option value="error">error only</option>
-                </select>
-            </div>
-            <div className="field">
-                <label htmlFor="logs-q">contains (case-sensitive)</label>
-                <input id="logs-q" placeholder="substring of the message line" value={q} onChange={(e) => setQ(e.target.value)} />
-            </div>
+            {/* paste box stays ABOVE the console controls exactly as today — old clients' copy blocks must keep landing */}
             <div className="field">
                 <label htmlFor="logs-paste">paste an incident block or one timestamp</label>
                 {/* task-05 copy format: `from=<ISO>` / `to=<ISO>` then a blank line and all window lines; the lone-ts fallback is ±30 min */}
@@ -100,41 +142,20 @@ export default function LogsPage() {
                 <p className="dim" id="logs-paste-hint">{hint}</p>
             </div>
 
-            {/* btns order follows the backups card: action, inline error */}
             <div className="btns">
-                <button
-                    id="logs-search"
-                    className="primary"
-                    disabled={loading} // no auto-refresh anywhere — this button (and mount) are the only fetch triggers
-                    onClick={() => void search(from, to, level, q)}
-                >
-                    {loading ? "searching…" : "search"}
-                </button>
-                <p className="error">{errText}</p>
+                <button id="logs-download" onClick={() => void download()}>download .log</button>
             </div>
 
-            {/* the truncated flag is a boolean — M beyond this page is unknowable from the wire shape, so the banner says "more exist", not "of M" */}
-            {truncated && (
-                <p id="logs-truncated" className="warn">
-                    {`showing ${rows.length}, and more entries exist past them — narrow the window or add filters.`}
-                </p>
-            )}
-
-            {!loading && rows.length === 0 ? ( // friendly empty state only once a settled answer says there is nothing to show
-                <p id="logs-empty" className="dim">{"no matching lines — widen the window, lower the level floor, or clear the search."}</p>
-            ) : (
-                <div id="logs-list" className="logs-list">
-                    {rows.map((r, i) => (
-                        // key on index: rows are a settled page replaced wholesale per search; ts+message alone could collide.
-                        <div key={i} className={rowClass(r)}>
-                            {/* the canonical UTC stamp renders verbatim — what you see is exactly what from=/to= accept back */}
-                            <span className="lr-ts">{r.tsUtc}</span>
-                            {r.level !== "info" && <span className="lr-lvl">[{r.level}]</span>}
-                            <span className="lr-msg">{r.message}</span>
-                        </div>
-                    ))}
-                </div>
-            )}
+            {/* key bump = paste-seeded remount (console restores state only at mount); otherwise one console per tab visit */}
+            <LogConsole
+                key={seed ? String(seed.n) : "boot"}
+                fetchPage={fetchPage}
+                contextFetcher={contextFetcher}
+                follow={followSource}
+                initialHashState={seed?.hash ?? bootHash}
+                hashBase={HASH_BASE}
+                storageKeyPrefix="server-logs"
+            />
         </div>
     );
 }
