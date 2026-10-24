@@ -18,6 +18,8 @@ dotnet publish src/IdNet.Client.Droid -c Release    # -> bin/Release/net10.0-and
 adb install -r <the .apk>                    # or: dotnet build ... -t:Run for a connected device/emulator
 ```
 
+No device yet? Emulator / real-phone setup, camera-less join and on-device diagnostics: `knowledge-base/guides/android-test-device.md`.
+
 ## Using it
 
 Primary flow — join a mesh whose server you manage (its web UI mints your device):

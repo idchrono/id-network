@@ -1,0 +1,254 @@
+---
+type: Usage
+title: Android test device — emulator or real phone
+description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
+tags: [android, testing, guide, adb, emulator]
+status: stable
+generated: { by: agent/claude-opus-5-5, at: 2026-10-24T12:16:19Z }
+sources:
+  - id: droid-readme
+    resource: src/IdNet.Client.Droid/README.md
+    title: Android toolchain + build commands (verified combo)
+  - id: build-sh
+    resource: scripts/build.sh
+    title: APK publish step (--android, SDK discovery, artifacts/idnet-android.apk)
+  - id: join
+    resource: src/IdNet.Client.Droid/JoinActivity.cs
+    title: idnet://join?url=… deep-link target (also accepts a raw http(s) config url)
+  - id: applog
+    resource: src/IdNet.Client.Droid/AppLog.cs
+    title: App log mirrored to logcat under tag "idnet"
+  - id: join-endpoints
+    resource: src/IdNet.Server/Web/ClientsEndpoints.cs
+    title: /join/{token} page + /join/{token}/config redemption (served by the loopback-bound admin web UI)
+---
+
+# Android test device — emulator or real phone
+
+Everything needed to get **one Android device you can drive from a terminal** for checking and testing the Android
+client ([android-client.md](../clients/android-client.md)): either an emulator (fast, scriptable, disposable) or a
+real phone (the only way to test real Wi-Fi↔LTE handover, OEM battery killers and real radio loss). Both end in the
+same state — `adb devices` lists the device, the APK is installed, the device holds a profile of your test mesh.
+
+| | Emulator (AVD) | Real phone |
+|---|---|---|
+| Setup cost | SDK + system image (~2 GB), hardware acceleration | Developer options + USB driver (Windows) |
+| Network | NAT behind the host (`10.0.2.2` = host loopback) | Its own Wi-Fi/LTE — the real thing |
+| Good for | UI flows, join/import, connect/disconnect, DNS modes, regressions, CI-like loops | Handover, battery/Doze, OEM quirks, UDP loss on real networks |
+| Known quirk | Some API 35/36 images race netd on a fresh VPN interface — the "dead-on-arrival" path in [android-client.md](../clients/android-client.md#in-session-auto-reconnect) was found exactly here | OEMs (Xiaomi, Huawei, Samsung) add extra install/debug toggles and kill background services |
+
+## 1. Toolchain (once per dev machine)
+
+The same toolchain builds the APK and provides `adb`/`emulator`. Versions that are verified to work are pinned in
+[`src/IdNet.Client.Droid/README.md`](../../src/IdNet.Client.Droid/README.md):
+
+1. **JDK 17** — `java -version`.
+2. **Android SDK** — either Android Studio (SDK Manager) or the bare *cmdline-tools*. Install:
+   `platform-tools`, `platforms;android-36`, `build-tools;36.0.0`, and — for the emulator only — `emulator` plus one
+   system image (section 2). Accept licenses.
+3. **.NET android workload** — `dotnet workload install android` (it only accepts target platforms ≥ 36, hence API 36
+   above; the app itself runs on Android 8+).
+4. Point everything at the SDK and put the tools on `PATH`:
+
+```bash
+# Linux / macOS
+export ANDROID_HOME=$HOME/Android                      # wherever the SDK lives (build.sh also probes $HOME/Android/Sdk)
+export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH
+sdkmanager --licenses
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+```
+
+```powershell
+# Windows (Android Studio's default SDK location)
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:PATH = "$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\emulator;$env:ANDROID_HOME\cmdline-tools\latest\bin;$env:PATH"
+sdkmanager --licenses
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+```
+
+Check: `adb version`, `dotnet workload list` shows `android`.
+
+## 2. Option A — emulator
+
+### Hardware acceleration (mandatory in practice)
+
+- **Windows**: enable the *Windows Hypervisor Platform* feature (works alongside Hyper-V/WSL2/Docker):
+  `Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform` (elevated), reboot.
+  Check with `emulator -accel-check`.
+- **Linux**: KVM — `/dev/kvm` must exist and your user must be in the `kvm` group (`sudo usermod -aG kvm $USER`,
+  re-login). `emulator -accel-check` should print `KVM ... is installed and usable`.
+- **macOS (Apple Silicon)**: use an `arm64-v8a` image instead of `x86_64`; acceleration is built in.
+
+### Create and start the AVD
+
+Use a **`google_apis`** image (not `google_apis_playstore`): it allows `adb root`, which makes `ip`, `tcpdump`-style
+debugging and file pulls painless. API 35 (Android 15) is the platform the client is primarily tested on.
+
+```bash
+sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
+avdmanager create avd -n idnet-35 -k "system-images;android-35;google_apis;x86_64" -d pixel_7
+emulator -avd idnet-35 -no-snapshot-load                 # with a window
+# headless (servers / CI-like runs):
+emulator -avd idnet-35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot &
+adb wait-for-device
+adb shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done'
+```
+
+`-no-snapshot-load` (cold boot) is worth it when chasing tunnel bugs — a restored snapshot carries over a stale
+VPN/netd state. `adb emu kill` stops a headless emulator.
+
+### Emulator networking — what to know
+
+- The emulator sits behind its own NAT. Outbound TCP **and UDP** to the internet work, so a VPS-hosted server is
+  reachable as-is.
+- **`10.0.2.2` is the host's `127.0.0.1`.** Anything listening on the host's loopback — including the server admin
+  UI forwarded with `ssh -L 8787:127.0.0.1:8787 vps` — is reachable from the emulator at `http://10.0.2.2:8787`.
+- The emulator's own clipboard is synced with the host's, which makes **Profiles → Paste** a one-step import.
+- `VpnService` works normally on the emulator (system consent dialog, foreground notification, Always-on VPN picker).
+
+## 3. Option B — real phone
+
+### Enable debugging on the phone
+
+1. **Settings → About phone → tap "Build number" 7 times** → Developer options appear (Settings → System →
+   Developer options on stock Android).
+2. Turn on **USB debugging**.
+3. OEM extras: Xiaomi/HyperOS also needs **"Install via USB"** and **"USB debugging (Security settings)"** (requires a
+   SIM + Mi account); Huawei — "Allow ADB debugging in charge only mode"; Samsung — none usually, but switch the USB
+   mode to *File transfer* if the device doesn't show up.
+4. For long tunnel tests: **Settings → Apps → idnet → Battery → Unrestricted** (see the OEM-killer note in the
+   [Droid README](../../src/IdNet.Client.Droid/README.md#notes--current-limits)).
+
+### Connect over USB
+
+- **Windows**: Pixel/Nexus need the *Google USB Driver* (`sdkmanager "extras;google;usb_driver"`, then update the
+  driver in Device Manager from `%ANDROID_HOME%\extras\google\usb_driver`); other brands ship their own OEM driver
+  (Samsung, Xiaomi, …). **Linux**: install the `android-udev-rules` package (or add a udev rule for the vendor id)
+  so a non-root user can open the device. **macOS**: nothing.
+- Plug in, run `adb devices`, confirm the **"Allow USB debugging?"** RSA prompt on the phone (tick *Always allow*).
+
+| `adb devices` shows | Meaning / fix |
+|---|---|
+| nothing | cable is charge-only, USB mode, or missing driver (Windows) / udev rule (Linux) |
+| `unauthorized` | confirm the RSA prompt on the phone; if it never appears: Developer options → *Revoke USB debugging authorizations*, replug |
+| `offline` | `adb kill-server && adb start-server`, replug |
+
+### Connect wirelessly (Android 11+)
+
+Developer options → **Wireless debugging** → *Pair device with pairing code*, then:
+
+```bash
+adb pair  <phone-ip>:<pairing-port>   # enter the 6-digit code shown on the phone
+adb connect <phone-ip>:<debug-port>   # the port shown on the Wireless debugging screen (differs from the pairing port)
+```
+
+**Caveat for VPN tests:** wireless adb runs over the LAN. A **full-tunnel** connect routes the LAN into the mesh too,
+so the adb session drops the moment the tunnel comes up. Either test over USB, or add your LAN to **⚙ Settings →
+Local subnets** (e.g. `192.168.1.0/24`) — those CIDRs become disallowed routes and stay on Wi-Fi.
+
+## 4. Build and install the APK
+
+```bash
+dotnet publish src/IdNet.Client.Droid -c Release              # -> src/IdNet.Client.Droid/bin/Release/net10.0-android/*-Signed.apk
+# or as part of the full build, version-stamped:
+./scripts/build.sh --android                                  # -> artifacts/idnet-android.apk (fatal if the toolchain is missing)
+
+adb install -r artifacts/idnet-android.apk                    # -r keeps the app's data (profiles, settings)
+# build + deploy + launch in one step on the only connected device:
+dotnet build src/IdNet.Client.Droid -c Debug -t:Run
+```
+
+Notes:
+
+- With several devices attached (emulator + phone), address one explicitly: `adb -s emulator-5554 …` /
+  `adb -s <serial> …`, or `export ANDROID_SERIAL=<serial>` for the session (`dotnet build -t:Run` honours
+  `-p:AdbTarget=-s <serial>`).
+- `INSTALL_FAILED_UPDATE_INCOMPATIBLE` = the installed APK was signed with another debug key (built on another
+  machine). `adb uninstall network.idnet.app` first — this wipes profiles, so re-import afterwards.
+- `scripts/build.ps1` has no Android step; on Windows use the `dotnet publish` line directly (or `build.sh` from
+  Git Bash/WSL).
+- Optional pre-grants that skip prompts in scripted runs (both are just the normal user-facing permissions):
+
+```bash
+adb shell pm grant network.idnet.app android.permission.POST_NOTIFICATIONS   # Android 13+ notification prompt
+adb shell appops set network.idnet.app ACTIVATE_VPN allow                     # pre-accept the VPN consent dialog
+```
+
+## 5. Join the device to a test mesh
+
+You need a running server ([deploy-run.md](deploy-run.md)) whose control port **7443 is open for both TCP and
+UDP** from where the device sits. The address baked into minted configs is the server's public IP (auto-detected;
+pin it with `--public-ip` / `IDNET_PUBLIC_IP` — e.g. a host LAN IP for a server in a local VM).
+
+The admin web UI binds the server's loopback only (`127.0.0.1:8787`), so the join link it shows
+(`http://<server>:8787/join/<token>`) is generally **not** reachable from the device as printed. On a dev machine,
+forward it and hand the device the config URL directly — no camera, no QR:
+
+```bash
+ssh -L 8787:127.0.0.1:8787 vps            # skip if the server runs on this machine
+# Web UI on http://127.0.0.1:8787 → Add device → copy the join link; take its token (last path segment)
+```
+
+- **Emulator** — reach the host's loopback via `10.0.2.2`:
+
+```bash
+adb shell am start -a android.intent.action.VIEW \
+  -d "idnet://join?url=http://10.0.2.2:8787/join/<token>/config"
+```
+
+- **Real phone (USB or wireless adb)** — map the phone's `127.0.0.1:8787` to the host's:
+
+```bash
+adb reverse tcp:8787 tcp:8787
+adb shell am start -a android.intent.action.VIEW \
+  -d "idnet://join?url=http://127.0.0.1:8787/join/<token>/config"
+```
+
+`JoinActivity` fetches the config (this burns the single-use, 10-minute link), imports it as the active profile and
+toasts *"profile '<name>' imported — press Connect"*. Only the join *fetch* goes through the forward; the tunnel
+itself connects to the IPv4 stored in the config. Alternatives: copy the same `…/config` URL (or the raw config
+JSON from the join page's "Download config") and use **⚙ Profiles → Paste**; or `adb push config.json /sdcard/Download/`
+and **Profiles → Import**. A burned or expired link is gone — mint a new device.
+
+Then **Connect** in the app (accept the VPN dialog unless pre-granted).
+
+## 6. Verify and diagnose from the terminal
+
+```bash
+adb logcat -s idnet                       # the app log (AppLog mirrors every line to logcat tag "idnet")
+adb logcat -s idnet > .tmp/droid.log      # capture a run for incident analysis (scratch files go to .tmp/)
+adb shell ip addr show tun0               # overlay address 100.64.x.y on the VPN interface
+adb shell dumpsys connectivity | grep -i -A3 vpn
+adb shell ping -c 3 <peer-overlay-ip>     # mesh reachability (the shell uid uses the VPN like any app — not when an app allowlist is set)
+adb shell ping -c 3 1.1.1.1               # full tunnel: egress via the exit node
+adb exec-out screencap -p > .tmp/shot.png # screenshot of the current screen
+```
+
+The in-app **Log** screen shows the same lines as `logcat -s idnet`. The connect line prints `transport=udp|tcp`
+and `stealth=always`; reconnect/dead-on-arrival/self-test lines are described in
+[android-client.md](../clients/android-client.md#in-session-auto-reconnect).
+
+Scenario knobs:
+
+| Scenario | How |
+|---|---|
+| Network loss / handover | `adb shell svc wifi disable` / `enable`, `adb shell svc data disable` / `enable`; real phone: walk out of Wi-Fi |
+| Airplane mode | `adb shell cmd connectivity airplane-mode enable` / `disable` (Android 11+) |
+| Emulator link quality | `adb emu network speed edge` / `full`, `adb emu network delay gprs` / `none` |
+| App killed by the system | `adb shell am kill network.idnet.app` (background kill) vs `am force-stop` (user-level stop — Always-on VPN restarts the service) |
+| Doze | `adb shell dumpsys deviceidle force-idle`, later `dumpsys deviceidle unforce` |
+| Fresh install state | `adb shell pm clear network.idnet.app` (wipes profiles + settings) |
+| Server-side view | the server admin UI's Logs tab — see [incident-log-analysis.md](incident-log-analysis.md) |
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| Emulator: "x86_64 emulation currently requires hardware acceleration" | Windows Hypervisor Platform / KVM not enabled (section 2) |
+| Emulator boots to a black screen headless | add `-gpu swiftshader_indirect`; cold boot with `-no-snapshot-load` |
+| Join intent: "unable to resolve Intent" | APK not installed on *that* device (`adb -s`), or a typo in `idnet://join?url=` |
+| Toast: link expired / used / 404 | the link was already redeemed (opening `/config` once burns it) or its 10 minutes ran out — mint a new device |
+| Toast: offline / connection refused on the join fetch | forward missing: `ssh -L` not running, `adb reverse` not set (real phone), or `10.0.2.2` used on a real phone |
+| Connected, but no traffic | UDP 7443 blocked between device and server — tick **TCP transport** to confirm, then fix the firewall ([deploy-run.md](deploy-run.md)) |
+| Wireless adb drops at Connect | full tunnel captured the LAN — add it to Local subnets or use USB (section 3) |
+| Service dies overnight on a real phone | battery optimisation — set the app to *Unrestricted* |
