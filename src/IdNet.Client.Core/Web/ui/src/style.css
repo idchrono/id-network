@@ -326,8 +326,8 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 @media (min-width: 1200px) {
   /* two card columns on Connection & Firewall; minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. the base .single max-width is now 1480px; these rules only add the two-column grid layout, still centred via margin:auto */
   #page-connection.single.page, #page-firewall.single.page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); max-width: 1480px; align-items: start; }
-  /* Devices block on Firewall page gets wider (65%) while Access rules and Port forwards keep their natural width */
-  #page-firewall.single.page > .card-block:first-child { grid-column: span 2; min-width: 65%; max-width: 70vw; }
+  /* Devices takes the whole first row; Access rules + Port forwards share the second row at their natural half widths */
+  #page-firewall.single.page > .card-block:first-child { grid-column: 1 / -1; }
   /* the hero spans both columns (it is a .card-block too) */
   #page-connection > #status-hero { grid-column: 1 / -1; }
   /* Exit Node / DNS / Updates flow into column 2 stacked; the profiles+connect card auto-fills column 1. Hidden panels (.hidden display:none !important, unmounted ones alike) create no cells ---- */

@@ -29,6 +29,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Firewall page: Devices block full width](archive/tasks/firewall-devices-full-width.md) | task | 2026-10-24 (3d32064; remaining manual checks remain as deployment-time verification: browser pass of the Firewall tab at ~1200/1440/1920px — Devices full row, Access rules + Port forwards half widths side by side) |
 | [Zero build warnings for IdNet.slnx](archive/tasks/fix-build-warnings-zero.md) | task | 2026-10-23 (8dea4ee; no remaining manual checks) |
 | [Control channel stealth always on](archive/tasks/control-channel-stealth-always-on.md) | task | 2026-10-23 (5c485e3; remaining manual checks remain as deployment-time verification: live tcpdump showing no plaintext JSON from byte one, mixed mesh against a real old plain binary, systemd unit with deprecated --stealth starting after upgrade)
 | [Shrink LinuxTun read buffer to real MTU + pin Workstation GC](archive/tasks/tun-read-buffer-mtu-and-workstation-gc.md) | task | 2026-10-22 (4ca155f; remaining manual checks remain as deployment-time verification: full-tunnel battery on ubuntu-dev — overlay ping `-s 1372` + bulk download with no corruption/fragmentation — and 24 h RSS/latency trend after deploy) |
