@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-24
 updated: 2026-10-24
 ---
 
 # Log search console (client & server Web UI)
+
+## Status: Completed (2026-10-24 — 5bf817b)
 
 ## Summary
 
