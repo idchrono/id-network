@@ -16,6 +16,14 @@ export default defineConfig(({ mode }) => {
     const page: (typeof PAGES)[number] = (PAGES as readonly string[]).includes(mode) ? (mode as (typeof PAGES)[number]) : "index";
     return {
         plugins: [react(), viteSingleFile()],
+        // @shared → src/IdNet.WebShared: TS sources shared with the client SPA (log-search-console Phase 0).
+        // Must mirror tsconfig paths; vitest inherits this config, so tests resolve @shared through it too.
+        // Purely a resolution alias — the three-page mode chain and singlefile output are undisturbed.
+        resolve: {
+            alias: {
+                "@shared": fileURLToPath(new URL("../../../IdNet.WebShared", import.meta.url)),
+            },
+        },
         build: {
             outDir: "../static",
             // Only the first build of the chain may wipe static, or it would delete its siblings.

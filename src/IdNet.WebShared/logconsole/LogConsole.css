@@ -1,0 +1,53 @@
+/* Shared LogConsole styles (plan log-search-console task 06). Plain classes on the token names BOTH host SPAs define in :root
+   (--bg/--panel/--line/--text/--dim/--accent/--warn/--err/--mono), so embedding looks native without importing either stylesheet;
+   a host can restyle any class later. Row height is fixed here AND as LOG_ROW_HEIGHT in LogConsole.tsx — keep them in sync or
+   windowing math drifts. */
+.log-console { display: flex; flex-direction: column; gap: 8px; color: var(--text); }
+
+/* controls row — one wrapping strip of facets, chips and actions; searches stay manual (submit button / Enter only) */
+.log-console-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0; }
+.log-console-controls label { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
+.log-console-q, .log-console-exclude { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 4px; padding: 3px 7px; font-size: 12.5px; }
+.log-console-q { width: 16em; }
+.log-console-exclude { width: 11em; }
+.log-console-dt { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 4px; padding: 2px 5px; font-family: var(--mono); font-size: 12px; }
+
+/* time preset chips read as pills; the pressed chip takes the accent outline so the active window is obvious */
+.log-console-chip { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer; }
+.log-console-chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+
+.log-console-search { background: var(--accent); border: 1px solid var(--accent); color: #08130d; border-radius: 4px; padding: 3px 14px; font-size: 12.5px; cursor: pointer; }
+.log-console-follow { margin-left: auto; } /* right-aligned so it never reads like part of the search controls */
+
+.log-console-error { color: var(--err); font-size: 12.5px; min-height: 1em; margin: 0; }
+.log-console-truncated { color: var(--warn); font-size: 12.5px; margin: 0; }
+.log-console-empty { color: var(--dim); font-size: 12.5px; margin: 0; }
+
+/* match counter + prev/next (Enter / Shift+Enter while the list has focus do the same) */
+.log-console-matches { display: flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12px; color: var(--dim); }
+.log-console-prev, .log-console-next { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 4px; padding: 1px 8px; font-size: 12px; cursor: pointer; }
+
+/* virtualized strip: fixed viewport height (matches FALLBACK_VIEWPORT_H in LogConsole.tsx), rows are nowrap with per-row x-scroll */
+.log-console-list { height: 480px; overflow-y: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; outline: none; }
+.log-console-row { box-sizing: border-box; display: flex; align-items: baseline; gap: 8px; padding: 0 12px; white-space: nowrap; overflow-x: auto; font-family: var(--mono); font-size: 12px; line-height: 24px; cursor: pointer; }
+.log-console-row:hover { background: var(--panel-2); }
+.log-console-row.lr-warn { color: var(--warn); } /* level colouring on the hosts' own tokens, like their current log cards */
+.log-console-row.lr-error { color: var(--err); }
+.log-console-row .lr-ts { flex: none; color: var(--dim); }
+.log-console-row .lr-lvl { flex: none; }
+.log-console-row mark.lc-hit { background: var(--accent-dim); color: inherit; border-radius: 2px; }
+
+/* the cycled-to match flashes once (animation restarts because React moves the class to a freshly-classed <mark>) */
+.log-console-row mark.lc-hit-current { background: var(--accent); color: #08130d; animation: lc-flash 0.6s ease-out 1; }
+@keyframes lc-flash { from { outline: 2px solid var(--accent); } to { outline: 2px solid transparent; } }
+
+.log-console-older { align-self: center; background: none; border: 1px solid var(--line); color: var(--text); border-radius: 4px; padding: 3px 14px; font-size: 12.5px; cursor: pointer; }
+
+/* detail pane for the clicked row — pinned BELOW the virtualized strip so rows keep their fixed height (see LogConsole.tsx header) */
+.log-console-detail { border: 1px solid var(--line); border-radius: 4px; background: var(--panel); padding: 8px 12px; display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; }
+.log-console-detail .lc-full { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; margin: 0; }
+.log-console-detail .lc-ctx-head { color: var(--dim); font-size: 11.5px; }
+.log-console-detail .lc-ctx-row { font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; color: var(--text); }
+.log-console-detail .lc-ctx-row.lr-warn { color: var(--warn); }
+.log-console-detail .lc-ctx-row.lr-error { color: var(--err); }
+.log-console-detail .lc-ctx-current { text-decoration: underline; }

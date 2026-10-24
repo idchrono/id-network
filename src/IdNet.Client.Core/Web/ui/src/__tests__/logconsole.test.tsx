@@ -1,0 +1,205 @@
+// Component tests for the shared LogConsole (@shared/logconsole/LogConsole, plan log-search-console task 06) driven by scripted fake
+// fetchPage/contextFetcher/follow sources — mount loads exactly once with minimal params, commits sync the hash, windowing renders a fixed
+// slice of a 5000-row dataset that programmatic scroll moves through deterministically, match cycling spans loaded pages, cursor paging and
+// follow polling dedupe on ts|level|message, and server errors pass through verbatim. The server UI mirrors a smoke subset.
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import LogConsole, { LOG_ROW_HEIGHT } from "@shared/logconsole/LogConsole";
+import type { PageParams, PageResult, WireLogEntry } from "@shared/logconsole/types";
+
+afterEach(() => {
+  vi.useRealTimers(); // restore before teardown so nothing else depends on mocked clocks
+  cleanup();
+  localStorage.clear();
+  window.history.replaceState(null, "", "/"); // hashes written by syncHash must not leak across tests
+});
+
+const T = (sec: number): string => new Date(Date.UTC(2026, 9, 19, 12, 0, sec)).toISOString(); // stable stamps for keys/dedupe
+const row = (i: number, level: "info" | "warn" | "error" = "info", message?: string): WireLogEntry => ({
+  tsUtc: T(i), level, message: message ?? `line-${i}`,
+});
+const ok = (entries: WireLogEntry[], extra: Partial<PageResult> = {}): PageResult => ({ entries, ...extra });
+const rowsWith = (container: HTMLElement, text: string): Element[] => // row count whose combined text contains `text` (mark-split-safe)
+  Array.from(container.querySelectorAll(".log-console-row")).filter((el) => el.textContent?.includes(text));
+
+// jsdom has no layout: pin the strip's clientHeight and drive scrollTop explicitly, then fire a real scroll event — fully deterministic.
+function scrollTo(container: HTMLElement, top: number): void {
+  const el = container.querySelector(".log-console-list") as HTMLElement;
+  Object.defineProperty(el, "clientHeight", { configurable: true, value: 600 });
+  el.scrollTop = top;
+  fireEvent.scroll(el);
+}
+
+describe("LogConsole mount + commit semantics", () => {
+  it("mounts with exactly one minimal-params load", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([row(3)]));
+    render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-mount" />);
+    await screen.findByText("line-3"); // newest-first head of the reversed legacy page
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    expect(fetchPage).toHaveBeenCalledWith({}); // default state → buildParams emits NO keys at all
+  });
+
+  it("restores draft from initialHashState and still loads once on mount", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([]));
+    const { container } = render(<LogConsole fetchPage={fetchPage} initialHashState="#/logs?q=boot&preset=15m" storageKeyPrefix="lc-hash" />);
+    expect((container.querySelector(".log-console-q") as HTMLInputElement).value).toBe("boot"); // controls reflect the hash
+    await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
+    const p = fetchPage.mock.calls[0][0] as PageParams;
+    expect(p.q).toBe("boot"); // …and the single boot load already carries it
+    expect(Boolean(p.from && p.to)).toBe(true); // preset resolved to a window
+  });
+
+  it("search commits draft→hash (replaceState) and refetches with built params; custom chip reveals datetime pair", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([]));
+    const { container } = render(<LogConsole fetchPage={fetchPage} hashBase="#/logs" storageKeyPrefix="lc-commit" />);
+    await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(container.querySelector('[data-preset="custom"]') as HTMLElement);
+    expect(container.querySelectorAll('input[type="datetime-local"]').length).toBe(2); // custom shows from/to
+    fireEvent.click(container.querySelector('[data-preset="custom"]') as HTMLElement); // click again → back to all-time
+
+    fireEvent.change(screen.getByLabelText("contains"), { target: { value: "err" } });
+    fireEvent.change(screen.getByLabelText("exclude"), { target: { value: "noise" } });
+    fireEvent.click(screen.getByLabelText("case insensitive")); // checkboxes flip via click — React derives change from it
+    fireEvent.click(screen.getByText("search"));
+    await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
+    expect(fetchPage.mock.calls[1][0]).toEqual({ q: "err", qnot: "noise", ci: true }); // wire names, defaults omitted
+    expect(window.location.hash).toBe("#/logs?q=err&exclude=noise&ci=1"); // serializeQuery's names under the host-provided base
+  });
+});
+
+describe("LogConsole windowing", () => {
+  it("renders < 200 rows of a 5000-row dataset and programmatic scroll reveals later rows", async () => {
+    const rows = Array.from({ length: 5000 }, (_, i) => row(i)); // chronological; display reverses → line-4999 at top
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok(rows));
+    const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-window" />);
+    await screen.findByText("line-4999");
+    const initial = container.querySelectorAll(".log-console-row");
+    expect(initial.length).toBeGreaterThan(0);
+    expect(initial.length).toBeLessThan(200); // AC: far fewer DOM rows than data rows
+    expect(screen.queryByText("line-0")).toBeNull();
+
+    scrollTo(container, 100 * LOG_ROW_HEIGHT); // jump deep into the list (display idx ~80..145 → lines 4919..4855)
+    await waitFor(() => expect(screen.queryByText("line-4999")).toBeNull()); // old head scrolled out of the slice
+    expect(screen.getByText("line-4919")).toBeTruthy(); // new window shows rows that were not in the DOM before
+    expect(container.querySelectorAll(".log-console-row").length).toBeLessThan(200);
+
+    scrollTo(container, 0);
+    await waitFor(() => expect(screen.getByText("line-4999")).toBeTruthy()); // and back up again — every row reachable
+  });
+});
+
+describe("LogConsole paging + matches", () => {
+  it("n/m counter cycles across loaded pages via buttons and Enter/Shift+Enter; load older appends deduped cursor page", async () => {
+    const fetchPage = vi.fn(async (p: PageParams): Promise<PageResult> =>
+      p.cursor === "c1"
+        ? ok([row(6, "info", "needle alpha"), row(2, "info", "needle older")]) // first overlaps page 1 on ts|level|message
+        : ok([row(5, "info", "needle beta"), row(4, "info", "plain four"), row(6, "info", "needle alpha")], { nextCursor: "c1" }),
+    );
+    const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-pages" />);
+    await screen.findByText("plain four");
+
+    fireEvent.change(screen.getByLabelText("contains"), { target: { value: "needle" } });
+    fireEvent.click(screen.getByText("search"));
+    expect(await screen.findByText("0/2")).toBeTruthy(); // committed q → counter with the total over loaded entries
+
+    const nextBtn = container.querySelector(".log-console-next") as HTMLElement;
+    fireEvent.click(nextBtn);
+    expect(screen.getByText("1/2")).toBeTruthy();
+    expect(container.querySelectorAll("mark.lc-hit-current").length).toBe(1); // exactly one flashed current hit
+    fireEvent.click(nextBtn);
+    expect(screen.getByText("2/2")).toBeTruthy();
+    fireEvent.click(nextBtn); // wraps forward across pages
+    expect(screen.getByText("1/2")).toBeTruthy();
+
+    const list = container.querySelector(".log-console-list") as HTMLElement;
+    fireEvent.keyDown(list, { key: "Enter", shiftKey: true }); // Shift+Enter cycles backwards too
+    expect(screen.getByText("2/2")).toBeTruthy();
+    fireEvent.keyDown(list, { key: "Enter" });
+    expect(screen.getByText("1/2")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("load older")); // consumes nextCursor…
+    await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(3));
+    const cursorCall = fetchPage.mock.calls[2][0] as PageParams;
+    expect(cursorCall.cursor).toBe("c1");
+    expect(cursorCall.sort).toBe("newest"); // cursors are only valid with sort=newest — enforced even for oldest-mode states
+    await waitFor(() => expect(screen.getByText("1/3")).toBeTruthy()); // the appended match joins the cycle total
+    expect(rowsWith(container, "needle alpha").length).toBe(1); // overlapping row deduped on ts|level|message
+    fireEvent.click(container.querySelector(".log-console-prev") as HTMLElement); // prev button walks back across pages too
+    expect(screen.getByText("3/3")).toBeTruthy();
+  });
+});
+
+describe("LogConsole follow polling", () => {
+  it("polls every ~2 s prepending deduped entries and stops on toggle-off (fake timers)", async () => {
+    const A: WireLogEntry = { tsUtc: T(10), level: "info", message: "old A" };
+    const B: WireLogEntry = { tsUtc: T(20), level: "warn", message: "late B" };
+    const C: WireLogEntry = { tsUtc: T(30), level: "error", message: "new C" };
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([A, B])); // chronological → display [B, A], lastTs = T(20)
+    const pollNewer = vi.fn(async (_since: string): Promise<WireLogEntry[]> => [B, C]); // chronological; B is a known dupe
+    const { container } = render(<LogConsole fetchPage={fetchPage} follow={{ pollNewer }} storageKeyPrefix="lc-follow" />);
+    await screen.findByText("late B");
+    expect(pollNewer).not.toHaveBeenCalled(); // follow stays off until toggled
+
+    vi.useFakeTimers(); // fake BEFORE toggling — an interval created under real timers would be invisible to advanceTimers*
+    fireEvent.click(screen.getByLabelText("follow"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(pollNewer).toHaveBeenCalledTimes(1);
+    expect(pollNewer).toHaveBeenCalledWith(T(20)); // sinceTs = newest loaded stamp
+    expect(screen.getByText("new C")).toBeTruthy(); // act() above flushed the poll's state update (no waitFor — timers are fake)
+    expect(rowsWith(container, "late B").length).toBe(1); // deduped — no second copy above the viewport
+    expect((container.querySelectorAll(".log-console-row")[0] as HTMLElement).textContent).toContain("new C"); // prepended on top
+
+    fireEvent.click(screen.getByLabelText("follow")); // toggle OFF clears the interval…
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(pollNewer).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the poll interval on unmount", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([{ tsUtc: T(5), level: "info", message: "solo" }]));
+    const pollNewer = vi.fn(async (_since: string): Promise<WireLogEntry[]> => []);
+    const { unmount } = render(<LogConsole fetchPage={fetchPage} follow={{ pollNewer }} storageKeyPrefix="lc-unmount" />);
+    await screen.findByText("solo");
+    vi.useFakeTimers(); // before the toggle, so the interval lands in the fake clock
+    fireEvent.click(screen.getByLabelText("follow"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(pollNewer).toHaveBeenCalledTimes(1);
+    unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(pollNewer).toHaveBeenCalledTimes(1); // no calls after teardown
+  });
+});
+
+describe("LogConsole errors + row detail", () => {
+  it("surfaces the server's invalid-regex error text verbatim in the error slot", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => { throw new Error("bad 're' — invalid pattern"); });
+    render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-err" />);
+    const p = await screen.findByText(/invalid pattern/);
+    expect(p.className).toContain("log-console-error");
+  });
+
+  it("row click opens the pinned detail pane with ±context from contextFetcher; second click closes", async () => {
+    const target = row(20, "warn", "boom here");
+    const ctxBefore = row(19, "info", "before one");
+    const ctxAfter = row(21, "error", "after one");
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([target])); // display [target]
+    const contextFetcher = vi.fn(async (from: string, to: string): Promise<WireLogEntry[]> => {
+      expect(Date.parse(from)).toBeLessThan(Date.parse(target.tsUtc!)); // a real window around the anchor…
+      expect(Date.parse(to)).toBeGreaterThan(Date.parse(target.tsUtc!)); // …in both directions
+      return [ctxBefore, target, ctxAfter]; // chronological, like the filtered endpoint answers
+    });
+    const { container } = render(<LogConsole fetchPage={fetchPage} contextFetcher={contextFetcher} storageKeyPrefix="lc-detail" />);
+    await screen.findByText("boom here");
+
+    fireEvent.click(container.querySelector(".log-console-row") as HTMLElement);
+    const full = await screen.findByText("boom here", { selector: ".lc-full" }); // detail <pre> carries the untruncated message
+    expect(full).toBeTruthy();
+    await waitFor(() => expect(contextFetcher).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/before one/)).toBeTruthy();
+    expect(screen.getByText(/after one/)).toBeTruthy();
+    expect((document.querySelector(".lc-ctx-current") as HTMLElement).textContent).toContain("boom here"); // anchor marked in its own slice
+
+    fireEvent.click(container.querySelector(".log-console-row") as HTMLElement); // second click collapses
+    await waitFor(() => expect(document.querySelector(".log-console-detail")).toBeNull());
+  });
+});

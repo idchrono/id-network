@@ -29,6 +29,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Log search console (client & server Web UI)](archive/features/log-search-console.md) | feature | 2026-10-24 (5bf817b; remaining manual checks remain as deployment-time verification: browser walkthrough of both consoles at ~1200/1440/1920px dark+light incl. virtualized scroll at 5000 loaded rows, live follow against an appending server, old-client copy block pasting into the new server tab, in-browser download with filters) |
 | [Firewall page: Devices block full width](archive/tasks/firewall-devices-full-width.md) | task | 2026-10-24 (3d32064; remaining manual checks remain as deployment-time verification: browser pass of the Firewall tab at ~1200/1440/1920px — Devices full row, Access rules + Port forwards half widths side by side) |
 | [Zero build warnings for IdNet.slnx](archive/tasks/fix-build-warnings-zero.md) | task | 2026-10-23 (8dea4ee; no remaining manual checks) |
 | [Control channel stealth always on](archive/tasks/control-channel-stealth-always-on.md) | task | 2026-10-23 (5c485e3; remaining manual checks remain as deployment-time verification: live tcpdump showing no plaintext JSON from byte one, mixed mesh against a real old plain binary, systemd unit with deprecated --stealth starting after upgrade)

@@ -23,7 +23,7 @@ import ReconnectBanner from "./components/ReconnectBanner";
 import RestartOverlay from "./components/RestartOverlay";
 import UnsavedDot from "./components/UnsavedDot";
 import { runReconnect } from "./reconnect";
-import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
+import { StoreContext, TOKEN_KEY, createStore, initStore, logsSubFromHash, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
 import type {
   AccessRule,
   CapturedDomain,
@@ -54,7 +54,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion }),
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, logsSub: x.logsSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion }),
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments
@@ -370,16 +370,18 @@ export default function App() {
   // the very first write replaces instead, so a bare URL doesn't leave a hash-less entry behind. The default sub keeps
   // the bare "#/routing" form — rules never rewrites it into "#/routing/rules".
   useEffect(() => {
-    const h = pageHash(s.page, s.routingSub);
-    if (location.hash === h) return;
+    const h = pageHash(s.page, s.routingSub, s.logsSub);
+    // A "?…" tail is the console's committed query on this exact view — leave such a hash alone (never strip a live
+    // search); every other mismatch writes the canonical form.
+    if (location.hash === h || location.hash.split("?")[0] === h) return;
     if (pageFromHash(location.hash)) location.hash = h;
     else history.replaceState(null, "", location.pathname + location.search + h);
-  }, [s.page, s.routingSub]);
+  }, [s.page, s.routingSub, s.logsSub]);
 
-  // Back/Forward (or a hand-edited hash) switches the tab and Routing's sub-tab; an unknown hash — including an
-  // unknown routing sub — falls back to connection like any other unknown page.
+  // Back/Forward (or a hand-edited hash) switches the tab and Routing's or Logs' sub-tab; an unknown hash — including an
+  // unknown sub — falls back to connection like any other unknown page.
   useEffect(() => {
-    const onHash = () => d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash) });
+    const onHash = () => d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash), logsSub: logsSubFromHash(location.hash) });
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, [d]);

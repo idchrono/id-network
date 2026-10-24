@@ -1,15 +1,29 @@
-// The Logs page (old #page-logs): the tailing log buffer fed by the SSE "log" event (capped at 400 lines in the store,
-// exactly app.js's appendLog cap) and seeded from GET /api/logs on entry. Auto-scroll follows the tail only while the box
-// sits at its bottom — scrolling up pauses it (so history stays readable) and the floating "↓ follow" button resumes it.
-// A substring filter, per-line warn/error colouring, copy-all and a .log download sit on top. Warn/err rows are clickable:
+// The Logs page (old #page-logs) split into two sub-tabs (plan log-search-console task 07), mirroring Routing's pattern:
+// the active sub lives in the store (logsSub), App's hash effects mirror it as "#/logs/search" (bare "#/logs" = live), and
+// both panels stay MOUNTED under .hidden once booted so drafts and buffers survive every switch.
+//
+// LIVE (exactly today's buffer view): the tail fed by the SSE "log" event (capped at 400 lines in the store, exactly
+// app.js's appendLog cap) and seeded from GET /api/logs on entry. Auto-scroll follows the tail only while the box sits at
+// its bottom — scrolling up pauses it (so history stays readable) and the floating "↓ follow" button resumes it. A
+// substring filter, per-line warn/error colouring, copy-all and a .log download sit on top. Warn/err rows are clickable:
 // activating one opens an incident window of ±50 lines around it — every row carries its UTC ISO timestamp + level marker
 // next to the message (the SSE frame's tsUtc/level when present), prev/next walks the loaded warn/error occurrences, and a
 // copy button emits `from=<ts>` / `to=<ts>`, a blank line and all window lines for task-06's server UI. When the clicked
 // row sits near an edge of what is loaded (the ±50 clipped), deeper context comes from GET own /api/logs?from=&to=.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+//
+// SEARCH (plan log-search-console): the shared LogConsole wired to this host's auth'd api(). fetchPage maps PageParams →
+// GET /api/logs?<buildParams output keys> (token flows through useClient().api; defaults omit everything, so a plain load
+// hits the bare endpoint whose frozen legacy {lines} answer simply renders as "no matching lines"). contextFetcher is the
+// same endpoint with from/to around a row's ts. No follow source here — SSE lives in Live. The console serializes its
+// committed query into "#/logs/search?q=…" via replaceState (router matchers strip the "?…"), keeping Back/Forward sane.
+// It lazy-mounts on the first visit so entering the app never fires a Search request nobody asked for, then stays mounted.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import LogConsole from "@shared/logconsole/LogConsole";
+import type { PageParams, PageResult, WireLogEntry as SharedWireLogEntry } from "@shared/logconsole/types";
 import { useClient } from "../client";
 import Modal from "../components/Modal";
 import { shallowEqual, useStore } from "../store";
+import type { LogsSub } from "../store";
 import { adjacentIncident, effectiveLogLevel, incidentCopyText, incidentFetchRanges, incidentIndices, incidentWindow, isAtBottom, isoUtcMs } from "../utils";
 
 // A filtered /api/logs entry (task-02 shape): chronological {tsUtc, level, message}, cap 5000.
@@ -19,6 +33,12 @@ interface WireLogEntry {
   message: string;
 }
 
+const SUB_TABS: { sub: LogsSub; label: string }[] = [
+  { sub: "live", label: "Live" },
+  { sub: "search", label: "Search" },
+];
+
+const SEARCH_HASH_BASE = "#/logs/search"; // the route segment LogConsole owns; its params serialize under it
 const entryKey = (e: WireLogEntry): string => `${String(e.tsUtc)}|${String(e.level)}|${e.message}`; // the server's own dedupe key
 const tsMsOf = (ts: string | null | undefined): number => {
   const t = Date.parse(String(ts ?? ""));
@@ -34,12 +54,49 @@ function mergeEntries(prev: WireLogEntry[], incoming: WireLogEntry[]): WireLogEn
 }
 
 export default function LogsPage({ hidden }: { hidden: boolean }) {
-  const { copyText, api } = useClient();
+  const { copyText, api, d } = useClient();
+  const logsSub = useStore((x) => x.logsSub); // one source of truth with App's hash sync (routingSub precedent)
   const logLines = useStore((x) => x.logLines); // the only slices this page renders — a stats frame never touches them
   const logMeta = useStore((x) => x.logMeta, shallowEqual);
   const boxRef = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
   const [filter, setFilter] = useState("");
+
+  // Search lazy-boot latch (derived state): the first time Search becomes active we snapshot location.hash so LogConsole
+  // restores a reloaded "#/logs/search?q=…" link; from then on it stays mounted and keeps its own draft/committed state.
+  const [searchBootHash, setSearchBootHash] = useState<string | null>(null);
+  if (searchBootHash === null && logsSub === "search") setSearchBootHash(location.hash || "");
+
+  // PageParams → query string using exactly task-05's buildParams output keys (the console already omits every default,
+  // so an unfiltered load is the bare "/api/logs" whose frozen legacy shape yields no entries).
+  const fetchPage = useCallback(async (p: PageParams): Promise<PageResult> => {
+    const q = new URLSearchParams();
+    if (p.from) q.set("from", p.from);
+    if (p.to) q.set("to", p.to);
+    if (p.levels?.length) q.set("levels", p.levels.join(","));
+    if (p.q) q.set("q", p.q);
+    if (p.qnot) q.set("qnot", p.qnot);
+    if (p.ci) q.set("ci", "1"); // FlagOn semantics server-side: present means on — mirror serializeQuery's "1"
+    if (p.re) q.set("re", "1");
+    if (p.sort) q.set("sort", p.sort);
+    if (typeof p.limit === "number") q.set("limit", String(p.limit));
+    if (p.cursor) q.set("cursor", p.cursor);
+    const qs = q.toString();
+    const res = await api<{ entries?: SharedWireLogEntry[]; truncated?: boolean; nextCursor?: string }>(`/api/logs${qs ? "?" + qs : ""}`);
+    return {
+      entries: Array.isArray(res?.entries) ? res.entries : [],
+      ...(res?.truncated !== undefined && { truncated: res.truncated }),
+      ...(res?.nextCursor !== undefined && { nextCursor: res.nextCursor }),
+    };
+  }, [api]);
+
+  // ± context for an expanded row: the same endpoint with a tight from/to window around its timestamp (oldest-first,
+  // exactly what LogConsole expects back from a contextFetcher).
+  const contextFetcher = useCallback(async (fromIso: string, toIso: string): Promise<SharedWireLogEntry[]> => {
+    const q = new URLSearchParams({ from: fromIso, to: toIso });
+    const res = await api<{ entries?: SharedWireLogEntry[] }>("/api/logs?" + q.toString());
+    return Array.isArray(res?.entries) ? res.entries : [];
+  }, [api]);
 
   // Incident modal state: the clicked line's index into loaded history (null closes), plus fetched deeper context kept in
   // page-local state so it never disturbs logLines — follow/filter/copy-all of the plain view stay exactly as they were.
@@ -120,43 +177,77 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
   return (
     <div id="page-logs" className={"single page" + (hidden ? " hidden" : "")}>
       <section className="card-block">
-        <div className="net-head">
-          <h2>Log</h2>
-          <span className="spacer"></span>
-          <input id="log-filter" className="log-filter" aria-label="filter log lines" placeholder="filter…" spellCheck="false" value={filter} onChange={(e) => setFilter(e.target.value)} />
-          <button id="log-copy" className="ghost" onClick={() => void copyText(logLines.join("\n"), `${logLines.length} log line(s)`)}>
-            copy all
-          </button>
-          <button id="log-download" className="ghost" onClick={download}>
-            download .log
-          </button>
-        </div>
-        <div className="log-wrap">
-          <div id="log" className="log" role="log" ref={boxRef} onScroll={(e) => setFollow(isAtBottom(e.currentTarget))}>
-            {visible.map(({ line, i }) => {
-              const level = effectiveLogLevel(line, logMeta[i]); // explicit SSE token when present, else the legacy keyword heuristic (seed path)
-              const clickable = level === "err" || level === "warn"; // an incident entry point; plain rows stay inert like before — no extra class, so existing styling/tests hold
-              return (
-                <div
-                  key={i}
-                  className={"log-line" + (level ? " " + level : "")}
-                  role={clickable ? "button" : undefined}
-                  tabIndex={clickable ? 0 : -1}
-                  aria-label={clickable ? "open incident window around this line" : undefined}
-                  onClick={() => clickable && setSel(i)}
-                  onKeyDown={(e) => { if (!clickable) return; if (e.key === "Enter") setSel(i); else if (e.key === " ") { e.preventDefault(); setSel(i); } }}
-                >
-                  {line}
-                </div>
-              );
-            })}
-          </div>
-          {!follow && (
-            <button id="log-follow" className="log-follow primary" onClick={() => setFollow(true)}>
-              ↓ follow
+        {/* sub-tabs exactly like Routing's segmented control; the hash effect mirrors the pick into "#/logs/search" */}
+        <div className="subtabs" role="tablist" aria-label="log views">
+          {SUB_TABS.map((t) => (
+            <button
+              key={t.sub}
+              id={"subtab-" + t.sub}
+              data-logs-sub={t.sub}
+              role="tab"
+              className={logsSub === t.sub ? "active" : undefined}
+              aria-selected={logsSub === t.sub}
+              onClick={() => d({ type: "page", page: "logs", logsSub: t.sub })}
+            >
+              {t.label}
             </button>
-          )}
+          ))}
         </div>
+
+        {/* Live stays mounted always — SSE buffer, follow state and the incident modal anchor are store/page state this very view owns */}
+        <div id="logs-panel-live" role="tabpanel" data-logs-panel="live" aria-labelledby="subtab-live" className={logsSub === "live" ? undefined : " hidden"}>
+          <div className="net-head">
+            <h2>Log</h2>
+            <span className="spacer"></span>
+            <input id="log-filter" className="log-filter" aria-label="filter log lines" placeholder="filter…" spellCheck="false" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <button id="log-copy" className="ghost" onClick={() => void copyText(logLines.join("\n"), `${logLines.length} log line(s)`)}>
+              copy all
+            </button>
+            <button id="log-download" className="ghost" onClick={download}>
+              download .log
+            </button>
+          </div>
+          <div className="log-wrap">
+            <div id="log" className="log" role="log" ref={boxRef} onScroll={(e) => setFollow(isAtBottom(e.currentTarget))}>
+              {visible.map(({ line, i }) => {
+                const level = effectiveLogLevel(line, logMeta[i]); // explicit SSE token when present, else the legacy keyword heuristic (seed path)
+                const clickable = level === "err" || level === "warn"; // an incident entry point; plain rows stay inert like before — no extra class, so existing styling/tests hold
+                return (
+                  <div
+                    key={i}
+                    className={"log-line" + (level ? " " + level : "")}
+                    role={clickable ? "button" : undefined}
+                    tabIndex={clickable ? 0 : -1}
+                    aria-label={clickable ? "open incident window around this line" : undefined}
+                    onClick={() => clickable && setSel(i)}
+                    onKeyDown={(e) => { if (!clickable) return; if (e.key === "Enter") setSel(i); else if (e.key === " ") { e.preventDefault(); setSel(i); } }}
+                  >
+                    {line}
+                  </div>
+                );
+              })}
+            </div>
+            {!follow && (
+              <button id="log-follow" className="log-follow primary" onClick={() => setFollow(true)}>
+                ↓ follow
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Search lazy-mounts on its first activation and then survives every switch (drafts + loaded pages persist) */}
+        {searchBootHash !== null && (
+          <div id="logs-panel-search" role="tabpanel" data-logs-panel="search" aria-labelledby="subtab-search" className={logsSub === "search" ? undefined : " hidden"}>
+            <LogConsole
+              fetchPage={fetchPage}
+              contextFetcher={contextFetcher}
+              follow={null} // SSE tailing lives in the Live sub-tab — no polling source here
+              initialHashState={searchBootHash}
+              hashBase={SEARCH_HASH_BASE}
+              storageKeyPrefix="client-logs"
+            />
+          </div>
+        )}
       </section>
 
       {sel !== null && win && windowLines.length > 0 && (

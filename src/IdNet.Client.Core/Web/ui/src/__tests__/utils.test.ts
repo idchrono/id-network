@@ -1,5 +1,6 @@
 // Characterization tests for the pure helpers — they pin CURRENT behavior so later refactors have a safety net.
 import { describe, expect, it } from "vitest";
+import { LOGCONSOLE_SHARED } from "@shared/logconsole/version";
 import type { AccessRule, CapturedDomain, ExitGroup, ExitRule } from "../types";
 import {
   ALL_NODES,
@@ -302,5 +303,12 @@ describe("dnsModeLineView", () => {
   it("removed mode names (plan dns-two-mode-unification) fall back to the raw wire name, never a provider suffix", () => {
     expect(dnsModeLineView({ dnsMode: "tunnel-doh", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: tunnel-doh");
     expect(dnsModeLineView({ dnsMode: "gateway", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: gateway");
+  });
+});
+
+describe("@shared wiring (log-search-console Phase 0)", () => {
+  // Proves tsconfig paths + vite resolve.alias agree: this import only resolves if both point at src/IdNet.WebShared.
+  it("resolves modules from src/IdNet.WebShared through the @shared alias", () => {
+    expect(LOGCONSOLE_SHARED).toBe("logconsole-shared-v1");
   });
 });

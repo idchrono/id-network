@@ -1,0 +1,406 @@
+// Shared log console viewer (plan log-search-console, task 06) — vanilla React 19 + one plain stylesheet, embedded by BOTH host SPAs
+// (task 07/08 wire their auth'd fetchers in). All query/window/hash logic lives in ./queryState; match ranges in ./highlight; wire shapes
+// in ./types — this file only orchestrates controls state, paging and rendering. Semantics kept from today's server card: manual-trigger
+// searches ONLY (submit button / Enter), mount fires exactly one load, errors are the server's own message text verbatim, truncated is a
+// flag-only banner ("more entries exist past them").
+//
+// Virtualization: hand-rolled fixed-height windowing (~50 LOC below) — rows are LOG_ROW_HEIGHT px with nowrap + per-row x-scroll, the list
+// renders only [scrollTop/ROW − OVERSCAN, (scrollTop+viewH)/ROW + OVERSCAN] between two spacer divs. jsdom reports clientHeight 0, so an
+// unmeasured container falls back to FALLBACK_VIEWPORT_H which mirrors the CSS height of .log-console-list — keep all three numbers aligned.
+//
+// Row expansion design decision: the clicked row's detail (full message + ±CONTEXT_LINES context lines via contextFetcher) renders in a
+// PINNED DETAIL PANE BELOW the virtualized strip instead of inline under the row. Inline blocks would break the fixed-row-height invariant
+// that makes measurement-free windowing honest; an absolutely-positioned overlay floats over content and steals clicks. The pinned pane
+// keeps every row exactly LOG_ROW_HEIGHT tall while still reading as "detail for this entry", and one-click-to-toggle semantics hold.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
+import type { Fetcher, WireLogEntry } from "./types";
+import type { ConsoleQueryState, TimePreset } from "./queryState";
+import { ALL_LEVELS, buildParams, defaultQueryState, parseQuery, serializeQuery } from "./queryState";
+import { highlight } from "./highlight";
+import "./LogConsole.css";
+
+/** Fixed rendered row height in px — MUST equal the line/height math of `.log-console-row` in LogConsole.css. Exported for tests. */
+export const LOG_ROW_HEIGHT = 24;
+const OVERSCAN = 20; // rows rendered above/below the visible slice
+const FALLBACK_VIEWPORT_H = 480; // unmeasured (jsdom) viewport — mirrors .log-console-list's CSS height
+const FOLLOW_POLL_MS = 2000; // follow cadence when enabled (~2 s per plan)
+const CONTEXT_LINES = 20; // ± context lines fetched around an expanded row
+const CONTEXT_WINDOW_MS = 30 * 60_000; // wall-clock window asked of contextFetcher before slicing to CONTEXT_LINES each side
+const PRESET_CHIPS: readonly TimePreset[] = ["15m", "1h", "6h", "today", "custom"];
+
+/** The dedupe key every merge path shares (ts|level|message), like the existing client LogsPage mergeEntries. Exported for tests. */
+export const entryKey = (e: WireLogEntry): string => `${String(e.tsUtc)}|${String(e.level)}|${e.message}`;
+
+const tsMsOf = (ts?: string | null): number => {
+  const t = Date.parse(String(ts ?? ""));
+  return Number.isNaN(t) ? NaN : t;
+};
+const errTextOf = (e: unknown): string => String((e as Error)?.message ?? e);
+
+/** Append older-page entries at the tail of a newest-first list, dropping anything already loaded on the shared key. */
+function appendDedup(prev: WireLogEntry[], incoming: readonly WireLogEntry[]): WireLogEntry[] {
+  const seen = new Set(prev.map(entryKey));
+  const out = [...prev];
+  for (const e of incoming) if (!seen.has(entryKey(e))) { seen.add(entryKey(e)); out.push(e); }
+  return out;
+}
+
+/** Bootstrap state precedence: hash params win, then the host's persisted query from localStorage, then plain defaults. */
+function loadInitial(hashState: string, storageKeyPrefix: string): ConsoleQueryState {
+  const fromHash = parseQuery(hashState);
+  if (serializeQuery(fromHash)) return fromHash;
+  try {
+    const raw = localStorage.getItem(`${storageKeyPrefix}:logconsole`); // last committed search per host page
+    if (raw) return parseQuery(raw);
+  } catch { /* privacy-mode/blocked storage just means "no memory" */ }
+  return defaultQueryState();
+}
+
+/** Write the committed search back to the URL without touching history (replaceState never fires hashchange — the client SPA's router stays quiet). */
+function syncHash(hashBase: string, s: ConsoleQueryState): void {
+  const qs = serializeQuery(s);
+  history.replaceState(null, "", location.pathname + location.search + (qs ? `${hashBase}?${qs}` : hashBase));
+}
+
+function persist(storageKeyPrefix: string, s: ConsoleQueryState): void {
+  try { localStorage.setItem(`${storageKeyPrefix}:logconsole`, serializeQuery(s)); } catch { /* non-fatal */ }
+}
+
+/** Optional live-tailing source: cursor/timestamp polling only (the client SSE Live mode deliberately stays outside this component). */
+export interface LogConsoleFollow {
+  pollNewer: (sinceTs: string) => Promise<WireLogEntry[]>;
+}
+
+export interface LogConsoleProps {
+  /** One page of GET /api/logs semantics — each host wraps its own auth'd fetch around this signature. */
+  fetchPage: Fetcher;
+  /** ± context lines for an expanded row as a chronological window query; absent disables fetching (detail still shows the full message). */
+  contextFetcher?: ((fromIso: string, toIso: string) => Promise<WireLogEntry[]>) | null;
+  /** Polling follow source; null/undefined hides the toggle entirely. */
+  follow?: LogConsoleFollow | null;
+  /** The host's current URL hash (`#/logs?q=…`) or bare query string to restore state from on mount. */
+  initialHashState?: string;
+  /** Route segment the hash is written under (e.g. `#/logs`), so hosts keep ownership of their routing prefix. Default "" writes just `?qs`. */
+  hashBase?: string;
+  /** Namespace for localStorage keys (persisted last committed search per host page). */
+  storageKeyPrefix: string;
+}
+
+/** Expanded-row detail pane payload: the anchor entry plus its fetched ±context slice (null while in flight). */
+interface Detail {
+  key: string;
+  entry: WireLogEntry;
+  lines: WireLogEntry[] | null;
+  ctxErr: string;
+}
+
+export default function LogConsole(props: LogConsoleProps) {
+  const { fetchPage, contextFetcher = null, follow = null, initialHashState = "", hashBase = "", storageKeyPrefix } = props;
+
+  // draft = live control values; committed = the last SEARCHED state (what results/highlighting/cursors are built from). Only a submit commits.
+  const [boot] = useState(() => loadInitial(initialHashState, storageKeyPrefix));
+  const [draft, setDraft] = useState<ConsoleQueryState>(boot);
+  const [committed, setCommitted] = useState<ConsoleQueryState>(boot);
+  const [entries, setEntries] = useState<WireLogEntry[]>([]); // newest-first display order at all times
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  const [errText, setErr] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [matchIndex, setMatchIndex] = useState<number | null>(null); // global index into matchInfo.rowsFlat
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [followOn, setFollowOn] = useState(false);
+  const [scroll, setScroll] = useState({ top: 0, h: 0 });
+
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const entriesRef = useRef(entries);
+  const adjustRef = useRef(0); // px to add to scrollTop after a follow-prepend (viewport anchoring)
+  const pollBusyRef = useRef(false);
+  const bootedRef = useRef(false);
+  useEffect(() => { entriesRef.current = entries; }, [entries]);
+
+  // ---- fetching ------------------------------------------------------------------
+  const runSearch = useCallback(async (s: ConsoleQueryState): Promise<void> => {
+    setLoading(true);
+    setErr("");
+    setMatchIndex(null);
+    setDetail(null);
+    try {
+      const res = await fetchPage(buildParams(s, undefined, Date.now()));
+      const rows = Array.isArray(res?.entries) ? res.entries : [];
+      // display is always newest-first: sort=newest answers that way already; legacy chronological pages are reversed.
+      setEntries(s.sort === "newest" ? [...rows] : [...rows].reverse());
+      setCursor(res?.nextCursor ?? null);
+      setTruncated(res?.truncated === true);
+    } catch (e) {
+      setErr(errTextOf(e)); // server's own text verbatim, like the current card (400 bad regex etc.)
+      setEntries([]);
+      setCursor(null);
+      setTruncated(false);
+    } finally {
+      setLoading(false);
+      if (listRef.current) listRef.current.scrollTop = 0; // a fresh search starts at the top of the strip
+      setScroll((sc) => ({ ...sc, top: 0 }));
+    }
+  }, [fetchPage]);
+
+  // Exactly one load on mount — ref-guarded so StrictMode double-mounts or identity churn can't duplicate it.
+  useEffect(() => {
+    if (bootedRef.current) return;
+    bootedRef.current = true;
+    void runSearch(boot);
+  }, [runSearch, boot]);
+
+  const commit = useCallback((): void => {
+    const s: ConsoleQueryState = { ...draft };
+    setCommitted(s);
+    syncHash(hashBase, s);
+    persist(storageKeyPrefix, s);
+    void runSearch(s);
+  }, [draft, hashBase, storageKeyPrefix, runSearch]);
+
+  const loadOlder = useCallback(async (): Promise<void> => {
+    if (!cursor || loadingOlder) return;
+    setLoadingOlder(true);
+    setErr("");
+    try {
+      const p = buildParams(committed, cursor, Date.now());
+      if (p.sort !== "newest") p.sort = "newest"; // the server only honors a cursor alongside sort=newest
+      const res = await fetchPage(p);
+      const rows = Array.isArray(res?.entries) ? res.entries : [];
+      setEntries((prev) => appendDedup(prev, rows)); // continuation pages are older → appended at the tail of newest-first
+      setCursor(res?.nextCursor ?? null);
+      setTruncated(res?.truncated === true);
+    } catch (e) {
+      setErr(errTextOf(e));
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [committed, cursor, fetchPage, loadingOlder]);
+
+  // ---- follow polling -------------------------------------------------------------
+  const poll = useCallback(async (): Promise<void> => {
+    if (!follow || pollBusyRef.current) return;
+    pollBusyRef.current = true;
+    try {
+      const prev = entriesRef.current;
+      let sinceTs = ""; // newest known timestamp; "" when nothing loaded yet so hosts can pick their own floor
+      for (const e of prev) {
+        const t = tsMsOf(e.tsUtc);
+        if (!Number.isNaN(t) && (sinceTs === "" || t > Date.parse(sinceTs))) sinceTs = String(e.tsUtc);
+      }
+      const fresh = await follow.pollNewer(sinceTs);
+      if (!Array.isArray(fresh) || fresh.length === 0) return;
+      const seen = new Set(prev.map(entryKey));
+      const add: WireLogEntry[] = [];
+      for (let i = fresh.length - 1; i >= 0; i--) { // chronological answer → walk backwards to prepend newest-first
+        const e = fresh[i];
+        const k = entryKey(e);
+        if (!seen.has(k)) { seen.add(k); add.push(e); }
+      }
+      if (add.length === 0) return;
+      const el = listRef.current;
+      if (el && el.scrollTop > 0) adjustRef.current += add.length * LOG_ROW_HEIGHT; // anchor the viewport unless already at top
+      setEntries([...add, ...prev]);
+    } catch { /* transient poll failures are swallowed — the next tick retries */ } finally {
+      pollBusyRef.current = false;
+    }
+  }, [follow]);
+
+  useEffect(() => {
+    if (!followOn || !follow) return; // toggle-off AND unmount both clear the interval here
+    const id = window.setInterval(() => void poll(), FOLLOW_POLL_MS);
+    return () => window.clearInterval(id);
+  }, [followOn, follow, poll]);
+
+  // ---- windowing ------------------------------------------------------------------
+  const measure = useCallback((): void => {
+    const el = listRef.current;
+    if (!el) return;
+    setScroll((s) => (s.top === el.scrollTop && s.h === el.clientHeight ? s : { top: el.scrollTop, h: el.clientHeight }));
+  }, []);
+  useLayoutEffect(() => {
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [measure]);
+  useLayoutEffect(() => { // apply a pending prepend-anchor before paint so rows under the cursor don't jump
+    const el = listRef.current;
+    if (el && adjustRef.current !== 0) { el.scrollTop += adjustRef.current; adjustRef.current = 0; }
+    measure();
+  }, [entries, measure]);
+
+  const n = entries.length;
+  const viewH = scroll.h || FALLBACK_VIEWPORT_H;
+  const start = Math.max(0, Math.floor(scroll.top / LOG_ROW_HEIGHT) - OVERSCAN);
+  const end = Math.min(n, Math.ceil((scroll.top + viewH) / LOG_ROW_HEIGHT) + OVERSCAN);
+
+  // ---- match index over loaded pages ----------------------------------------------
+  const matchInfo = useMemo(() => { // global per-match row list + row→globals map for tagging <mark>s of the current hit
+    const rowsFlat: number[] = [];
+    const globalsByRow = new Map<number, number[]>();
+    if (committed.q) {
+      for (let i = 0; i < entries.length; i++) {
+        const ranges = highlight(entries[i].message, { q: committed.q, ci: committed.ci, re: committed.re });
+        if (ranges.length === 0) continue;
+        const g: number[] = [];
+        for (let k = 0; k < ranges.length; k++) g.push(rowsFlat.push(i) - 1);
+        globalsByRow.set(i, g);
+      }
+    }
+    return { rowsFlat, globalsByRow, total: rowsFlat.length };
+  }, [entries, committed]);
+
+  const cycle = useCallback((dir: 1 | -1): void => {
+    const total = matchInfo.total;
+    if (total === 0) return;
+    const cur = matchIndex !== null && matchIndex < total ? matchIndex : null;
+    const next = cur === null ? (dir > 0 ? 0 : total - 1) : ((cur + dir) % total + total) % total; // wraps across loaded pages
+    setMatchIndex(next);
+    const el = listRef.current;
+    const row = matchInfo.rowsFlat[next];
+    if (!el || row === undefined) return;
+    const h = el.clientHeight || FALLBACK_VIEWPORT_H;
+    el.scrollTop = Math.max(0, row * LOG_ROW_HEIGHT - Math.floor(h / 2) + LOG_ROW_HEIGHT); // roughly center the hit
+    measure();
+  }, [matchInfo, matchIndex, measure]);
+
+  const onListKeys = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== "Enter" || !committed.q) return;
+    e.preventDefault(); // Enter inside the results strip cycles matches instead of scrolling/activating rows
+    cycle(e.shiftKey ? -1 : 1);
+  };
+
+  // ---- row expansion ----------------------------------------------------------------
+  const onRowClick = (entry: WireLogEntry): void => {
+    const key = entryKey(entry);
+    if (detail && detail.key === key) { setDetail(null); return; } // second click collapses
+    setDetail({ key, entry, lines: null, ctxErr: "" });
+    if (!contextFetcher || !entry.tsUtc) return;
+    const t = tsMsOf(entry.tsUtc);
+    if (Number.isNaN(t)) return;
+    contextFetcher(new Date(t - CONTEXT_WINDOW_MS).toISOString(), new Date(t + CONTEXT_WINDOW_MS).toISOString()).then((rows) => {
+      const list = Array.isArray(rows) ? rows : []; // chronological window answer
+      let idx = -1;
+      for (let i = list.length - 1; i >= 0; i--) if (entryKey(list[i]) === key) { idx = i; break; }
+      if (idx < 0) { idx = 0; while (idx < list.length && tsMsOf(list[idx].tsUtc) < t) idx++; } // anchor absent from the filtered answer → insertion point
+      const hasSelf = idx < list.length && entryKey(list[idx]) === key;
+      const before = list.slice(Math.max(0, idx - CONTEXT_LINES), idx);
+      const self = hasSelf ? [list[idx]] : [entry]; // keep the anchor IN the slice so it renders marked as current
+      const after = list.slice(idx + 1, idx + 1 + CONTEXT_LINES);
+      const merged = [...before, ...self, ...after];
+      setDetail((d) => (d && d.key === key ? { ...d, lines: merged } : d)); // a newer click wins over this stale response
+    }).catch((e: unknown) => {
+      setDetail((d) => (d && d.key === key ? { ...d, ctxErr: errTextOf(e) } : d));
+    });
+  };
+
+  // ---- rendering ---------------------------------------------------------------------
+  const renderMsg = (message: string, globals: number[] | undefined): ReactNode => {
+    const ranges = highlight(message, committed); // q/ci/re straight off the committed query — qnot never highlights by construction
+    if (ranges.length === 0) return message;
+    const out: ReactNode[] = [];
+    let pos = 0;
+    ranges.forEach(([a, b], g) => {
+      if (a > pos) out.push(message.slice(pos, a));
+      const gi = globals?.[g] ?? -1;
+      out.push(<mark key={g} className={gi >= 0 && gi === matchIndex ? "lc-hit lc-hit-current" : "lc-hit"}>{message.slice(a, b)}</mark>);
+      pos = b;
+    });
+    if (pos < message.length) out.push(message.slice(pos));
+    return out;
+  };
+  const rowClass = (e: WireLogEntry): string => e.level === "warn" || e.level === "error" ? `log-console-row lr-${e.level}` : "log-console-row";
+
+  const shownMatches = matchIndex !== null && matchIndex < matchInfo.total ? matchIndex + 1 : 0;
+  const visible = entries.slice(start, end);
+
+  return (
+    <div className="log-console">
+      {/* controls commit ONLY on submit (button click or Enter in a field) — no debounce auto-search anywhere */}
+      <form className="log-console-controls" onSubmit={(e) => { e.preventDefault(); commit(); }}>
+        {ALL_LEVELS.map((lv) => (
+          <label key={lv}>
+            <input
+              type="checkbox"
+              aria-label={`level ${lv}`}
+              checked={draft.levels.includes(lv)}
+              onChange={() => setDraft((d) => ({ ...d, levels: d.levels.includes(lv) ? d.levels.filter((x) => x !== lv) : ALL_LEVELS.filter((x) => x === lv || d.levels.includes(x)) }))}
+            />
+            {lv}
+          </label>
+        ))}
+        <input className="log-console-q" aria-label="contains" placeholder="contains" value={draft.q} onChange={(e) => setDraft((d) => ({ ...d, q: e.target.value }))} />
+        <input className="log-console-exclude" aria-label="exclude" placeholder="exclude" value={draft.exclude} onChange={(e) => setDraft((d) => ({ ...d, exclude: e.target.value }))} />
+        <label><input type="checkbox" aria-label="case insensitive" checked={draft.ci} onChange={(e) => setDraft((d) => ({ ...d, ci: e.target.checked }))} />ci</label>
+        <label><input type="checkbox" aria-label="regex" checked={draft.re} onChange={(e) => setDraft((d) => ({ ...d, re: e.target.checked }))} />re</label>
+        {PRESET_CHIPS.map((p) => (
+          <button key={p} type="button" className="log-console-chip" data-preset={p} aria-pressed={draft.preset === p} onClick={() => setDraft((d) => ({ ...d, preset: d.preset === p ? null : p }))}>{p}</button>
+        ))}
+        {draft.preset === "custom" && (
+          <>
+            <input className="log-console-dt" type="datetime-local" step={1} aria-label="from (UTC)" value={draft.customFrom} onChange={(e) => setDraft((d) => ({ ...d, customFrom: e.target.value }))} />
+            <input className="log-console-dt" type="datetime-local" step={1} aria-label="to (UTC)" value={draft.customTo} onChange={(e) => setDraft((d) => ({ ...d, customTo: e.target.value }))} />
+          </>
+        )}
+        <button type="submit" className="log-console-search" disabled={loading}>{loading ? "searching…" : "search"}</button>
+        {follow && (
+          <label className="log-console-follow">
+            <input type="checkbox" aria-label="follow" checked={followOn} onChange={(e) => setFollowOn(e.target.checked)} />
+            follow
+          </label>
+        )}
+      </form>
+
+      <p className="log-console-error">{errText}</p>
+      {truncated && ( // flag-only contract — M beyond the page is unknowable, same wording as today's server card
+        <p className="log-console-truncated">{`showing ${entries.length}, and more entries exist past them — narrow the window or add filters.`}</p>
+      )}
+      {!!committed.q && (
+        <div className="log-console-matches">
+          <span className="log-console-count">{`${shownMatches}/${matchInfo.total}`}</span>
+          <button type="button" className="log-console-prev" aria-label="previous match" disabled={matchInfo.total === 0} onClick={() => cycle(-1)}>prev</button>
+          <button type="button" className="log-console-next" aria-label="next match" disabled={matchInfo.total === 0} onClick={() => cycle(1)}>next</button>
+        </div>
+      )}
+
+      {/* tabIndex so Enter/Shift+Enter can cycle matches while results are focused; rows stay fixed-height for the window math */}
+      <div ref={listRef} className="log-console-list" tabIndex={0} onScroll={measure} onKeyDown={onListKeys}>
+        {start > 0 && <div aria-hidden="true" style={{ height: start * LOG_ROW_HEIGHT }} />}
+        {visible.map((e, k) => {
+          const i = start + k;
+          return (
+            <div key={`${i}|${entryKey(e)}`} className={rowClass(e)} style={{ height: LOG_ROW_HEIGHT }} data-row={i} onClick={() => onRowClick(e)}>
+              <span className="lr-ts">{e.tsUtc ?? ""}</span>
+              {e.level && e.level !== "info" ? <span className="lr-lvl">[{e.level}]</span> : null}
+              <span className="lr-msg">{renderMsg(e.message, matchInfo.globalsByRow.get(i))}</span>
+            </div>
+          );
+        })}
+        {end < n && <div aria-hidden="true" style={{ height: (n - end) * LOG_ROW_HEIGHT }} />}
+      </div>
+
+      {!loading && !errText && n === 0 && (
+        <p className="log-console-empty">{"no matching lines — widen the window or clear the search."}</p>
+      )}
+      {cursor && (
+        <button type="button" className="log-console-older" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? "loading…" : "load older"}</button>
+      )}
+
+      {/* pinned detail pane for the clicked row — see header comment for why this is NOT rendered inside the virtualized strip */}
+      {detail && (
+        <div className="log-console-detail">
+          <pre className="lc-full">{detail.entry.message}</pre>
+          <p className="lc-ctx-head">{detail.ctxErr || (detail.lines === null ? `fetching ±${CONTEXT_LINES} context lines…` : `±${CONTEXT_LINES} context lines around ${detail.entry.tsUtc ?? "?"}`)}</p>
+          {(detail.lines ?? []).map((e, i) => (
+            // key on position: a context slice may legitimately contain identical repeated lines
+            <div key={`${String(e.tsUtc)}|${i}`} className={`lc-ctx-row${e.level === "warn" || e.level === "error" ? ` lr-${e.level}` : ""}${entryKey(e) === detail.key ? " lc-ctx-current" : ""}`}>
+              {`${e.tsUtc ?? ""} ${e.level && e.level !== "info" ? `[${e.level}] ` : ""}${e.message}`}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

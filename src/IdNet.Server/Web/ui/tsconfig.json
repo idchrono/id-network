@@ -18,7 +18,19 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
 
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+
+    // Shared sources live outside this SPA (src/IdNet.WebShared); keep these paths in sync with
+    // resolve.alias in vite.config.ts so tsc typechecks exactly what vite bundles (log-search-console Phase 0).
+    "baseUrl": ".",
+    "paths": {
+      "@shared/*": ["../../../IdNet.WebShared/*"],
+      // Shared COMPONENTS (unlike the pure T05 modules) import react itself, and no node_modules exists above IdNet.WebShared —
+      // mirror the two specifiers to this host's own @types so tsc resolves exactly what vite already bundles from here (task 06).
+      "react": ["./node_modules/@types/react"],
+      "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime"]
+    }
   },
-  "include": ["src"]
+  // The shared folder is included so `tsc` also typechecks the @shared sources the tests import.
+  "include": ["src", "../../../IdNet.WebShared"]
 }

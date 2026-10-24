@@ -32,6 +32,7 @@ export interface Store {
   gateError: string; // the gate's <p class="error"> — kept across logout like vanilla (showGate() without an arg leaves it)
   page: PageName;
   routingSub: RoutingSub; // the Routing page's visible sub-tab (view-only, mirrored as "#/routing/<sub>") — also gates the capture poll
+  logsSub: LogsSub; // the Logs page's visible sub-tab (live | search, mirrored as "#/logs/search") — plan log-search-console task 07
   connLive: "init" | "live" | "down"; // header indicator; empty text until the first SSE event, exactly like vanilla's #conn
 
   profiles: Profile[];
@@ -86,27 +87,50 @@ export type RoutingSub = "rules" | "dns" | "capture";
 
 export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "dns", "capture"];
 
+// The Logs page's sub-tabs (plan log-search-console task 07), same mechanism as Routing: mirrored as "#/logs/search",
+// a bare "#/logs" means live. LogConsole serializes its committed query INTO that segment ("#/logs/search?q=…") via
+// replaceState, so the matchers below strip a "?…" tail before matching — Back/Forward onto such a URL still lands right.
+export type LogsSub = "live" | "search";
+
+export const LOGS_SUBS: readonly LogsSub[] = ["live", "search"];
+
 // The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it), and Routing carries its
-// sub-tab as "#/routing/<sub>". Anything else — no hash, a typo, an old bookmark, a bad or misplaced sub — is null
-// and the caller falls back to the connection page.
+// sub-tab as "#/routing/<sub>" (Logs its own as "#/logs/search"). Anything else — no hash, a typo, an old bookmark,
+// a bad or misplaced sub — is null and the caller falls back to the connection page. A trailing "?…" (the console's
+// committed params) is ignored for routing purposes.
 export function pageFromHash(hash: string): PageName | null {
-  const m = /^#\/([a-z]+)(?:\/([a-z]+))?$/.exec(hash);
-  if (!m || !(PAGES as readonly string[]).includes(m[1])) return null;
-  if (m[2] !== undefined && !(m[1] === "routing" && (ROUTING_SUBS as readonly string[]).includes(m[2]))) return null; // subs belong to routing only, and only the known ones parse
-  return m[1] as PageName;
+  const cut = hash.indexOf("?"); // "#/logs/search?q=err" routes exactly like "#/logs/search"
+  const m = /^(#\/[a-z]+)(?:\/([a-z]+))?$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
+  if (!m || !(PAGES as readonly string[]).includes(m[1].slice(2))) return null;
+  const page = m[1].slice(2);
+  const subsOk = m[2] === undefined || (m[1] === "#/routing" && (ROUTING_SUBS as readonly string[]).includes(m[2])) || (m[1] === "#/logs" && (LOGS_SUBS as readonly string[]).includes(m[2]));
+  if (!subsOk) return null; // only routing and logs carry subs, and only the known ones parse
+  return page as PageName;
 }
 
 // The sub-tab a hash selects: its explicit "#/routing/<sub>" value when valid, else the default "rules" (a bare or
 // other page — callers pair this with pageFromHash, which already rejected any invalid second segment).
 export function routingSubFromHash(hash: string): RoutingSub {
-  const m = /^#\/([a-z]+)\/([a-z]+)$/.exec(hash);
+  const cut = hash.indexOf("?");
+  const m = /^#\/([a-z]+)\/([a-z]+)$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
   return m && m[1] === "routing" && (ROUTING_SUBS as readonly string[]).includes(m[2]) ? (m[2] as RoutingSub) : "rules";
 }
 
-// The canonical hash for a view: the sub is written only when it differs from its default, so "#/routing/rules" and
-// bare "#/routing" round-trip to the same URL instead of rewriting each other.
-export const pageHash = (page: PageName, routingSub?: RoutingSub): string =>
-  page === "routing" && routingSub && routingSub !== "rules" ? `#/routing/${routingSub}` : "#/" + page;
+// …and the Logs twin: an explicit "#/logs/search" wins, anything else means live.
+export function logsSubFromHash(hash: string): LogsSub {
+  const cut = hash.indexOf("?");
+  const m = /^#\/([a-z]+)\/([a-z]+)$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
+  return m && m[1] === "logs" && (LOGS_SUBS as readonly string[]).includes(m[2]) ? (m[2] as LogsSub) : "live";
+}
+
+// The canonical hash for a view: a sub is written only when it differs from its default, so "#/routing/rules", bare
+// "#/routing" and "#/logs" round-trip to the same URL instead of rewriting each other.
+export const pageHash = (page: PageName, routingSub?: RoutingSub, logsSub?: LogsSub): string =>
+  page === "routing" && routingSub && routingSub !== "rules"
+    ? `#/routing/${routingSub}`
+    : page === "logs" && logsSub === "search"
+      ? "#/logs/search"
+      : "#/" + page;
 
 export function initStore(): Store {
   return {
@@ -115,6 +139,7 @@ export function initStore(): Store {
     gateError: "",
     page: pageFromHash(location.hash) ?? "connection", // a reload of "#/routing" reopens Routing
     routingSub: routingSubFromHash(location.hash), // …and "#/routing/capture" reopens its Capture sub-tab
+    logsSub: logsSubFromHash(location.hash), // …"#/logs/search" reopens the Search console (plan log-search-console)
     connLive: "init",
     profiles: [],
     activeId: null,
@@ -156,7 +181,7 @@ export type Action =
   | { type: "gate"; message: string } // 401 mid-session: back to the gate, token kept (exactly vanilla's showGate("token rejected …"))
   | { type: "logout" }
   | { type: "clear-gate-error" }
-  | { type: "page"; page: PageName; routingSub?: RoutingSub } // the hash sync passes the parsed sub explicitly; a nav click omits it and keeps the last pick
+  | { type: "page"; page: PageName; routingSub?: RoutingSub; logsSub?: LogsSub } // the hash sync passes the parsed subs explicitly; a nav click omits them and keeps the last picks
   | { type: "conn-live"; live: boolean }
   // live state / stats / log
   | { type: "state-frame"; st: StateFrame }
@@ -215,9 +240,10 @@ export function reducer(s: Store, a: Action): Store {
     case "clear-gate-error":
       return { ...s, gateError: "" };
     case "page": {
-      // same tab AND sub (e.g. the hashchange echo of our own write) is silent; a nav click without an explicit sub keeps the last Routing pick
+      // same tab AND subs (e.g. the hashchange echo of our own write) is silent; a nav click without explicit subs keeps the last picks
       const routingSub = a.routingSub ?? s.routingSub;
-      return a.page === s.page && routingSub === s.routingSub ? s : { ...s, page: a.page, routingSub };
+      const logsSub = a.logsSub ?? s.logsSub;
+      return a.page === s.page && routingSub === s.routingSub && logsSub === s.logsSub ? s : { ...s, page: a.page, routingSub, logsSub };
     }
     case "conn-live":
       if (s.restarting && !a.live) return { ...s, connLive: "down", restartSawDown: true }; // the old process went away…

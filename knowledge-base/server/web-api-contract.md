@@ -4,7 +4,7 @@ title: Web management API contract
 description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, log queries over the day files + live ring, and the embedded exit node's merged status fields.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
+generated: { by: agent/opencode, at: 2026-10-24T12:00:00Z }
 sources:
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
@@ -14,7 +14,7 @@ sources:
     title: WebServer.MeshPortSnapshot — the mesh listener's bound port
   - id: logs-endpoint
     resource: src/IdNet.Server/Web/LogsEndpoints.cs
-    title: GET /api/logs — day files + live ring query (entries/truncated shape)
+    title: GET /api/logs — day files + live ring query ({entries,truncated[,nextCursor]}, facet params qnot/re/ci/levels + sort/limit/cursor paging); GET /api/logs/download streaming attachment (~64 MiB cap)
 ---
 
 # Web management API — contract (T0)
@@ -367,16 +367,34 @@ the control channel — plan update-push-on-publish) (the UI confirm dialog name
 empty. Bad stamp → `400`; version not published → `404`; the delete would remove the ONLY published release → `409`
 (≥1 must survive, or none when the catalog is already empty).
 
-### GET /api/logs?from=&to=&level=&q= — server log query
+### GET /api/logs — server log query
 
-The day files under `<data>/logs/server-YYYYMMDD.log` plus `ServerLog`'s live ring, queried in UTC for the admin UI's Logs card (plan file-logging-incident-analysis; feature doc: [file logging](../features/logging/file-logging.md)). Every success answers one shape — there is no unfiltered legacy payload like on the client side:
+The day files under `<data>/logs/server-YYYYMMDD.log` plus `ServerLog`'s live ring, queried in UTC for the admin UI's Logs console (plan file-logging-incident-analysis, extended additively by plan log-search-console; feature doc: [file logging](../features/logging/file-logging.md)). Every success answers one shape — there is no unfiltered legacy payload like on the client side:
 
 ```json
 { "entries": [ { "tsUtc": "2026-10-19T12:33:05.123Z", "level": "warn", "message": "[mesh] ! refused from …" } ],
-  "truncated": false }
+  "truncated": false, "nextCursor": "MjAyNjEwMTk6MTA0ODU3Ng==" }
 ```
 
-`tsUtc` is the canonical file timestamp form (byte-for-byte what a rendered day-file line carries), `level` one of `info|warn|error`. **No params** → newest ~500 lines: today's whole file tail merged with the live ring, deduped on exact `(timestamp-ms, level, message)`, chronological; when more existed beyond that window they are dropped from the top and `truncated` is true. Any of `from`/`to`/**level**/**q** switches to a filtered query over ALL day files via `LogFileReader`: `from`/`to` inclusive UTC ISO timestamps (naive values read as UTC), `level` a **floor** (`warn` matches warn AND error), `q` an ordinal case-sensitive substring; results cap at 5000 and hitting the cap sets `truncated`. Garbage timestamp or level token → `400 { "error": … }`; unauthenticated (same Bearer gate as every other `/api` route, loopback/mesh UI) → `401`. Query params never steer file IO: only `<prefix>-YYYYMMDD.log` names inside the logs directory are ever opened.
+`tsUtc` is the canonical file timestamp form (byte-for-byte what a rendered day-file line carries), `level` one of `info|warn|error`; `nextCursor` appears ONLY on paged `sort=newest` answers with older content remaining (`WhenWritingNull` keeps every pre-existing response byte-identical). **No params** → newest ~500 lines: today's whole file tail merged with the live ring, deduped on exact `(timestamp-ms, level, message)`, chronological; when more existed beyond that window they are dropped from the top and `truncated` is true. Any filter param switches to a query over ALL day files via `LogFileReader`. Params (all parsed before any file IO beyond day-file-name selection):
+
+| param | contract | invalid → |
+|---|---|---|
+| `from`, `to` | inclusive UTC ISO timestamps (naive values read as UTC) | `400 bad 'from'/'to' — expected a UTC ISO timestamp like 2026-10-19T12:33:05.123Z` |
+| `level` | floor: `warn` matches warn AND error (case-insensitive token) | `400 bad 'level' — expected info\|warn\|error` |
+| `levels` | explicit comma set of `info,warn,error` (tokens trimmed); wins over the floor when both present; empty segments rejected | `400 bad 'levels' — expected comma-separated info\|warn\|error` |
+| `q` | ordinal case-sensitive substring; with `re=1` a .NET regex (`Compiled \| NonBacktracking`) over the MESSAGE only | `400 bad 'q' — invalid regular expression` |
+| `qnot` | substring exclusion under the ci comparison — even in regex mode | — |
+| `ci`, `re` | flags: presence means on, an explicit `0` keeps them off | — |
+| `sort` | `newest` \| `oldest` (default `oldest` — legacy responses unchanged) | `400 bad 'sort' — expected newest\|oldest` |
+| `limit` | integer ≥ 1, values above 5000 clamp silently to 5000 | non-integer or < 1 → `400 bad 'limit' …` |
+| `cursor` | opaque base64 `<yyyyMMdd>:<offset>` from a previous paged answer; ONLY valid with `sort=newest`; shape-checked before IO, undecodable-but-well-formed answers an empty page | wrong shape / no sort=newest → `400 bad 'cursor' …` |
+
+Filtered oldest-first results cap at `limit` and hitting the cap sets `truncated`. `sort=newest` pages via `LogFileReader.QueryBackward` (reverse ~256 KiB block reads, resumable cursors, ~32 MiB / ~1000 ms work caps per page): `truncated = workCapped || nextCursor !== null`, and only a first page whose window reaches now merges unflushed ring lines in at the head. Garbage timestamp/level/regex/cursor → `400 { "error": … }`; unauthenticated (same Bearer gate as every other `/api` route) → `401`. Query params never steer file IO: only `<prefix>-YYYYMMDD.log` names inside the logs directory are ever opened.
+
+### GET /api/logs/download — filtered log dump
+
+Same auth and same filter params (`from/to/level/levels/q/qnot/re/ci`; `sort/limit/cursor` ignored), streaming EVERY matching entry rendered canonically (`[ISO ms] [level] message`, LF endings) chronologically as `text/plain; charset=utf-8` attachment named `server-logs-<yyyyMMdd'T'HHmmss'Z'>.log` — lazy over `LogFileReader.Enumerate`, ring entries merged deduped like the filtered view, stopping at **~64 MiB** with a final `[truncated at 64 MiB]` marker line. Errors before streaming answer plain `{ "error": … }` JSON with the status. The admin UI's download button carries the console's committed filters through an authorized fetch-blob click.
 
 ### GET /api/events — presence stream (SSE)
 
@@ -425,7 +443,8 @@ a toast meanwhile).
 | GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + independent SOCKS5 and HTTP listeners on the exit node's overlay IP; plans server-socks5-proxy, server-http-proxy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} | `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |
-| GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/logs/server-YYYYMMDD.log` day files via `LogFileReader.Query`; merged, deduped, capped 5000 with the `truncated` flag (plan file-logging-incident-analysis) |
+| GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/logs/server-YYYYMMDD.log` day files via `LogFileReader.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag (+ plans file-logging-incident-analysis, log-search-console) |
+| GET /api/logs/download | same sources via lazy `LogFileReader.Enumerate`, streamed text/plain attachment (~64 MiB cap), no interface behind it |
 | GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `DownloadsState.Changed` |
 
 ## Mesh DNS — resolved client-side (plan dns-two-mode-unification)
