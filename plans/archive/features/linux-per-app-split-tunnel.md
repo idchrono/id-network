@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-26
 updated: 2026-10-27
 ---
 
 # Linux: per-app tunnel selection (systemd-scope split tunnel)
+
+## Status: Completed (2026-10-27 — dec0cc4)
 
 ## Summary
 

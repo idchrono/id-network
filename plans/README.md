@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Linux: per-app tunnel selection (systemd-scope split tunnel)](features/linux-per-app-split-tunnel.md) | Android-style "apps routed through the VPN" on Linux: mark the chosen apps' systemd scopes (cgroup v2) with iptables and route the mark through tunnel table 200; reuses `AllowedApps`, `/api/apps` and `AppsCard`. | Implemented (uncommitted); manual checks on real GNOME/KDE hosts + an exit node remain (see Implementation Result) |
+_None open._
 
 ## Tasks
 
@@ -31,6 +31,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Linux: per-app tunnel selection (systemd-scope split tunnel)](archive/features/linux-per-app-split-tunnel.md) | feature | 2026-10-27 (dec0cc4; remaining manual checks remain as deployment-time verification: real GNOME/KDE hosts incl. Flatpak + Snap unit names and exit IP per selected app, SNAT/rp_filter accepted by a real exit node, live list edits + next-connect on/off without breaking open connections, domain rules scoped to selected apps with LAN/mesh reachable for all, IPv6 refused for selected apps only, `run` helper from a terminal, clean `ip rule`/iptables/ip6tables after disconnect, `kill -9` + `cleanup-routing` and service restart) |
 | [Web UI: mobile & tablet layouts for both SPAs (shared responsive layer)](archive/tasks/mobile-responsive-web-ui.md) | task | 2026-10-26 (4541cdd; remaining manual checks remain as deployment-time verification: Droid build with the android workload (zero warnings; `SetSystemBarsAppearance` int-cast binding), Android on-device pass — insets/cutout, IME over a modal, `font_scale 1.3`, ~400 px CSS width, coarse-pointer sizing, bar icons dark+light — and a visual sign-off of both SPAs at 400/768/1280 px via `npm run dev:demo`) |
 | [Android client: embed the shared web UI, unify on IdNet.Client.Core](archive/features/android-web-ui-parity.md) | feature | 2026-10-26 (27b80c1; remaining manual checks remain as deployment-time verification: QR-camera join scan, Wi-Fi↔LTE handover + overnight Doze/battery after the VpnService rebase, visual pass of seven pages dark+light on the physical screen; shipping blocker tracked in bugs/android-webview-interceptor-jni-sigabrt.md) |
 | [Log levels cleanup (debug/info/warn/error) on a Serilog engine](archive/tasks/log-levels-serilog.md) | task | 2026-10-24 (b810c7e; remaining manual checks remain as deployment-time verification: Android Debug+Release build and on-device logcat priorities / LogActivity markers, osx/win trimmed publish, live journald without debug + `IDNET_LOG_LEVEL=info` on a systemd unit + UTC-midnight rotation on a non-UTC host, Windows service level via service-args/registry, browser pass of both Logs UIs; follow-up: backup scheduler retries a failing run without back-off) |
