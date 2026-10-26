@@ -1,10 +1,10 @@
 ---
 type: Config
 title: Routing settings store (routing.json)
-description: Machine-local routing file — LAN-bypass subnets, the machine-wide DNS egress choice, the full-tunnel/mesh-only connect choice, the data-plane transport (udp/tcp) plus the exit-node block; watcher-hot-reloaded into live sessions, memory authoritative.
+description: Machine-local routing file — LAN-bypass subnets, the machine-wide DNS egress choice, the full-tunnel/mesh-only connect choice, the data-plane transport (udp/tcp), the per-app allowlist (Android packages / Linux desktop-ids) plus the exit-node block; watcher-hot-reloaded into live sessions, memory authoritative.
 tags: [client, config, storage]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-19T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-26T20:42:15Z }
 sources:
   - id: plan
     resource: plans/features/exit-rules-mandatory-groups-collapse.md
@@ -24,6 +24,12 @@ sources:
   - id: endpoints
     resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
     title: /api/routing surface (+ observeDns/dnsMode/dohProvider/fullTunnel/transport fields + per-key tri-state PUT body) + the POST /api/routing/check dry run
+  - id: routing-api
+    resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
+    title: GET/PUT /api/routing allowedApps slot (omitted while empty; present array replaces, [] clears)
+  - id: app-split-plan
+    resource: plans/features/linux-per-app-split-tunnel.md
+    title: Linux per-app tunnel selection — the allowlist slot now also drives Linux (desktop-ids)
 ---
 
 # Purpose
@@ -33,7 +39,7 @@ Holds what shapes how THIS device routes traffic while connected but has no serv
 # Shape & semantics
 
 ```json
-{ "LocalSubnets": ["192.168.1.0/24"], "AdvertisedSubnets": ["10.20.0.0/16"], "ExitRulesEnabled": false, "ObserveDns": true, "DnsMode": "system", "FullTunnel": false, "Transport": "tcp", "ExitNodes": { "Default": "<nodeIdHex>", "Groups": [{ "Name", "Gateway" }], "Rules": [{ "Id", "Pattern", "Gateway", "Group" }] } }
+{ "LocalSubnets": ["192.168.1.0/24"], "AdvertisedSubnets": ["10.20.0.0/16"], "ExitRulesEnabled": false, "ObserveDns": true, "DnsMode": "system", "FullTunnel": false, "Transport": "tcp", "AllowedApps": ["org.mozilla.firefox"], "ExitNodes": { "Default": "<nodeIdHex>", "Groups": [{ "Name", "Gateway" }], "Rules": [{ "Id", "Pattern", "Gateway", "Group" }] } }
 ```
 
 - `LocalSubnets` — CIDRs that bypass the tunnel (LAN, printer, NAS…). Missing/corrupt file reseeds to `192.168.1.0/24`; an explicit empty list is respected ("route everything").
@@ -43,6 +49,21 @@ Holds what shapes how THIS device routes traffic while connected but has no serv
 - `DnsMode` + `DohProvider` — the machine-wide DNS egress choice ([client DNS modes](../system-dns/client-dns-modes.md)): where foreign-name lookups go — `system` (default; the OS resolvers untouched) or `direct-doh` (DoH out this machine's own connection) — and, for direct-doh, through which DoH provider (preset name or http(s) URL, `cloudflare` default). Moved out of the brief per-profile shape 2026-10-08 — one choice for every profile. Keys omitted while never set (pre-move files keep their shape); a removed mode name stored by an older build (`tunnel-doh`, `gateway`) or any unknown value reads as `system` on load and is rewritten to the canonical name on the next save. Unlike the policy keys these apply at CONNECT time only (no hot swap); the watcher still keeps memory honest after a hand edit.
 - `FullTunnel` — the connect-mode choice ([mesh-only mode](mesh-only-mode.md)): missing/`true` = full tunnel (the historical behavior, every connection routes all traffic through the mesh's exit node), `false` = mesh-only (`MeshOnly => !FullTunnel` — join the mesh with zero host footprint, peers reachable by overlay IP only). Only an explicit OFF lands in the file (`SetFullTunnel(true)` removes the key via `WhenWritingNull`), so a machine that never unticks keeps the exact pre-feature shape and a hand edit that drops the key resets to full tunnel at the next connect. Like the DNS keys this applies at CONNECT time only — no policy re-apply; the watcher keeps memory honest.
 - `Transport` — the data-plane transport for the next connect (plan tcp-data-transport; see [node-agent](../../core/node-agent.md#data-plane-transport-udp--tcp-data-link)): missing = `udp` (default), `"tcp"` = carry all mesh traffic over one TCP data-link to the server (relay-only). Only an explicit tcp lands in the file — `SetTransport("udp")` removes the key (`WhenWritingNull`), so pre-feature files keep their exact shape; an invalid value on disk reads as udp. `SetTransport` accepts `udp`/`tcp` trimmed and case-insensitively, anything else is an error (`ParseTransport`/`TransportName` are the shared helpers; the getter returns Core's `DataTransport`). Applies at CONNECT time only; the CLI's `--transport udp|tcp` overrides it for one run without touching the file. Note the file key is PascalCase `Transport` like its siblings, while the `/api/routing` JSON slot is `transport`.
+- `AllowedApps` — the per-app tunnel allowlist. It is **no longer Android-only**:
+  - What it holds: Android package names, or on Linux **desktop-ids** (`org.mozilla.firefox`, `firefox_firefox`); Linux
+    matching ignores a trailing `.desktop`.
+  - Semantics on both platforms: empty = no restriction (every app routed, today's behaviour); non-empty = only those apps'
+    traffic enters the tunnel.
+  - File shape: only a non-empty list lands in the file. `SetAllowedApps` trims, drops empties and dedupes in pick order, and an
+    empty result removes the key (`WhenWritingNull`), so unrestricted files keep their exact pre-slot shape. A missing key reads
+    as empty, and a hand edit that drops it clears the list. `Load`/`Save` and the legacy-profile seeding never drop a stored list.
+  - Web surface: `allowedApps` on `GET/PUT /api/routing` (omitted while empty; a present array replaces, `[]` clears). The
+    candidates come from `GET /api/apps` ([desktop-client](../../clients/desktop-client.md#the-local-web-api-token-gated)).
+  - When it applies differs per platform. Android bakes it into the next `Establish()`, so every change waits for the next
+    connect. Linux ([per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux)) also decides the mode (empty ↔
+    non-empty) at the next connect, but while the list is on its scope watcher re-reads the slot every ≤ 5 s, so edits reach
+    the selected apps' new connections live.
+  - Ignored by mesh-only and exit-node sessions, and on platforms or hosts without the capability (macOS, Windows, cgroup v1 Linux).
 - `ExitNodes` — per-domain exit routing ([concept](exit-node-domain-routing.md)). Omitted from the file entirely when neither default, groups nor rules are set, so pre-feature files keep their exact old shape (upgrade-safe both directions).
   - `Groups` — named rule groups: each is a label + ONE gateway owning an array of member patterns. Membership (`Rule.Group`) is MANDATORY — every rule must name a group (matching stays first-match-wins in flat file order, and the UI's canonical layout [G1][G2]… makes table top-to-bottom equal match priority); legacy ungrouped rows from pre-mandatory-group files stay persisted and are listed, but are NEVER applied. Missing key reads as no groups; an empty list serializes back to NO key (legacy shape preserved).
   - `Rule.Group` — MANDATORY membership ref naming a group, resolved case-insensitively at save time; every rule must carry one (a blank or unknown ref is rejected at save — see validation below). The rule's gateway is its group's pick (the UI writes the group header's gateway onto members on save) — groups add no new matching semantics.

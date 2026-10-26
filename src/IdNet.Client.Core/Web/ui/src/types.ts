@@ -41,6 +41,7 @@ export interface PlatformInfo {
   name?: string | null;
   localExit?: boolean; // plan local-exit-node: can this OS do per-destination routing to "this device"
   localExitReason?: string | null;
+  apps?: boolean; // plan linux-per-app-split-tunnel: GET /api/apps answers on this host (Android; Linux on cgroup v2) — the per-app card's gate
 }
 
 // The /api/state frame (also the SSE "state"/"presence" payload shape).
@@ -210,9 +211,10 @@ export interface RoutingResponse {
   } | null;
 }
 
-// GET /api/apps (plan android-web-ui-parity task 09): the launchable apps an Android host offers for the per-app tunnel
-// allowlist. The route answers 404 wherever no inventory capability is registered (desktop), and the card that consumes it
-// renders only when /api/state.platform.name === "android", so desktop never fetches it.
+// GET /api/apps (plan android-web-ui-parity task 09, linux-per-app-split-tunnel): the apps a host offers for the per-app tunnel
+// allowlist — Android launchable packages, Linux application-menu entries (`package` carries the .desktop id there). The route
+// answers 404 wherever no inventory capability is registered, and the card that consumes it renders only when
+// /api/state.platform.apps === true, so such hosts never fetch it.
 export interface AppEntry {
   label: string;
   package: string;

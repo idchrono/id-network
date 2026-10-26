@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using IdNet.Core.Mesh;
 
 namespace IdNet.Core.Net;
@@ -17,6 +18,27 @@ public static class Rt
     /// <summary>Into-tunnel rules for ADVERTISED LAN subnets in LOCAL-default mode (plan exit-node-lan-access). Its own slot, deliberately: it must sit AFTER the fwmark rule so idnet's
     /// own sockets keep their loop-avoidance escape, and it must NOT share priority 100 — <see cref="NetConfig.InstallGlobalTunnelDefault"/>/<see cref="NetConfig.RemoveGlobalTunnelDefault"/> delete "the first" rule at that priority without a selector, which would eat a subnet rule (or leave the catch-all behind) on a live mode switch.</summary>
     public const int PrioTunnelSubnet = 101;
+
+    /// <summary>App-mode catch-all (plan linux-per-app-split-tunnel): <c>fwmark <see cref="AppMark"/> lookup <see cref="Table"/></c>
+    /// replaces the global catch-all at <see cref="PrioTunnel"/> when an app allowlist is active. Not 100: deletes there are
+    /// selector-less. It shares the numeric slot with <see cref="PrioTunnelSubnet"/> on purpose and harmlessly — both send to
+    /// <see cref="Table"/> (their relative order never matters) and every add/delete at this priority carries a selector
+    /// (<c>fwmark</c> here, <c>to &lt;cidr&gt;</c> there), so neither can delete the other.</summary>
+    public const int PrioAppTunnel = 101;
+
+    /// <summary>Packet/connection mark of the selected apps' traffic (plan linux-per-app-split-tunnel) — "IE", next to
+    /// idnet's own socket mark <see cref="MeshNode.SocketMark"/> (0x4944, "ID"), which it must never overwrite.</summary>
+    public const int AppMark = 0x4945;
+}
+
+/// <summary>One external command of a Linux app-mode command list (plan linux-per-app-split-tunnel) — pure data, so the
+/// lists are asserted exactly in tests and executed by <see cref="NetConfig.RunAll"/>. <see cref="Quiet"/> = best effort
+/// (create-if-missing, teardown); <see cref="Check"/> = the <c>-C</c> probe of a check-then-insert hook (the command is
+/// skipped when the probe succeeds, so a re-run after a crash never duplicates a jump); <see cref="Stdin"/> = the payload of
+/// an <c>iptables-restore</c>.</summary>
+public sealed record NetCommand(string Tool, string Arguments, bool Quiet = false, string? Check = null, string? Stdin = null)
+{
+    public override string ToString() => $"{Tool} {Arguments}";
 }
 
 /// <summary>Kernel-networking glue shared by the Linux client and the desktop app: address the TUN, route the
@@ -186,11 +208,187 @@ public static class NetConfig
     /// <summary>Remove the into-tunnel rule for an advertised LAN subnet (best effort, never throws) — its gateway left or was demoted.</summary>
     public static void RemoveTunnelSubnet(string cidr) => RunIpcQuiet($"rule del to {cidr} priority {Rt.PrioTunnelSubnet} lookup {Rt.Table}");
 
+    // ---- per-app split tunnel: cgroup-scoped marking (plan linux-per-app-split-tunnel) ------------------------------
+    // Only used while an app allowlist is active; with an empty allowlist none of this runs and every builder above is unchanged.
+
+    /// <summary>mangle OUTPUT chain: skip marked sockets, skip mid-flow TCP, consult <see cref="AppScopeChain"/>, then MARK every packet of a tagged connection.</summary>
+    public const string AppChain = "IDNETAPP";
+
+    /// <summary>mangle per-scope sub-chain (one CONNMARK rule per selected running app scope), rewritten as a whole by <see cref="AppScopeRestoreCommands"/>.</summary>
+    public const string AppScopeChain = "IDNETAPPS";
+
+    /// <summary>nat POSTROUTING chain: SNAT the selected apps' rerouted packets to the overlay IP (the socket kept the physical source).</summary>
+    public const string AppNatChain = "IDNETAPPNAT";
+
+    /// <summary>ip6tables filter OUTPUT chain: reject the selected apps' IPv6 (the tunnel is IPv4) so they fall back at once; rewritten like <see cref="AppScopeChain"/>.</summary>
+    public const string AppV6Chain = "IDNETAPP6";
+
+    private static string AppMarkHex => $"0x{Rt.AppMark:x}";
+
+    /// <summary>The ordered app-mode setup (exposed for tests; no execution): chains created/flushed, hooks inserted only when
+    /// absent, SNAT to <paramref name="overlayIp"/> on <paramref name="iface"/>, loose reverse-path filtering on the TUN (replies
+    /// to the SNATed source arrive there while the socket's route lookup said otherwise). <see cref="AppScopeChain"/> and
+    /// <see cref="AppV6Chain"/> are left EMPTY — the scope watcher fills them via <see cref="AppScopeRestoreCommands"/>. Their
+    /// flushes come first: under iptables-legacy every edit of a table fails while a crashed run's stale cgroup rule (for a
+    /// vanished scope) is still in it (spike finding 2b).</summary>
+    public static IReadOnlyList<NetCommand> AppModeSetupCommands(string iface, IPAddress overlayIp) =>
+    [
+        new("iptables", $"-t mangle -F {AppScopeChain}", Quiet: true), // absent on a clean host
+        new("iptables", $"-t mangle -N {AppScopeChain}", Quiet: true), // present after a crash
+        new("ip6tables", $"-F {AppV6Chain}", Quiet: true),
+        new("ip6tables", $"-N {AppV6Chain}", Quiet: true),
+        new("iptables", $"-t mangle -N {AppChain}", Quiet: true),
+        new("iptables", $"-t mangle -F {AppChain}"),
+        new("iptables", $"-t mangle -A {AppChain} -m mark ! --mark 0 -j RETURN"), // idnet's own SO_MARK'd sockets (0x4944) are never re-marked
+        new("iptables", $"-t mangle -A {AppChain} -p tcp ! --syn -m conntrack --ctstate NEW -j RETURN"), // a flow conntrack only picks up mid-stream (nf_conntrack_tcp_loose) must not be tagged and rerouted (spike finding 2a)
+        new("iptables", $"-t mangle -A {AppChain} -j {AppScopeChain}"),
+        new("iptables", $"-t mangle -A {AppChain} -m connmark --mark {AppMarkHex} -j MARK --set-mark {AppMarkHex}"), // every packet of a tagged connection; never a bare --restore-mark (would clobber 0x4944)
+        Hook("iptables", "-t mangle ", "OUTPUT", $"-j {AppChain}"),
+        new("iptables", $"-t nat -N {AppNatChain}", Quiet: true),
+        new("iptables", $"-t nat -F {AppNatChain}"),
+        new("iptables", $"-t nat -A {AppNatChain} -o {iface} -m mark --mark {AppMarkHex} -j SNAT --to-source {overlayIp}"),
+        Hook("iptables", "-t nat ", "POSTROUTING", $"-j {AppNatChain}"),
+        new("sysctl", $"-w net.ipv4.conf.{iface}.rp_filter=2"),
+        Hook("ip6tables", "", "OUTPUT", $"-j {AppV6Chain}"),
+    ];
+
+    /// <summary>A check-then-insert jump: <c>-C</c> probe, <c>-I</c> (position 1) only when absent. Inserted, not appended
+    /// like <see cref="DnsRedirect"/>'s jumps: an exit node's <c>-g IDNET</c> in nat POSTROUTING is an unconditional goto, so
+    /// anything appended after it would never be reached.</summary>
+    private static NetCommand Hook(string tool, string table, string chain, string rule) =>
+        new(tool, $"{table}-I {chain} {rule}", Check: $"{table}-C {chain} {rule}");
+
+    /// <summary>The ordered app-mode teardown (exposed for tests; no execution) — all best effort, so it is idempotent and
+    /// tolerant of "doesn't exist" (never installed, already removed). The per-scope chains are flushed FIRST: under
+    /// iptables-legacy a stale cgroup rule makes every other edit of its table fail, unhooking included (spike finding 2b).
+    /// Fwmark-scoped into-tunnel /32 rules are not listed: <see cref="RemoveTunnelRoute"/> (and the local-exit leftover
+    /// cleanup built on it) already deletes them.</summary>
+    public static IReadOnlyList<NetCommand> AppModeTeardownCommands() =>
+    [
+        new("iptables", $"-t mangle -F {AppScopeChain}", Quiet: true),
+        new("ip6tables", $"-F {AppV6Chain}", Quiet: true),
+        new("iptables", $"-t mangle -D OUTPUT -j {AppChain}", Quiet: true),
+        new("iptables", $"-t mangle -F {AppChain}", Quiet: true),
+        new("iptables", $"-t mangle -X {AppChain}", Quiet: true),
+        new("iptables", $"-t mangle -X {AppScopeChain}", Quiet: true),
+        new("iptables", $"-t nat -D POSTROUTING -j {AppNatChain}", Quiet: true),
+        new("iptables", $"-t nat -F {AppNatChain}", Quiet: true),
+        new("iptables", $"-t nat -X {AppNatChain}", Quiet: true),
+        new("ip6tables", $"-D OUTPUT -j {AppV6Chain}", Quiet: true),
+        new("ip6tables", $"-X {AppV6Chain}", Quiet: true),
+        new("ip", AppTunnelDefaultDeleteCommand(), Quiet: true),
+    ];
+
+    /// <summary>What <see cref="CleanupRouting"/> runs on Linux before the full-tunnel teardown (exposed for tests; no execution).</summary>
+    internal static IReadOnlyList<NetCommand> CleanupRoutingCommands() => AppModeTeardownCommands();
+
+    /// <summary>The <c>iptables-restore --noflush</c> input that rewrites <see cref="AppScopeChain"/> atomically: flush, then one
+    /// NEW-connection CONNMARK rule per scope (cgroup path relative to the cgroup2 root). Whole-chain rewrites, never per-rule
+    /// add/delete: a rule for a vanished scope poisons further edits under iptables-legacy, and a restore naming a just-vanished
+    /// path fails as a whole (old content kept) so the caller rescans and retries (spike finding 2b). Empty set = just the flush.</summary>
+    public static string AppScopeRestoreInput(IEnumerable<string> cgroupPaths)
+    {
+        var sb = new StringBuilder("*mangle\n").Append($"-F {AppScopeChain}\n");
+        foreach (var path in RestoreSafe(cgroupPaths))
+        {
+            sb.Append($"-A {AppScopeChain} -m conntrack --ctstate NEW -m cgroup --path {path} -j CONNMARK --set-mark {AppMarkHex}\n");
+        }
+
+        return sb.Append("COMMIT\n").ToString();
+    }
+
+    /// <summary>The <c>ip6tables-restore --noflush</c> input that rewrites <see cref="AppV6Chain"/>: per scope a TCP reset (refused
+    /// at once — the default icmp6 reject only surfaced after a SYN retransmit, spike finding 4) and a plain REJECT for the rest.</summary>
+    public static string AppScopeRestoreInput6(IEnumerable<string> cgroupPaths)
+    {
+        var sb = new StringBuilder("*filter\n").Append($"-F {AppV6Chain}\n");
+        foreach (var path in RestoreSafe(cgroupPaths))
+        {
+            sb.Append($"-A {AppV6Chain} -p tcp -m cgroup --path {path} -j REJECT --reject-with tcp-reset\n");
+            sb.Append($"-A {AppV6Chain} -m cgroup --path {path} -j REJECT\n");
+        }
+
+        return sb.Append("COMMIT\n").ToString();
+    }
+
+    /// <summary>Both per-scope rewrites as executable commands (stdin payloads), IPv4 first.</summary>
+    public static IReadOnlyList<NetCommand> AppScopeRestoreCommands(IReadOnlyCollection<string> cgroupPaths) =>
+    [
+        new("iptables-restore", "--noflush", Stdin: AppScopeRestoreInput(cgroupPaths)),
+        new("ip6tables-restore", "--noflush", Stdin: AppScopeRestoreInput6(cgroupPaths)),
+    ];
+
+    /// <summary>Quote each path for the restore parser (inside double quotes it un-escapes <c>\\</c> and <c>\"</c>, so a literal
+    /// <c>\x2d</c> in a systemd unit dir survives — the same form <c>iptables-save</c> prints; an unescaped one fails the restore).
+    /// Dropped: empty paths (the kernel accepts <c>--path ""</c> as the ROOT cgroup, i.e. every process) and paths with control
+    /// characters (cgroup dirs are user-creatable under a delegated subtree; a newline would inject restore lines run as root).</summary>
+    private static IEnumerable<string> RestoreSafe(IEnumerable<string> cgroupPaths) =>
+        cgroupPaths.Where(p => p.Length > 0 && !p.Any(char.IsControl))
+                   .Select(p => "\"" + p.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"");
+
+    /// <summary>The <c>ip</c> arguments of the app-mode catch-all: the selected apps' marked traffic → tunnel table (replaces the global catch-all at <see cref="Rt.PrioTunnel"/>).</summary>
+    public static string AppTunnelDefaultCommand() => $"rule add fwmark {AppMarkHex} priority {Rt.PrioAppTunnel} lookup {Rt.Table}";
+
+    /// <summary>Its delete — always with the fwmark selector, so the advertised-subnet rules sharing the slot are never touched (see <see cref="Rt.PrioAppTunnel"/>).</summary>
+    public static string AppTunnelDefaultDeleteCommand() => $"rule del fwmark {AppMarkHex} priority {Rt.PrioAppTunnel} lookup {Rt.Table}";
+
+    /// <summary>The app-mode form of <see cref="TunnelRouteCommand"/>: one destination into the tunnel for the selected apps only.
+    /// Same priority slot and table, so the existing delete form (<see cref="RemoveTunnelRoute"/>: <c>to … priority … lookup …</c>,
+    /// no fwmark) still removes it — the kernel compares only the selectors a delete names (spike finding 3) — and the local-exit
+    /// leftover cleanup covers both forms unchanged.</summary>
+    public static string AppTunnelRouteCommand(IPAddress ip) => $"rule add to {ip}/32 fwmark {AppMarkHex} priority {Rt.PrioTunnel} lookup {Rt.Table}";
+
+    /// <summary>Install the app-mode chains (Linux, needs CAP_NET_ADMIN). Throws with the failing command's stderr.</summary>
+    public static void SetupAppMode(string iface, IPAddress overlayIp)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            throw new PlatformNotSupportedException("per-app split tunnel needs Linux (iptables + cgroup v2)");
+        }
+
+        RunAll(AppModeSetupCommands(iface, overlayIp));
+    }
+
+    /// <summary>Rewrite the per-scope chains for the given cgroup paths. Throws when a restore fails (e.g. a scope vanished
+    /// meanwhile — the old content is kept; rescan and retry).</summary>
+    public static void ApplyAppScopes(IReadOnlyCollection<string> cgroupPaths)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            throw new PlatformNotSupportedException("per-app split tunnel needs Linux (iptables + cgroup v2)");
+        }
+
+        RunAll(AppScopeRestoreCommands(cgroupPaths));
+    }
+
+    /// <summary>Best-effort app-mode teardown (never throws; no-op off Linux).</summary>
+    public static void TeardownAppMode()
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            RunAll(AppModeTeardownCommands());
+        }
+    }
+
+    /// <summary>Add the app-mode catch-all (rule <see cref="Rt.PrioAppTunnel"/>); delete-then-add converges over stale state.</summary>
+    public static void InstallAppTunnelDefault() { RunIpcQuiet(AppTunnelDefaultDeleteCommand()); RunIpc(AppTunnelDefaultCommand()); }
+
+    /// <summary>Remove the app-mode catch-all (best effort, never throws).</summary>
+    public static void RemoveAppTunnelDefault() => RunIpcQuiet(AppTunnelDefaultDeleteCommand());
+
+    /// <summary>App-mode <see cref="AddTunnelRoute"/>: delete-then-add with the shared delete form; remove with <see cref="RemoveTunnelRoute"/>.</summary>
+    public static void AddAppTunnelRoute(IPAddress ip) { RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}"); RunIpc(AppTunnelRouteCommand(ip)); }
+
     /// <summary>Crash recovery: remove full-tunnel rules/table and the DNS-redirection chain left behind (also
     /// used as systemd ExecStopPost / launchd recovery). No server IP is known here, so on macOS this flushes the
     /// /1 defaults only.</summary>
     public static void CleanupRouting()
     {
+        if (OperatingSystem.IsLinux())
+        {
+            RunAll(CleanupRoutingCommands()); // app-mode chains + rule 101 a killed run left behind (plan linux-per-app-split-tunnel); all best effort
+        }
+
         TeardownFullTunnel();
         DnsRedirect.Remove(); // Linux-only, best effort (no-op elsewhere)
         if (OperatingSystem.IsMacOS())
@@ -234,6 +432,51 @@ public static class NetConfig
         {
             throw new Exception($"`ip {arguments}` failed: {err.Trim()}");
         }
+    }
+
+    /// <summary>Run a <see cref="NetCommand"/> list in order (plan linux-per-app-split-tunnel): a hook whose <see cref="NetCommand.Check"/>
+    /// probe succeeds is skipped, a <see cref="NetCommand.Quiet"/> failure is ignored, any other failure throws with its stderr.</summary>
+    public static void RunAll(IEnumerable<NetCommand> commands)
+    {
+        foreach (var c in commands)
+        {
+            if (c.Check is not null && Exec(c.Tool, c.Check, null).Code == 0)
+            {
+                continue; // already hooked — jump once, idempotently
+            }
+
+            var (code, err) = Exec(c.Tool, c.Arguments, c.Stdin);
+            if (code != 0 && !c.Quiet)
+            {
+                throw new Exception($"`{c}` failed: {err}");
+            }
+        }
+    }
+
+    /// <summary>Run one external command, feeding <paramref name="stdin"/> when given; never throws (-1 when it could not run at all).</summary>
+    private static (int Code, string Err) Exec(string tool, string arguments, string? stdin)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(tool, arguments) { RedirectStandardError = true, UseShellExecute = false };
+            if (stdin is not null)
+            {
+                psi.RedirectStandardInput = true;
+                psi.StandardInputEncoding = new UTF8Encoding(false); // no BOM — the restore parser reads the first line as a table header
+            }
+
+            using var p = Process.Start(psi)!;
+            if (stdin is not null)
+            {
+                p.StandardInput.Write(stdin);
+                p.StandardInput.Close();
+            }
+
+            string err = p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            return (p.ExitCode, err.Trim());
+        }
+        catch (Exception ex) { return (-1, ex.Message); } // e.g. the tool is not installed
     }
 
     /// <summary>Best-effort <c>ip</c> command that never throws (teardown / cleanup paths).</summary>

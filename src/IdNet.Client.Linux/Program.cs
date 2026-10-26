@@ -36,6 +36,9 @@ const string Usage = """
           enable|disable                       master switch: off keeps the settings but ignores them (no DNS observation either)
           observe on|off                       capture mode: run DNS observation even with ZERO rules, so a fresh device can start capturing; nothing is routed by it until you add rules (list cleared each connect)
           add-from-capture <nodeId> [--all|--domain a,b]   one rule per captured domain — pattern matches that domain + its subdomains only; idempotent re-runs
+        idnet-client-linux run <desktop-id> [-- cmd args]   start an app (its .desktop Exec, or the given command) in its own
+                                               systemd user scope so per-app tunnel selection catches it — for apps
+                                               started from a terminal; run as your desktop user (no root, no sudo)
 
     Options:
       --config FILE|URL  a one-time join link (http://…/join/…) from the server's web UI, or a saved config
@@ -60,6 +63,14 @@ const string Usage = """
 
     Needs root or CAP_NET_ADMIN (TUN + routing): run with sudo, or `setcap cap_net_admin+ep` the binary.
     """;
+
+// plan linux-per-app-split-tunnel step 9: `run` is Linux-only, so it is dispatched here rather than in ClientHost — and before the
+// update-leftover cleanup: it is an unprivileged per-launch helper (possibly fired many times from scripts) that must not race a
+// running root instance's self-update by deleting its staged <exe>.new; the instance's own start does that cleanup.
+if (args.Length > 0 && args[0] == "run")
+{
+    return RunCommand.Run(args, "idnet-client-linux");
+}
 
 SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail
 

@@ -1,10 +1,12 @@
-// The per-app tunnel access card (plan android-web-ui-parity task 09) — the Android-only surface that replaces the old native
-// AppPickerActivity: launcher-visible apps with checkboxes deciding WHOSE traffic enters the tunnel. Semantics carried over verbatim:
+// The per-app tunnel access card (plan android-web-ui-parity task 09, extended to Linux by plan linux-per-app-split-tunnel): apps
+// with checkboxes deciding WHOSE traffic enters the tunnel. Semantics carried over verbatim from the old Android AppPickerActivity:
 // NOTHING checked = every app routed (the picker's implicit ALL row); checking specific apps restricts the tunnel to exactly those,
-// everything else keeps direct egress. Persisted machine-wide in routing.json via PUT /api/routing { allowedApps }, applied at the
-// NEXT connect (Android bakes AddAllowedApplication into VpnService.Builder.Establish). Gated strictly on
-// /api/state.platform.name === "android": on desktop this renders nothing AND fetches neither /api/apps nor anything else — the
-// route itself answers 404 there (no IAppInventory capability registered), so a stale page could not misuse it either.
+// everything else keeps direct egress. Persisted machine-wide in routing.json via PUT /api/routing { allowedApps }.
+// When it applies differs per OS: Android bakes AddAllowedApplication into VpnService.Builder.Establish, so every change waits
+// for the NEXT connect; Linux installs/removes its packet-marking rules at connect (turning the list on/off → next connect) but
+// re-reads the list while it is on (editing it → the selected apps' NEW connections within seconds, no reconnect).
+// Gated strictly on /api/state.platform.apps === true (the host registered an app inventory): everywhere else this renders
+// nothing AND fetches neither /api/apps nor anything else — the route itself answers 404 there, so a stale page could not misuse it.
 import { useEffect, useState } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
 import Hint from "../../components/Hint";
@@ -14,13 +16,15 @@ import type { AppEntry, AppsResponse } from "../../types";
 
 export default function AppsCard() {
   const { d, api, toast } = useClient();
-  // THE gate — PackageManager reports "Android", so compare lowercased; on every other platform nothing renders and nothing fetches.
-  const isAndroid = useStore((s) => String(s.st.platform?.name || "").toLowerCase() === "android");
+  // THE gate — the capability flag, not the OS name: no flag (false, absent, old backend) means nothing renders and nothing fetches.
+  const enabled = useStore((s) => s.st.platform?.apps === true);
+  // Wording only: Linux applies edits live while the list is on; Android (and anything else) keeps the next-connect story.
+  const isLinux = useStore((s) => String(s.st.platform?.name || "").toLowerCase() === "linux");
   const allowed = useStore((s) => s.allowedApps);
   const [apps, setApps] = useState<AppEntry[] | null>(null); // candidates fetched once per mount; null until the answer lands
 
   useEffect(() => {
-    if (!isAndroid || apps !== null) return; // never reached on desktop: no /api/apps fetch while platform.name isn't android
+    if (!enabled || apps !== null) return; // never reached without the capability: no /api/apps fetch while platform.apps isn't true
     let dead = false;
     api<AppsResponse>("/api/apps")
       .then((r) => !dead && setApps(r.apps || []))
@@ -28,7 +32,7 @@ export default function AppsCard() {
     return () => {
       dead = true;
     };
-  }, [api, isAndroid, apps]);
+  }, [api, enabled, apps]);
 
   // Optimistic checkbox save mirroring the API contract (the Full-tunnel flip's pattern): patch the store, PUT the whole list,
   // revert + toast on failure. An empty result means "no restriction", exactly what the legacy picker returned for its ALL row.
@@ -38,14 +42,19 @@ export default function AppsCard() {
     d({ type: "routing-patch", patch: { allowedApps: next } });
     try {
       await api("/api/routing", { method: "PUT", body: JSON.stringify({ allowedApps: next }) });
-      toast(next.length ? `${next.length} app${next.length === 1 ? "" : "s"} will use the tunnel — applies at the next connect` : "allowlist cleared — every app routes through the tunnel at the next connect");
+      const count = `${next.length} app${next.length === 1 ? "" : "s"}`;
+      if (isLinux && prev.length > 0 && next.length > 0) {
+        toast(`${count} will use the tunnel — their new connections switch within a few seconds`); // edit while on: live
+      } else {
+        toast(next.length ? `${count} will use the tunnel — applies at the next connect` : "allowlist cleared — every app routes through the tunnel at the next connect");
+      }
     } catch (e) {
       d({ type: "routing-patch", patch: { allowedApps: prev } }); // the checkboxes never lie about state
       toast((e as Error).message, true);
     }
   };
 
-  if (!isAndroid) return null;
+  if (!enabled) return null;
 
   const selected = new Set(allowed);
   const summaryLine = allowed.length === 0 ? "all apps routed through the VPN" : `only ${allowed.length} app${allowed.length === 1 ? "" : "s"} routed through the VPN`;
@@ -55,7 +64,9 @@ export default function AppsCard() {
       <div className="net-head">
         <h2>Apps routed through the VPN</h2>
         <span className="spacer"></span>
+        {/* Linux: turning the list on/off waits for the next connect, editing it while on applies live — the hint says which is which */}
         <ApplyBadge kind="next-connect" />
+        {isLinux && <ApplyBadge kind="live" />}
       </div>
       {/* content diet like the Updates card: a collapsed body keeps a long launcher list off the main view */}
       <details>
@@ -72,7 +83,15 @@ export default function AppsCard() {
             ))}
           </div>
         )}
-        <Hint>Only apps with a launcher icon are listed. Checking specific apps routes ONLY those through the tunnel — everything else keeps direct egress; checking none routes every app. Applies at the next connect.</Hint>
+        {isLinux ? (
+          <Hint>
+            Apps from the application menu. Checking specific apps routes ONLY their new connections through the tunnel — everything else keeps direct egress; checking
+            none routes every app. Apps started from a terminal need <code>idnet-client-linux run &lt;id&gt;</code> to be recognised. Turning the list on or off applies at the
+            next connect; changing it while on applies live (already-open connections stay where they are).
+          </Hint>
+        ) : (
+          <Hint>Only apps with a launcher icon are listed. Checking specific apps routes ONLY those through the tunnel — everything else keeps direct egress; checking none routes every app. Applies at the next connect.</Hint>
+        )}
       </details>
     </section>
   );

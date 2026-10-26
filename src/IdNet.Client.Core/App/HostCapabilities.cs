@@ -6,13 +6,34 @@ namespace IdNet.Client.App;
 public sealed record LaunchableApp(string Label, string Package);
 
 /// <summary>Host capability seam for the per-app VPN allowlist UI (plan android-web-ui-parity task 09): Android answers it over
-/// PackageManager's launchable activities; desktop registers NOTHING, and without a provider <c>GET /api/apps</c> answers 404 so
-/// the shared SPA (gated on <c>/api/state.platform.name</c>) never renders the card there either. Deliberately AspNetFree and
+/// PackageManager's launchable activities; Linux answers it over <c>.desktop</c> files through <see cref="IAppSplitTunnel"/>; other
+/// desktops register NOTHING, and without a provider <c>GET /api/apps</c> answers 404 and <c>/api/state.platform.apps</c> is false,
+/// so the shared SPA never renders the card there either. Deliberately AspNetFree and
 /// host-agnostic: the interface knows no Android type, only "what apps could a user pick".</summary>
 public interface IAppInventory
 {
     /// <summary>The installable-and-launchable apps in a STABLE order (the picker lists what this returns verbatim).</summary>
     IReadOnlyList<LaunchableApp> ListApps();
+}
+
+/// <summary>Optional desktop capability for the per-app tunnel allowlist (plan linux-per-app-split-tunnel): a platform layer that
+/// can route only the selected apps' traffic through the tunnel implements this NEXT TO <see cref="Platform.IClientPlatform"/>,
+/// which stays untouched. <see cref="ClientHost"/> wires it after the <see cref="DesktopApp"/> is built — only when
+/// <see cref="AppSplitUnsupported"/> is null — by publishing <see cref="Inventory"/> as <see cref="DesktopApp.Apps"/> (so
+/// <c>GET /api/apps</c> answers and <c>/api/state.platform.apps</c> turns true) and handing back a fresh reader of the persisted
+/// allowlist. Android keeps its own host wiring and does not implement this.</summary>
+public interface IAppSplitTunnel
+{
+    /// <summary>Null when this host can split by app; otherwise why not (e.g. "needs the unified cgroup v2 hierarchy") — the
+    /// host then registers no inventory, so the API answers 404 and the UI hides the card.</summary>
+    string? AppSplitUnsupported { get; }
+
+    /// <summary>What <c>GET /api/apps</c> lists on this host (the candidates the user can tick).</summary>
+    IAppInventory Inventory { get; }
+
+    /// <summary>Set once by the host: a FRESH read of <c>RoutingSettings.AllowedApps</c> on every call (empty = every app routed,
+    /// today's behaviour). Null until wired — the platform must treat that as an empty allowlist.</summary>
+    Func<IReadOnlyList<string>>? AllowedAppsProvider { set; }
 }
 
 /// <summary>Host capability seam replacing the desktop self-update pipeline behind the standard updates contract (plan

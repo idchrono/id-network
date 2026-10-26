@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
+using IdNet.Client.App;
 using IdNet.Core;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
@@ -14,8 +15,10 @@ namespace IdNet.Client.Linux;
 /// <summary>The Linux OS layer of <see cref="ClientHost"/>: a <see cref="LinuxTun"/> device via
 /// <c>/dev/net/tun</c>, <c>ip</c> addressing and full-tunnel policy routing, iptables MASQUERADE for the exit-node
 /// role. Everything here needs root or CAP_NET_ADMIN — exactly what the binary already required. No behavioural
-/// change: each member forwards to the helper the engine used to call directly.</summary>
-public sealed class LinuxPlatform : IClientPlatform
+/// change: each member forwards to the helper the engine used to call directly. Also the per-app tunnel capability
+/// (<see cref="IAppSplitTunnel"/>, plan linux-per-app-split-tunnel) on hosts with the unified cgroup v2 hierarchy: a non-empty
+/// allowlist switches a routed session to app mode (cgroup-marked traffic only, rule 101) — an empty one keeps every step as before.</summary>
+public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel
 {
     // LAN bypass CIDRs of the current session (plan local-exit-node): a live mode switch must install/remove them with the global rule.
     private IReadOnlyList<string>? _localSubnets;
@@ -30,9 +33,29 @@ public sealed class LinuxPlatform : IClientPlatform
 
     public void ConfigureInterface(string iface, IPAddress ip, string subnet) => NetConfig.ConfigureInterface(iface, ip, subnet);
 
-    public void SetupFullTunnel(TunnelRouting r) { _localSubnets = r.LocalSubnets; NetConfig.SetupFullTunnel(r.Interface, localSubnets: r.LocalSubnets); }
+    public void SetupFullTunnel(TunnelRouting r)
+    {
+        _localSubnets = r.LocalSubnets;
+        if (!BeginAppSession(r))
+        {
+            Routing.SetupFullTunnel(r.Interface, r.LocalSubnets); // empty allowlist: exactly today's full tunnel
+            return;
+        }
 
-    public void TeardownFullTunnel(TunnelRouting r) => NetConfig.TeardownFullTunnel(localSubnets: r.LocalSubnets);
+        // plan linux-per-app-split-tunnel: app mode = the local-exit base + rule 101 instead of the prio-100 catch-all
+        Routing.SetupLocalExitBase(r.Interface);
+        Routing.SetupAppMode(r.Interface, r.OverlayIp!);
+        Routing.InstallAppTunnelDefault(r.LocalSubnets);
+        StartAppScopeWatcher();
+    }
+
+    /// <summary>Converges both bases (full tunnel and local exit); in app mode the watcher stops (flushing its per-scope rules)
+    /// and the app-mode chains + rule 101 go first (plan linux-per-app-split-tunnel). Best effort, never throws.</summary>
+    public void TeardownFullTunnel(TunnelRouting r)
+    {
+        EndAppSession();
+        Routing.TeardownFullTunnel(r.LocalSubnets);
+    }
 
     public string? ExitNodeUnsupported => null;
 
@@ -48,15 +71,167 @@ public sealed class LinuxPlatform : IClientPlatform
 
     /// <summary>Per-destination local-exit routing (plan local-exit-node): dynamic ip-rule management — the exact commands live in NetConfig.</summary>
     public string? LocalExitUnsupported => null;
-    public void SetupLocalExitBase(TunnelRouting r) { _localSubnets = r.LocalSubnets; NetConfig.SetupLocalExitBase(r.Interface); } // remembers the CIDRs for a later live switch to full tunnel (see IClientPlatform docs)
-    public void InstallGlobalTunnelDefault() => NetConfig.InstallGlobalTunnelDefault(_localSubnets); // LAN bypass rules come with the catch-all — captured at setup time (see IClientPlatform docs)
-    public void RemoveGlobalTunnelDefault() => NetConfig.RemoveGlobalTunnelDefault(_localSubnets);
+    public void SetupLocalExitBase(TunnelRouting r) // remembers the CIDRs for a later live switch to full tunnel (see IClientPlatform docs)
+    {
+        _localSubnets = r.LocalSubnets;
+        var appMode = BeginAppSession(r);
+        Routing.SetupLocalExitBase(r.Interface);
+        if (appMode)
+        {
+            Routing.SetupAppMode(r.Interface, r.OverlayIp!); // no catch-all at all in local default — only the fwmark-scoped /32s (AddTunnelRoute) enter the tunnel
+            StartAppScopeWatcher();
+        }
+    }
+
+    // LAN bypass rules come with the catch-all — captured at setup time (see IClientPlatform docs). App mode toggles rule 101, never rule 100.
+    public void InstallGlobalTunnelDefault() { if (_appMode) { Routing.InstallAppTunnelDefault(_localSubnets); } else { Routing.InstallGlobalTunnelDefault(_localSubnets); } }
+    public void RemoveGlobalTunnelDefault() { if (_appMode) { Routing.RemoveAppTunnelDefault(_localSubnets); } else { Routing.RemoveGlobalTunnelDefault(_localSubnets); } }
     public void AddDirectRoute(IPAddress ip) => NetConfig.AddDirectRoute(ip);
-    public void AddTunnelRoute(IPAddress ip) => NetConfig.AddTunnelRoute(ip);
+    public void AddTunnelRoute(IPAddress ip) { if (_appMode) { Routing.AddAppTunnelRoute(ip); } else { Routing.AddTunnelRoute(ip); } } // app mode: fwmark-scoped — only the selected apps follow the domain rule into the tunnel; RemoveTunnelRoute deletes both forms
     public void AddTunnelSubnet(string cidr) => NetConfig.AddTunnelSubnet(cidr); // plan exit-node-lan-access: own priority slot, see Rt.PrioTunnelSubnet
     public void RemoveDirectRoute(IPAddress ip) => NetConfig.RemoveDirectRoute(ip);
     public void RemoveTunnelRoute(IPAddress ip) => NetConfig.RemoveTunnelRoute(ip);
     public void RemoveTunnelSubnet(string cidr) => NetConfig.RemoveTunnelSubnet(cidr); // best effort by contract — destination-matched delete needs no stored state
+
+    // ---- per-app tunnel selection (plan linux-per-app-split-tunnel) ----------------------------------------------
+
+    /// <summary>The file that exists only on a unified cgroup v2 hierarchy (the per-app match is iptables' <c>-m cgroup --path</c>).</summary>
+    internal const string CgroupControllersPath = "/sys/fs/cgroup/cgroup.controllers";
+
+    private LinuxDesktopAppInventory? _inventory;
+    private Func<IReadOnlyList<string>>? _allowedAppsProvider; // set by ClientHost when the capability is usable; read fresh at every connect
+
+    /// <inheritdoc />
+    public string? AppSplitUnsupported => AppSplitUnsupportedFor(CgroupControllersFile);
+
+    internal string CgroupControllersFile { get; set; } = CgroupControllersPath; // test seam (house style, cf. ExecutablePathProvider): tests aim the probe at a temp file
+
+    /// <summary>Pure half of <see cref="AppSplitUnsupported"/> (tests point it at temp files): null when
+    /// <paramref name="cgroupControllersPath"/> exists, otherwise the reason the UI/log can show.</summary>
+    internal static string? AppSplitUnsupportedFor(string cgroupControllersPath) =>
+        File.Exists(cgroupControllersPath) ? null
+            : $"per-app tunnel selection needs the unified cgroup v2 hierarchy ({cgroupControllersPath} is missing — cgroup v1/hybrid host)";
+
+    /// <inheritdoc />
+    public IAppInventory Inventory => _inventory ??= new LinuxDesktopAppInventory();
+
+    /// <inheritdoc />
+    public Func<IReadOnlyList<string>>? AllowedAppsProvider { set => _allowedAppsProvider = value; }
+
+    /// <summary>The persisted allowlist right now (empty until wired, = every app routed).</summary>
+    internal IReadOnlyList<string> CurrentAllowedApps() => _allowedAppsProvider?.Invoke() ?? [];
+
+    // Session state: the mode is decided once at setup (empty <-> non-empty takes effect on the next connect, like Android) and read by the live members.
+    private readonly object _appGate = new();
+    private volatile bool _appMode;
+    private LinuxAppScopeWatcher? _appWatcher;
+
+    // Test seams (house style, cf. ExecutablePathProvider): production runs NetConfig and watches the real cgroup2 tree; tests record the steps and aim the watcher at a temp dir.
+    internal ILinuxRoutingOps Routing { get; set; } = NetConfigRoutingOps.Instance;
+    internal Func<Func<IReadOnlyList<string>>, LinuxAppScopeWatcher> AppScopeWatcherFactory { get; set; } = apps => new LinuxAppScopeWatcher(apps);
+
+    /// <summary>Whether the current session runs in app mode.</summary>
+    internal bool AppModeActive => _appMode;
+
+    /// <summary>The app-mode decision (pure): the allowlist's desktop-ids when it is non-empty AND the capability is usable,
+    /// otherwise null (= every app routed, today's commands).</summary>
+    internal static IReadOnlyList<string>? AppModeApps(IReadOnlyList<string> allowedApps, string? unsupported)
+    {
+        var ids = allowedApps.Select(a => a.Trim()).Where(a => a.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+        return ids.Count > 0 && unsupported is null ? ids : null;
+    }
+
+    /// <summary>The info line of an app-mode session.</summary>
+    internal static string AppModeOnMessage(IReadOnlyList<string> apps) =>
+        $"app allowlist ON: {apps.Count} app{(apps.Count == 1 ? "" : "s")} ({string.Join(", ", apps)}) — only their new connections enter the tunnel";
+
+    /// <summary>The one info line for a session shape that never routes by app (mesh-only, exit node) while an allowlist is
+    /// stored; null when there is nothing to say.</summary>
+    internal static string? AllowlistIgnoredMessage(ConnectParams p, IReadOnlyList<string> allowedApps)
+    {
+        var count = allowedApps.Count(a => a.Trim().Length > 0);
+        if (count == 0 || (!p.MeshOnly && !p.ExitNode))
+        {
+            return null;
+        }
+
+        return $"app allowlist ignored: {count} app{(count == 1 ? "" : "s")} selected, but a {(p.MeshOnly ? "mesh-only" : "exit-node")} session never routes this host's own internet traffic through the tunnel";
+    }
+
+    /// <summary>MeshOnly / exit-node sessions never reach the setup paths, so the allowlist cannot apply there — say so once per
+    /// connect (plan linux-per-app-split-tunnel). Replaces the interface's default no-op; nothing is installed here.</summary>
+    public void AnnounceConnect(ConnectParams p)
+    {
+        if (AllowlistIgnoredMessage(p, SafeAllowedApps()) is { } note)
+        {
+            AppLog.Info(note);
+        }
+    }
+
+    private IReadOnlyList<string> SafeAllowedApps()
+    {
+        try { return CurrentAllowedApps(); }
+        catch (Exception ex) { AppLog.Warn($"app allowlist unreadable ({ex.Message}) — treated as empty (every app routed)"); return []; }
+    }
+
+    /// <summary>Decide this session's mode from a fresh allowlist read. True = app mode: the flag is set BEFORE anything is
+    /// installed, so the teardown the engine runs after a failed setup removes the app-mode state too.</summary>
+    private bool BeginAppSession(TunnelRouting r)
+    {
+        EndAppSession(); // never two sessions' state at once (the engine always tears down first; this only guards a missed teardown)
+        var allowed = SafeAllowedApps();
+        var unsupported = allowed.Count > 0 ? AppSplitUnsupported : null; // the cgroup probe only when it can matter
+        if (AppModeApps(allowed, unsupported) is not { } apps)
+        {
+            if (unsupported is not null)
+            {
+                AppLog.Warn($"app allowlist ignored: {unsupported} — every app is routed this session");
+            }
+
+            return false;
+        }
+
+        if (r.OverlayIp is null)
+        {
+            throw new InvalidOperationException("per-app tunnel selection needs the overlay IP (the SNAT source) — routing not installed");
+        }
+
+        _appMode = true;
+        AppLog.Info(AppModeOnMessage(apps));
+        return true;
+    }
+
+    /// <summary>Start the scope watcher on the live provider (allowlist edits apply at its next safety rescan, at most 5 s later).
+    /// Its first scan + apply runs synchronously, so already running selected apps are tagged before the setup returns.</summary>
+    private void StartAppScopeWatcher()
+    {
+        var watcher = AppScopeWatcherFactory(SafeAllowedApps);
+        lock (_appGate) { _appWatcher = watcher; }
+        watcher.Start();
+    }
+
+    /// <summary>App-mode half of the teardown: stop the watcher (flushes its per-scope rules), then remove the app-mode chains and
+    /// rule 101. No-op outside app mode, so an empty allowlist keeps exactly today's teardown. Never throws.</summary>
+    private void EndAppSession()
+    {
+        LinuxAppScopeWatcher? watcher;
+        bool wasAppMode;
+        lock (_appGate)
+        {
+            watcher = _appWatcher;
+            _appWatcher = null;
+            wasAppMode = _appMode;
+            _appMode = false;
+        }
+
+        if (!wasAppMode)
+        {
+            return;
+        }
+
+        try { watcher?.Dispose(); } catch (Exception ex) { AppLog.Warn($"app scope watcher: stop failed: {ex.Message}"); } // Stop never throws by contract — belt and braces on a teardown path
+        try { Routing.TeardownAppMode(); } catch (Exception ex) { AppLog.Warn($"app-mode teardown failed: {ex.Message} (cleanup-routing removes the leftovers)"); }
+    }
 
     public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + direct-doh provider routes (plan client-dns-modes)
 

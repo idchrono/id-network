@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Linux desktop client (idnet-client-linux)
-description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, and a local DNS resolver.
+description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, per-app tunnel selection (systemd scopes, cgroup v2), and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-26T14:40:35Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-26T20:42:15Z }
 sources:
   - id: app-log
     resource: src/IdNet.Client.Core/AppLog.cs
@@ -69,6 +69,39 @@ sources:
   - id: stats-store
     resource: src/IdNet.Client.Core/Storage/StatsStore.cs
     title: StatsStore sampler (speed window, journal, live-source setters incl. SetPingSource) + StatsSnapshot
+  - id: app-split-plan
+    resource: plans/features/linux-per-app-split-tunnel.md
+    title: Feature plan linux-per-app-split-tunnel (design, spike findings on nft + legacy iptables)
+  - id: app-split-capability
+    resource: src/IdNet.Client.Core/App/HostCapabilities.cs
+    title: IAppSplitTunnel (AppSplitUnsupported, Inventory, AllowedAppsProvider) next to IAppInventory
+  - id: app-split-wiring
+    resource: src/IdNet.Client.Core/App/ClientHost.cs
+    title: ClientHost.WireAppSplitTunnel — publishes the inventory as DesktopApp.Apps (/api/apps, platform.apps) + the allowlist reader
+  - id: linux-platform
+    resource: src/IdNet.Client.Linux/LinuxPlatform.cs
+    title: LinuxPlatform — session-fixed app mode, rule 101 instead of 100, fwmark-scoped AddTunnelRoute, AnnounceConnect note
+  - id: linux-routing-ops
+    resource: src/IdNet.Client.Linux/LinuxRoutingOps.cs
+    title: ILinuxRoutingOps seam (NetConfigRoutingOps) — the app-mode global default = LAN bypass + rule 101
+  - id: app-split-netconfig
+    resource: src/IdNet.Core/Net/NetConfig.cs
+    title: app-mode command builders/executors (IDNETAPP/IDNETAPPS/IDNETAPPNAT/IDNETAPP6, restore payloads, rule 101, Rt.AppMark 0x4945)
+  - id: app-scope-watcher
+    resource: src/IdNet.Client.Linux/LinuxAppScopeWatcher.cs
+    title: LinuxAppScopeWatcher — inotify (500 ms poll fallback) over user@*.service subtrees, 5 s safety rescan, whole-chain rewrites
+  - id: app-scope-name
+    resource: src/IdNet.Client.Linux/AppScopeName.cs
+    title: AppScopeName.TryParse — systemd unit name → desktop-id (GNOME/KDE/Flatpak/idnet launchers, snap scopes, \xNN unescape)
+  - id: desktop-app-inventory
+    resource: src/IdNet.Client.Linux/LinuxDesktopAppInventory.cs
+    title: LinuxDesktopAppInventory — visible .desktop applications (system, Flatpak, Snap, every user's data home)
+  - id: run-command
+    resource: src/IdNet.Client.Linux/RunCommand.cs
+    title: idnet-client-linux run <desktop-id> [-- cmd args] — systemd-run --user --scope helper for terminal launches
+  - id: apps-card
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/AppsCard.tsx
+    title: AppsCard — gated on platform.apps, Linux wording + next-connect/live badges
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -82,7 +115,8 @@ over the registry instead of Kestrel), so "the desktop stack" now covers every p
 > `ClientHost` (the program itself: one-shot commands, single instance, service mode, web UI, signals),
 > `DesktopApp`, the `Engine` state machine, `ProfileStore`/`StatsStore`/`AccessRuleStore`, the CLI and the web UI
 > with its SPA. `src/IdNet.Client.Linux` is its **Linux platform layer** (namespace `IdNet.Client.Linux`): `LinuxPlatform` (TUN, `ip` routing, the
-> `IDNETDNS` chain, exit-node NAT). The
+> `IDNETDNS` chain, exit-node NAT, the [per-app tunnel](#per-app-tunnel-linux) chains), plus the per-app helpers
+> (`LinuxDesktopAppInventory`, `AppScopeName`, `LinuxAppScopeWatcher`, the `run` command). The
 > macOS client ([macos-client.md](macos-client.md)) is the same core with a `MacPlatform`, so the two binaries
 > only differ where the operating system does.
 
@@ -144,7 +178,8 @@ values are never overwritten. The web UI edits them on its Routing page (`GET/PU
 connect time, so a change applies to the next connection.
 
 A `Profile` is one shared type for every platform plus a stable `Id` the API addresses it by (the phone's per-app
-allowlist never lived in it — it is a `routing.json` slot, `AllowedApps`, rendered only by the Android-only card):
+allowlist never lived in it — it is a `routing.json` slot, `AllowedApps`, shared with the Linux
+[per-app tunnel](#per-app-tunnel-linux) and rendered by the capability-gated Apps card):
 
 - **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`. **No Stealth field** — control-channel
   + UDP sealing is unconditional in current builds (plan control-channel-stealth-always-on): a profile cannot opt out,
@@ -189,7 +224,7 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
 
 | endpoint | what it does |
 |---|---|
- | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth` (deprecated compat constant `true` — current builds always seal; kept for old SPAs), `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` capability boolean + reason string — the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
+ | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth` (deprecated compat constant `true` — current builds always seal; kept for old SPAs), `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` and `localExit` capability booleans + their reason strings, and `apps` — true when `GET /api/apps` answers: Android, and Linux on a cgroup v2 host; the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
  | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` keeps its historical "not an exit node" meaning),`stealth` (deprecated compat constant `true`),`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` the effective DNS mode/observation indicators, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
 | `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
   | `POST /api/connect` | `{profileId?}` → 202 when starting (full tunnel unless the machine-wide mesh-only mode is on); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
@@ -204,7 +239,8 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
  | `GET /api/logs` | no filter params and no `sort=newest` → `{lines}` — legacy ring buffer (500 lines) snapshot, mirrored to stderr (the journal). With any of `from`/`to` (inclusive UTC ISO), `level` (floor, `debug\|info\|warn\|error`), `levels` (comma set of the same tokens, wins over the floor; `levels=debug` = diagnostics only), `q`/`qnot` (substring match/exclusion, `ci=1` case-insensitive, `re=1` makes q a message-only regex) → `{entries:[{tsUtc,level,message}]}` — daily files under `<config dir>/logs/idnet-YYYYMMDD.log` merged with the live ring, deduped, chronological, capped by `limit`; `sort=newest` answers newest-first pages `{entries,truncated[,nextCursor]}` (`cursor=<token>&sort=newest` resumes "load older"; works without other filters too); entries' `level` is `debug\|info\|warn\|error`; bad param → 400 with `bad '<param>' — …` (e.g. `expected debug\|info\|warn\|error`) — [file logging](../features/logging/file-logging.md) |
 | `GET /api/logs/download` | streams matching rendered lines as a `text/plain` attachment `idnet-client-<utcstamp>.log` (same filters; `sort/limit/cursor` ignored; ~64 MiB cap then a `[truncated at 64 MiB]` line; Android buffer-only still streams the ring part) — no UI button wires it yet ([file logging](../features/logging/file-logging.md)) |
 | `GET/POST /api/port-forwards`, `PUT/DELETE /api/port-forwards/{id}` | the [port forwards](../features/port-forwarding/port-forwarding.md) rules: `GET` → `{forwards}`; `POST` `{listenPort,targetIp,targetPort}` (all three required) → 201 `{rule}`, **409** duplicate listen port, **400** shared validation messages; `PUT` tri-state `{listenPort?,targetIp?,targetPort?}` (absent keeps, empty body 400) → 200 `{rule}` / 404 unknown id / 409 collision; `DELETE` → 204 / 404. Persisted to `port-forwards.json`; the `Changed` event reconciles a live relay without reconnect |
- | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` and `transport` shape the NEXT connect only; a `transport` other than the string `udp`/`tcp` is a 400). Persisted to `routing.json` |
+ | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block, `allowedApps` — the per-app allowlist, omitted while empty); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` and `transport` shape the NEXT connect only; a `transport` other than the string `udp`/`tcp` is a 400; `allowedApps` — present array replaces, `[]` clears — follows the [per-app tunnel](#per-app-tunnel-linux) apply rules). Persisted to `routing.json` |
+| `GET /api/apps` | `{apps:[{label,package}]}` — the per-app picker's candidates, answered only while the host registered an app inventory (`platform.apps` true): Linux lists the visible `.desktop` applications (`package` = the desktop-id), Android its launchable packages; everywhere else (macOS, Windows, a cgroup v1 Linux host) a **404** `this platform has no app inventory`. Enumerates only — the selection lives in `/api/routing` `allowedApps` |
 | `POST /api/routing/check` | dry run for the exit-rules editor, **nothing persisted**: body `{rules:[{pattern,gateway,…}], default?, domain?}` (the unsaved working set) → 200 `{errors:[{index,message}]}` — per-index pattern errors from the SAME `RoutingSettings.ValidatePattern` the save path runs (the PUT 400 is that message prefixed `rule #N: `); with a non-blank `domain` also `match: {ruleIndex, gateway, candidates[]}` — the first valid rule that matches the domain (request index, explicit `null` when none), its gateway, and the policy's gateway candidates (the `default` alone when nothing matches). 400 on bad JSON |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line (frame is now `{line, level?, tsUtc?}` — the legacy rendering plus the entry's severity token and canonical UTC stamp; an empty buffer still sends just `{ "line": "" }`, plan file-logging-incident-analysis), `stats` on every change worth showing (~1 Hz while a session is live — the frame is the same snapshot `GET /api/stats` serves, live-source fields included: a `ping` key appears once the heartbeat has round-tripped and is omitted otherwise), `update` whenever the self-update service's observable state moves (offer landed / error set-cleared / reset) carrying the current `GET /api/update` snapshot — the Updates card refetches on it instead of waiting for its 10 s poll, which stays as fallback while SSE is down (plan update-push-on-publish); 15 s `: ping` keepalive |
 
@@ -400,6 +436,126 @@ server stays a pure relay; the selection is per-client state:
   follow the selection — foreign-name egress is the client's own [DNS mode](#dns-two-client-modes), not an
   exit-node property.
 
+## Per-app tunnel (Linux)
+
+Plan linux-per-app-split-tunnel gives Linux the same Apps choice Android has. The user ticks applications in the Apps card
+(Connection page), and the choice is stored in the shared `routing.json` `AllowedApps` slot
+([routing settings](../features/exit-routing/routing-settings.md)). When the list is non-empty, only the **new connections**
+of those apps enter the tunnel and every other app keeps direct egress. An empty list keeps today's behaviour: every app is
+routed, and the client emits exactly today's commands. Nothing moves processes between cgroups. The client tags the packets of
+the selected apps' **systemd scopes** with iptables' `-m cgroup --path` and routes that mark through table 200.
+
+**Capability.** `LinuxPlatform` implements `IAppSplitTunnel` (`HostCapabilities.cs`). `IClientPlatform` is unchanged.
+- The feature is usable when `/sys/fs/cgroup/cgroup.controllers` exists, i.e. the unified cgroup v2 hierarchy.
+- A cgroup v1 or hybrid host is unsupported. `ClientHost.WireAppSplitTunnel` then logs
+  `per-app tunnel selection unavailable: …` and registers no inventory, so `GET /api/apps` answers 404,
+  `/api/state.platform.apps` is false and the card stays hidden.
+- WSL with systemd has cgroup v2 and therefore counts as supported. The mechanism was proven there.
+- Matching also needs a running **systemd user manager** (`user@<uid>.service`): desktop sessions have one, and the `run`
+  helper refuses without one. A host where apps do not run under a user manager (no login session, bare `su`) has no scopes to match.
+
+**Inventory** (`LinuxDesktopAppInventory`). It lists every visible `.desktop` application:
+- Sources, highest precedence first: the service's own data home, every `/home/*/.local/share` (plus its Flatpak exports),
+  `$XDG_DATA_DIRS` (default `/usr/local/share:/usr/share`), the system Flatpak exports and `/var/lib/snapd/desktop`.
+- Only `Type=Application` entries with a `Name` are listed. `NoDisplay`/`Hidden` hide the id, and the first data dir holding an id wins.
+- The label is the unlocalized `Name`. The desktop-id is the path under `applications/` with `/`→`-`, minus `.desktop`
+  (`org.mozilla.firefox`, `firefox_firefox` for snaps).
+- Order: label (case-insensitive), then id. The files are re-read on every call.
+The desktop-id is the stored identity (`/api/apps` `package`).
+
+**Session mode** (fixed per session). `SetupFullTunnel` / `SetupLocalExitBase` read the allowlist fresh, trimmed and deduplicated.
+- **App mode** needs a non-empty list on a supported host. The log says
+  `app allowlist ON: N apps (ids) — only their new connections enter the tunnel`.
+- A non-empty list on an unsupported host is ignored with a warning, and every app is routed.
+- App mode needs the overlay IP (the SNAT source). Without it the setup throws before installing anything, and the Engine keeps
+  the tunnel mesh-only, as it does for any setup failure.
+- Full tunnel in app mode = the local-exit base (table 200 + the `fwmark 0x4944` escape, no catch-all), then the app chains,
+  then the LAN bypass rules and **rule 101** instead of the prio-100 catch-all. The prio-100 catch-all is never installed, not even briefly.
+- Local-exit default in app mode = the base plus the app chains. There is no catch-all at all; only the per-domain
+  into-tunnel /32s are added, scoped by fwmark ([local exit node](../features/exit-routing/local-exit-node.md)).
+- The live members follow the session flag: `InstallGlobalTunnelDefault` / `RemoveGlobalTunnelDefault` toggle rule 101
+  (together with the LAN bypass), and `AddTunnelRoute` emits `to <ip>/32 fwmark 0x4945 priority 100 lookup 200`.
+- MeshOnly and exit-node sessions never reach these paths. `AnnounceConnect` logs one line,
+  `app allowlist ignored: N apps selected, but a mesh-only|exit-node session …`, when a list is stored.
+
+Chains (all from `NetConfig`, created only in app mode; `Rt.AppMark = 0x4945`, next to idnet's own socket mark `0x4944`):
+
+| table / hook | chain | rules |
+|---|---|---|
+| mangle `OUTPUT` (inserted at position 1, check-then-insert) | `IDNETAPP` | `-m mark ! --mark 0 -j RETURN` (idnet's own SO_MARK sockets are never re-marked) → `-p tcp ! --syn -m conntrack --ctstate NEW -j RETURN` (a flow conntrack only picks up mid-stream is never re-tagged and broken) → `-j IDNETAPPS` → `-m connmark --mark 0x4945 -j MARK --set-mark 0x4945` (every packet of a tagged connection) |
+| (sub-chain) | `IDNETAPPS` | one rule per selected running scope: `-m conntrack --ctstate NEW -m cgroup --path <path> -j CONNMARK --set-mark 0x4945` — only NEW connections are tagged |
+| nat `POSTROUTING` (inserted at position 1 — an exit node's `-g IDNET` would make an appended jump unreachable) | `IDNETAPPNAT` | `-o <tun> -m mark --mark 0x4945 -j SNAT --to-source <overlay IP>` — a rerouted socket keeps the physical source, so it must be rewritten |
+| ip6tables filter `OUTPUT` | `IDNETAPP6` | per scope `-p tcp … -j REJECT --reject-with tcp-reset`, then `-j REJECT` for the rest |
+| sysctl | — | `net.ipv4.conf.<tun>.rp_filter=2` (replies to the SNATed source arrive on the TUN) |
+
+Rule priorities in app mode:
+
+| prio | rule | vs. every-app routing |
+|---|---|---|
+| 98 | LAN bypass `to <cidr> lookup main`; per-domain direct `to <ip>/32 lookup main` (all apps) | unchanged |
+| 99 | `fwmark 0x4944 lookup main` (idnet's own sockets) | unchanged |
+| 100 | per-domain into-tunnel `to <ip>/32 fwmark 0x4945 lookup 200` (local default only) | scoped by mark; the global catch-all is never installed |
+| 101 | `fwmark 0x4945 lookup 200` — the app catch-all (full tunnel / a live switch to a mesh default) | new; every add/delete carries the `fwmark` selector |
+| 101 | advertised LAN subnets `to <cidr> lookup 200` (all apps) | unchanged (`Rt.PrioTunnelSubnet` shares the number harmlessly: both go to table 200 and every add or delete carries a selector) |
+
+The overlay subnet route stays in `main`, so mesh peers stay reachable from every app. A domain ruled `local` leaves directly
+even for a selected app.
+
+**Scope watcher** (`LinuxAppScopeWatcher`). It keeps `IDNETAPPS` / `IDNETAPP6` equal to "running app units whose desktop-id
+is in the allowlist".
+- It scans every `/sys/fs/cgroup/user.slice/user-*.slice/user@*.service/` subtree, descending through slices, so `app.slice`
+  and nested slices are covered.
+- `AppScopeName.TryParse` maps a unit name to a desktop-id. It knows the XDG convention
+  `app[-gnome|-kde|-flatpak|-idnet]-<id>-<rand>.scope` and `app[-…]-<id>[@<rand>].service`, and snap scopes
+  `snap.<snap>.<app>-<uuid>.scope` → `<snap>_<app>`, with `\xNN` unescaping. Other units (`session-N.scope`, `run-r….scope`) are ignored.
+- Allowlist entries match with or without a trailing `.desktop`.
+- It uses inotify on every scanned directory: any create/delete/move or queue overflow triggers a full rescan. A **5 s
+  safety rescan** also re-reads the allowlist. When inotify cannot be initialised it falls back to a 500 ms poll.
+- The first scan and apply run synchronously at connect, so apps already running are tagged before setup returns.
+- **Atomic whole-chain rewrites.** Each change rewrites both sub-chains through `iptables-restore --noflush` /
+  `ip6tables-restore --noflush` (flush + one rule per current scope + `COMMIT`), never per-rule add/delete.
+  - Why: under **iptables-legacy**, a rule whose cgroup directory has vanished (the scope exited) makes every later edit of
+    that table fail with EINVAL, including `-D` of another rule. nft tolerates it.
+  - A restore that names a path which vanished meanwhile fails as a whole and keeps the old content. The watcher warns once per
+    streak and rewrites on the next tick.
+  - Empty paths are dropped, because `--path ""` would match the root cgroup, i.e. every process. Paths with control characters are dropped too.
+
+**Apply rules.**
+- Turning the list on (empty → non-empty) or off takes effect at the **next connect**, as on Android and with the Full-tunnel flag.
+- Adding or removing an app while the list stays on applies **live** to that app's new connections, within ~5 s (the safety
+  rescan; no settings event reaches the platform layer).
+- Already-open connections are never moved either way: tagging is NEW-only, and a tagged flow keeps its connmark.
+- The card shows both badges on Linux (`next-connect` + `live`), and its hint names `idnet-client-linux run`.
+
+**Teardown & crash recovery.**
+- `TeardownFullTunnel` first stops the watcher, which flushes its per-scope rules. It then runs `NetConfig.TeardownAppMode`
+  (flush `IDNETAPPS` and `IDNETAPP6` **first** — legacy iptables again — then unhook, flush and delete every chain, and delete
+  rule 101), then today's teardown.
+- `cleanup-routing` (systemd `ExecStopPost`, after `kill -9`) runs the same app-mode teardown first on Linux. It is all best
+  effort and idempotent.
+- The fwmark-scoped /32s are removed by the ordinary `RemoveTunnelRoute` delete form and the local-exit leftover cleanup.
+
+**`run` helper — for terminal launches.**
+- Usage: `idnet-client-linux run <desktop-id> [-- cmd args]`, as the desktop user (no root, no sudo; dispatched before the
+  update-leftover cleanup).
+- Without a command it starts the entry's `Exec` with field codes stripped, under the entry's canonical id. With `-- cmd` it
+  runs that command tagged under the given id.
+- It runs `systemd-run --user --scope --quiet --unit=app-idnet-<escaped id>-<8 hex>.scope -- <cmd>`, so the watcher
+  recognises the scope. The id is systemd-escaped (`-` → `\x2d`; `/` → `\x2f` so it round-trips). The app's exit code is passed through.
+- It fails clearly when `XDG_RUNTIME_DIR` is unset, when no user manager is reachable, or when `systemd-run` is missing.
+- A launched app is routed if and only if its id is in the allowlist.
+
+**Limits.**
+- **Race window at app start.** Connections opened between scope creation and rule insertion stay direct. That is usually
+  milliseconds with inotify and up to ~500 ms with polling. They are never broken, but this is not a hard no-leak guarantee.
+- **Coverage gaps.** Apps started from a terminal, or by a WM that creates no app scope, are only caught through `run`. A
+  second launch handed off to an already-running instance follows that instance's scope. Unit naming may change across DE releases.
+- **cgroup v1 / hybrid** hosts are unsupported.
+- **IPv6** of the selected apps is rejected so they fall back to IPv4 at once (the tunnel is IPv4). Other apps' IPv6 is untouched.
+- **DNS is not per-app.** The selected apps' lookups follow the session's [DNS mode](#dns-two-client-modes) like everyone else's.
+- Verified so far in WSL (Ubuntu 24.04, nft and legacy backends) with `systemd-run` scopes. Real GNOME/KDE/Flatpak/Snap unit
+  names and the exit node accepting the SNATed source still need checking on a desktop host at deployment time.
+
 ## Traffic and link statistics (`StatsStore`)
 
 A `StatsStore` (owned by `DesktopApp`, wired to the `Engine`) samples the active session's
@@ -492,8 +648,8 @@ full tunnel by default (all of this host's traffic routes through the mesh's adv
 [mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out) — and on a
 failed initial connect **stays up**: the web UI can fix the profile (bad PSK/host) and retry without restarting the
 service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP; anything else is a
-config file. The `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules (also wired as the
-systemd `ExecStopPost`). `--log-level debug|info|warn|error` sets the minimum kept in the ring, the day files and the web
+config file. The `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules, including the
+[per-app tunnel](#per-app-tunnel-linux) chains and rule 101 (also wired as the systemd `ExecStopPost`). `--log-level debug|info|warn|error` sets the minimum kept in the ring, the day files and the web
 UI log (env `IDNET_LOG_LEVEL` when the flag is absent; default `debug` during trial operation; invalid value = usage error,
 exit 2); the stderr mirror — the journal for a service — always starts at info, so debug lines are read from the files /
 Logs page ([file logging](../features/logging/file-logging.md#levels), [deploy-run](../guides/deploy-run.md#log-level)).

@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Linux: per-app tunnel selection (systemd-scope split tunnel)](features/linux-per-app-split-tunnel.md) | Android-style "apps routed through the VPN" on Linux: mark the chosen apps' systemd scopes (cgroup v2) with iptables and route the mark through tunnel table 200; reuses `AllowedApps`, `/api/apps` and `AppsCard`. | Implemented (uncommitted); manual checks on real GNOME/KDE hosts + an exit node remain (see Implementation Result) |
 
 ## Tasks
 

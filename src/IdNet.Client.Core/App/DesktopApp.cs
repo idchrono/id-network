@@ -72,7 +72,9 @@ public sealed class DesktopApp
     public ConnectionStateStore ConnectionState { get; }
 
     /// <summary>Host capability for the per-app allowlist surface (plan android-web-ui-parity task 09): Android sets this to a
-    /// PackageManager-backed inventory at startup; desktop registers none, which keeps <c>GET /api/apps</c> answering 404 there.</summary>
+    /// PackageManager-backed inventory at startup; Linux sets its <c>.desktop</c> inventory when it can split by app (cgroup v2,
+    /// <see cref="IAppSplitTunnel"/>, plan linux-per-app-split-tunnel); everyone else registers none, which keeps <c>GET /api/apps</c>
+    /// answering 404 there. Mirrored to the UI as <c>/api/state.platform.apps</c>.</summary>
     public IAppInventory? Apps { get; set; }
 
     /// <summary>Host capability replacing the desktop self-update pipeline behind /api/update* when the OS cannot replace its own
@@ -191,6 +193,7 @@ public sealed class DesktopApp
                 exitNodeReason = e.Platform.ExitNodeUnsupported,
                 localExit = e.Platform.LocalExitUnsupported is null, // plan local-exit-node: can this OS do per-destination routing? The UI hides/explains the "local" option accordingly.
                 localExitReason = e.Platform.LocalExitUnsupported,
+                apps = Apps is not null, // plan linux-per-app-split-tunnel: GET /api/apps answers (Android; Linux on cgroup v2) — the SPA's gate for the per-app card
             },
             peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new

@@ -4,8 +4,14 @@ title: Local exit node (direct-internet gateway)
 description: '"local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine''s own internet instead of the mesh, driven by DNS observation.'
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-19T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-26T20:42:15Z }
 sources:
+  - id: app-split-plan
+    resource: plans/features/linux-per-app-split-tunnel.md
+    title: Linux per-app tunnel selection — fwmark-scoped into-tunnel rules and rule 101 in app mode
+  - id: linux-platform
+    resource: src/IdNet.Client.Linux/LinuxPlatform.cs
+    title: LinuxPlatform app-mode branches of SetupLocalExitBase / Install+RemoveGlobalTunnelDefault / AddTunnelRoute
   - id: plan
     resource: plans/features/exit-rules-mandatory-groups-collapse.md
     title: Feature plan (mandatory group membership + collapsible UI groups)
@@ -54,6 +60,12 @@ Make "this machine's own internet" a selectable exit destination, on equal footi
 2. **The router.** `LocalExitRouter` (one per session) recomputes desired sets from live policy + observation and applies only the DELTA — every change source funnels into one marshalled `Apply()`: map `Changed` events (subscribed in its constructor, unsubscribed on dispose), gateway picks (`SelectGateway`, which accepts the sentinel without a gateway check and keeps it OFF the server via `SetPreferredGateway(notifyServer: false)` — the server stores only real exit-node preferences), policy hot-reload (`OnExitRoutingChanged`), and connect. An IP whose route add failed stays out of "applied" and is retried on the next change; removes are best-effort by platform contract (a stale route dies with cleanup-routing).
 3. **Per-destination routes** — the dynamic counterpart of each platform's full-tunnel mechanics:
    - Linux (`NetConfig`): bypass = `ip rule add to <ip>/32 priority 98 lookup main` (the LAN-bypass slot, first match beats the catch-all at prio 100); into-tunnel = `… priority 100 lookup table 200`.
+     - **Per-app tunnel (app mode).** When a non-empty app allowlist put the session in app mode ([per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux)), `LinuxPlatform` changes three things and `LocalExitRouter` is unchanged:
+       - Into-tunnel routes are **fwmark-scoped**: `rule add to <ip>/32 fwmark 0x4945 priority 100 lookup 200` (`NetConfig.AddAppTunnelRoute`). So in LOCAL-default mode a domain ruled to a mesh node enters the tunnel only for the selected apps, and every other app leaves directly.
+       - The global default is rule `fwmark 0x4945 priority 101 lookup 200` instead of the prio-100 catch-all. `InstallGlobalTunnelDefault` / `RemoveGlobalTunnelDefault` toggle it together with the LAN bypass on a live mode switch.
+       - The LOCAL-default base adds only the app chains, with no catch-all of any kind.
+     - The deletes stay as they are. `RemoveTunnelRoute`'s `to <ip>/32 priority 100 lookup 200` names no fwmark, so it removes both forms, and the crash-recovery cleanup covers them unchanged.
+     - Bypass rules (prio 98) and advertised-subnet rules still apply to every app, so a domain ruled `local` leaves directly even for a selected app.
     - macOS (`MacNetConfig`): both are plain host routes — out via the captured physical gateway, in via the utun's overlay address (macOS 26 route(8) takes addresses as gateways). The platform captures `_physicalGw/_serverIp/_overlayIp/_localSubnets` at setup while they are still resolvable; a live LOCAL→TUN switch installs LAN-bypass routes WITH the /1s, in `FullTunnelCommands` order.
     - Windows (`WinNetConfig`): both are plain per-/32 forward entries (IP Helper API) — direct on the PHYSICAL LUID with its gateway as next hop, into-tunnel on the Wintun LUID with no next hop (the driver takes whole packets, same as the /1 halves). Prefix length alone beats the /1 split; removal is destination-matched on any interface. The platform captures `_serverIp/_localSubnets` at setup and the physical `Egress` (LUID + gateway) AFTER full-tunnel install — where our own /32 escape row makes a lookup answer with the real egress even over stale crashed state; a live LOCAL→TUN switch re-resolves it fresh in `InstallGlobalTunnelDefault`, before its own /1s exist.
 4. **Coalescing.** Delta semantics ARE the coalesce: each distinct IP costs exactly one kernel op per state transition (add once, remove once) no matter how many DNS answers reference it — a first-connect burst of N new domains is N idempotent delete-then-add pairs, not an answer-count storm.

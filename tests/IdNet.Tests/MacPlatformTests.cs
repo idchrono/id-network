@@ -70,6 +70,7 @@ public class MacPlatformTests
         Assert.Equal("macOS", platform.GetProperty("name").GetString());
         Assert.True(platform.GetProperty("exitNode").GetBoolean()); // plan desktop-platform-parity: pf NAT block, no iptables needed
         Assert.True(platform.GetProperty("localExit").GetBoolean());
+        Assert.False(platform.GetProperty("apps").GetBoolean()); // plan linux-per-app-split-tunnel: no per-app inventory on macOS → /api/apps 404, card hidden
     }
 
     // ---- helpers -------------------------------------------------------------------------------

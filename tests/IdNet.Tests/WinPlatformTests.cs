@@ -146,6 +146,7 @@ public class WinPlatformTests
         Assert.Equal("Windows", platform.GetProperty("name").GetString());
         Assert.False(platform.GetProperty("exitNode").GetBoolean()); // still deferred to v2 (WFP callout driver)
         Assert.True(platform.GetProperty("localExit").GetBoolean()); // plan desktop-platform-parity: per-destination routing is in
+        Assert.False(platform.GetProperty("apps").GetBoolean()); // plan linux-per-app-split-tunnel: no per-app inventory on Windows → /api/apps 404, card hidden
     }
 
     // ---- helpers -------------------------------------------------------------------------------

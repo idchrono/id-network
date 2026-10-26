@@ -102,6 +102,8 @@ public static class ClientHost
         var app = new DesktopApp(platform: o.Platform);
         app.ExitNode = opts.ExitNode || Environment.GetEnvironmentVariable("IDNET_EXIT_NODE") == "1";
 
+        WireAppSplitTunnel(app, o.Platform); // plan linux-per-app-split-tunnel: GET /api/apps + platform.apps where the OS can split by app
+
         // Plan client-auto-update: the CLI/env autoUpdate override (CliOptions already resolved flag > env IDNET_AUTO_UPDATE);
         // null here means neither was set and ~/.config/idnet/update-settings.json decides.
         app.AutoUpdateOverride = opts.AutoUpdate;
@@ -226,6 +228,27 @@ public static class ClientHost
         try { web?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* shutting down anyway */ }
         Console.WriteLine("stopped.");
         return 0;
+    }
+
+    /// <summary>Plan linux-per-app-split-tunnel: an OS layer that can route by app (<see cref="IAppSplitTunnel"/>, usable right now)
+    /// publishes its inventory as <see cref="DesktopApp.Apps"/> (GET /api/apps answers, <c>/api/state.platform.apps</c> turns true)
+    /// and gets a fresh reader of the persisted allowlist. Unsupported (cgroup v1) or a platform without the capability → Apps stays
+    /// null: 404 + card hidden, exactly as before. Android does not come through here (its AppHost wires its own inventory).</summary>
+    internal static void WireAppSplitTunnel(DesktopApp app, IClientPlatform platform)
+    {
+        if (platform is not IAppSplitTunnel split)
+        {
+            return;
+        }
+
+        if (split.AppSplitUnsupported is { } reason)
+        {
+            AppLog.Info($"per-app tunnel selection unavailable: {reason}");
+            return;
+        }
+
+        app.Apps = split.Inventory;
+        split.AllowedAppsProvider = () => app.Routing.AllowedApps;
     }
 
     /// <summary>What the web-setup block must do with <see cref="ClientHostOptions.TokenFile"/> (pure + tested

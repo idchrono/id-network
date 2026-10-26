@@ -1,11 +1,14 @@
 ---
 type: Component
 title: Android client (IdNet.Client.Droid)
-description: .NET for Android client = a WebView shell over the shared IdNet.Client.Core stack (Engine + DesktopApp + the OS-neutral API registry served by request interception, no HTTP listener), with AndroidPlatform : IClientPlatform on VpnService, migrated JSON stores, in-tunnel DNS answering (direct-doh/system with a loopback-rejecting-device ladder) and the one-time join-link flow.
+description: '.NET for Android client = a WebView shell over the shared IdNet.Client.Core stack (Engine + DesktopApp + the OS-neutral API registry served by request interception, no HTTP listener), with AndroidPlatform : IClientPlatform on VpnService, migrated JSON stores, in-tunnel DNS answering (direct-doh/system with a loopback-rejecting-device ladder) and the one-time join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-26T14:40:35Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-26T20:42:15Z }
 sources:
+  - id: apps-card
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/AppsCard.tsx
+    title: AppsCard — gated on /api/state.platform.apps (plan linux-per-app-split-tunnel), Android wording unchanged
   - id: web-ui-plan
     resource: plans/archive/features/android-web-ui-parity.md
     title: Feature plan (embed the shared web UI, unify on Client.Core; findings in android-web-ui-parity.findings.md)
@@ -26,7 +29,7 @@ sources:
     title: App-wide bootstrap — ConfigPaths override, legacy migration, THE DesktopApp, Droid glue wiring
   - id: platform
     resource: src/IdNet.Client.Droid/AndroidPlatform.cs
-    title: AndroidPlatform : IClientPlatform — one-shot Establish baking, DNS carrier ladder, self-test watchdog
+    title: 'AndroidPlatform : IClientPlatform — one-shot Establish baking, DNS carrier ladder, self-test watchdog'
   - id: service
     resource: src/IdNet.Client.Droid/IdNetVpnService.cs
     title: Thin foreground-service host — attach/detach, notification wording, action dispatch
@@ -126,7 +129,7 @@ Unchanged client-side choice, mirroring [client DNS modes](../features/system-dn
 
 ## Configuration storage (shared JSON stores)
 
-SharedPreferences are gone after one launch of the new build. All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (fullTunnel, transport, dnsMode/dohProvider, localSubnets, preferred-exit-node default, and the Android-only `AllowedApps` slot), `access-rules.json`, `port-forwards.json`, `stats.json`.
+SharedPreferences are gone after one launch of the new build. All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (fullTunnel, transport, dnsMode/dohProvider, localSubnets, preferred-exit-node default, and the `AllowedApps` slot — package names here, desktop-ids on Linux, which uses the same slot since plan linux-per-app-split-tunnel), `access-rules.json`, `port-forwards.json`, `stats.json`.
 
 The one-time move ([LegacySettingsMigration.cs](../../src/IdNet.Client.Droid/LegacySettingsMigration.cs)) runs before any store read: profiles array + active index → `profiles.json`; `connection_settings_json` slots → routing via RoutingSettings' own setters; access rules / port forwards re-serialized into the Core stores' PascalCase shape with rule ids verbatim. A corrupt blob is skipped loudly and its raw bytes stashed losslessly under `<files>/legacy-migration/<key>.corrupt.json`; the legacy AllowedApps array (its routing slot did not exist yet when migration shipped) was preserved byte-for-byte at `legacy-migration/allowed-apps.json` and **lands into the real routing.json slot once** on a later start, then the stash is deleted (a user-configured slot wins). The old prefs file is cleared only after every reachable section wrote successfully, existing store files are never overwritten, and a failed run retries next start — nothing silently drops.
 
@@ -142,9 +145,9 @@ Copy-paste / file import moved into the SPA's Import modal (link URL or raw conf
 
 The phone **consumes** exit-nodes advertised by other members (the server's embedded exit, Linux clients running `--exit-node`) and cannot advertise one itself ([node-agent.md](../core/node-agent.md)). Selection is now identical to desktop: gateways arrive in the state frame (`gateways[]`, `activeGateway`); while connected the SPA's Exit Node panel lists them and picking one POSTs `/api/gateway/select` — live re-preference, no reconnect, cleared automatically when that gateway leaves. The choice is session-local like on desktops; the legacy persisted preference migrated once into routing.json's default-exit-node slot (part of the [exit-rules policy](../features/exit-routing/exit-node-domain-routing.md)).
 
-## Android-only surfaces in the shared SPA
+## Android surfaces in the shared SPA
 
-- **Per-app VPN card** (`AppsCard` on the Connection page): gated by one line — `String(platform?.name||"").toLowerCase()==="android"` (PackageManager reports `"Android"`, so the compare MUST be case-folded or the card silently vanishes on device while every vitest passes). Candidates come from `GET /api/apps` (launchable packages + labels via PackageManager, no QUERY_ALL_PACKAGES needed); the selection persists through the routing.json `AllowedApps` slot. Desktop registers no inventory → `/api/apps` answers its 404 golden and nothing renders there.
+- **Per-app VPN card** (`AppsCard` on the Connection page): gated on the capability flag `/api/state.platform.apps === true`, no longer on the platform name (plan linux-per-app-split-tunnel). `DesktopApp.GetState` emits `apps = Apps is not null`, and `AppHost` sets `app.Apps = PackageManagerAppInventory`, so the flag is always true on the phone. Without the flag (false, absent, an old backend) the card renders nothing and fetches nothing. Candidates come from `GET /api/apps` (launchable packages + labels via PackageManager, no QUERY_ALL_PACKAGES needed); the selection persists through the routing.json `AllowedApps` slot. Android wording is unchanged: one `next-connect` badge, "applies at the next connect" toasts. The same card now also renders on Linux (cgroup v2), with its own wording and an extra `live` badge ([per-app tunnel](desktop-client.md#per-app-tunnel-linux)). macOS and Windows register no inventory, so `/api/apps` answers its 404 golden there and nothing renders.
 - **Updates page works on the phone**: `ApkUpdateHost : IClientUpdateHost` serves the standard `/api/update` contract from the APK flow ([client self-update](../features/client-updates/client-self-update.md#android)) — offer from registration announcements, pre-download over the protected socket + SHA-256 verify, POST run stages the APK and opens the system installer; the restart overlay ends when the process dies on replace. Play Protect may reject the final commit for sideloaded builds — the error surfaces and the offer stays live.
 
 ## Logging
