@@ -14,7 +14,13 @@
          TargetFramework is set the SDK ignores TargetFrameworks entirely — so plain `dotnet build` cross-targets both
          TFMs below. Inner builds (-f …, or via ProjectReference) still receive their TFM as a global property. -->
     <TargetFramework></TargetFramework>
-    <TargetFrameworks>net10.0;net10.0-android</TargetFrameworks>
+    <!-- A global RuntimeIdentifier from a desktop publish (e.g. RID linux-x64/osx-arm64/win-x64 flows into every referenced
+         project) makes the restore graph walk THIS project's android TFM too, where the Android SDK maps that foreign
+         RID onto Microsoft.NETCore.App.Runtime.Mono.<rid> — a package that only exists for android-* RIDs → NU1102
+         (seen by deploy-server.sh pass A and build.sh with its android flag). The android TFM is therefore offered
+         only when no RID or an android RID is set; desktop publishes negotiate net10.0 alone. -->
+    <TargetFrameworks Condition="'$(RuntimeIdentifier)' == '' Or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('android-'))">net10.0;net10.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="'$(RuntimeIdentifier)' != '' And !$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('android-'))">net10.0</TargetFrameworks>
     <RootNamespace>IdNet.Client</RootNamespace>
     <!-- The .NET-for-Android workload always passes /doc on this TFM (Xamarin.Android.Bindings.Core.targets forces
          DocumentationFile even when GenerateDocumentationFile=false), which surfaces pre-existing `<foo>`-style markup
