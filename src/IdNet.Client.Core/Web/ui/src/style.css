@@ -243,7 +243,7 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 #log {
   background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
   padding: 10px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5;
-  height: calc(100vh - 210px); min-height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0;
+  height: calc(100vh - 210px); height: calc(100dvh - 210px); min-height: 200px; /* dvh tracks mobile browser bars (== vh on desktop); vh is the fallback */ overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0;
 }
 #log .log-line.warn { color: var(--warn); }
 #log .log-line.err { color: var(--err); }
@@ -323,6 +323,7 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
   padding: 8px 18px; background: var(--panel-2); border-bottom: 1px solid var(--warn-dim); color: var(--warn); font-size: 13px;
 }
 #navbar .dirty-dot { color: var(--warn); margin-left: 4px; }
+.page-menu-panel .dirty-dot { color: var(--warn); } /* the Routing item badge in the compact ☰ menu (task 05); the item's gap spaces it */
 button.primary.dirty { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--accent-dim); }
 
 /* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Routing/DNS/Updates/Logs/Statistics are not in any selector, so they never see the grid ---- */
@@ -337,4 +338,38 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   #page-connection > #gateway-panel { grid-column: 2; } /* plan web-ui-dns-updates-pages: only the exit panel remains after DNS/Updates moved out */
   /* sticky Connect (hoisted variant): the sub-bar under the hero pins to the viewport top while scrolling — panel background + navbar-style hairline so content scrolls cleanly underneath. z-index stays below modals (40), toasts (50) and the restart overlay (60). The header/nav are not fixed, so any positive offset would leave a peek-through band of moving content above the pinned bar; top: 0 pins flush ---- */
   #connect-bar { grid-column: 1 / -1; position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
+}
+
+/* ---- compact (< 600px, plan mobile-responsive-web-ui): the id/page-specific half of the shared responsive.css zone — generic fixes live there ---- */
+@media (max-width: 599.98px) {
+  .conn-setting { width: auto; flex-wrap: wrap; } /* max-content would keep a long setting line wider than the phone */
+  #exit-rules .er-gname { min-width: 0; flex: 1 1 160px; } /* the group-name input shares its band with the gateway picker + buttons */
+  /* card tables (responsive.css table.rt): the group/family bands' id rules outrank the shared section-header look — drop their table-band fill + padding */
+  #exit-rules tr.er-group > td, #capture-table tr.cap-family > td { background: none; border-top: none; padding: 0; }
+  #exit-rules .er-group-cell { flex: 1 1 100%; min-width: 0; } /* fill the section line, never wider: a long gateway label wraps the picker instead of overflowing the card */
+  #capture-table tr.cap-member > td:nth-child(2) { padding-left: 0; } /* the member indent is the card itself now */
+  #exit-rules .er-error { flex-basis: 100%; text-align: left; } /* the dry-run message on its own line under the pattern input */
+  .log-filter { width: auto; flex: 1 1 140px; min-width: 0; } /* fills what the wrapped Log head leaves instead of a fixed 220 px */
+  #exit-test-domain { flex: 1 1 100%; } /* its own row; the check button wraps below */
+  .stats-speed { gap: var(--s2) var(--s4); }
+  #peer-search { min-width: 0; flex-basis: 100%; } /* search on its own row, the filter chips below it */
+  #modal-card:has(#incident-lines) { width: 100%; } /* the incident window becomes a sheet like every modal (its 940 px rule outranks the shared one) */
+  /* header ≈ 48 px only (the nav moves into the ☰ menu) + page/card padding + sub-tabs + the wrapped Log head ≈ 240 px above and below the box */
+  #log { height: calc(100vh - 240px); height: calc(100dvh - 240px); }
+  /* Connect pinned to the viewport bottom (thumb reach). fixed, not sticky: the bar sits near the TOP of the page, and `sticky; bottom: 0`
+     only pins an element whose flow position is below the viewport — it would just scroll away with the hero. Being inside
+     #page-connection, it vanishes with the page's .hidden (display:none) on every other page. z 5: under the header (30) and modals (40). */
+  :root { --connect-bar-h: 60px; } /* the 44 px coarse-pointer Connect + 2 × s2; the page padding and the toast lift below both use it */
+  #connect-bar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; margin: 0; /* margin: .conn-primary's bottom margin would lift it off the edge */
+    flex-wrap: nowrap; min-height: calc(var(--connect-bar-h) + env(safe-area-inset-bottom, 0px)); /* nowrap: over the shared .conn-primary wrap */
+    padding: var(--s2) var(--s3) calc(var(--s2) + env(safe-area-inset-bottom, 0px));
+    background: var(--panel); border-top: 1px solid var(--line);
+  }
+  #profile-select { flex: 1; min-width: 0; max-width: none; } /* the picker takes what Connect leaves */
+  #toggle { flex: none; white-space: nowrap; } /* Connect keeps its natural width */
+  /* the page's last card must scroll clear of the bar */
+  #page-connection { padding-bottom: calc(var(--connect-bar-h) + var(--s3) + env(safe-area-inset-bottom, 0px)); }
+  /* toasts stack above the bar while it shows (outranks the shared `:root #toasts` bottom) */
+  body:has(#page-connection:not(.hidden)) #toasts { bottom: calc(var(--connect-bar-h) + var(--s3) + env(safe-area-inset-bottom, 0px)); }
 }

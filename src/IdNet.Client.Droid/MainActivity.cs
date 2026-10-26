@@ -1,6 +1,8 @@
 using Android.App;
 using Android.Content;
+using Android.Content.Res;
 using Android.OS;
+using Android.Views;
 using Android.Webkit;
 using IdNet.Core; // AppVersion
 
@@ -33,6 +35,7 @@ public sealed class MainActivity : Activity
     private TaskCompletionSource<bool>? _consentTcs;      // guarded by ConsentGate: the in-flight Prepare() dialog, if any
     private CancellationTokenSource? _consentDeadline;    // …and its answer-me grace period
     private WebView _web = null!;
+    private Android.Widget.FrameLayout _shell = null!;    // the content view: holds _web, padded by the window insets
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -48,7 +51,14 @@ public sealed class MainActivity : Activity
         _web.Settings.DomStorageEnabled = true;   // localStorage exists for parity even though native mode keeps no token
         _web.SetWebChromeClient(new ConsoleToLogcat());
         _web.SetWebViewClient(new Interceptor());
-        SetContentView(_web);
+        // Edge-to-edge is enforced from Android 15 (target 36 here) and adjustResize is ignored there, while inside the
+        // WebView env(safe-area-inset-*) is always 0 — so the native side keeps the page clear of the bars, the cutout
+        // and the keyboard by padding the WebView's container (InsetsAsPadding); the strips it leaves wear the page's --bg.
+        _shell = new Android.Widget.FrameLayout(this);
+        _shell.SetOnApplyWindowInsetsListener(new InsetsAsPadding());
+        _shell.AddView(_web, new Android.Widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+        ApplyBarScheme(Resources?.Configuration);
+        SetContentView(_shell);
         _web.LoadUrl(ApiDispatcher.Origin);
         Android.Util.Log.Info(ApiDispatcher.LogTag, $"shell opened app v{AppVersion.Current} origin={ApiDispatcher.Origin}");
 
@@ -82,6 +92,55 @@ public sealed class MainActivity : Activity
     {
         if (_web.CanGoBack()) _web.GoBack();
         else base.OnBackPressed();
+    }
+
+    // ─────────────────────────── edge-to-edge shell ───────────────────────────
+
+    /// <summary>uiMode is declared handled (see the attribute), so a dark/light flip lands here instead of recreating the
+    /// shell: the page re-themes itself through its media query, the native strips around it follow here.</summary>
+    public override void OnConfigurationChanged(Configuration? newConfig)
+    {
+        base.OnConfigurationChanged(newConfig!);
+        ApplyBarScheme(newConfig);
+    }
+
+    /// <summary>Paints the shell in the page's --bg for the active scheme (client Web/ui/src/style.css: dark #101418,
+    /// light #f4f6f8) — under edge-to-edge the transparent bars show it, below API 35 the bars get it as their colour —
+    /// and turns the bar icons dark on the light scheme so they don't vanish into the light strip.</summary>
+    private void ApplyBarScheme(Configuration? config)
+    {
+        var night = config is not null && (config.UiMode & UiMode.NightMask) == UiMode.NightYes;
+        var bg = Android.Graphics.Color.ParseColor(night ? "#101418" : "#f4f6f8");
+        _shell.SetBackgroundColor(bg);
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(30))
+        {
+            const int lightBars = (int)(WindowInsetsControllerAppearance.LightStatusBars | WindowInsetsControllerAppearance.LightNavigationBars);
+            Window?.InsetsController?.SetSystemBarsAppearance(night ? 0 : lightBars, lightBars);
+        }
+        else
+        {
+#pragma warning disable CA1422, CS0618 // pre-30 route (SystemUiVisibility); the InsetsController branch above covers API 30+
+            var decor = Window?.DecorView;
+            if (decor is not null)
+            {
+                var flags = (SystemUiFlags)decor.SystemUiVisibility & ~(SystemUiFlags.LightStatusBar | SystemUiFlags.LightNavigationBar);
+                if (!night)
+                {
+                    flags |= SystemUiFlags.LightStatusBar | SystemUiFlags.LightNavigationBar;
+                }
+                decor.SystemUiVisibility = (StatusBarVisibility)flags;
+            }
+#pragma warning restore CA1422, CS0618
+        }
+
+        if (!OperatingSystem.IsAndroidVersionAtLeast(35))
+        {
+#pragma warning disable CA1422, CS0618 // bar colours are ignored from API 35 (edge-to-edge: the bars are transparent over _shell)
+            Window?.SetStatusBarColor(bg);
+            Window?.SetNavigationBarColor(bg);
+#pragma warning restore CA1422, CS0618
+        }
     }
 
     // ─────────────────────────── VPN consent handoff ───────────────────────────
@@ -172,6 +231,26 @@ public sealed class MainActivity : Activity
         public Android.Net.Uri Url { get; } = Android.Net.Uri.Parse(url)!;
         public IDictionary<string, string>? RequestHeaders => null;
         public void Dispose() { }
+    }
+
+    /// <summary>Pads the shell by the system bars, the display cutout and the on-screen keyboard (GetInsets takes the
+    /// per-edge max, so the keyboard's bottom replaces the nav bar's while it is up), then consumes them so the WebView
+    /// inside isn't padded a second time. API 26–29 only has the legacy system-window insets.</summary>
+    sealed class InsetsAsPadding : Java.Lang.Object, View.IOnApplyWindowInsetsListener
+    {
+        public WindowInsets OnApplyWindowInsets(View? v, WindowInsets? insets)
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(30))
+            {
+                var edges = insets!.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout() | WindowInsets.Type.Ime())!;
+                v!.SetPadding(edges.Left, edges.Top, edges.Right, edges.Bottom);
+                return WindowInsets.Consumed!;
+            }
+#pragma warning disable CA1422, CS0618 // legacy system-window insets; the typed branch above covers API 30+
+            v!.SetPadding(insets!.SystemWindowInsetLeft, insets.SystemWindowInsetTop, insets.SystemWindowInsetRight, insets.SystemWindowInsetBottom);
+            return insets.ConsumeSystemWindowInsets()!;
+#pragma warning restore CA1422, CS0618
+        }
     }
 
     /// <summary>Console output from the page lands in logcat under our tag (the only DOM introspection we have).</summary>

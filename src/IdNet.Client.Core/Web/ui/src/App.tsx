@@ -22,6 +22,7 @@ import { ConfirmProvider } from "./components/Confirm";
 import ReconnectBanner from "./components/ReconnectBanner";
 import RestartOverlay from "./components/RestartOverlay";
 import UnsavedDot from "./components/UnsavedDot";
+import PageMenu from "@shared/responsive/PageMenu";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
 import { StoreContext, TOKEN_KEY, createStore, initStore, logsSubFromHash, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
@@ -37,7 +38,7 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { ALL_NODES, LOCAL_EXIT, canonicalizeExitRules, capturedFamilies, nextUid, peerDefaultAction, wireExitNodes } from "./utils";
+import { ALL_NODES, LOCAL_EXIT, canonicalizeExitRules, capturedFamilies, isExitDirty, nextUid, peerDefaultAction, wireExitNodes } from "./utils";
 
 const NAV: { page: PageName; label: string }[] = [
   { page: "connection", label: "Connection" },
@@ -48,6 +49,7 @@ const NAV: { page: PageName; label: string }[] = [
   { page: "updates", label: "Updates" },
   { page: "logs", label: "Logs" },
 ];
+const MENU_ITEMS = NAV.map((n) => ({ id: n.page, label: n.label, badge: n.page === "routing" ? <UnsavedDot /> : undefined })); // the compact ☰ menu's items (task 05)
 
 export default function App() {
   const [store] = useState(() => createStore(reducer, initStore())); // created once — its identity never changes
@@ -55,7 +57,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, logsSub: x.logsSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion }),
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, logsSub: x.logsSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, exitDirty: isExitDirty(x) }), // exitDirty: a memoized boolean — flips, not every edit, re-render the shell
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments (stays null in native mode → no header is ever sent)
@@ -514,6 +516,8 @@ export default function App() {
     ],
   );
 
+  const version = "v" + (s.appVersion || "?") + (s.serverVersion ? " · server v" + s.serverVersion : ""); // #ver in medium/wide, the ☰ menu footer in compact
+
   return (
     <StoreContext.Provider value={store}>
       <ClientContext.Provider value={ctx}>
@@ -522,6 +526,22 @@ export default function App() {
           {s.authed && (
             <div id="app">
               <header>
+                <PageMenu
+                  items={MENU_ITEMS}
+                  current={s.page}
+                  onSelect={(p) => d({ type: "page", page: p as PageName })}
+                  dirty={s.exitDirty && s.page !== "routing"} // on Routing itself the editor shows the state; the dot warns from elsewhere
+                  footer={
+                    <>
+                      <span>{version}</span>
+                      {!native && (
+                        <button className="ghost" title="forget the token and sign in again" onClick={logout}>
+                          change token
+                        </button>
+                      )}
+                    </>
+                  }
+                />
                 <h1>
                   idnet <span className="dim">client</span>
                 </h1>
@@ -530,7 +550,7 @@ export default function App() {
                     {s.connLive === "live" ? "live" : s.connLive === "down" ? "reconnecting…" : ""}
                   </span>
                   <span id="ver" className="dim">
-                    {"v" + (s.appVersion || "?") + (s.serverVersion ? " · server v" + s.serverVersion : "")}
+                    {version}
                   </span>
                   {!native && (
                     <button id="logout" className="ghost" title="forget the token and sign in again" onClick={logout}>

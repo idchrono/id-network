@@ -48,8 +48,9 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
   };
 
   return (
-    <tr className="er-group">
-      <td colSpan={3}>
+    // a section header in the compact card layout (.rt-section) — the member rows below it are the cards
+    <tr className="er-group rt-section" role="row">
+      <td role="cell" data-label="" colSpan={3}>
         <div className="er-group-cell">
           {/* mousedown preventDefault keeps the name input's focus, so a toggle click never commits an in-progress rename via blur */}
           <button
@@ -61,6 +62,7 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
             onClick={onToggle}
           >
             {collapsed ? <ChevronRightIcon /> : <ChevronDownIcon />}
+            <span className="btn-label">{(collapsed ? "expand group " : "collapse group ") + g.name}</span>
           </button>
           <input
             className="er-gname mono"

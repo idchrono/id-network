@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:demo": "node demo/dev.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "vitest run",

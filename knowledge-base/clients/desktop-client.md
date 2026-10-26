@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-26T14:40:35Z }
 sources:
   - id: app-log
     resource: src/IdNet.Client.Core/AppLog.cs
@@ -29,19 +29,31 @@ sources:
     title: status hero (chip row #chip-server/#hero-transport/#chip-mode, overlay IP line, exit line) + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers)
   - id: web-ui-connect-bar
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectBar.tsx
-    title: hoisted connect bar — #profile-select + #toggle outside the card, sticky at ≥1200px
+    title: hoisted connect bar — #profile-select + #toggle outside the card, sticky at ≥1200px, fixed to the viewport bottom below 600px
   - id: web-ui-routing-page
     resource: src/IdNet.Client.Core/Web/ui/src/pages/RoutingPage.tsx
     title: Routing page composition — collapsed subnet <details> sections above Rules | DNS observation | Capture sub-tabs (all panels stay mounted)
   - id: web-ui-style
     resource: src/IdNet.Client.Core/Web/ui/src/style.css
-    title: design tokens (--s*/--fs*), unified .net-head card heads, wide-screen two-column grid + sticky connect bar (@media min-width:1200px; Routing/Logs/Statistics stay single column)
+    title: design tokens (--s*/--fs*), unified .net-head card heads, wide-screen two-column grid + sticky connect bar (@media min-width:1200px; Routing/Logs/Statistics stay single column), the client's id-specific compact block (bottom-fixed connect bar, toast lift, exit-rule/capture band fixes)
+  - id: responsive-css
+    resource: src/IdNet.WebShared/responsive/responsive.css
+    title: shared responsive layer imported first by both SPAs — compact/medium zones, coarse-pointer touch sizing, modal max-height + compact full-screen sheets, card tables (table.rt), .btn-label, page-menu and compact toast rules
+  - id: page-menu
+    resource: src/IdNet.WebShared/responsive/PageMenu.tsx
+    title: shared compact ☰ page menu (both headers) — items render only while open, closes on select/backdrop/Escape/page change, no history entry of its own
+  - id: responsive-conventions-test
+    resource: src/IdNet.Client.Core/Web/ui/src/__tests__/responsive-conventions.test.tsx
+    title: markup-convention sweep over every page — table.rt + ARIA roles, td[data-label] = column header, icon buttons named by .btn-label / aria-label
+  - id: web-ui-demo
+    resource: src/IdNet.Client.Core/Web/ui/demo/plugin.ts
+    title: dev-only fixture backend for `npm run dev:demo` (demo/dev.mjs sets IDNET_UI_DEMO=1; vite.config.ts loads it only then)
   - id: web-ui-types
     resource: src/IdNet.Client.Core/Web/ui/src/types.ts
     title: wire types (StateFrame, StatsFrame with the dns/ping live-source fields, …)
   - id: web-ui-package
     resource: src/IdNet.Client.Core/Web/ui/package.json
-    title: npm scripts (build / test / lint / dev)
+    title: npm scripts (build / test / lint / dev / dev:demo)
   - id: routing-check
     resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
     title: POST /api/routing/check dry-run endpoint + the /api/routing transport slot
@@ -215,7 +227,8 @@ updates keep flowing while another page is shown; every page stays mounted and i
 navigation. At ≥1200px Connection and Firewall lay out as a two-column grid — on Connection the hero and connect bar span both columns and
 only `#gateway-panel` (the Exit Node panel) is pinned to column 2; on Firewall the first card (Devices) spans the whole first row
 (`grid-column: 1 / -1`) and Access rules and Port forwards share the second row at half-container widths — while DNS, Routing, Logs, Statistics and Updates keep one centred column (below that
-width everything is single-column; `style.css` media block).
+width everything is single-column; `style.css` media block). Tablets and phones get their own zones — see
+[Responsive layout](#responsive-layout-phones-tablets-touch).
 
 ### SPA architecture (`Web/ui/src`)
 
@@ -234,7 +247,7 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   (`ServerChip` `#chip-server` · `TransportChip` `#hero-transport`, which shows the LIVE plane and keeps warn colouring on a
   TCP→UDP fallback · `ModeChip` `#chip-mode` with exit-role + tunnel wording), then its own overlay IP line (+ copy) and exit
   line, rates + sparkline and the `#hero-ping` control-link RTT badge; `ConnectBar` — THE primary action hoisted out of the card:
-  `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px; `ConnectionCard` — head (import / new profile) plus two
+  `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px; `ConnectionCard` — head (import / new profile) plus two
   stacked `.conn-settings` lines ("Full tunnel" checkbox, transport selector), each with its ApplyBadge; `ProfilesTable` — rows
   clickable/keyboard-selectable through `hooks/useSelectProfile.ts`, edit/delete row actions are icon glyphs whose `title` +
   `aria-label` keep the words;
@@ -279,12 +292,63 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   `#/routing/rules` round-trip to one URL; an unknown or misplaced second segment parses like an unknown page — back to
   Connection. The sub also gates the capture poll (`/api/domains` ~2 s only while Routing is shown AND Capture active).
 
+### Responsive layout (phones, tablets, touch)
+
+The same bundle serves desktop browsers, phone/tablet browsers on the LAN and the [Android](android-client.md) WebView. The
+width-dependent rules live in a layer **shared with the server admin SPA** — `src/IdNet.WebShared/responsive/responsive.css`
+(aliased as `@shared`, imported FIRST in `main.tsx` so an app rule of equal specificity wins; overrides of app base rules are
+lifted with a leading `:root`, never `!important`) — plus an id-specific compact block at the end of the client's `style.css`.
+
+| Zone | Media query | What changes |
+| --- | --- | --- |
+| compact | `max-width: 599.98px` (phones, designed for ≥400 px) | ☰ page menu instead of the navbar; card tables; modals become full-screen sheets; control rows wrap; tighter page gutters (`--s3`); Connect bar fixed at the bottom; full-width toasts |
+| medium | `600px … 1199.98px` (tablets, narrow windows) | tables stay tables with tighter cell padding (wide ones scroll inside `TableWrap`); everything else as on desktop, single column |
+| wide | `≥1200px` | untouched by the shared layer — the two-column dashboard grid and sticky top Connect bar above |
+
+- **Touch sizing** is orthogonal to the zones: only under `@media (pointer: coarse)` buttons, chips, sub-tabs, nav buttons,
+  inputs and selects get ≥40 px tap targets (primary/big actions such as Connect and Save ≥44 px, icon-only row actions
+  40×40), inputs/selects/textareas a 16 px font (smaller makes iOS Safari zoom on focus), and `details.hint` summaries a
+  taller row. Mouse users keep the desktop sizes at every width.
+- **☰ page menu.** `PageMenu.tsx` (shared) renders at the left of the `<header>`; in medium/wide all its parts are
+  `display:none`, in compact it replaces `#navbar`, the `<h1>`, `#ver` and `#logout`, and the header turns sticky (z 30:
+  under modals 40, toasts 50, the restart overlay 60). The toggle names the current page; the open panel lists the seven
+  pages (`data-menu-page`, the current one `aria-current="page"`) with a footer holding the version string and, outside
+  native mode, the **change token** button. Selecting an item only dispatches the page change — the menu adds no history
+  entry of its own (the page's `#/<page>` hash still does). It closes on select, backdrop tap, Escape and whenever the page
+  changes from elsewhere (Back/Forward); focus moves to the current item on open and back to the toggle on close. Unsaved
+  exit rules show the `•` on the Routing item and, while another page is open, on the toggle itself.
+- **Card tables.** Every `<table>` is a `table.rt` with explicit ARIA roles (`table`/`rowgroup`/`row`/`columnheader`/`cell` —
+  compact sets `display:block`, which drops native table semantics). Each `td` carries `data-label` = its column's header
+  text (`""` for header-less action/checkbox columns); compact hides the `thead` visually (kept for assistive tech) and turns
+  each row into a card of "LABEL … value" lines drawn from `data-label`. Group/family header rows (exit-rule groups, capture
+  families) are `tr.rt-section` and render as bold section headings between the cards. Icon-only buttons carry a
+  `.btn-label` text twin: screen-reader-only at every width, shown as text in the compact card's `td.row-actions` bar.
+  `src/__tests__/responsive-conventions.test.tsx` sweeps every page (and the Routing/Logs sub-tabs) with seeded data and
+  fails on a table without `rt`/roles, a `td` whose `data-label` does not match its column header, or a button with no
+  visible text and neither a `.btn-label` nor an `aria-label` — new tables and icon buttons must follow the convention.
+- **Modals / sheets.** At every width a modal card is capped at the viewport height (`100dvh`, `100vh` fallback) and
+  scrolls inside, so a long form or an open soft keyboard never pushes it off-screen. In compact the card becomes a
+  full-screen sheet whose `.btns` action row is `position: sticky` at the sheet bottom; the incident-log window follows
+  the same rule. The token gate and the restart overlay are not modals and keep their floating card.
+- **Compact Connect bar.** `#connect-bar` is `position: fixed` at the viewport bottom (`--connect-bar-h` 60 px + the
+  safe-area inset; profile picker flexes, Connect keeps its width); `#page-connection` reserves that much bottom padding,
+  and toasts stack above the bar while the Connection page is shown. Elsewhere it is hidden with its page.
+- `#log` heights use `dvh` (with a `vh` fallback) so mobile browser bars do not clip the log box.
+
 **Developer workflow** (in `src/IdNet.Client.Core/Web/ui`, Node.js 20+, `npm ci` once): `npm test` runs the Vitest suite
 (jsdom; `src/__tests__/*.test.ts(x)` — reducer/utils units plus component tests against a fake fetch/EventSource in
 `__tests__/fakeServer.ts`), `npm run lint` runs ESLint (`eslint.config.js`: `@eslint/js` + typescript-eslint + react-hooks
 recommended, unused disable directives are errors), `npm run build` type-checks (`tsc`) and bundles; `npm run dev` serves
 the sources with Vite. To check a build without touching the tracked bundle, pass a scratch dir:
 `npm run build -- --outDir "$TMP/idnet-ui-build" --emptyOutDir`.
+
+**Demo mode** (layout work without a running client): `npm run dev:demo` (any Vite CLI args pass through after `--`, e.g.
+`npm run dev:demo -- --port 5199 --strictPort`), then open `http://localhost:5173/?token=demo`. `demo/dev.mjs` sets
+`IDNET_UI_DEMO=1` in-process and starts Vite; only then does `vite.config.ts` import `demo/plugin.ts`, a middleware that
+answers `/api/*` from `demo/fixtures.ts` and streams `/api/events` (one `state` frame, `stats` at 1 Hz, a `log` line every
+5 s). Any non-empty token passes, none gets the real 401 gate; mutations change an in-memory copy that resets on restart.
+Not emulated: the Android native bridge (`/__idnet/*`), self-update, the per-app VPN list. `npm run build` and `npm test`
+never load `demo/` (outside `tsc`'s include too), so the bundle carries no demo code.
 
 **The bundle** `Web/static/index.html` is generated from these sources by `scripts/ui-build.sh` (`npm ci` if needed +
 `npm run build`, for both the client and the server UI) as a **separate step** — source changes under `Web/ui` do not touch

@@ -12,10 +12,14 @@ import { viteSingleFile } from "vite-plugin-singlefile";
 // may empty it, so the chain's siblings survive and no stale vanilla files remain.
 const PAGES = ["index", "join", "downloads"] as const;
 
+// `npm run dev:demo` (demo/dev.mjs) sets IDNET_UI_DEMO=1: only then is the fixture backend in demo/plugin.ts imported and
+// added, so the build chain and `npm test` never load it. An env var, not --mode — mode already picks the page above.
+const demo = process.env.IDNET_UI_DEMO === "1" ? [(await import("./demo/plugin")).default()] : [];
+
 export default defineConfig(({ mode }) => {
     const page: (typeof PAGES)[number] = (PAGES as readonly string[]).includes(mode) ? (mode as (typeof PAGES)[number]) : "index";
     return {
-        plugins: [react(), viteSingleFile()],
+        plugins: [react(), viteSingleFile(), ...demo],
         // @shared → src/IdNet.WebShared: TS sources shared with the client SPA (log-search-console Phase 0).
         // Must mirror tsconfig paths; vitest inherits this config, so tests resolve @shared through it too.
         // Purely a resolution alias — the three-page mode chain and singlefile output are undisturbed.

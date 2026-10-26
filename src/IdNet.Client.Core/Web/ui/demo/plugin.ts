@@ -1,0 +1,245 @@
+// Dev-only DEMO backend for the client SPA — fixture-driven layout work without a running client (plan mobile-responsive-web-ui).
+//
+//   npm run dev:demo                                 → open http://localhost:5173/?token=demo
+//   npm run dev:demo -- --port 5199 --strictPort     (any vite CLI args pass through)
+//
+// demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
+// `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
+// /api/* from demo/fixtures.ts and streams /api/events: one `state` frame, then `stats` at 1 Hz and a `log` line every 5 s.
+// Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
+// copy that resets on restart. Not emulated: the Android native bridge (/__idnet/*), self-update, the per-app VPN list.
+import type { Connect, Plugin } from "vite";
+import { createDemoState, logText, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
+import type { AccessRule, PortForward, Profile, WireExitRule } from "../src/types";
+
+type Req = Connect.IncomingMessage;
+type Res = Parameters<Connect.NextHandleFunction>[1];
+type Body = Record<string, unknown>;
+type Reply = [status: number, body: unknown];
+
+function send(res: Res, [status, body]: Reply): void {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.end(JSON.stringify(body ?? {}));
+}
+
+function readBody(req: Req): Promise<Body> {
+  return new Promise((resolve) => {
+    let raw = "";
+    req.on("data", (c: unknown) => (raw += String(c)));
+    req.on("end", () => {
+      try {
+        resolve(raw ? (JSON.parse(raw) as Body) : {});
+      } catch {
+        resolve({});
+      }
+    });
+  });
+}
+
+function hasToken(req: Req, url: URL): boolean {
+  const h = String(req.headers.authorization ?? "");
+  const t = h.startsWith("Bearer ") ? h.slice(7) : (url.searchParams.get("token") ?? "");
+  return t !== "" && t !== "null";
+}
+
+// GET /api/logs?<filters> — a compact mirror of the endpoint's contract (levels/q/qnot/ci/re/from/to/sort/limit/cursor).
+function pagedLogs(q: URLSearchParams, logs: DemoLogEntry[]): Reply {
+  let rows = [...logs];
+  const levels = q.get("levels");
+  if (levels) rows = rows.filter((e) => levels.split(",").includes(e.level));
+  const from = q.get("from");
+  if (from) rows = rows.filter((e) => e.tsUtc >= new Date(from).toISOString());
+  const to = q.get("to");
+  if (to) rows = rows.filter((e) => e.tsUtc <= new Date(to).toISOString());
+  const ci = q.get("ci") === "1";
+  const has = (text: string, needle: string) => (ci ? text.toLowerCase().includes(needle.toLowerCase()) : text.includes(needle));
+  const qt = q.get("q");
+  if (qt) {
+    if (q.get("re") === "1") {
+      let re: RegExp;
+      try {
+        re = new RegExp(qt, ci ? "i" : "");
+      } catch {
+        return [400, { error: "bad 're' — invalid pattern" }];
+      }
+      rows = rows.filter((e) => re.test(e.message));
+    } else rows = rows.filter((e) => has(e.message, qt));
+  }
+  const qnot = q.get("qnot");
+  if (qnot) rows = rows.filter((e) => !has(e.message, qnot));
+  const newest = q.get("sort") === "newest";
+  if (newest) rows.reverse();
+  const offset = newest && q.get("cursor") ? Number.parseInt(atob(q.get("cursor") ?? "").split(":")[1] ?? "0", 10) || 0 : 0;
+  const limit = Math.min(Math.max(Number.parseInt(q.get("limit") ?? "5000", 10) || 5000, 1), 5000);
+  const page = rows.slice(offset, offset + limit);
+  const more = rows.length > offset + page.length;
+  return [200, { entries: page, ...(more && { truncated: true }), ...(more && newest && { nextCursor: btoa(`n:${offset + page.length}`) }) }];
+}
+
+// POST /api/routing/check — validate each pattern as a JS regex and report the first rule matching the test domain.
+function routingCheck(s: DemoState, b: Body): Reply {
+  const rules = (b.rules as { pattern: string; gateway: string }[] | undefined) ?? [];
+  const errors: { index: number; message: string }[] = [];
+  const res = rules.map((r, index) => {
+    try {
+      return new RegExp(r.pattern, "i");
+    } catch (e) {
+      errors.push({ index, message: `rule #${index + 1}: ${(e as Error).message}` });
+      return null;
+    }
+  });
+  const domain = typeof b.domain === "string" ? b.domain : "";
+  if (!domain) return [200, { errors }];
+  const hit = res.findIndex((re) => re?.test(domain));
+  const fallback = (b.default as string | undefined) ?? s.st.activeGateway ?? null;
+  return [200, { errors, match: { ruleIndex: hit < 0 ? null : hit, gateway: hit < 0 ? fallback : rules[hit].gateway, candidates: (s.st.gateways ?? []).map((g) => g.nodeId) } }];
+}
+
+let seq = 100;
+const mint = (prefix: string) => prefix + ++seq;
+
+function route(s: DemoState, method: string, path: string, url: URL, b: Body, broadcastState: () => void): Reply {
+  const [, , res, id] = path.split("/"); // "", "api", resource, optional id
+  const key = `${method} /api/${res}${id ? "/:id" : ""}`;
+  switch (key) {
+    case "GET /api/state":
+      return [200, s.st];
+    case "GET /api/stats":
+      return [200, statsFrame(s)];
+    case "POST /api/stats/:id": // /api/stats/clear
+      return [200, {}];
+    case "GET /api/profiles":
+      return [200, { profiles: s.profiles, activeId: s.activeId }];
+    case "POST /api/profiles": {
+      const profile = { ...(b as unknown as Profile), id: mint("p-") };
+      s.profiles.push(profile);
+      return [200, { profile }];
+    }
+    case "PUT /api/profiles/:id": {
+      const i = s.profiles.findIndex((p) => p.id === id);
+      if (i < 0) return [404, { error: "no such profile" }];
+      s.profiles[i] = { ...s.profiles[i], ...(b as Partial<Profile>), id };
+      return [200, { profile: s.profiles[i] }];
+    }
+    case "DELETE /api/profiles/:id":
+      s.profiles = s.profiles.filter((p) => p.id !== id);
+      return [200, {}];
+    case "POST /api/import":
+    case "POST /api/import-link": {
+      const profile: Profile = { id: mint("p-"), name: "imported-device-from-one-time-join-link-" + seq, host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 51820 };
+      s.profiles.push(profile);
+      return [200, { profile }];
+    }
+    case "POST /api/selection":
+      s.activeId = (b.profileId as string | null) ?? null;
+      return [200, {}];
+    case "POST /api/connect":
+    case "POST /api/disconnect":
+      s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle" };
+      broadcastState();
+      return [200, {}];
+    case "POST /api/gateway/:id": // /api/gateway/select
+      s.st = { ...s.st, activeGateway: (b.nodeIdHex as string | null) ?? null };
+      broadcastState();
+      return [200, {}];
+    case "GET /api/routing":
+      return [200, s.routing];
+    case "PUT /api/routing": {
+      const next = { ...s.routing, ...b };
+      const rules = (next.exitNodes?.rules ?? []) as WireExitRule[];
+      if (next.exitNodes) next.exitNodes = { ...next.exitNodes, rules: rules.map((r) => ({ ...r, id: r.id || mint("r") })) }; // new rows get ids, like the store
+      s.routing = next;
+      return [200, s.routing];
+    }
+    case "POST /api/routing/:id": // /api/routing/check
+      return routingCheck(s, b);
+    case "GET /api/access-rules":
+      return [200, { rules: s.accessRules }];
+    case "POST /api/access-rules": {
+      const rule = { ...(b as unknown as AccessRule), id: mint("a") };
+      s.accessRules.push(rule);
+      return [200, { rule }];
+    }
+    case "PUT /api/access-rules/:id":
+      s.accessRules = s.accessRules.map((r) => (r.id === id ? { ...r, ...(b as Partial<AccessRule>), id } : r));
+      return [200, {}];
+    case "DELETE /api/access-rules/:id":
+      s.accessRules = s.accessRules.filter((r) => r.id !== id);
+      return [200, {}];
+    case "GET /api/port-forwards":
+      return [200, { forwards: s.portForwards }];
+    case "POST /api/port-forwards": {
+      const forward = { ...(b as unknown as PortForward), id: mint("f") };
+      s.portForwards.push(forward);
+      return [200, { forward }];
+    }
+    case "PUT /api/port-forwards/:id":
+      s.portForwards = s.portForwards.map((f) => (f.id === id ? { ...f, ...(b as Partial<PortForward>), id } : f));
+      return [200, {}];
+    case "DELETE /api/port-forwards/:id":
+      s.portForwards = s.portForwards.filter((f) => f.id !== id);
+      return [200, {}];
+    case "GET /api/domains":
+      return [200, { domains: s.domains }];
+    case "POST /api/domains/:id": // /api/domains/clear
+      s.domains = [];
+      return [200, {}];
+    case "GET /api/logs":
+      return url.search ? pagedLogs(url.searchParams, s.logs) : [200, { lines: s.logs.map(logText).join("\n") }];
+    case "GET /api/update":
+      return [200, s.update];
+    case "POST /api/update/:id":
+      if (id === "settings") {
+        s.update = { ...s.update, autoUpdate: b.autoUpdate === true };
+        return [200, {}];
+      }
+      return [409, { error: "demo mode — updates are not downloaded or installed" }]; // /api/update/run
+    default:
+      return [404, { error: `demo: no fixture for ${method} ${path}` }]; // incl. /api/apps — 404 is the desktop answer
+  }
+}
+
+export default function demoPlugin(): Plugin {
+  const s = createDemoState();
+  const streams = new Set<Res>();
+  const frame = (res: Res, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const broadcastState = () => streams.forEach((r) => frame(r, "state", s.st));
+
+  const handler: Connect.NextHandleFunction = (req, res, next) => {
+    const url = new URL(req.url ?? "/", "http://demo");
+    if (!url.pathname.startsWith("/api/")) return next();
+    if (!hasToken(req, url)) return send(res, [401, { error: "unauthorized" }]);
+
+    if (url.pathname === "/api/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+      streams.add(res);
+      frame(res, "state", s.st);
+      let tick = 0;
+      const timer = setInterval(() => {
+        tick++;
+        frame(res, "stats", statsFrame(s));
+        if (tick % 5 === 0) {
+          const e: DemoLogEntry = { tsUtc: new Date().toISOString(), level: tick % 15 === 0 ? "warn" : "info", message: `demo heartbeat #${tick / 5}: ${tick % 15 === 0 ? "peer camera-back flapping (warn)" : "keepalive ok"}` };
+          s.logs.push(e);
+          frame(res, "log", { line: logText(e), level: e.level, tsUtc: e.tsUtc });
+        }
+      }, 1000);
+      req.on("close", () => {
+        clearInterval(timer);
+        streams.delete(res);
+      });
+      return;
+    }
+
+    void readBody(req).then((b) => send(res, route(s, req.method ?? "GET", url.pathname, url, b, broadcastState)));
+  };
+
+  return {
+    name: "idnet-client-demo",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use(handler);
+    },
+  };
+}

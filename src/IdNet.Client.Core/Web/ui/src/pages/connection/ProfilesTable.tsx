@@ -44,41 +44,44 @@ export default function ProfilesTable({ onEdit }: { onEdit: (profile: Profile) =
   return (
     <>
       <TableWrap>
-        <table id="profiles">
-          <thead>
-            <tr>
-              <th>name</th>
-              <th>server</th>
-              <th>flags</th>
-              <th>identity</th>
-              <th></th>
+        {/* rt + explicit roles + data-labels: the compact card layout (responsive.css) — display:block drops native table semantics */}
+        <table id="profiles" className="rt" role="table">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th role="columnheader">name</th>
+              <th role="columnheader">server</th>
+              <th role="columnheader">flags</th>
+              <th role="columnheader">identity</th>
+              <th role="columnheader"></th>
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup">
             {s.profiles.map((prof) => (
               <tr
                 key={prof.id}
                 className={"prof-row" + (prof.id === s.activeId ? " active-prof" : "")}
-                role="button"
+                role="button" // stays a button (it picks the profile) rather than the card-table "row" role
                 tabIndex={0}
                 aria-pressed={prof.id === s.activeId}
                 title="use this profile"
                 onClick={(e) => onRowClick(e, prof.id)}
                 onKeyDown={(e) => onRowKey(e, prof.id)}
               >
-                <td className="name">{prof.name}</td>
-                <td className="mono">
+                <td role="cell" data-label="name" className="name">{prof.name}</td>
+                <td role="cell" data-label="server" className="mono">
                   {prof.host}:{prof.tcpPort}
                 </td>
-                <td>{prof.network ? <span className="badge">{prof.network}</span> : null}</td>
-                <td>{prof.nodeKeyHex ? <span className="badge key">device key</span> : <span className="badge">no key</span>}</td>
-                <td className="row-actions">
+                <td role="cell" data-label="flags">{prof.network ? <span className="badge">{prof.network}</span> : null}</td>
+                <td role="cell" data-label="identity">{prof.nodeKeyHex ? <span className="badge key">device key</span> : <span className="badge">no key</span>}</td>
+                <td role="cell" data-label="" className="row-actions">
                   {/* row icons (plan dashboard-redesign item 8): edit/delete became glyphs — title + aria-label keep the old words as the accessible name */}
                   <button aria-label="edit" title="edit this profile" onClick={() => onEdit(prof)}>
                     <PencilIcon />
+                    <span className="btn-label">edit</span>
                   </button>{" "}
                   <button className="danger" aria-label="delete" title="delete this profile" onClick={() => void onDeleteProfile(prof)}>
                     <TrashIcon />
+                    <span className="btn-label">delete</span>
                   </button>
                 </td>
               </tr>

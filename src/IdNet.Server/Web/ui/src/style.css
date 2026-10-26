@@ -1,4 +1,6 @@
+/* colour tokens mirror the client SPA's (Client.Core/Web/ui/src/style.css) — same names, same dark + light values */
 :root {
+  color-scheme: dark;
   --bg: #101418;
   --panel: #171d24;
   --panel-2: #1d252e;
@@ -9,7 +11,41 @@
   --accent-dim: #2c5c46;
   --warn: #e0b34c;
   --err: #e06c5c;
+  --err-dim: #6e3230;
+  --warn-dim: #6b5626;
+  --on-accent: #08130d; /* text on a filled accent background */
+  --on-err: #140806; /* text on a filled err background */
+  --backdrop: rgba(5, 8, 11, .7);
+  --shadow: rgba(0, 0, 0, .4);
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  /* spacing / type / card metrics, as in the client: scheme-independent — the light block below needs no mirror of these */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; /* spacing scale */
+  --fs-sm: 11px; --fs-md: 13px; --fs-lg: 15px; --fs-xl: 20px;            /* type ramp */
+  --r-card: 8px;                                                          /* card corner radius */
+}
+
+/* the light theme: the same variables, so every rule below follows the OS setting */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f4f6f8;
+    --panel: #ffffff;
+    --panel-2: #edf1f5;
+    --line: #d3dbe3;
+    --text: #1b252f;
+    --dim: #5b6977;
+    --accent: #1d8a57;
+    --accent-dim: #b9e2cc;
+    --warn: #946400;
+    --err: #c0392b;
+    --err-dim: #efc2bc;
+    --warn-dim: #dcc58a;
+    --on-accent: #ffffff;
+    --on-err: #ffffff;
+    --backdrop: rgba(20, 30, 40, .35);
+    --shadow: rgba(0, 0, 0, .15);
+  }
 }
 
 * { box-sizing: border-box; }
@@ -33,7 +69,7 @@ button {
 }
 button:hover { border-color: var(--dim); }
 button.primary { background: var(--accent-dim); border-color: var(--accent-dim); }
-button.primary:hover { background: var(--accent); border-color: var(--accent); color: #08130d; }
+button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.ghost { background: transparent; }
 button.danger { color: var(--err); }
 button.danger:hover { border-color: var(--err); }
@@ -64,7 +100,9 @@ header {
 .conn.ok { color: var(--accent); }
 .conn.bad { color: var(--warn); }
 
-main { display: grid; grid-template-columns: 1fr; gap: 18px; padding: 18px; align-items: start; }
+/* minmax(0, …), not 1fr (= minmax(auto, 1fr)): the track must never grow to a card's min-content — nowrap log lines or a wide table
+   would widen the whole page at every width; they scroll inside their own .log-console-list / .table-wrap instead (task 08 scan) */
+main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px; align-items: start; }
 
 section { min-width: 0; }
 .net-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
@@ -72,6 +110,8 @@ section { min-width: 0; }
 .net-head .dim { font-family: var(--mono); font-size: 12px; }
 .spacer { flex: 1; }
 
+/* every table sits in a .table-wrap (plan mobile-responsive-web-ui): cells are nowrap, so medium widths scroll inside it instead of widening the page */
+.table-wrap { overflow-x: auto; max-width: 100%; }
 table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); font-weight: 500; background: var(--panel-2); }
@@ -112,7 +152,7 @@ tr.revoked td.name { text-decoration: line-through; }
 
 /* ---- modal ---- */
 .modal-backdrop {
-  position: fixed; inset: 0; background: rgba(5, 8, 11, .7);
+  position: fixed; inset: 0; background: var(--backdrop);
   display: flex; align-items: center; justify-content: center; z-index: 40;
 }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: 460px; max-width: calc(100vw - 40px); }
@@ -149,7 +189,7 @@ pre.cfg {
 .log-row.lr-warn { color: var(--warn); } /* level colouring on the SPA's own --warn/--err tokens */
 .log-row.lr-error { color: var(--err); }
 
-/* the join-link QR: a light square on the dark ui — phones scan it straight off the screen */
+/* the join-link QR: a literal white square in both themes (not a token) — phones scan it straight off the screen */
 .qr-wrap { display: flex; justify-content: center; margin: 14px 0 4px; }
 canvas.qr {
   background: #fff; border-radius: 8px; padding: 8px;
@@ -185,3 +225,16 @@ canvas.qr {
 
 /* the React root wrapper (vanilla index.html had no such element) — keeps .gate height:100% and layout identical */
 #root { display: contents; }
+
+/* ---- compact (< 600px, plan mobile-responsive-web-ui): the id-specific half of the shared responsive.css zone ---- */
+@media (max-width: 599.98px) {
+  /* every modal body (ActionCard, the device-added card) is itself a .card inside #modal-card: once #modal-card is the full-screen sheet,
+     that inner frame only adds a second border + 18 px padding, sits off-centre (its 100vw − 40px cap) and keeps the sticky .btns from
+     bleeding to the sheet edges — flatten it so the sheet's own padding is the only one (task 08 scan) */
+  #modal-card > .card { width: auto; max-width: none; padding: 0; border: none; border-radius: 0; background: none; }
+}
+
+/* ---- touch (plan mobile-responsive-web-ui): the id-specific half of the shared responsive.css coarse-pointer block ---- */
+@media (pointer: coarse) {
+  #logs-paste { font-size: 16px; } /* its `font: inherit` id rule outranks the shared 16 px input rule; < 16 px makes iOS Safari zoom on focus */
+}

@@ -107,18 +107,18 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           </button>
         </div>
         <TableWrap>
-          <table id="peers">
-            <thead>
-              <tr>
-                <th>name</th>
-                <th>overlay ip</th>
-                <th>dns name</th>
-                <th>lan subnets</th>
-                <th>status</th>
-                <th></th>
+          <table id="peers" className="rt" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader">name</th>
+                <th role="columnheader">overlay ip</th>
+                <th role="columnheader">dns name</th>
+                <th role="columnheader">lan subnets</th>
+                <th role="columnheader">status</th>
+                <th role="columnheader"></th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {shownPeers.map((p) => (
                 <PeerRow key={p.nodeId} p={p} onToggle={() => void togglePeerAccess(p.nodeId)} onCopy={copyText} eff={peerDefaultAction(s.accessRules, p.nodeId)} />
               ))}
@@ -155,19 +155,19 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           </button>
         </div>
         <TableWrap>
-          <table id="access-rules">
-            <thead>
-              <tr>
-                <th>node</th>
-                <th>action</th>
-                <th>ports</th>
-                <th></th>
+          <table id="access-rules" className="rt" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader">node</th>
+                <th role="columnheader">action</th>
+                <th role="columnheader">ports</th>
+                <th role="columnheader"></th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {s.accessRules.map((r) => (
-                <tr key={r.id}>
-                  <td className="mono" title={isAllNodesRule(r.nodeId) ? "this rule applies to every mesh peer — " + allNodesLabel() : undefined}>
+                <tr key={r.id} role="row">
+                  <td role="cell" data-label="node" className="mono" title={isAllNodesRule(r.nodeId) ? "this rule applies to every mesh peer — " + allNodesLabel() : undefined}>
                     {isAllNodesRule(r.nodeId) ? (
                       <span className="badge key">{allNodesLabel()}</span>
                     ) : (
@@ -177,13 +177,14 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
                       </>
                     )}
                   </td>
-                  <td>
+                  <td role="cell" data-label="action">
                     <span className={"badge " + (r.action === "block" ? "err-badge" : "key")}>{r.action}</span>
                   </td>
-                  <td className="mono dim">{fmtPorts(r.ports)}</td>
-                  <td className="row-actions">
+                  <td role="cell" data-label="ports" className="mono dim">{fmtPorts(r.ports)}</td>
+                  <td role="cell" data-label="" className="row-actions">
                     <button className="danger" aria-label="delete" title="delete this access rule" onClick={() => void onDeleteRule(r)}>
                       <TrashIcon />
+                      <span className="btn-label">delete</span>
                     </button>
                   </td>
                 </tr>
@@ -215,22 +216,23 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           </button>
         </div>
         <TableWrap>
-          <table id="port-forwards">
-            <thead>
-              <tr>
-                <th>listen</th>
-                <th>→ target</th>
-                <th></th>
+          <table id="port-forwards" className="rt" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader">listen</th>
+                <th role="columnheader">→ target</th>
+                <th role="columnheader"></th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {s.portForwards.map((f) => (
-                <tr key={f.id}>
-                  <td className="mono">{f.listenPort}</td>
-                  <td className="mono">{fmtForwardTarget(f)}</td>
-                  <td className="row-actions">
+                <tr key={f.id} role="row">
+                  <td role="cell" data-label="listen" className="mono">{f.listenPort}</td>
+                  <td role="cell" data-label="→ target" className="mono">{fmtForwardTarget(f)}</td>
+                  <td role="cell" data-label="" className="row-actions">
                     <button className="danger" aria-label="delete" title="delete this port forward" onClick={() => void onDeleteForward(f)}>
                       <TrashIcon />
+                      <span className="btn-label">delete</span>
                     </button>
                   </td>
                 </tr>
@@ -272,8 +274,8 @@ function PeerRow({
   const name = p.name || (p.nodeId ? p.nodeId.slice(0, 8) + "…" : "?");
   const sshTarget = p.dnsName || p.overlayIp;
   return (
-    <tr>
-      <td className="name">
+    <tr role="row">
+      <td role="cell" data-label="name" className="name">
         {name}
         {p.gateway ? ' ' : null}
         {p.gateway ? <span className="badge key">exit</span> : null}
@@ -284,15 +286,17 @@ function PeerRow({
           </span>
         ) : null}
       </td>
-      <td className="mono">{p.overlayIp || "—"}</td>
-      <td className="mono dim">{p.dnsName || "—"}</td>
+      <td role="cell" data-label="overlay ip" className="mono">{p.overlayIp || "—"}</td>
+      <td role="cell" data-label="dns name" className="mono dim">{p.dnsName || "—"}</td>
       <td
+        role="cell"
+        data-label="lan subnets"
         className="mono dim"
         title={p.gateway ? "LAN subnets this exit node advertises reaching — peers route them here (longest prefix wins)" : ""}
       >
         {(p.lanSubnets || []).length ? (p.lanSubnets || []).join(", ") : "—"}
       </td>
-      <td>
+      <td role="cell" data-label="status">
         {p.online ? (
           <span className="badge key">online</span>
         ) : (
@@ -301,19 +305,22 @@ function PeerRow({
           </span>
         )}
       </td>
-      <td className="row-actions">
+      <td role="cell" data-label="" className="row-actions">
         {/* row icons (plan dashboard-redesign item 8): the old word labels live on as title + aria-label — block/unblock is stateful, so its name must say what the click does */}
         <button className={eff === "block" ? "" : "danger"} aria-label={eff === "block" ? "unblock" : "block"} title={eff === "block" ? "unblock this peer" : "block this peer"} onClick={onToggle}>
           {eff === "block" ? <CheckIcon /> : <ShieldOffIcon />}
+          <span className="btn-label">{eff === "block" ? "unblock" : "block"}</span>
         </button>
         {p.overlayIp ? (
           <button title="copy overlay IP" aria-label="ip" onClick={() => void onCopy(p.overlayIp!)}>
             <CopyIcon />
+            <span className="btn-label">ip</span>
           </button>
         ) : null}
         {sshTarget ? (
           <button title={"copy SSH command (replace 'user')"} aria-label={p.dnsName ? "dns+ssh" : "ssh"} onClick={() => void onCopy("ssh user@" + sshTarget)}>
             <CopyIcon />
+            <span className="btn-label">{p.dnsName ? "dns+ssh" : "ssh"}</span>
           </button>
         ) : null}
       </td>

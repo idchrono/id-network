@@ -5,9 +5,11 @@
 import { useEffect, useRef } from "react";
 import type { FormEvent } from "react";
 import { TOKEN_KEY, useAdmin } from "./store";
+import type { TabId } from "./store";
 import Toasts from "./components/Toasts";
 import ModalHost from "./components/ModalHost";
-import TabBar from "./components/TabBar";
+import TabBar, { TABS } from "./components/TabBar";
+import PageMenu from "@shared/responsive/PageMenu";
 import DevicesPage from "./components/DevicesPage";
 import BackupsPage from "./components/BackupsPage";
 import DownloadsPage from "./components/DownloadsPage";
@@ -70,6 +72,16 @@ export default function App() {
 
             <div id="app" className={store.authed ? undefined : "hidden"}>
                 <header>
+                    <PageMenu
+                        items={TABS}
+                        current={store.activeTab}
+                        onSelect={(id) => a.setTab(id as TabId)}
+                        footer={
+                            <button className="ghost" title="forget the token and sign in again" onClick={() => a.showGate()}>
+                                change token
+                            </button>
+                        }
+                    />
                     <h1>
                         idnet <span className="dim">mesh control</span>
                     </h1>

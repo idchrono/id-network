@@ -1,0 +1,137 @@
+// The mobile markup conventions (plan mobile-responsive-web-ui task 04) that responsive.css's compact card tables rely on, swept over
+// all five tabs with data that gives each table at least one row: (a) every <table> is a card table (`rt`) with explicit ARIA roles —
+// display:block in compact drops native table semantics; (b) every td carries a data-label equal to the header text of its column
+// (rowSpan-aware: the Downloads version cell spans its release's artifact rows; "" for header-less action columns); (c) a button with
+// no visible text names itself through a .btn-label or an aria-label. Server tables also sit in a .table-wrap scroller for medium widths.
+import { cleanup, fireEvent } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BackupsResponse, ClientRow, DownloadsResponse, ProxySettings } from "../types";
+import { renderAuthed, settle } from "./fakeServer";
+
+afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+});
+
+const TABS = ["Devices", "Backups", "Downloads", "Proxy", "Logs"];
+
+const clients: ClientRow[] = [
+    { clientId: "c-1", name: "laptop", nodeIdHex: "aa01", online: true, overlayIp: "10.0.0.2", clientVersion: "1.0", gateway: true, transport: "tcp", exitTraffic: { aa01: { txBytes: 1, rxBytes: 2 } } },
+    { clientId: "c-2", name: "phone", nodeIdHex: "bb02" },
+];
+const backups: BackupsResponse = {
+    config: { enabled: true, intervalHours: 24, keep: 7, directory: "" },
+    running: false,
+    backups: [{ fileName: "b1.tar.gz", createdAtUtc: "2026-01-01T00:00:00Z", sizeBytes: 1024, sha256: "ab".repeat(32) }],
+};
+const downloads: DownloadsResponse = {
+    enabled: true,
+    dir: "/srv/dl",
+    versions: [
+        {
+            version: "2026.01.01.000000",
+            latest: true,
+            artifacts: [
+                { platform: "win-x64", file: "idnet.exe", sha256: "cd".repeat(32), size: 2048 },
+                { platform: "linux-x64", file: "idnet", sha256: "ef".repeat(32), size: 4096 }, // a second row: its first td sits under the rowSpan'd version cell
+            ],
+        },
+    ],
+};
+const proxy: ProxySettings = {
+    enabled: true,
+    port: 1080,
+    httpEnabled: false,
+    httpPort: 3128,
+    username: "alice",
+    hasPassword: true,
+    allowMode: "selected",
+    allowedDevices: ["aa01"],
+    status: { state: "listening", listeners: [{ protocol: "socks5", endpoint: "100.64.0.1:1080", activeConnections: 0 }] },
+};
+const SEED = { "/api/clients": { clients }, "/api/backups": backups, "/api/downloads": downloads, "/api/proxy": proxy };
+
+/** Each body td paired with its LOGICAL column index — earlier rowSpan/colSpan cells push later cells right, like the browser lays them out. */
+function cellsWithColumns(table: HTMLTableElement): { tr: Element; td: HTMLTableCellElement; col: number }[] {
+    const out: { tr: Element; td: HTMLTableCellElement; col: number }[] = [];
+    let occupied: number[] = []; // per column: how many more rows a rowSpan above still covers
+    for (const tr of table.querySelectorAll("tbody tr")) {
+        const busy = occupied.map((n) => n > 0);
+        occupied = occupied.map((n) => Math.max(0, n - 1));
+        let col = 0;
+        for (const td of tr.querySelectorAll<HTMLTableCellElement>(":scope > td")) {
+            while (busy[col]) col++;
+            out.push({ tr, td, col });
+            for (let c = col; c < col + td.colSpan; c++) if (td.rowSpan > 1) occupied[c] = td.rowSpan - 1;
+            col += td.colSpan;
+        }
+    }
+    return out;
+}
+
+function checkRoles(where: string): void {
+    for (const table of document.querySelectorAll("table")) {
+        const name = `${where}: table#${table.id || "?"}`;
+        expect(table.classList.contains("rt"), `${name} has class rt`).toBe(true); // (a)
+        expect(table.getAttribute("role"), `${name} role`).toBe("table");
+        expect(table.parentElement?.classList.contains("table-wrap"), `${name} sits in a .table-wrap`).toBe(true);
+        for (const g of table.querySelectorAll("thead, tbody")) expect(g.getAttribute("role"), `${name} ${g.tagName} role`).toBe("rowgroup");
+        for (const tr of table.querySelectorAll("tr")) expect(tr.getAttribute("role"), `${name} tr role`).toBe("row");
+        for (const th of table.querySelectorAll("th")) expect(th.getAttribute("role"), `${name} th role`).toBe("columnheader");
+        for (const td of table.querySelectorAll("td")) expect(td.getAttribute("role"), `${name} td role`).toBe("cell");
+    }
+}
+
+function checkLabels(where: string): void {
+    for (const table of document.querySelectorAll("table")) {
+        const headers = [...table.querySelectorAll("thead th")].map((th) => (th.textContent ?? "").trim());
+        for (const { tr, td, col } of cellsWithColumns(table)) {
+            if (tr.classList.contains("rt-section")) continue; // section-header rows are exempt
+            expect(td.getAttribute("data-label"), `${where}: table#${table.id || "?"} row "${(tr.textContent ?? "").trim()}" column ${col}`).toBe(headers[col]); // (b)
+        }
+    }
+}
+
+function checkButtons(where: string): void {
+    for (const b of document.querySelectorAll("button")) {
+        const clone = b.cloneNode(true) as HTMLElement;
+        for (const l of clone.querySelectorAll(".btn-label")) l.remove();
+        if ((clone.textContent ?? "").trim()) continue; // has visible text of its own
+        const label = (b.querySelector(".btn-label")?.textContent ?? "").trim() || (b.getAttribute("aria-label") ?? "").trim();
+        expect(label, `${where}: icon-only button ${b.outerHTML.slice(0, 120)} needs a .btn-label or aria-label`).not.toBe(""); // (c)
+    }
+}
+
+/** Signs in on SEED and opens every tab (pages mount per tab), running `check` on each; returns how many table rows each tab showed. */
+async function sweep(check: (where: string) => void): Promise<Record<string, number>> {
+    await renderAuthed(SEED);
+    const rows: Record<string, number> = {};
+    for (const label of TABS) {
+        const btn = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === label);
+        if (!btn) throw new Error(`the ${label} tab is missing from the tab bar`);
+        fireEvent.click(btn);
+        await settle(); // the page's mount-time GETs land before the checks run
+        rows[label] = document.querySelectorAll("table tbody tr").length;
+        check(label);
+    }
+    return rows;
+}
+
+describe("responsive conventions", () => {
+    it("every table is an rt card table with explicit ARIA roles inside a .table-wrap (a)", async () => {
+        await sweep(checkRoles);
+    });
+
+    it("every td carries data-label = its column header text (b)", async () => {
+        await sweep(checkLabels);
+    });
+
+    it("every icon-only button has a .btn-label or aria-label (c)", async () => {
+        await sweep(checkButtons);
+    });
+
+    it("the seed renders each table-bearing tab with rows", async () => {
+        const rows = await sweep(() => {});
+        expect(rows).toMatchObject({ Devices: 2, Backups: 1, Downloads: 2 }); // the sweep is only meaningful if the tables had rows to check
+    });
+});

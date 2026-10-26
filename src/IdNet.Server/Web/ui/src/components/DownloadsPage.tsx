@@ -215,66 +215,69 @@ export default function DownloadsPage() {
                     {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line, verbatim
                         <p>{`The download endpoint is on but ${data.dir} has no published versions yet — pick a staged release folder below to publish one.`}</p>
                     ) : (
-                        <table>
-                            {/* app.js:710 header row */}
-                            <thead>
-                                <tr>
-                                    <th>version</th>
-                                    <th>platform</th>
-                                    <th>file</th>
-                                    <th>size</th>
-                                    <th>sha-256</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {data.versions.map((v) =>
-                                    v.artifacts.map((a, i) => (
-                                        // app.js:714-749 — one row per artifact; the first carries a version cell spanning them all
-                                        <tr key={v.version + "/" + a.file}>
-                                            {i === 0 && (
-                                                /* :720-734 — version cell spans the release's artifacts, latest marker when offered */
-                                                <td className="mono dim" rowSpan={v.artifacts.length}>
-                                                    {v.version}
-                                                    {v.latest ? <span className="badge latest">latest</span> : null}{" "}
-                                                    {/* app.js:723-732 rollback delete; the confirm names the silent re-announce when deleting latest (:726-728) */}
+                        // .table-wrap: medium widths scroll inside this box; rt + roles + data-labels: the compact card layout (responsive.css)
+                        <div className="table-wrap">
+                            <table className="rt" role="table">
+                                {/* app.js:710 header row */}
+                                <thead role="rowgroup">
+                                    <tr role="row">
+                                        <th role="columnheader">version</th>
+                                        <th role="columnheader">platform</th>
+                                        <th role="columnheader">file</th>
+                                        <th role="columnheader">size</th>
+                                        <th role="columnheader">sha-256</th>
+                                    </tr>
+                                </thead>
+                                <tbody role="rowgroup">
+                                    {data.versions.map((v) =>
+                                        v.artifacts.map((a, i) => (
+                                            // app.js:714-749 — one row per artifact; the first carries a version cell spanning them all
+                                            <tr key={v.version + "/" + a.file} role="row">
+                                                {i === 0 && (
+                                                    /* :720-734 — version cell spans the release's artifacts, latest marker when offered */
+                                                    <td role="cell" data-label="version" className="mono dim" rowSpan={v.artifacts.length}>
+                                                        {v.version}
+                                                        {v.latest ? <span className="badge latest">latest</span> : null}{" "}
+                                                        {/* app.js:723-732 rollback delete; the confirm names the silent re-announce when deleting latest (:726-728) */}
+                                                        <button
+                                                            className="ghost danger"
+                                                            title="roll this release back — drop its version dir and manifest entry" // :724 verbatim
+                                                            onClick={() => {
+                                                                const rollback = v.latest ? " It is the latest: after deletion the next-newest version is silently re-announced to new registrations." : "";
+                                                                if (!confirm(`delete release ${v.version}? its artifacts and manifest entry go away — this cannot be undone.${rollback}`)) return; // native confirm like vanilla's global one (:728)
+                                                                void api(`/api/downloads/${encodeURIComponent(v.version)}`, { method: "DELETE" }).then(
+                                                                    () => {
+                                                                        toast("deleted " + v.version); // :730-731 chain verbatim
+                                                                        void loadDownloads();
+                                                                    },
+                                                                    (e: Error) => toast(e.message, true),
+                                                                );
+                                                            }}
+                                                        >
+                                                            delete
+                                                        </button>
+                                                    </td>
+                                                )}
+                                                <td role="cell" data-label="platform">{a.platform}</td> {/* app.js:743 */}
+                                                <td role="cell" data-label="file" className="mono dim">{a.file}</td>
+                                                <td role="cell" data-label="size" className="dim">{formatBytes(a.size)}</td>
+                                                <td role="cell" data-label="sha-256">
+                                                    {/* :736-741 — clients verify downloads against this hash; it rides the authenticated control channel, not just this page */}
+                                                    <span className="mono dim">{a.sha256.slice(0, 16) + "…"}</span>{" "}
                                                     <button
-                                                        className="ghost danger"
-                                                        title="roll this release back — drop its version dir and manifest entry" // :724 verbatim
-                                                        onClick={() => {
-                                                            const rollback = v.latest ? " It is the latest: after deletion the next-newest version is silently re-announced to new registrations." : "";
-                                                            if (!confirm(`delete release ${v.version}? its artifacts and manifest entry go away — this cannot be undone.${rollback}`)) return; // native confirm like vanilla's global one (:728)
-                                                            void api(`/api/downloads/${encodeURIComponent(v.version)}`, { method: "DELETE" }).then(
-                                                                () => {
-                                                                    toast("deleted " + v.version); // :730-731 chain verbatim
-                                                                    void loadDownloads();
-                                                                },
-                                                                (e: Error) => toast(e.message, true),
-                                                            );
-                                                        }}
+                                                        className="ghost" // :738-740 copy button — vanilla's title attr verbatim
+                                                        title="copy the full sha-256"
+                                                        onClick={() => void navigator.clipboard.writeText(a.sha256).then(() => toast("sha-256 copied"))}
                                                     >
-                                                        delete
+                                                        copy
                                                     </button>
                                                 </td>
-                                            )}
-                                            <td>{a.platform}</td> {/* app.js:743 */}
-                                            <td className="mono dim">{a.file}</td>
-                                            <td className="dim">{formatBytes(a.size)}</td>
-                                            <td>
-                                                {/* :736-741 — clients verify downloads against this hash; it rides the authenticated control channel, not just this page */}
-                                                <span className="mono dim">{a.sha256.slice(0, 16) + "…"}</span>{" "}
-                                                <button
-                                                    className="ghost" // :738-740 copy button — vanilla's title attr verbatim
-                                                    title="copy the full sha-256"
-                                                    onClick={() => void navigator.clipboard.writeText(a.sha256).then(() => toast("sha-256 copied"))}
-                                                >
-                                                    copy
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    )),
-                                )}
-                            </tbody>
-                        </table>
+                                            </tr>
+                                        )),
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
                     )}
                     <h3>upload release</h3> {/* app.js:760 */}
                     <UploadSection />

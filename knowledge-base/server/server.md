@@ -4,8 +4,20 @@ title: Coordination server (CoordinationServer)
 description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP — the server's ONE embedded mesh node), and data-dir backups.
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-26T14:40:35Z }
 sources:
+  - id: admin-ui-style
+    resource: src/IdNet.Server/Web/ui/src/style.css
+    title: admin SPA styles — client-aligned tokens, prefers-color-scheme light theme, .table-wrap, compact/coarse-pointer id fixes
+  - id: responsive-css
+    resource: src/IdNet.WebShared/responsive/responsive.css
+    title: shared responsive layer (compact/medium zones, touch sizing, sheets, card tables, page menu) imported first by both SPAs
+  - id: page-menu
+    resource: src/IdNet.WebShared/responsive/PageMenu.tsx
+    title: shared compact ☰ page menu, rendered in the admin header over TabBar's exported TABS
+  - id: admin-ui-demo
+    resource: src/IdNet.Server/Web/ui/demo/plugin.ts
+    title: dev-only fixture backend for `npm run dev:demo`
   - id: embedded-exit-node
     resource: src/IdNet.Server/EmbeddedExitNode.cs
     title: EmbeddedExitNode — the server's one embedded mesh member
@@ -64,6 +76,32 @@ the join route serves its bytes verbatim after the dead-link 404 check (the page
 `location.pathname`), and the downloads index is a static shell that renders live `/downloads/manifest.json` in the
 browser. **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — dotnet builds never
 invoke Node, so commit the regenerated files together with any `Web/ui` change or binaries keep shipping the old UI.
+
+**Theme.** `Web/ui/src/style.css` defines the same token names and values as the client SPA: colour tokens (`--bg`,
+`--panel`, `--panel-2`, `--line`, `--text`, `--dim`, `--accent(-dim)`, `--warn(-dim)`, `--err(-dim)`, `--on-accent`,
+`--on-err`, `--backdrop`, `--shadow`) plus the scheme-independent spacing/type/card metrics (`--s1…--s6`, `--fs-sm…--fs-xl`,
+`--r-card`). Dark is the default (`color-scheme: dark`); a `@media (prefers-color-scheme: light)` block swaps the colour
+tokens, so the admin SPA follows the OS setting. The join-link QR stays a literal white square in both themes so phones can
+scan it. The join and downloads pages keep their own self-contained styling.
+
+**Phones and tablets.** The admin SPA imports the shared responsive layer `src/IdNet.WebShared/responsive/responsive.css`
+first in `index.tsx` (the same file the client uses; full description in
+[desktop-client → Responsive layout](../clients/desktop-client.md#responsive-layout-phones-tablets-touch)):
+
+- **compact (<600 px)**: the `.tab-bar`, `<h1>` and the token button give way to the shared ☰ `PageMenu` (items = the
+  exported `TABS`: Devices, Backups, Downloads, Proxy, Logs; footer = **change token**) in a sticky header; every table
+  (clients, backups, downloads artifacts) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, icon buttons with
+  a `.btn-label`, pinned by `src/__tests__/responsive-conventions.test.tsx` (rowSpan-aware for the Downloads version cell);
+  modals are full-screen sheets with a sticky action bar (the inner `.card` of an action/device-added modal is flattened
+  into the sheet); toasts go full width.
+- **medium (600–1199 px)**: tables stay tables with tighter padding and scroll inside their `.table-wrap`; `main` is a
+  `minmax(0, 1fr)` grid track, so nowrap log lines or a wide table scroll in their own box instead of widening the page.
+- **coarse pointer** (any width): ≥40/44 px tap targets and 16 px form fonts (incl. `#logs-paste`).
+- **wide (≥1200 px)**: unchanged.
+
+`npm run dev:demo` in `Web/ui` serves the admin SPA from fixtures for layout work (open `http://localhost:5173/`, token
+`demo`; `demo/plugin.ts`, loaded only when `demo/dev.mjs` sets `IDNET_UI_DEMO=1`, so builds and tests never include it;
+artifact uploads and backup archives answer stub payloads).
 
 ## Logging
 

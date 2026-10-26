@@ -21,21 +21,24 @@ export default function ClientsTable() {
 
     return (
         <>
-            <table id="clients">
-                <thead>
-                    <tr>
-                        <th>name</th>
-                        <th>status</th>
-                        <th>overlay ip</th>
-                        <th>version</th>
-                        <th>last seen</th>
-                        <th>exit traffic</th>
-                        <th>created</th>
-                        <th></th>
-                    </tr>
-                </thead>
-                <tbody>{visible.map((c) => <ClientRowView key={c.clientId} c={c} />)}</tbody>
-            </table>
+            {/* .table-wrap: medium widths scroll the 8 columns inside this box; rt + roles + data-labels: the compact card layout (responsive.css) */}
+            <div className="table-wrap">
+                <table id="clients" className="rt" role="table">
+                    <thead role="rowgroup">
+                        <tr role="row">
+                            <th role="columnheader">name</th>
+                            <th role="columnheader">status</th>
+                            <th role="columnheader">overlay ip</th>
+                            <th role="columnheader">version</th>
+                            <th role="columnheader">last seen</th>
+                            <th role="columnheader">exit traffic</th>
+                            <th role="columnheader">created</th>
+                            <th role="columnheader"></th>
+                        </tr>
+                    </thead>
+                    <tbody role="rowgroup">{visible.map((c) => <ClientRowView key={c.clientId} c={c} />)}</tbody>
+                </table>
+            </div>
             <p id="clients-empty" className={"dim" + (visible.length > 0 ? " hidden" : "")}>
                 no devices in this network yet — use "+ add device" to generate a config.
             </p>
@@ -46,8 +49,8 @@ export default function ClientsTable() {
 function ClientRowView({ c }: { c: ClientRow }) {
     const { openModal } = useAdmin(); // app.js confirmRevoke(c) — the action card + DELETE it runs (:447-458)
     return (
-        <tr className={c.revoked ? "revoked" : undefined}>
-            <td className="name">
+        <tr className={c.revoked ? "revoked" : undefined} role="row">
+            <td role="cell" data-label="name" className="name">
                 {c.name}
                 {c.online && c.gateway ? (
                     // app.js:169-172 — the exit-node badge, online gateways only.
@@ -62,19 +65,19 @@ function ClientRowView({ c }: { c: ClientRow }) {
                     </span>
                 ) : null}
             </td>
-            <td>
+            <td role="cell" data-label="status">
                 {c.revoked ? (
                     <span className="badge rev">revoked</span>
                 ) : (
                     <span className={"dot " + (c.online ? "on" : "off")}>{c.online ? "● online" : "○ offline"}</span>
                 )}
             </td>
-            <td className="mono">{c.overlayIp || "—"}</td>
-            <td className="mono dim">{c.clientVersion || "—"}</td>
-            <td className="dim">{relTime(c.lastSeenUtc)}</td>
+            <td role="cell" data-label="overlay ip" className="mono">{c.overlayIp || "—"}</td>
+            <td role="cell" data-label="version" className="mono dim">{c.clientVersion || "—"}</td>
+            <td role="cell" data-label="last seen" className="dim">{relTime(c.lastSeenUtc)}</td>
             <ExitTrafficCell c={c} />
-            <td className="dim">{c.createdAtUtc ? new Date(c.createdAtUtc).toLocaleDateString() : "—"}</td>
-            <td className="row-actions">
+            <td role="cell" data-label="created" className="dim">{c.createdAtUtc ? new Date(c.createdAtUtc).toLocaleDateString() : "—"}</td>
+            <td role="cell" data-label="" className="row-actions">
                 {!c.revoked && (
                     // app.js:163-165 — the revoke button opens confirmRevoke's action card.
                     <button
@@ -94,7 +97,7 @@ function ClientRowView({ c }: { c: ClientRow }) {
 function ExitTrafficCell({ c }: { c: ClientRow }) {
     const { store } = useAdmin();
     const traffic = c.exitTraffic;
-    if (!traffic || Object.keys(traffic).length === 0) return <td className="dim">—</td>;
+    if (!traffic || Object.keys(traffic).length === 0) return <td role="cell" data-label="exit traffic" className="dim">—</td>;
     const parts: string[] = [];
     for (const [exitId, stats] of Object.entries<ExitTrafficStats>(traffic)) {
         const shortId = exitId.length > 8 ? exitId.slice(0, 8) : exitId;
@@ -102,7 +105,7 @@ function ExitTrafficCell({ c }: { c: ClientRow }) {
         const label = exitClient ? exitClient.name : shortId;
         parts.push(`${label}: ↑${formatBytes(stats.txBytes)} ↓${formatBytes(stats.rxBytes)}`);
     }
-    return <td className="mono dim">{parts.join("; ")}</td>;
+    return <td role="cell" data-label="exit traffic" className="mono dim">{parts.join("; ")}</td>;
 }
 
 // app.js confirmRevoke (:447-458) — the action card whose OK issues DELETE /api/clients/{clientId};

@@ -96,8 +96,9 @@ export default function CaptureTable() {
       }
       const first = fam.members.reduce((m, dd) => (dd.firstSeenUtc < m ? dd.firstSeenUtc : m), fam.members[0].firstSeenUtc);
       rows.push(
-        <tr className="cap-family" key={"f" + fam.key}>
-          <td>
+        // a family row is a section header in the compact card layout (.rt-section); its members below are the cards
+        <tr className="cap-family rt-section" role="row" key={"f" + fam.key}>
+          <td role="cell" data-label="">
             <input
               type="checkbox"
               className="cap-gcheck"
@@ -107,13 +108,13 @@ export default function CaptureTable() {
               onChange={(e) => d({ type: "capture-toggle", familyKey: fam.key, on: e.target.checked })}
             />
           </td>
-          <td className="mono">
+          <td role="cell" data-label="domain" className="mono">
             <strong>{fam.key}</strong> <span className="dim">×{fam.members.length}</span>
             {isRuled(fam.pattern, ruled) && <> {ruledBadge}</>}
           </td>
-          <td className="mono dim">{famCount(fam)}</td>
-          <td className="dim mono">{fmtTime(first)}</td>
-          <td className="dim mono">{fmtTime(famLastSeen(fam))}</td>
+          <td role="cell" data-label="count" className="mono dim">{famCount(fam)}</td>
+          <td role="cell" data-label="first seen" className="dim mono">{fmtTime(first)}</td>
+          <td role="cell" data-label="last seen" className="dim mono">{fmtTime(famLastSeen(fam))}</td>
         </tr>,
       );
       for (const dd of shown) {
@@ -123,8 +124,8 @@ export default function CaptureTable() {
         }
         built++;
         rows.push(
-          <tr className="cap-member" key={"m" + dd.domain}>
-            <td>
+          <tr className="cap-member" role="row" key={"m" + dd.domain}>
+            <td role="cell" data-label="">
               <input
                 type="checkbox"
                 className="cap-check"
@@ -133,21 +134,21 @@ export default function CaptureTable() {
                 onChange={(e) => d({ type: "capture-toggle", domain: dd.domain, on: e.target.checked })}
               />
             </td>
-            <td className="mono">
+            <td role="cell" data-label="domain" className="mono">
               {dd.domain}
               {isRuled(dd.suggestedPattern, ruled) && <> {ruledBadge}</>}
             </td>
-            <td className="mono dim">{dd.count}</td>
-            <td className="dim mono">{fmtTime(dd.firstSeenUtc)}</td>
-            <td className="dim mono">{fmtTime(dd.lastSeenUtc)}</td>
+            <td role="cell" data-label="count" className="mono dim">{dd.count}</td>
+            <td role="cell" data-label="first seen" className="dim mono">{fmtTime(dd.firstSeenUtc)}</td>
+            <td role="cell" data-label="last seen" className="dim mono">{fmtTime(dd.lastSeenUtc)}</td>
           </tr>,
         );
       }
     }
     if (hiddenCount)
       rows.push(
-        <tr key="more">
-          <td colSpan={5} className="dim">
+        <tr key="more" role="row">
+          <td role="cell" data-label="" colSpan={5} className="dim">
             …and {hiddenCount} more — narrow the filter
           </td>
         </tr>,
@@ -210,10 +211,10 @@ export default function CaptureTable() {
       </div>
 
       <TableWrap>
-        <table id="capture-table">
-          <thead>
-            <tr>
-              <th className="cap-check-col">
+        <table id="capture-table" className="rt" role="table">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th role="columnheader" className="cap-check-col">
                 <input
                   type="checkbox"
                   id="capture-all"
@@ -223,13 +224,13 @@ export default function CaptureTable() {
                   onChange={(e) => d({ type: "capture-set-families", keys: fams.map(({ fam }) => fam.key), on: e.target.checked })}
                 />
               </th>
-              <th>domain</th>
-              <th className="mono dim">count</th>
-              <th className="dim">first seen</th>
-              <th className="dim">last seen</th>
+              <th role="columnheader">domain</th>
+              <th role="columnheader" className="mono dim">count</th>
+              <th role="columnheader" className="dim">first seen</th>
+              <th role="columnheader" className="dim">last seen</th>
             </tr>
           </thead>
-          <tbody>{captureRows}</tbody>
+          <tbody role="rowgroup">{captureRows}</tbody>
         </table>
       </TableWrap>
       {fams.length === 0 && (

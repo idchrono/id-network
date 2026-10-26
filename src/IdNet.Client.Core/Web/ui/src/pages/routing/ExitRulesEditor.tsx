@@ -96,8 +96,8 @@ export default function ExitRulesEditor() {
       const r = exitRules[idx];
       const err = errors[r.uid];
       return (
-        <tr key={r.uid}>
-          <td>
+        <tr key={r.uid} role="row">
+          <td role="cell" data-label="pattern (regex, case-insensitive)">
             <input
               className={"er-pattern mono" + (err ? " input-error" : "")}
               aria-label="rule pattern (regex)"
@@ -112,17 +112,20 @@ export default function ExitRulesEditor() {
             {err && <div className="er-error">{err}</div>}
           </td>
           {/* a member's gateway is its group's pick — the row's own field is stale by design (wireExitNodes re-derives it), so this cell only mirrors */}
-          <td className="dim er-gw-mirror">via {gatewayLabel(g.gateway, gateways)}</td>
-          <td className="row-actions">
+          <td role="cell" data-label="gateway" className="dim er-gw-mirror">via {gatewayLabel(g.gateway, gateways)}</td>
+          <td role="cell" data-label="" className="row-actions">
             {/* row icons (plan dashboard-redesign item 8): ↑/↓/delete became chevrons + trash — the aria-labels are unchanged, they ARE the accessible names */}
             <button className="ghost" aria-label="move rule up" title="move rule up" disabled={meshOnly || first} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
               <ChevronUpIcon />
+              <span className="btn-label">move rule up</span>
             </button>
             <button className="ghost" aria-label="move rule down" title="move rule down" disabled={meshOnly || last} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}>
               <ChevronDownIcon />
+              <span className="btn-label">move rule down</span>
             </button>
             <button className="danger" aria-label="delete" title="delete this rule" disabled={meshOnly} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}>
               <TrashIcon />
+              <span className="btn-label">delete</span>
             </button>
           </td>
         </tr>
@@ -217,15 +220,15 @@ export default function ExitRulesEditor() {
       />
 
       <TableWrap>
-        <table id="exit-rules">
-          <thead>
-            <tr>
-              <th className="er-pattern-col">pattern (regex, case-insensitive)</th>
-              <th>gateway</th>
-              <th></th>
+        <table id="exit-rules" className="rt" role="table">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th role="columnheader" className="er-pattern-col">pattern (regex, case-insensitive)</th>
+              <th role="columnheader">gateway</th>
+              <th role="columnheader"></th>
             </tr>
           </thead>
-          <tbody>{ruleRows}</tbody>
+          <tbody role="rowgroup">{ruleRows}</tbody>
         </table>
       </TableWrap>
       {/* "zero VISIBLE rules": legacy ungrouped rows don't render at all, so they can't count as content either — a file of only those lines shows the hint under an otherwise empty table */}

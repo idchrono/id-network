@@ -107,59 +107,62 @@ export default function BackupsPage() {
             {data.backups.length === 0 ? (
                 <p>{"nothing yet — use \"create now\"."}</p>
             ) : (
-                <table>
-                    <thead>
-                        <tr>
-                            <th>created</th>
-                            <th>size</th>
-                            <th>sha-256</th>
-                            <th></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {data.backups.map((b) => (
-                            <tr key={b.fileName}>
-                                <td className="dim">{b.createdAtUtc ? new Date(b.createdAtUtc).toLocaleString() : "—"}</td>
-                                <td className="dim">{formatBytes(b.sizeBytes)}</td>
-                                <td>
-                                    <span className="mono dim">{b.sha256.slice(0, 16) + "…"}</span>{" "}
-                                    <button
-                                        className="ghost"
-                                        title="copy the full sha-256"
-                                        onClick={() => void navigator.clipboard.writeText(b.sha256).then(() => toast("sha-256 copied"))}
-                                    >
-                                        copy
-                                    </button>
-                                </td>
-                                <td className="row-actions">
-                                    <a
-                                        className="ghost"
-                                        href={`/api/backups/${encodeURIComponent(b.fileName)}?token=${encodeURIComponent(String(store.token))}`}
-                                        title="download the archive — a full credential dump, store it safely"
-                                    >
-                                        download
-                                    </a>
-                                    <button
-                                        className="ghost danger"
-                                        title="delete the archive and its manifest entry"
-                                        onClick={() => {
-                                            if (!confirm(`delete ${b.fileName}? this cannot be undone.`)) return;
-                                            void api(`/api/backups/${encodeURIComponent(b.fileName)}`, { method: "DELETE" }).then(
-                                                () => {
-                                                    toast("backup deleted");
-                                                    void loadBackups();
-                                                },
-                                                (e: Error) => toast(e.message, true),
-                                            );
-                                        }}
-                                    >
-                                        delete
-                                    </button>
-                                </td>
+                // .table-wrap: medium widths scroll inside this box; rt + roles + data-labels: the compact card layout (responsive.css)
+                <div className="table-wrap">
+                    <table className="rt" role="table">
+                        <thead role="rowgroup">
+                            <tr role="row">
+                                <th role="columnheader">created</th>
+                                <th role="columnheader">size</th>
+                                <th role="columnheader">sha-256</th>
+                                <th role="columnheader"></th>
                             </tr>
-                        ))}
-                    </tbody>
-                </table>
+                        </thead>
+                        <tbody role="rowgroup">
+                            {data.backups.map((b) => (
+                                <tr key={b.fileName} role="row">
+                                    <td role="cell" data-label="created" className="dim">{b.createdAtUtc ? new Date(b.createdAtUtc).toLocaleString() : "—"}</td>
+                                    <td role="cell" data-label="size" className="dim">{formatBytes(b.sizeBytes)}</td>
+                                    <td role="cell" data-label="sha-256">
+                                        <span className="mono dim">{b.sha256.slice(0, 16) + "…"}</span>{" "}
+                                        <button
+                                            className="ghost"
+                                            title="copy the full sha-256"
+                                            onClick={() => void navigator.clipboard.writeText(b.sha256).then(() => toast("sha-256 copied"))}
+                                        >
+                                            copy
+                                        </button>
+                                    </td>
+                                    <td role="cell" data-label="" className="row-actions">
+                                        <a
+                                            className="ghost"
+                                            href={`/api/backups/${encodeURIComponent(b.fileName)}?token=${encodeURIComponent(String(store.token))}`}
+                                            title="download the archive — a full credential dump, store it safely"
+                                        >
+                                            download
+                                        </a>
+                                        <button
+                                            className="ghost danger"
+                                            title="delete the archive and its manifest entry"
+                                            onClick={() => {
+                                                if (!confirm(`delete ${b.fileName}? this cannot be undone.`)) return;
+                                                void api(`/api/backups/${encodeURIComponent(b.fileName)}`, { method: "DELETE" }).then(
+                                                    () => {
+                                                        toast("backup deleted");
+                                                        void loadBackups();
+                                                    },
+                                                    (e: Error) => toast(e.message, true),
+                                                );
+                                            }}
+                                        >
+                                            delete
+                                        </button>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
             )}
         </div>
     );

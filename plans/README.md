@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Web UI: mobile & tablet layouts for both SPAs](tasks/mobile-responsive-web-ui.md) | Client + server SPAs comfortable at ≥400 px and on tablets via a shared responsive layer in `IdNet.WebShared` (card tables, sheet modals, ☰ page menu, coarse-pointer sizing), server light theme, Android edge-to-edge/IME insets. | Implemented (uncommitted); manual checks remain: Droid build with the android workload, Android on-device pass (insets, IME, font scale, touch sizing), user visual sign-off via `npm run dev:demo` (on-device pass may be interrupted by the open interceptor SIGABRT bug) |
 
 ## Bugs
 

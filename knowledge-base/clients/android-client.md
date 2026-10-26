@@ -4,14 +4,14 @@ title: Android client (IdNet.Client.Droid)
 description: .NET for Android client = a WebView shell over the shared IdNet.Client.Core stack (Engine + DesktopApp + the OS-neutral API registry served by request interception, no HTTP listener), with AndroidPlatform : IClientPlatform on VpnService, migrated JSON stores, in-tunnel DNS answering (direct-doh/system with a loopback-rejecting-device ladder) and the one-time join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-10-26T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-26T14:40:35Z }
 sources:
   - id: web-ui-plan
     resource: plans/archive/features/android-web-ui-parity.md
     title: Feature plan (embed the shared web UI, unify on Client.Core; findings in android-web-ui-parity.findings.md)
   - id: shell
     resource: src/IdNet.Client.Droid/MainActivity.cs
-    title: WebView shell — SingleTask, Shell day/night theme, VPN-consent handoff, back-gesture history
+    title: WebView shell — SingleTask, Shell day/night theme, edge-to-edge inset padding (InsetsAsPadding) + scheme-matched bars (ApplyBarScheme), VPN-consent handoff, back-gesture history
   - id: dispatcher
     resource: src/IdNet.Client.Droid/ApiDispatcher.cs
     title: Request-interception host — registry dispatch, native-mode injection, consent/service handoff, body mirror
@@ -66,13 +66,16 @@ Whichever component starts first (a shell activity or the service) calls `AppHos
 
 ## The WebView shell (`MainActivity`)
 
-One window, no toolbar: a full-screen `WebView` loading the virtual origin `https://idnet.local/`. Component name stays `network.idnet.app.MainActivity` so launcher icons and the notification tap intent keep landing here.
+One window, no toolbar: a `WebView` loading the virtual origin `https://idnet.local/`, filling a `FrameLayout` (`_shell`) that is the content view. Component name stays `network.idnet.app.MainActivity` so launcher icons and the notification tap intent keep landing here.
 
 - **No-listener design**: every request from that origin is answered in `ShouldInterceptRequest` — `/api/*` dispatches onto `ClientApiRegistry.TryFind` against the shared DesktopApp; everything else serves the embedded SPA bundle (`IdNet.Client.Web.static.index.html`) with a document-start script injected that sets `window.__IDNET_NATIVE__ = true`. There is deliberately no localhost server; `adb shell ss -ltn` while the app runs shows no idnet listener.
 - **No token gate by construction**: interception happens inside our own process, so the origin IS the trust boundary — the page never sends `Authorization` and the dispatcher trusts it (the registry handlers are auth-free on both hosts; the desktop token middleware lives only in the Kestrel adapter).
 - **Consent handoff** (one of exactly two native affordances left): `POST /api/connect` is intercepted BEFORE registry dispatch → hop to the UI thread for `VpnService.Prepare()` → system dialog when consent is missing (120 s self-clearing deadline) → accepted: start the foreground service with the profile-id extra + synthesize the desktop-shaped 202 `{ok:true}`; denied: an ordinary API error JSON the page toasts. Disconnect routes `ActionStop` through the service likewise. One tap end-to-end, no bespoke failure UI.
 - **One instance** (`LaunchMode SingleTask`): deep links and notification taps reuse the live shell via `OnNewIntent`; stacked shells would each number bridge streams from 1 and pump duplicates. A message handed to a live page arrives as an `idnet-shell-message` CustomEvent `{message, refreshProfiles}` — a natively-imported profile changed profiles.json underneath the SPA, so the page must refetch.
-- **Dark mode follows the system**: Chromium derives `prefers-color-scheme` from the HOST APP THEME, so the shell uses a `Shell` style pair (`Resources/values` + `values-night`) and declares `ConfigurationChanges=UiMode` — a dark/light flip updates the page's media queries live without reloading.
+- **Dark mode follows the system**: Chromium derives `prefers-color-scheme` from the HOST APP THEME, so the shell uses a `Shell` style pair (`Resources/values` + `values-night`) and declares `ConfigurationChanges=UiMode` — a dark/light flip updates the page's media queries live without reloading, and lands in `OnConfigurationChanged`, which re-runs `ApplyBarScheme` for the native strips.
+- **Edge-to-edge insets**: the app targets API 36, so Android 15+ draws the window under the status/navigation bars and ignores `adjustResize`, while `env(safe-area-inset-*)` inside a WebView is always 0. The native side therefore keeps the page clear: the `InsetsAsPadding` listener pads `_shell` by `WindowInsets.Type.SystemBars() | DisplayCutout() | Ime()` (`GetInsets` takes the per-edge max, so the keyboard's height replaces the nav bar's while it is up) and returns `WindowInsets.Consumed` so the WebView is not padded twice; API 26–29 uses the legacy `SystemWindowInset*` values + `ConsumeSystemWindowInsets()`. The page itself is the shared SPA with its own [responsive layout](desktop-client.md#responsive-layout-phones-tablets-touch) (compact zone, ☰ menu, card tables, bottom Connect bar).
+- **Bar appearance** (`ApplyBarScheme`, at create and on every uiMode change): `_shell` is painted in the page's `--bg` for the active scheme (dark `#101418`, light `#f4f6f8`), so the inset strips match the page; on the light scheme the bar icons turn dark (API 30+ `InsetsController.SetSystemBarsAppearance(LightStatusBars | LightNavigationBars)`, earlier `SystemUiFlags.LightStatusBar | LightNavigationBar`). Below API 35, where bars are opaque, the status/navigation bar colours are set to the same `--bg`.
+- **System font scale is honoured**: the shell leaves `WebSettings.TextZoom` at its default, which follows the system font-size setting (accessibility); the SPA's wrapping rows and card tables absorb the narrower effective CSS width.
 - Back gesture walks the page history first (sub-page → main), exiting only when there is nowhere left; the page console mirrors to logcat tag `idnet-ui`.
 
 ## Live events: the JS-bridge transport (SSE-over-interception is dead)

@@ -1,0 +1,148 @@
+/* Shared responsive layer (plan mobile-responsive-web-ui), imported by BOTH SPAs from their entry module BEFORE their own style.css.
+
+   Contract — keep every rule below inside it:
+   - zones: compact  @media (max-width: 599.98px)                        phones, designed for ≥ 400 px
+            medium   @media (min-width: 600px) and (max-width: 1199.98px)  tablets / narrow windows
+            wide     ≥ 1200 px                                             untouched: nothing here applies there
+     touch sizing is orthogonal to the zones: @media (pointer: coarse) only, so mouse users keep today's sizes at every width.
+     Three rules sit outside these blocks: the modal max-height/overflow, which only changes anything when a modal is taller than the viewport,
+     the sr-only .btn-label, invisible at every width until a compact card action row reveals it, and the .page-menu* display:none, which
+     keeps the compact-only ☰ menu out of medium/wide entirely.
+   - selectors: generic elements (header, main, button, input, select, textarea, table/th/td) and the convention classes both apps share
+     (.card, .modal-backdrop, .btns, .single, .header-right, #toasts/.toast, .btn-label, .rt, .page-menu*), plus the known control rows
+     and nav bars named below. Id- or page-specific fixes belong in the app's own style.css, inside its own zone block.
+   - variables: only tokens BOTH apps define in :root (--s*, --fs-*, --r-card, the colour tokens; not the client-only --tx).
+   - cascade: this file loads first, so an app rule of equal specificity wins. A rule here that must override an app BASE rule
+     (e.g. `select { min-width: 220px }`, `.single { padding }`) is lifted with a leading :root (one pseudo-class) — never !important. */
+
+/* ---- page layout ---- */
+@media (max-width: 599.98px) {
+  /* fixed control minimums (client select 220 px) would push the page sideways; a control may shrink to its row */
+  :root select, :root input { min-width: 0; max-width: 100%; }
+  /* rows that hold controls wrap instead of overflowing (most already do — listed anyway so the compact guarantee lives in one place) */
+  .conn-primary, .peer-bar, .capture-bar, .btns, .mesh-url-row, .update-row, .hero-head, .net-head, header, .header-right { flex-wrap: wrap; }
+  header { row-gap: var(--s2); } /* space-between alone leaves wrapped header rows glued together */
+  :root .single, :root main { padding: var(--s3); gap: var(--s3); } /* 18 px page gutters are ~10% of a phone screen */
+}
+@media (min-width: 600px) and (max-width: 1199.98px) {
+  :root th, :root td { padding: var(--s1) var(--s2); } /* tables stay tables, just tighter, so more columns fit before .table-wrap scrolls */
+  :root main { padding: var(--s4); } /* server pages; the client's .single keeps its padding */
+}
+
+/* ---- modals ---- */
+/* all widths: a long form (or an open soft keyboard) must scroll inside the card, not run off-screen; dvh tracks mobile browser bars, vh is the fallback */
+.modal-backdrop > .card { max-height: calc(100vh - 2 * var(--s4)); max-height: calc(100dvh - 2 * var(--s4)); overflow-y: auto; }
+@media (max-width: 599.98px) {
+  /* a full-screen sheet; the gate and restart-overlay cards are not inside .modal-backdrop, so they keep their floating look */
+  :root .modal-backdrop { align-items: stretch; }
+  .modal-backdrop > .card {
+    width: 100%; height: 100%; max-width: none; max-height: none; /* % of the fixed backdrop = exactly the visible viewport, no scrollbar-width overhang */
+    border-radius: 0; border: none; padding: var(--s4) var(--s4) 0; /* no bottom padding: the sticky .btns bar below is the sheet's bottom edge */
+  }
+  /* the actions stay reachable however long the form: pinned to the sheet bottom, full-bleed over the card padding */
+  .modal-backdrop > .card .btns {
+    position: sticky; bottom: 0; z-index: 1; background: var(--panel); border-top: 1px solid var(--line);
+    margin: var(--s4) calc(-1 * var(--s4)) 0; padding: var(--s3) var(--s4);
+  }
+}
+
+/* ---- touch sizing (coarse pointer only) ---- */
+@media (pointer: coarse) {
+  /* ~40 px tap targets; checkboxes/radios keep their glyph size (a min-height would only stretch their line box) */
+  button, button.chip, .subtabs button, #navbar button, .tab-bar .tab, input:not([type="checkbox"], [type="radio"]), select { min-height: 40px; }
+  button.primary, button.big { min-height: 44px; } /* the main action of a page/modal (Connect, Save) */
+  .row-actions button { min-width: 40px; min-height: 40px; } /* icon-only row actions are ~24 px squares on desktop */
+  /* < 16 px makes iOS Safari zoom the page on focus; :root lifts it over the apps' `font: inherit`, .card over the modal textarea's 12 px */
+  :root input:not([type="checkbox"], [type="radio"]), :root select, :root textarea, :root .card textarea { font-size: 16px; }
+  details.hint summary { padding: var(--s3) 0; } /* ~40 px row for a 12 px label; summary stays display:list-item so the marker survives */
+}
+
+/* ---- card tables (table.rt, .btn-label) — plan task 04 ---- */
+/* all widths: an icon button's text twin is for screen readers only (sr-only, not display:none); compact card action rows show it below */
+.btn-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* its button is its containing block: otherwise the label anchors to the page, escapes the .table-wrap scroller of a wide table and
+   gives the whole page a horizontal scrollbar (found by task 08 at 768/1280 px). Relative without offsets moves nothing. */
+:where(button):has(> .btn-label) { position: relative; }
+@media (max-width: 599.98px) {
+  /* markup contract (both SPAs): table.rt + explicit ARIA roles (display:block drops native table semantics), td[data-label] = its column's
+     header text ("" for action/checkbox columns), group/family header rows tr.rt-section. Each row becomes a card of label/value lines. */
+  table.rt thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } /* kept for a11y */
+  /* the apps' `table` base adds a top margin (client) or its own border/background/radius/clip (server) — the cards carry those now */
+  table.rt { display: block; margin-top: var(--s2); border: none; border-radius: 0; background: none; overflow: visible; }
+  table.rt tbody, table.rt tr { display: block; }
+  table.rt tr { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--s2) var(--s3); margin-bottom: var(--s2); }
+  /* label left, value right: flex-end + the label's auto margin (not space-between) keeps a multi-part value — name + badges — packed together */
+  table.rt td {
+    display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: var(--s1) var(--s2);
+    border: none; padding: var(--s1) 0; white-space: normal; overflow-wrap: anywhere; text-align: right;
+  }
+  table.rt td[data-label]:not([data-label=""])::before {
+    content: attr(data-label); margin-right: auto; color: var(--dim); font-size: var(--fs-sm); font-weight: 500;
+    text-transform: uppercase; letter-spacing: .06em; text-align: left;
+  }
+  table.rt td[data-label=""] { justify-content: flex-start; } /* an unlabelled checkbox cell leads its card */
+  table.rt td input[type="checkbox"] { width: auto; } /* the apps' `input { width: 100% }` would stretch it across the card */
+  /* the row's actions: a wrapping, right-aligned bar at the card's bottom where the icons show their .btn-label text */
+  table.rt td.row-actions { justify-content: flex-end; gap: var(--s2); margin-top: var(--s1); padding-top: var(--s2); border-top: 1px solid var(--line); }
+  table.rt td.row-actions:empty { display: none; } /* e.g. a revoked server client has no actions — no dangling divider */
+  table.rt td.row-actions .btn-label { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; }
+  /* group/family header rows: a bold, full-width section heading between the cards, not a card of its own */
+  table.rt tr.rt-section {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s3);
+    background: none; border: none; border-radius: 0; padding: var(--s1) 0; margin: var(--s3) 0 var(--s1); font-weight: 600;
+  }
+  table.rt tr.rt-section:first-child { margin-top: 0; }
+  table.rt tr.rt-section > td { flex: 0 1 auto; min-width: 0; justify-content: flex-start; padding: 0; text-align: left; } /* min-width 0: a wide band (group name + picker + buttons) wraps inside it */
+  table.rt tr.rt-section > td[colspan] { flex-basis: 100%; } /* a spanning header cell (the exit-rule group band) takes the whole line */
+}
+
+/* ---- compact page menu (.page-menu*) — plan task 05 ---- */
+/* all widths: the shared PageMenu (PageMenu.tsx) renders into both headers, but only compact shows it — medium/wide keep their navbars */
+.page-menu-toggle, .page-menu-backdrop, .page-menu-panel { display: none; }
+@media (max-width: 599.98px) {
+  /* the ☰ toggle (which names the current page) replaces the nav bars; the version and "change token" move to the menu footer */
+  :root #navbar, :root .tab-bar, header > h1, header #ver, header #logout { display: none; } /* :root: over the bars' own `display: flex` */
+  /* the header stays reachable while scrolling — under modals (40), toasts (50) and the restart overlay (60); the notch inset is
+     additive (env() is 0 where not provided). :root lifts the padding over each app's base `header { padding }`. */
+  :root header {
+    position: sticky; top: 0; z-index: 30;
+    padding: calc(var(--s2) + env(safe-area-inset-top, 0px)) var(--s3) var(--s2);
+  }
+  .page-menu-toggle {
+    display: inline-flex; align-items: center; gap: var(--s2); min-width: 0;
+    position: relative; z-index: 1; /* painted over the backdrop: a tap on it closes the menu like any other toggle */
+    margin-left: calc(-1 * var(--s2)); padding: var(--s1) var(--s2); border: none; background: transparent;
+    color: var(--text); font-size: var(--fs-lg); font-weight: 600;
+  }
+  .page-menu-toggle .page-menu-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .page-menu-dot { color: var(--warn); }
+  .page-menu-backdrop { display: block; position: fixed; inset: 0; background: var(--backdrop); }
+  /* a full-width sheet hanging from the header's bottom edge: absolute against the sticky header (which IS the positioned ancestor),
+     so it needs no measured header height; its max-height is the rest of the viewport (an abs-pos % height = the header's height) */
+  .page-menu-panel {
+    display: block; position: absolute; top: 100%; left: 0; right: 0; z-index: 1;
+    max-height: calc(100vh - 100%); max-height: calc(100dvh - 100%); overflow-y: auto;
+    background: var(--panel); border-bottom: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0, 0, 0, .25);
+  }
+  .page-menu-panel ul { list-style: none; margin: 0; padding: var(--s1) 0; }
+  /* li button (0,1,2) beats the apps' `button` / `button:hover` base rules */
+  .page-menu-panel li button {
+    display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: 44px;
+    padding: 0 var(--s4); border: none; border-left: 3px solid transparent; border-radius: 0;
+    background: transparent; color: var(--text); font-size: var(--fs-lg); text-align: left;
+  }
+  .page-menu-panel li button:hover { background: var(--panel-2); }
+  .page-menu-panel li button[aria-current="page"] { color: var(--accent); border-left-color: var(--accent); background: var(--panel-2); }
+  .page-menu-footer {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2);
+    padding: var(--s2) var(--s4) var(--s3); border-top: 1px solid var(--line); color: var(--dim); font-size: var(--fs-sm);
+  }
+}
+
+/* ---- toasts in compact (#toasts, .toast) — plan task 06 ---- */
+@media (max-width: 599.98px) {
+  /* a full-width stack above the home indicator instead of a 380 px column hugging the right edge; :root lifts both over each app's
+     base `#toasts { right; bottom }` / `.toast { max-width }`. The client lifts it further while its Connect bar is pinned (its style.css). */
+  :root #toasts { left: var(--s3); right: var(--s3); bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
+  :root .toast { max-width: none; }
+}

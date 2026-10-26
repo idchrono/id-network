@@ -84,30 +84,30 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
           {cumLine}
         </p>
         <TableWrap>
-          <table id="drops" className={drops.length ? undefined : "hidden"}>
-            <thead>
-              <tr>
-                <th>time</th>
-                <th>reason</th>
-                <th>was up</th>
-                <th>down for</th>
-                <th>attempt</th>
+          <table id="drops" className={"rt" + (drops.length ? "" : " hidden")} role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader">time</th>
+                <th role="columnheader">reason</th>
+                <th role="columnheader">was up</th>
+                <th role="columnheader">down for</th>
+                <th role="columnheader">attempt</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {drops
                 .slice(-50)
                 .reverse()
                 .map((x, i) => (
-                  <tr key={i}>
-                    <td className="mono">{fmtTime(x.atUtc)}</td>
-                    <td>
+                  <tr key={i} role="row">
+                    <td role="cell" data-label="time" className="mono">{fmtTime(x.atUtc)}</td>
+                    <td role="cell" data-label="reason">
                       {x.reason}
                       {x.detail ? <span className="dim"> ({x.detail})</span> : null}
                     </td>
-                    <td className="mono">{fmtDur(x.linkUptimeSec)}</td>
-                    <td className="mono">{x.downtimeSec != null ? fmtDur(x.downtimeSec) : "…"}</td>
-                    <td className="mono dim">#{x.reconnectAttempt}</td>
+                    <td role="cell" data-label="was up" className="mono">{fmtDur(x.linkUptimeSec)}</td>
+                    <td role="cell" data-label="down for" className="mono">{x.downtimeSec != null ? fmtDur(x.downtimeSec) : "…"}</td>
+                    <td role="cell" data-label="attempt" className="mono dim">#{x.reconnectAttempt}</td>
                   </tr>
                 ))}
             </tbody>

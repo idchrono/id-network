@@ -1,7 +1,8 @@
 import { useAdmin } from "../store";
 import type { TabId } from "../store";
 
-const TABS: { id: TabId; label: string }[] = [
+// exported: the compact ☰ PageMenu in App.tsx lists the same tabs (plan mobile-responsive-web-ui task 05)
+export const TABS: { id: TabId; label: string }[] = [
     { id: "devices", label: "Devices" },
     { id: "backups", label: "Backups" },
     { id: "downloads", label: "Downloads" },
