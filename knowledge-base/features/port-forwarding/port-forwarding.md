@@ -31,11 +31,8 @@ sources:
     resource: src/IdNet.Client.Core/Cli/PortForwardsCommand.cs
     title: port-forwards list|add|update|remove — edits the shared file, a running instance hot-reloads it
   - id: android
-    resource: src/IdNet.Client.Droid/PortForwardRules.cs
-    title: SharedPreferences store behind the Current accessor + Changed (same Core validation truth)
-  - id: vpn
-    resource: src/IdNet.Client.Droid/IdNetVpnService.cs
-    title: Android relay attach at connect + teardown alongside the tunnel
+    resource: src/IdNet.Client.Droid/AppHost.cs
+    title: Android hosts the shared DesktopApp (files-dir port-forwards.json + SPA Firewall card); legacy prefs migrate once — no Droid-side relay code anymore
   - id: plan
     resource: plans/features/port-forwarding.md
     title: Feature plan (decision record: userspace relay chosen over OS DNAT, mesh-scoped bind, one port per rule)
@@ -48,8 +45,8 @@ target in the host's **own local network**: one rule maps exactly one listen por
 `targetIp:targetPort`. While connected, the client process binds a TCP listener plus a UDP socket **on the node's
 overlay IP** and relays every flow to the target — a laptop on the mesh can reach an office printer, NAS or
 SSH host that sits behind another member, without any firewall hole or NAT rule on the OS. The enforcement
-component (`PortForwarder`) lives in **Core** so desktop clients (via `Engine`) and Android (via `IdNetVpnService`)
-share one implementation; the rules themselves are per-machine client state, exactly like access rules
+component (`PortForwarder`) lives in **Core**, shared by desktop clients and Android alike (both drive it through
+`Engine`); the rules themselves are per-machine client state, exactly like access rules
 ([mesh-access](../../guides/mesh-access.md)).
 
 Managed from the **Firewall** page's third card ("Port forwards" — [desktop-client](../../clients/desktop-client.md))
@@ -189,11 +186,11 @@ without a reconnect.
 - **Web UI**: the Firewall page's third card ("Port forwards") under the access-rules card, table rows
   `listen → target ip:port` with delete, and a `PortForwardModal` mirroring the access-rule modal (three inputs,
   client-side validation mirroring the API's 400 messages exactly).
-- **Android**: enforcement through the shared Core component, **no UI** — the same standing access rules have
-  there. `PortForwardRules` persists the JSON array in SharedPreferences (`port_forwards_json`), sanitizes entries
-  through the same Core validation, exposes `Current` + `Changed`, and `IdNetVpnService` attaches the relay right
-  after the overlay IP is assigned and tears it down alongside the tunnel. Device verification remains
-  deployment-time like the rest of the platform features.
+- **Android**: no dedicated code since plan android-web-ui-parity — the app hosts the shared `DesktopApp`, so rules
+  persist in `port-forwards.json` under the app-private files dir (legacy SharedPreferences migrate once), the SPA's
+  Firewall-page card manages them identically to desktops, and the Engine attaches/tears down the relay with the
+  session. The old `PortForwardRules` prefs store is deleted. Device verification remains deployment-time like the
+  rest of the platform features.
 
 # Tests
 

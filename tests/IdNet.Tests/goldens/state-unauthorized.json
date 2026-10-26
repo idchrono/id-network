@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/api/state",
+  "status": 401,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "error": "unauthorized"
+  }
+}

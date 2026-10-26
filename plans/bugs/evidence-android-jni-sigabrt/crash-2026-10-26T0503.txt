@@ -1,0 +1,33 @@
+--------- beginning of crash
+10-26 05:03:31.371 23425  9765 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 9765 (ThreadPoolForeg), pid 23425 (twork.idnet.app)
+10-26 05:03:31.615 11991 11991 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+10-26 05:03:31.616 11991 11991 F DEBUG   : Build fingerprint: 'samsung/a30sser/a30s:11/RP1A.200720.012/A307FNXXS4CWH2:user/release-keys'
+10-26 05:03:31.616 11991 11991 F DEBUG   : Revision: '3'
+10-26 05:03:31.616 11991 11991 F DEBUG   : ABI: 'arm64'
+10-26 05:03:31.617 11991 11991 F DEBUG   : Timestamp: 2026-10-26 05:03:31+0500
+10-26 05:03:31.618 11991 11991 F DEBUG   : pid: 23425, tid: 9765, name: ThreadPoolForeg  >>> network.idnet.app <<<
+10-26 05:03:31.618 11991 11991 F DEBUG   : uid: 10297
+10-26 05:03:31.618 11991 11991 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+10-26 05:03:31.618 11991 11991 F DEBUG   : Abort message: 'JNI ERROR (app bug): accessed deleted Global 0x95fa'
+10-26 05:03:31.618 11991 11991 F DEBUG   :     x0  0000000000000000  x1  0000000000002625  x2  0000000000000006  x3  0000007dee22d480
+10-26 05:03:31.618 11991 11991 F DEBUG   :     x4  0000007dee22d1ac  x5  0000007dee22d1ac  x6  0000007dee22d1ac  x7  0000000000000000
+10-26 05:03:31.618 11991 11991 F DEBUG   :     x8  00000000000000f0  x9  0ca2f60e5d7e53e2  x10 0000000000000000  x11 ffffffc0fffffbdf
+10-26 05:03:31.618 11991 11991 F DEBUG   :     x12 0000000000000001  x13 0000000000000001  x14 0000000000000009  x15 a49faa6010c68c07
+10-26 05:03:31.618 11991 11991 F DEBUG   :     x16 0000007f07550948  x17 0000007f0752f2d0  x18 0000007ded1ee000  x19 0000000000005b81
+10-26 05:03:31.618 11991 11991 F DEBUG   :     x20 0000000000002625  x21 00000000ffffffff  x22 0000007e047d2800  x23 0000000000000000
+10-26 05:03:31.618 11991 11991 F DEBUG   :     x24 0000007e829f8000  x25 0000007dee230000  x26 0000007f08e7887c  x27 0000007e829fa000
+10-26 05:03:31.618 11991 11991 F DEBUG   :     x28 0000007e829fb000  x29 0000007dee22d500
+10-26 05:03:31.619 11991 11991 F DEBUG   :     lr  0000007f074e2ca4  sp  0000007dee22d460  pc  0000007f074e2cd0  pst 0000000000000000
+10-26 05:03:31.871 11991 11991 F DEBUG   : backtrace:
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #00 pc 0000000000089cd0  /apex/com.android.runtime/lib64/bionic/libc.so (abort+164) (BuildId: 698b6aef520f034a9d40736d477f7a96)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #01 pc 0000000000566728  /apex/com.android.art/lib64/libart.so (art::Runtime::Abort(char const*)+2308) (BuildId: 1f074c499f06d21b85a268cca474631c)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #02 pc 0000000000013978  /system/lib64/libbase.so (android::base::SetAborter(std::__1::function<void (char const*)>&&)::$_3::__invoke(char const*)+76) (BuildId: 7f81cc97d60164bfae3b52a2cd822f20)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #03 pc 0000000000012fa4  /system/lib64/libbase.so (android::base::LogMessage::~LogMessage()+320) (BuildId: 7f81cc97d60164bfae3b52a2cd822f20)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #04 pc 00000000003024b8  /apex/com.android.art/lib64/libart.so (art::IndirectReferenceTable::AbortIfNoCheckJNI(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char> > const&)+224) (BuildId: 1f074c499f06d21b85a268cca474631c)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #05 pc 00000000003950b8  /apex/com.android.art/lib64/libart.so (art::IndirectReferenceTable::GetChecked(void*) const+444) (BuildId: 1f074c499f06d21b85a268cca474631c)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #06 pc 00000000003905e0  /apex/com.android.art/lib64/libart.so (art::JavaVMExt::DecodeGlobal(void*)+24) (BuildId: 1f074c499f06d21b85a268cca474631c)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #07 pc 00000000005bbf18  /apex/com.android.art/lib64/libart.so (art::Thread::DecodeJObject(_jobject*) const+144) (BuildId: 1f074c499f06d21b85a268cca474631c)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #08 pc 000000000055e020  /apex/com.android.art/lib64/libart.so (art::(anonymous namespace)::ArgArray::BuildArgArrayFromJValues(art::ScopedObjectAccessAlreadyRunnable const&, art::ObjPtr<art::mirror::Object>, jvalue const*)+260) (BuildId: 1f074c499f06d21b85a268cca474631c)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #09 pc 000000000055ddac  /apex/com.android.art/lib64/libart.so (art::JValue art::InvokeWithJValues<art::ArtMethod*>(art::ScopedObjectAccessAlreadyRunnable const&, _jobject*, art::ArtMethod*, jvalue const*)+396) (BuildId: 1f074c499f06d21b85a268cca474631c)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #10 pc 00000000003d45ec  /apex/com.android.art/lib64/libart.so (art::JNI<false>::CallStaticIntMethodA(_JNIEnv*, _jclass*, _jmethodID*, jvalue const*)+648) (BuildId: 1f074c499f06d21b85a268cca474631c)
+10-26 05:03:31.871 11991 11991 F DEBUG   :       #11 pc 0000000000007cfc  <anonymous:7f035e7000>

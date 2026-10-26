@@ -1,0 +1,216 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
+
+namespace IdNet.Client.Web.Api;
+
+/// <summary>The OS-neutral routing area of the web API (plan android-web-ui-parity task 03): local-subnet LAN bypass + the machine-wide
+/// DNS egress choice (plan client-dns-modes) + per-domain exit-node rules (plan exit-node-domain-rules), moved verbatim out of
+/// <c>RoutingEndpoints</c>' lambdas — validation order and wording are part of the contract. Purely machine-local settings — they
+/// have no server-side meaning, so (unlike profiles) they are never imported and live in their own store file
+/// (<see cref="RoutingSettings"/>), hot-reloaded into the live session (the DNS choice excepted: it applies at connect).</summary>
+internal static class RoutingApi
+{
+    private sealed record ExitRuleDto(string? Id, string? Pattern, string? Gateway, string? Group);
+
+    /// <summary>A named rule group (plan exit-node-rule-groups): one label + ONE gateway for every member pattern.</summary>
+    private sealed record ExitGroupDto(string? Name, string? Gateway);
+
+    /// <summary>The dry-run body of <c>POST /api/routing/check</c>: an unsaved working set of rules, an optional default
+    /// gateway and an optional test domain. Nothing in it is persisted.</summary>
+    private sealed record CheckDto(List<ExitRuleDto?>? Rules, string? Default, string? Domain);
+
+    /// <summary>The PUT body's slots are all "present sets, absent keeps" — but for the exit block that tri-state is PER KEY: its
+    /// <c>default</c>/rules/<c>groups</c> keys each keep their stored value when absent (a client that predates rule-groups must not wipe
+    /// groups on a plain rules save), and replace/clear it when present. Key PRESENCE only survives in the raw JSON tree — POCO binding
+    /// collapses an absent key and an explicit null alike — so the body is parsed as one here rather than into a DTO.</summary>
+
+    /// <summary>This area's routes in their original registration order.</summary>
+    public static IReadOnlyList<ApiClientRoute> Routes { get; } =
+    [
+        new("GET", "/api/routing", (_, app) => Task.FromResult(ApiResponse.Ok(new
+        {
+            localSubnets = app.Routing.LocalSubnets,
+            advertisedSubnets = app.Routing.AdvertisedSubnets, // plan exit-node-lan-access: the LAN CIDRs this device advertises through its exit node (advertised only while the exit role is active)
+            exitRulesEnabled = app.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
+            observeDns = app.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
+            fullTunnel = app.Routing.FullTunnel, // plan mesh-only-mode: the connect-mode choice — a pre-feature file reads as true (full tunnel, exactly as before)
+            transport = RoutingSettings.TransportName(app.Routing.Transport), // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
+            allowedApps = app.Routing.AllowedApps.Count > 0 ? app.Routing.AllowedApps : null, // plan android-web-ui-parity task 09: per-app VPN allowlist — OMITTED (null) when unset, so desktop and unrestricted files answer byte-for-byte today's shape
+            dnsMode = app.Routing.DnsMode.ToWire(), // plan dns-two-mode-unification: machine-wide DNS egress (direct-doh | system) — a pre-move file reads as system (default)
+            dohProvider = app.Routing.DohProvider,  // preset name or https URL — a pre-move file reads as cloudflare
+            exitNodes = new
+            {
+                @default = app.Routing.DefaultExitNodeId, // 'default' is a C# keyword — the serialized key stays plain
+                groups = app.Routing.ExitGroups.Select(g => new { name = g.Name, gateway = g.Gateway }), // plan exit-node-rule-groups; [] when none
+                rules = app.Routing.ExitRules.Select(r => new { r.Id, pattern = r.Pattern, gateway = r.Gateway, group = r.Group }),
+            },
+        }))),
+
+        new("PUT", "/api/routing", async (req, app) =>
+        {
+            JsonObject body;
+            try { body = await req.BindAsync<JsonObject>() ?? throw new JsonException("body is required"); }
+            catch (Exception e) { return ApiResponse.Err(e.Message, ApiStatus.BadRequest); } // garbage JSON / wrong types — same 400 contract as every other endpoint
+
+            try
+            {
+                // Data-plane transport (plan tcp-data-transport): validated before ANY slot is written — an unknown value is a 400 that saves nothing.
+                string? transport = null;
+                if (body.TryGetPropertyValue("transport", out var tr) && tr is not null)
+                {
+                    transport = tr.GetValue<string>();
+                    if (RoutingSettings.ParseTransport(transport) is null)
+                    {
+                        return ApiResponse.Err($"unknown transport '{transport.Trim()}' — use udp or tcp", ApiStatus.BadRequest);
+                    }
+                }
+
+                // The exit block: per-key tri-state. `default` present-string sets it, present-null/"" clears it, ABSENT keeps the stored pick;
+                // `rules`/`groups` a present array replaces ([] = clear), absent/null keeps — so a pre-groups client's plain rules save cannot wipe groups.
+                var defPresent = false; string? defValue = null; List<ExitNodeRule>? rules = null; List<ExitGroupDto>? groupDtos = null;
+                if (body.TryGetPropertyValue("exitNodes", out var en) && en is JsonObject eno) // absent or explicit-null → no change to the block at all
+                {
+                    if (eno.TryGetPropertyValue("default", out var dn)) { defPresent = true; defValue = dn?.GetValueKind() == JsonValueKind.String ? dn.GetValue<string>() : null; }
+                    if (eno.TryGetPropertyValue("rules", out var rn) && rn is not null) // an element with no group key stays ungrouped, like a file rule without the key
+                    {
+                        rules = rn.Deserialize<List<ExitRuleDto>>(ApiJson.Options)?.Select(r => new ExitNodeRule(r.Id ?? "", r.Pattern ?? "", r.Gateway ?? "", r.Group)).ToList();
+                    }
+
+                    if (eno.TryGetPropertyValue("groups", out var gn) && gn is not null) // present array replaces ([] clears); absent/null keeps stored — the pre-groups client's save path
+                    {
+                        groupDtos = gn.Deserialize<List<ExitGroupDto>>(ApiJson.Options)?.ToList();
+                    }
+                }
+
+                // Advertised LAN subnets (plan exit-node-lan-access): a present array replaces ([] clears), absent/null keeps. It can FAIL validation like the exit block below, so it lands first — a 400 must never leave a partial save.
+                if (body.TryGetPropertyValue("advertisedSubnets", out var asn) && asn is not null)
+                {
+                    if (app.Routing.SetAdvertisedSubnets(asn.Deserialize<List<string>>(ApiJson.Options)) is { } aerr)
+                    {
+                        return ApiResponse.Err(aerr, ApiStatus.BadRequest);
+                    }
+                }
+
+                // The exit block: it can fail validation too (group names/refs, regexes), and a 400 must never leave a partial save.
+                if (defPresent || rules is not null || groupDtos is not null)
+                {
+                    if (app.Routing.MergeExitBlock(defPresent, defValue, rules, groupDtos?.Select(g => new ExitNodeGroup(g.Name ?? "", g.Gateway ?? "")).ToList()) is { } err)
+                    {
+                        return ApiResponse.Err(err, ApiStatus.BadRequest);
+                    }
+                }
+
+                // DNS egress (plan client-dns-modes): present sets, absent keeps — validated like the two blocks above (unknown mode / unresolvable provider = 400, nothing saved).
+                string? dnsMode = null, dohProvider = null;
+                if (body.TryGetPropertyValue("dnsMode", out var dm) && dm is not null)
+                {
+                    dnsMode = dm.GetValue<string>();
+                }
+
+                if (body.TryGetPropertyValue("dohProvider", out var dp) && dp is not null)
+                {
+                    dohProvider = dp.GetValue<string>();
+                }
+
+                if ((dnsMode is not null || dohProvider is not null)
+                    && app.Routing.SetDns(dnsMode, dohProvider) is { } derr)
+                {
+                    return ApiResponse.Err(derr, ApiStatus.BadRequest);
+                }
+
+                // The other four slots: present sets, absent keeps — plain value semantics.
+                if (body.TryGetPropertyValue("localSubnets", out var ls) && ls is not null)
+                {
+                    app.Routing.SetLocalSubnets(ls.Deserialize<List<string>>(ApiJson.Options) ?? []);
+                }
+
+                if (body.TryGetPropertyValue("observeDns", out var od) && od is not null)
+                {
+                    app.Routing.SetObserveDns(od.GetValue<bool>()); // capture flag — independent of everything else; a live session re-applies its DNS plumbing on the policy swap it causes
+                }
+
+                if (body.TryGetPropertyValue("exitRulesEnabled", out var ee) && ee is not null)
+                {
+                    app.Routing.SetExitRoutingEnabled(ee.GetValue<bool>()); // master switch — independent of the block above
+                }
+
+                if (body.TryGetPropertyValue("fullTunnel", out var ft) && ft is not null)
+                {
+                    app.Routing.SetFullTunnel(ft.GetValue<bool>()); // plan mesh-only-mode: no policy re-apply — the value shapes the NEXT connect only (a live session keeps its mode)
+                }
+
+                if (body.TryGetPropertyValue("allowedApps", out var aa) && aa is not null)
+                {
+                    app.Routing.SetAllowedApps(aa.Deserialize<List<string>>(ApiJson.Options)); // plan android-web-ui-parity task 09: present array replaces ([] clears), absent/null keeps; feeds the NEXT connect's VpnService builder on Android — no policy re-apply here
+                }
+
+                if (transport is not null)
+                {
+                    app.Routing.SetTransport(transport); // plan tcp-data-transport: validated above; no policy re-apply — the NEXT connect only (a live session keeps its transport)
+                }
+            }
+            catch (Exception e) { return ApiResponse.Err(e.Message, ApiStatus.BadRequest); }
+
+            return ApiResponse.Ok(new { ok = true });
+        })
+        { ConsumesJson = true },
+
+        // Dry-run check for the rules editor: per-index pattern errors (the SAME validation the save path runs) plus, when a
+        // test domain is given, which rule would win it and the resulting gateway candidates. Nothing is persisted.
+        new("POST", "/api/routing/check", async (req, app) =>
+        {
+            CheckDto body;
+            try { body = await req.BindAsync<CheckDto>() ?? throw new JsonException("body is required"); }
+            catch (Exception e) { return ApiResponse.Err(e.Message, ApiStatus.BadRequest); } // garbage JSON / wrong types — same 400 contract as every other endpoint
+
+            var rules = body.Rules ?? [];
+            var errors = new List<object>();
+            var valid = new List<(int Index, ExitNodeRule Rule)>(); // the rules WITHOUT errors, keeping their request index for reporting
+            for (var i = 0; i < rules.Count; i++)
+            {
+                var pattern = rules[i]?.Pattern ?? "";
+                if (RoutingSettings.ValidatePattern(pattern) is { } err)
+                {
+                    errors.Add(new { index = i, message = err });
+                }
+                else
+                {
+                    valid.Add((i, new ExitNodeRule("", pattern.Trim(), (rules[i]?.Gateway ?? "").Trim())));
+                }
+            }
+
+            var domain = (body.Domain ?? "").Trim();
+            if (domain.Length == 0)
+            {
+                return ApiResponse.Ok(new { errors });
+            }
+
+            var def = (body.Default ?? "").Trim();
+            var policy = new ExitRoutingPolicy(def.Length > 0 ? def : null, valid.Select(v => v.Rule));
+            string[] domains = [domain];
+            int? ruleIndex = null;
+            string? gateway = null;
+            foreach (var (index, rule) in valid) // FirstRuleMatch only yields the gateway — a one-rule policy per rule gives the index with the exact same match semantics
+            {
+                if (new ExitRoutingPolicy(null, [rule]).FirstRuleMatch(domains) is not null)
+                {
+                    ruleIndex = index;
+                    gateway = rule.Gateway.Length > 0 ? rule.Gateway : null;
+                    break;
+                }
+            }
+
+            // A JsonObject keeps explicit nulls (the POCO contract would omit them) — ruleIndex/gateway are documented as int|null / string|null.
+            var match = new JsonObject
+            {
+                ["ruleIndex"] = ruleIndex,
+                ["gateway"] = gateway,
+                ["candidates"] = new JsonArray([.. policy.Candidates(domains).Select(c => (JsonNode?)JsonValue.Create(c))]),
+            };
+            return ApiResponse.Ok(new { errors, match });
+        })
+        { ConsumesJson = true },
+    ];
+}

@@ -12,21 +12,25 @@ namespace IdNet.Client.Droid;
 public static class ApkInstaller
 {
     /// <summary>Starts installing <paramref name="apkPath"/>. Without the per-app "Install unknown apps" grant the session would be refused, so the
-    /// settings page for exactly that toggle opens instead and the UI shows how to continue. The copy into the session runs off the UI thread.</summary>
-    public static void Install(Activity activity, string apkPath)
+    /// settings page for exactly that toggle opens instead and the UI shows how to continue. The copy into the session runs off the UI thread.
+    /// Takes any <see cref="Context"/> (plan android-web-ui-parity task 09: the SPA's Update press answers on the WebView interceptor
+    /// thread against whatever shell context stands; a bare application context needs NEW_TASK to open the settings page).</summary>
+    public static void Install(Context context, string apkPath)
     {
-        if (!activity.PackageManager!.CanRequestPackageInstalls())
+        var pm = context.PackageManager!;
+        if (!pm.CanRequestPackageInstalls())
         {
             UpdateFlow.ReportInstall("allow \"Install unknown apps\" for idnet in the settings page that just opened, then tap Retry");
-            var settings = new Intent(Android.Provider.Settings.ActionManageUnknownAppSources, Android.Net.Uri.Parse($"package:{activity.PackageName}"));
-            activity.StartActivity(settings);
+            var settings = new Intent(Android.Provider.Settings.ActionManageUnknownAppSources, Android.Net.Uri.Parse($"package:{context.PackageName}"));
+            if (context is not Activity) settings.AddFlags(ActivityFlags.NewTask); // no activity to host it — launch as its own task
+            context.StartActivity(settings);
             return;
         }
 
-        var context = activity.ApplicationContext!;
+        var appContext = context.ApplicationContext!;
         _ = Task.Run(() =>
         {
-            var installer = context.PackageManager!.PackageInstaller;
+            var installer = appContext.PackageManager!.PackageInstaller;
             int sessionId = -1;
             try
             {
@@ -43,8 +47,8 @@ public static class ApkInstaller
                 }
 
                 // Explicit component + FLAG_MUTABLE: the installer fills the status extras into this intent, and Android 14 forbids mutable implicit ones.
-                var result = new Intent(context, typeof(InstallResultReceiver));
-                var pending = PendingIntent.GetBroadcast(context, sessionId, result, PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Mutable)!;
+                var result = new Intent(appContext, typeof(InstallResultReceiver));
+                var pending = PendingIntent.GetBroadcast(appContext, sessionId, result, PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Mutable)!;
                 session.Commit(pending.IntentSender);
                 AppLog.Info($"update: install session {sessionId} committed for {Path.GetFileName(apkPath)} — waiting for the system");
                 UpdateFlow.ReportInstall(null);

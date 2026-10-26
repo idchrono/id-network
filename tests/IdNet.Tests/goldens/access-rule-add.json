@@ -1,0 +1,19 @@
+{
+  "method": "POST",
+  "path": "/api/access-rules",
+  "status": 201,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "rule": {
+      "id": "@id@",
+      "nodeId": "aabbcc",
+      "action": "block",
+      "ports": [
+        {
+          "start": 80,
+          "end": 90
+        }
+      ]
+    }
+  }
+}

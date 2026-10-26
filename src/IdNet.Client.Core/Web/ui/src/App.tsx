@@ -23,6 +23,7 @@ import ReconnectBanner from "./components/ReconnectBanner";
 import RestartOverlay from "./components/RestartOverlay";
 import UnsavedDot from "./components/UnsavedDot";
 import { runReconnect } from "./reconnect";
+import { isNativeMode, openEventStream } from "./transport";
 import { StoreContext, TOKEN_KEY, createStore, initStore, logsSubFromHash, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
 import type {
   AccessRule,
@@ -57,7 +58,8 @@ export default function App() {
     (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, logsSub: x.logsSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion }),
     shallowEqual,
   );
-  const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments
+  const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments (stays null in native mode → no header is ever sent)
+  const native = isNativeMode(); // Android WebView shell: gate bypassed at store init, events over the JS bridge (transport.ts)
 
   const { toasts, toast, dismiss: dismissToast } = useToasts(); // toast is stable — sticky errors + dedup live in the hook
 
@@ -103,6 +105,7 @@ export default function App() {
           dohProvider: data.dohProvider || "cloudflare",
           fullTunnel: data.fullTunnel !== false, // plan mesh-only-mode: missing key (pre-feature file) reads as ON — exactly the historical behavior
           transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: missing key / unknown value reads as udp, like routing.json itself
+          allowedApps: data.allowedApps || [], // plan android-web-ui-parity task 09: omitted key (desktop, unrestricted) reads as no restriction
           exitDefault: (data.exitNodes && data.exitNodes.default) || "",
           exitGroups: canon.groups,
           exitRules: canon.rules,
@@ -315,6 +318,25 @@ export default function App() {
 
   // ---- token gate flow (app.js's enter/logout) --------------------------------------------------
 
+  // Pull everything a signed-in session needs. Shared by enter() (desktop, after the token check) and the native
+  // shell's auto-pass at mount — there is no token round-trip on Android, only this data load.
+  const bootstrapSession = useCallback(async () => {
+    const st = await api<StateFrame>("/api/state");
+    d({ type: "state-frame", st });
+    await refreshProfiles();
+    d({ type: "auth-ok" }); // (re)entry keeps the current tab
+    void api<{ lines?: string }>("/api/logs")
+      .then((dd) => d({ type: "logs-set", text: dd.lines || "" }))
+      .catch(() => {});
+    void api<StatsFrame>("/api/stats")
+      .then((dd) => d({ type: "stats", stats: dd }))
+      .catch(() => {});
+    void refreshRoutingSettings();
+    void refreshAccessRules();
+    void refreshPortForwards();
+    // the access-rules poll + SSE start in their effects keyed on authed
+  }, [api, d, refreshProfiles, refreshRoutingSettings, refreshAccessRules, refreshPortForwards]);
+
   const enter = useCallback(
     async (token: string) => {
       localStorage.setItem(TOKEN_KEY, token);
@@ -322,27 +344,14 @@ export default function App() {
       d({ type: "set-token", token });
       history.replaceState(null, "", location.pathname + location.hash); // the ?token= query param is single-use — don't leave it in the URL bar (the #/tab stays)
       try {
-        const st = await api<StateFrame>("/api/state");
-        d({ type: "state-frame", st });
-        await refreshProfiles();
-        d({ type: "auth-ok" }); // (re)entry keeps the current tab
-        void api<{ lines?: string }>("/api/logs")
-          .then((dd) => d({ type: "logs-set", text: dd.lines || "" }))
-          .catch(() => {});
-        void api<StatsFrame>("/api/stats")
-          .then((dd) => d({ type: "stats", stats: dd }))
-          .catch(() => {});
-        void refreshRoutingSettings();
-        void refreshAccessRules();
-        void refreshPortForwards();
-        // the access-rules poll + SSE start in their effects keyed on authed
+        await bootstrapSession();
       } catch (e) {
         localStorage.removeItem(TOKEN_KEY);
         tokenRef.current = null;
         d({ type: "auth-fail", message: (e as Error)?.message || "cannot reach the client" });
       }
     },
-    [api, d, refreshProfiles, refreshRoutingSettings, refreshAccessRules, refreshPortForwards],
+    [bootstrapSession, d],
   );
 
   const logout = useCallback(() => {
@@ -359,11 +368,36 @@ export default function App() {
     [d, enter],
   );
 
-  // A token from the ?token= param or localStorage signs in on load, like app.js's last two lines.
+  // A token from the ?token= param or localStorage signs in on load, like app.js's last two lines. In native mode there
+  // is no token at all: authed starts true (store init) and this same hook loads the session data; a failure means the
+  // in-process host itself is broken, so it surfaces as an auth-fail message instead of a retry loop.
   useEffect(() => {
-    if (tokenRef.current) void enter(tokenRef.current);
+    if (isNativeMode()) void bootstrapSession().catch((e) => d({ type: "auth-fail", message: (e as Error)?.message || "cannot reach the client" }));
+    else if (tokenRef.current) void enter(tokenRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Toasts the shell hands over from OUTSIDE the page load: the document-start __IDNET_STARTUP_TOAST__ var on cold
+  // starts (JoinActivity deep link), and "idnet-shell-message" DOM events when a live shell instance is re-entered.
+  // The event detail is a plain string or { message, refreshProfiles } — importing through a deep link while the app
+  // runs changes profiles.json natively, so the page must refetch what its own thunks own.
+  useEffect(() => {
+    const w = window as unknown as { __IDNET_STARTUP_TOAST__?: string };
+    const msg = w.__IDNET_STARTUP_TOAST__;
+    if (msg) {
+      delete w.__IDNET_STARTUP_TOAST__;
+      console.log("idnet-native startup toast consumed at mount"); // the shell's console mirror is the device evidence channel
+      toast(msg);
+    }
+    const onShellMessage = (e: Event) => {
+      const d = (e as CustomEvent<unknown>).detail as string | { message?: string; refreshProfiles?: boolean } | undefined;
+      const text = typeof d === "string" ? d : d?.message;
+      if (text) toast(text);
+      if (typeof d === "object" && d?.refreshProfiles) void refreshProfiles().catch(() => {});
+    };
+    window.addEventListener("idnet-shell-message", onShellMessage);
+    return () => window.removeEventListener("idnet-shell-message", onShellMessage);
+  }, [toast, refreshProfiles]);
 
   // ---- tab (+ Routing sub-tab) <-> location.hash ---------------------------------------------------
   // A tab switch writes "#/<page>" (or "#/routing/<sub>") as a new history entry, so Back returns to the previous view;
@@ -387,9 +421,11 @@ export default function App() {
   }, [d]);
 
   // ---- SSE (app.js's connectSse; EventSource's native auto-reconnect IS the retry logic) --------
+  // openEventStream picks the transport by environment: real EventSource on desktop (untouched behavior), the JS bridge
+  // in the native shell where intercepted streams cannot deliver frames incrementally (transport.ts + task-04 findings).
   useEffect(() => {
     if (!s.authed) return;
-    const es = new EventSource("/api/events?token=" + encodeURIComponent(tokenRef.current || ""));
+    const es = openEventStream(isNativeMode() ? "/api/events" : "/api/events?token=" + encodeURIComponent(tokenRef.current || ""));
     es.addEventListener("state", (e) => {
       d({ type: "state-frame", st: JSON.parse((e as MessageEvent).data) });
       api<StatsFrame>("/api/stats")
@@ -496,9 +532,11 @@ export default function App() {
                   <span id="ver" className="dim">
                     {"v" + (s.appVersion || "?") + (s.serverVersion ? " · server v" + s.serverVersion : "")}
                   </span>
-                  <button id="logout" className="ghost" title="forget the token and sign in again" onClick={logout}>
-                    change token
-                  </button>
+                  {!native && (
+                    <button id="logout" className="ghost" title="forget the token and sign in again" onClick={logout}>
+                      change token
+                    </button>
+                  )}
                 </div>
               </header>
 

@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/api/logs?q=%5B&re=1",
+  "status": 400,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "error": "bad 'q' — invalid regular expression"
+  }
+}

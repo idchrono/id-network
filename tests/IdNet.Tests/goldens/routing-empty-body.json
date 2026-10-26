@@ -1,0 +1,9 @@
+{
+  "method": "PUT",
+  "path": "/api/routing",
+  "status": 400,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "error": "The input does not contain any JSON tokens. Expected the input to start with a valid JSON token, when isFinalBlock is true. Path: $ | LineNumber: 0 | BytePositionInLine: 0."
+  }
+}

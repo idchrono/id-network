@@ -1,0 +1,20 @@
+{
+  "method": "POST",
+  "path": "/api/import",
+  "status": 201,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "profile": {
+      "id": "@id@",
+      "name": "office-pc",
+      "host": "192.0.2.50",
+      "tcpPort": 7443,
+      "udpPort": 7443,
+      "pskHex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "nodeKeyHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "clientId": "c-1",
+      "network": "work",
+      "deviceName": "office-pc"
+    }
+  }
+}

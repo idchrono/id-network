@@ -111,7 +111,7 @@ Consequences worth knowing:
 | Platform | Where rules live | Hot reload |
 | --- | --- | --- |
 | Desktop, Linux + macOS (web UI / CLI) | `~/.config/idnet/access-rules.json` (mode 600 on POSIX; atomic tmp+move writes) | A `FileSystemWatcher` re-reads the file ~150 ms after any external change — so `idnet-client-linux access-rules add …` (or `idnet-client-mac access-rules add …`) from a second terminal applies to the running instance immediately. Memory is authoritative: a corrupt/partial read keeps the last good list. |
-| Android | The app's SharedPreferences (`access_rules_json`) via `PeerAccessRules`; one process-wide `PeerAccessPolicy` shared by every hop of a chain | Immediate — the toggle writes prefs and swaps the policy in place; no reconnect. |
+| Android | The shared `access-rules.json` under the app-private files dir (`DesktopApp.AccessRules`, plan android-web-ui-parity — legacy SharedPreferences migrated once); the SPA Firewall page edits it over `/api/*` exactly like desktops | Immediate — the store watcher + API swap the policy in place; no reconnect. |
 
 The CLI's `peers` command talks to the running instance over HTTP (it needs its web token); `access-rules list|add|remove`
 edits the JSON file directly, which is why it works even when you want a rule applied *before* starting the client.

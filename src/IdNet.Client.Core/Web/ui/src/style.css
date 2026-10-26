@@ -124,6 +124,7 @@ header {
 .conn-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; } /* still used by the Exit Node panel */
 .conn-primary { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); } /* THE primary action row: profile picker + big Connect toggle (sticky target) */
 .conn-settings { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s3); } /* machine-wide settings as stacked lines, below the primary row */
+.apps-list { max-height: 340px; overflow-y: auto; } /* per-app allowlist picker (plan android-web-ui-parity task 09): a launcher list can be long — scroll inside the card instead of stretching the page */
 .conn-setting { display: flex; align-items: center; gap: var(--s2); width: max-content; } /* one labelled setting line: control + text + ApplyBadge */
 .checkline { display: flex; align-items: center; gap: 7px; margin: 4px 0 10px; }
 #summary { margin: 2px 0; font-size: 12.5px; }

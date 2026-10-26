@@ -9,7 +9,11 @@ export default tseslint.config(
   {
     files: ["**/*.{ts,tsx}"],
     plugins: { "react-hooks": reactHooks },
-    rules: reactHooks.configs.recommended.rules,
+    rules: {
+      ...reactHooks.configs.recommended.rules,
+      // `_`-prefixed parameters are the house style for "intentionally unused" (mock signatures) — don't fight it.
+      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
+    },
     linterOptions: { reportUnusedDisableDirectives: "error" }, // an eslint-disable whose rule doesn't fire there fails lint
   },
 );

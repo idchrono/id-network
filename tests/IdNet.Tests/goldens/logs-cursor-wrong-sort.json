@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/api/logs?cursor=eA&sort=oldest",
+  "status": 400,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "error": "bad 'cursor' — only valid with sort=newest"
+  }
+}

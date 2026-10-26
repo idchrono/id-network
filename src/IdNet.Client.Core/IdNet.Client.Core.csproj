@@ -6,12 +6,39 @@
           system DNS redirect) lives behind Platform/IClientPlatform, which each platform project
          implements. Base namespace IdNet.Client with a sub-namespace per area folder (App/, Tunnel/, Storage/,
          Rules/, Cli/, Web/) — same convention as IdNet.Core and IdNet.Server; the few process-wide utilities
-         (AppLog, DeepLink, InstanceSocket) stay at the root in IdNet.Client. -->
+         (AppLog, DeepLink, InstanceSocket) stay at the root in IdNet.Client.
+         Multi-targets net10.0-android so the Droid app can consume Engine + storage + DesktopApp without any HTTP
+         server (plan android-web-ui-parity task 01): the whole Kestrel surface is compiled out of the android target
+         (explicit per-file Compile Remove below), everything else builds unchanged for both TFMs. -->
+    <!-- Directory.Build.props assigns every project a single net10.0 TargetFramework; clear it here — while a
+         TargetFramework is set the SDK ignores TargetFrameworks entirely — so plain `dotnet build` cross-targets both
+         TFMs below. Inner builds (-f …, or via ProjectReference) still receive their TFM as a global property. -->
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks>net10.0;net10.0-android</TargetFrameworks>
     <RootNamespace>IdNet.Client</RootNamespace>
+    <!-- The .NET-for-Android workload always passes /doc on this TFM (Xamarin.Android.Bindings.Core.targets forces
+         DocumentationFile even when GenerateDocumentationFile=false), which surfaces pre-existing `<foo>`-style markup
+         inside prose doc comments as CS1570/CS1574. Those warnings are desktop-invisible noise here, not android issues. -->
+    <NoWarn Condition="'$(TargetFramework)' == 'net10.0-android'">$(NoWarn);CS1570;CS1574</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Local web control plane: minimal ASP.NET Core hosted by the platform binary (same pattern as IdNet.Server). -->
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <!-- Local web control plane: minimal ASP.NET Core hosted by the platform binary (same pattern as IdNet.Server).
+         The android target has no ASP.NET runtime and must never listen on a socket — its UI arrives through an
+         intercepted WebView instead (plan android-web-ui-parity), so the framework reference stays desktop-only. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" Condition="'$(TargetFramework)' != 'net10.0-android'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-android'">
+    <!-- Plan android-web-ui-parity tasks 01–03: every file referencing ASP.NET types, listed explicitly per file (not a folder wildcard)
+         so a new Web/ file fails the android build loudly until it is classified here or made AspNetFree. Task 02 moved the handler layer
+         (Web\Api\**) in; task 03 finished the job — what remains excluded is ONLY the Kestrel adapters/mapper, the embedded-UI static
+         server, the hand-mapped SSE endpoint and the host that starts them all. App/ClientHost.cs is included because it starts
+         ClientWebServer; the Droid shell hosts DesktopApp directly instead. -->
+    <Compile Remove="Web\ApiResults.cs" />
+    <Compile Remove="Web\AspNetApiAdapter.cs" />
+    <Compile Remove="Web\ClientWebServer.cs" />
+    <Compile Remove="Web\EmbeddedUi.cs" />
+    <Compile Remove="Web\EventsEndpoint.cs" />
+    <Compile Remove="App\ClientHost.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\IdNet.Core\IdNet.Core.csproj" />

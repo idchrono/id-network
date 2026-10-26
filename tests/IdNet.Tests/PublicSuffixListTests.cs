@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using IdNet.Client.Tunnel;
 using IdNet.Client.Web;
+using IdNet.Client.Web.Api;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -101,7 +102,7 @@ public class CapturedDomainsProjectionTests
     public void Items_Carry_Domain_Group_And_Group_Pattern_From_The_Shared_Generator()
     {
         var t = new DateTime(2026, 10, 6, 12, 0, 0, DateTimeKind.Utc);
-        var items = DomainsEndpoints.Project(
+        var items = DomainsApi.Project(
         [
             new IpDomainMap.CapturedDomain("api.example.co.uk", 1, t, t.AddSeconds(3)),
             new IpDomainMap.CapturedDomain("mail.google.com", 4, t, t.AddSeconds(2)),
@@ -129,7 +130,7 @@ public class CapturedDomainsProjectionTests
     [Fact]
     public void Wire_Shape_Is_CamelCase_With_Both_New_Fields()
     {
-        var item = DomainsEndpoints.Project([new IpDomainMap.CapturedDomain("mail.google.com", 1, DateTime.UtcNow, DateTime.UtcNow)]).Single();
+        var item = DomainsApi.Project([new IpDomainMap.CapturedDomain("mail.google.com", 1, DateTime.UtcNow, DateTime.UtcNow)]).Single();
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(item, ApiResults.Json)); // the exact options the endpoint writes with
         var root = doc.RootElement;
         Assert.Equal("mail.google.com", root.GetProperty("domain").GetString());

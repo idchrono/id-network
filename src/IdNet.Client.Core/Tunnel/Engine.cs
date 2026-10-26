@@ -581,6 +581,10 @@ public sealed class Engine
             }
         }
 
+        // One-shot platforms (Android) need the whole session shape BEFORE the TUN exists — VpnService.Builder bakes
+        // address/routes/DNS at Establish and ConfigureInterface lands too late. Default no-op on every desktop.
+        _platform.AnnounceConnect(p);
+
         ITun tun;
         try { tun = _platform.CreateTun(); }
         catch (Exception ex) { return $"cannot create TUN device: {ex.Message}"; }
@@ -613,6 +617,7 @@ public sealed class Engine
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
                 Access: Access, // per-peer access rules (plan mesh-inter-device-access); null = allow all
+                ProtectSocket: _platform.SocketProtector, // Android: VpnService.protect keeps idnet's own sockets out of its VPN route; null everywhere else (identical to the pre-platform-hook behavior)
                 GatewayCandidatesFor: candidatesFor, // per-domain exit routing; null = no opinion
                 RuleGatewaysFor: ruleGatewaysFor, // matched rules beat the selection; null = legacy pick order
                 Transport: p.Transport)); // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
@@ -691,6 +696,19 @@ public sealed class Engine
 
     /// <summary>Leave the mesh (graceful: cancels the session, tears down full-tunnel routing, closes TUN/node).
     /// Resolves once teardown completes; safe to call when idle.</summary>
+    /// <summary>Drop the live session's control socket NOW so Core's supervisor reconnects immediately — used by hosts whose
+    /// network changed underneath us (Android Wi-Fi↔LTE handover) instead of waiting out the 60 s dead-link deadline. No-op while idle.</summary>
+    public void ForceReconnect()
+    {
+        var node = _session?.Node;
+        if (node is null)
+        {
+            return;
+        }
+
+        node.ForceReconnect();
+    }
+
     public async Task DisconnectAsync()
     {
         DisarmReconnectLoop("user disconnect"); // no reconnect loop survives an intentional disconnect — silent, no further attempts

@@ -46,11 +46,11 @@ sources:
     resource: src/IdNet.Core/Dns/TunDnsResponder.cs
     title: TunDnsResponder/TunIp — Android's in-tunnel DNS responder (zone from the peer list, protected DoH, no UDP fallback)
   - id: droid
-    resource: src/IdNet.Client.Droid/ProfileStore.cs
-    title: Android ConnectionSettings.DnsMode / DohProvider (EffectiveDnsMode, SafeDohProvider)
-  - id: droidsvc
-    resource: src/IdNet.Client.Droid/IdNetVpnService.cs
-    title: AddDnsServer(127.0.0.1) + responder wiring; provider pre-resolved before Establish()
+    resource: src/IdNet.Client.Droid/AndroidPlatform.cs
+    title: Android DNS baking at Establish — loopback ladder + TunDnsResponder(carrierAddress:) for loopback-rejecting devices
+  - id: migration
+    resource: src/IdNet.Client.Droid/LegacySettingsMigration.cs
+    title: Legacy ConnectionSettings.DnsMode / DohProvider migrate into routing.json once (unknown modes read as system)
   - id: tests
     resource: tests/IdNet.Tests/ClientDnsModesTests.cs
     title: Pinning, no-fallback, provider routes, exclusion, engine mode matrix, degrade-to-system (settings store covered by RoutingSettingsTests)
@@ -75,8 +75,8 @@ itself: zone-only resolver, no redirection — the stored mode is ignored. A **m
 ([mesh-only mode](../exit-routing/mesh-only-mode.md) — the Connection page's "Full tunnel" checkbox off) forces the
 exact same shape regardless of the stored mode: effective `system` (reported as such by `DnsStatus.DnsMode`), no
 provider pre-resolution or pin at connect, no re-pin loop, zone-only resolver, no redirection. No protocol or server
-changes — the choice is purely client-side machine state. Android carries the same two modes in its global connection
-settings ([Android client](../../clients/android-client.md#connection-settings-global-not-per-profile)), answered by
+changes — the choice is purely client-side machine state. Android carries the same two modes in its `routing.json`
+settings ([Android client](../../clients/android-client.md#dns-two-modes-direct-doh-system)), answered by
 the in-tunnel [TunDnsResponder](#android-the-same-two-modes-through-tundnsresponder) in `direct-doh` mode.
 
 **Removed modes.** The former `tunnel-doh` (DoH through the tunnel) and `gateway` (system DNS steered to a
@@ -164,16 +164,21 @@ removed name reads as `system` (the tolerant parse) and is rewritten on the next
 Android has no desktop-style redirect — its `direct-doh` is answered inside the tunnel
 ([Android client](../../clients/android-client.md)):
 
-- The per-device choice lives in the global connection settings (`ConnectionSettings.DnsMode` = `"direct-doh"` |
-  `"system"`, default `system`; a stored `"gateway"` or anything else reads as `system`), with a per-device DoH provider
-  (`ConnectionSettings.DohProvider`, the same preset table).
+- The per-device choice lives in `routing.json` (`dnsMode` = `"direct-doh"` | `"system"`, default `system`; a stored
+  `"gateway"` or anything else reads as `system`), with a DoH provider slot (`dohProvider`, the same preset table) —
+  edited on the SPA DNS page like desktops; the legacy Android connection-settings keys migrate into these once.
 - `direct-doh`: the provider host is **pre-resolved over the ordinary network before `Establish()`** (the VPN is not up
-  yet), `builder.AddDnsServer("127.0.0.1")` points the phone's resolver at the tunnel, and a `TunDnsResponder`
+  yet), the phone's resolver is pointed INTO the tunnel and a `TunDnsResponder`
   (`src/IdNet.Core/Dns/TunDnsResponder.cs`, with the `TunIp` IPv4/UDP codec) consumes the device's DNS packets off the
   tunnel fd: `<device>.<network>.idnet` from the live member directory, the pinned provider host from the
   pre-resolved cache (recursion guard), and foreign names over `DohClient` on **protected sockets**
   (`VpnService.protect` — direct egress outside the VPN). **No plain-UDP fallback** — a DoH failure answers SERVFAIL,
   the same posture as the desktop resolver.
+- **The carrier ladder**: rung 1 is the canonical `AddDnsServer("127.0.0.1")`; some devices (proven on Samsung One UI)
+  reject loopback VPN DNS servers outright from `VpnService.check`, so the platform falls back to carrying the resolver
+  on an UNOWNED address inside the overlay subnet (queries then arrive as ordinary routed packets; our own interface IP
+  would be delivered in-kernel and never reach the fd). Core supports this via `TunIp.TryParseDnsQuery(…, alsoAcceptDestination)`
+  + `TunDnsResponder(carrierAddress:)` — claim queries aimed at the carrier and reply FROM that exact address.
 - `system`: no `AddDnsServer`, no responder — the phone's resolvers stay exactly as they are and their :53 rides the
   tunnel as ordinary traffic.
 - Android never steers: the former `SteerDns` option and the :53 steering rule are gone from Core.

@@ -6,6 +6,7 @@
 // ./connection subscribes to its own store slices; the page owns only which modal is open.
 import { useState } from "react";
 import type { Profile } from "../types";
+import AppsCard from "./connection/AppsCard";
 import ConnectBar from "./connection/ConnectBar";
 import ConnectionCard from "./connection/ConnectionCard";
 import ExitNodePanel from "./connection/ExitNodePanel";
@@ -29,6 +30,9 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
       </section>
 
       <ExitNodePanel />
+
+      {/* android-only per-app allowlist (renders nothing + fetches nothing elsewhere) — plan android-web-ui-parity task 09 */}
+      <AppsCard />
 
       {modal?.kind === "profile" && <ProfileModal existing={modal.profile} onClose={() => setModal(null)} />}
       {modal?.kind === "import" && <ImportModal onClose={() => setModal(null)} />}

@@ -1,0 +1,10 @@
+10-26 13:21:53.058  6855  6855 F DEBUG   : uid: 10298
+10-26 13:21:53.058  6855  6855 F DEBUG   : signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------
+10-26 13:21:53.058  6855  6855 F DEBUG   : Abort message: 'JNI DETECTED ERROR IN APPLICATION: use of deleted global reference 0x3ce6
+10-26 13:21:53.058  6855  6855 F DEBUG   :     from android.webkit.WebResourceResponse network.idnet.app.MainActivity_Interceptor.n_shouldInterceptRequest(android.webkit.WebView, android.webkit.WebResourceRequest)'
+10-26 13:21:53.058  6855  6855 F DEBUG   :     x0  0000000000000000  x1  0000000000002043  x2  0000000000000006  x3  0000007ddd6afd00
+10-26 13:21:53.058  6855  6855 F DEBUG   :     x4  0000007f0a904000  x5  0000007f0a904000  x6  0000007f0a904000  x7  00000000016cc7f4
+context: 13:21:53 local, pid 2745 (debuggable current-tree build v1.0.0 == sources of artifacts/idnet-android.apk), during Routing-page focus-walk shortly after pressing a card 'save'; VPN session was ACTIVE (tcp transport). Process died, tunnel went down with it.
+matches plan §Follow-up defect (task 10): stale/deleted Global reached from WebView interceptor path under UI churn — SECOND independent reproduction family (previous ones were display-config changes); tombstone excerpt here + full crash buffer in verify-jni-crash-full.txt
+
+REPRO #2 @13:40:58 (pid 20293): identical abort 'JNI DETECTED ERROR IN APPLICATION: use of deleted global reference' from MainActivity_Interceptor.n_shouldInterceptRequest — this time NO VPN session active (tunnel had already died with repro #1) and trigger was plain uiautomator-dump/tap/keyevent driving of the foreground WebView. Refines task-10 finding: not limited to display-config changes nor to active sessions; frequent accessibility-driven UI churn is sufficient.

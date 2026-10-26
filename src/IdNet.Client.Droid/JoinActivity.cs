@@ -37,20 +37,21 @@ public sealed class JoinActivity : Activity
         var url = ConfigUrlFrom(Intent?.Data);
         if (url is null) { FinishWithError("no join link in the incoming intent — open it from the server web ui"); return; }
 
-        // The fetch (and the hostname resolution inside the import) are network-bound: keep the UI thread free.
+        // The fetch is network-bound: keep the UI thread free. Import goes through DesktopApp now (task 07): profiles are
+        // the shared JSON store after migration, and Engine resolves a hostname server at connect time — the old import-time
+        // A-record fix exists because the pre-Engine phone dialed IPv4 literals only.
         _ = Task.Run(async () =>
         {
             try
             {
-                var cfg = await ClientConfig.FetchAsync(url); // throws with the readable reason (expired/used/offline)
+                var app = AppHost.Init(this);
+                var profile = await app.ImportFromUrlAsync(url); // burns the one-time token; re-import of the same device updates in place and activates it
                 RunOnUiThread(() =>
                 {
-                    var (profiles, _) = ProfileStore.Load(this);
-                    var imp = ProfileImport.FromConfig(this, profiles, cfg); // persists it as the active profile
-                    if (imp.Error is not null) { FinishWithError(imp.Error); return; }
-                    Toast.MakeText(this, $"profile '{imp.Profile!.Name}' imported — press Connect", ToastLength.Long)?.Show();
-                    AppLog.Info($"deep link: imported '{imp.Profile!.Name}'");
-                    FinishWithMain();
+                    AppLog.Info($"deep link: imported '{profile.Name}'");
+                    // The shell IS the main screen now — land there on Connection with the success shown by the SPA itself
+                    // (a native Toast would sit over a freshly loading WebView and could be missed mid-load).
+                    FinishWithMain(toast: $"profile '{profile.Name}' imported — press Connect");
                 });
             }
             catch (Exception ex)
@@ -69,9 +70,11 @@ public sealed class JoinActivity : Activity
         return null;
     }
 
-    private void FinishWithMain()
+    private void FinishWithMain(string? toast = null)
     {
-        StartActivity(new Intent(this, typeof(MainActivity))); // OnResume there reloads the profile list
+        var intent = new Intent(this, typeof(MainActivity)); // fresh shell instance → loads the SPA at #/connection (the store default)
+        if (toast is not null) intent.PutExtra(MainActivity.ExtraStartupToast, toast); // injected into the page's document-start script
+        StartActivity(intent);
         Finish();
     }
 

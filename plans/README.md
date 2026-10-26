@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Android client: embed the shared web UI, unify on IdNet.Client.Core](features/android-web-ui-parity.md) | Replace the Droid native screens with the same React SPA over an OS-neutral endpoint layer and WebView request interception (no HTTP server), moving Android onto Engine + shared storage. | Implemented & uncommitted — all ACs device-proven incl. verification pass; ⚠ SHIPPING BLOCKER tracked as bug plan [android-webview-interceptor-jni-sigabrt](bugs/android-webview-interceptor-jni-sigabrt.md) — fix before release |
 
 ## Tasks
 
@@ -23,7 +23,9 @@ _None open._
 
 ## Bugs
 
-_None open._
+| Item | Description | Blockers |
+|------|-------------|----------|
+| [Android: JNI SIGABRT in WebView request interceptor](bugs/android-webview-interceptor-jni-sigabrt.md) | Native abort from stale/deleted JNI Global in `MainActivity_Interceptor.n_shouldInterceptRequest`; kills the shell and its tunnel; reproduced ×4 incl. idle plain-UI churn. | **Shipping blocker** for the Android release; upstream Mono-bridge corroboration not yet confirmed (search tooling blocked this session) |
 
 ## Archive
 

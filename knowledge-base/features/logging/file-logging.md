@@ -205,11 +205,14 @@ To debug one node later, start it with `--log-level debug` (or `IDNET_LOG_LEVEL=
 
 ## Android (`src/IdNet.Client.Droid/AppLog.cs`)
 
-Its own class, still **buffer-only** (no file, no `/api/logs`): `Debug/Info/Warn/Error` feed a 500-line ring
-(`Snapshot()` = the unmarked legacy text used by copy/share) and a Serilog logger whose only sink is logcat — tag
-`idnet`, priorities `d`/`i`/`w`/`e` (`adb logcat -s idnet`). The level switch defaults to `IdNetLogging.DefaultLevel`
-(debug) and gates ring + logcat; there is no flag or env on Android. The in-app log panel (`LogActivity`) prefixes each
-line with a `D`/`I`/`W`/`E` marker column and colours it (debug dimmed grey, warn amber, error red).
+Its own class, still **buffer-only** (no day files): `Debug/Info/Warn/Error` feed a 500-line ring
+and a Serilog logger whose only sink is logcat — tag `idnet`, priorities `d`/`i`/`w`/`e` (`adb logcat -s idnet`). The
+level switch defaults to `IdNetLogging.DefaultLevel` (debug) and gates ring + logcat; there is no flag or env on
+Android. Since plan android-web-ui-parity the phone shows the SPA's Logs page like every platform: those lines come
+from the **shared Client.Core AppLog** (Engine/DesktopApp side), streamed over the JS bridge as `log` frames — and
+`GET /api/logs` (+ download) answers on Android too, from the ring alone since no log directory exists. This
+Droid-side ring (shell/service/platform lines: notification texts, DNS carrier ladder, allowlist bake) reads back via
+logcat; the old native `LogActivity` panel is deleted.
 
 ## Server (`ServerLog`, namespace `IdNet.Server.Logging`)
 

@@ -4,7 +4,7 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-24T12:16:19Z }
+generated: { by: agent/qwen3.8, at: 2026-10-26T12:00:00Z }
 sources:
   - id: droid-readme
     resource: src/IdNet.Client.Droid/README.md
@@ -103,7 +103,8 @@ VPN/netd state. `adb emu kill` stops a headless emulator.
   reachable as-is.
 - **`10.0.2.2` is the host's `127.0.0.1`.** Anything listening on the host's loopback — including the server admin
   UI forwarded with `ssh -L 8787:127.0.0.1:8787 vps` — is reachable from the emulator at `http://10.0.2.2:8787`.
-- The emulator's own clipboard is synced with the host's, which makes **Profiles → Paste** a one-step import.
+- The emulator's own clipboard is synced with the host's, which makes the SPA import modal (Connection page →
+  import) a one-step paste of the config URL or raw JSON.
 - `VpnService` works normally on the emulator (system consent dialog, foreground notification, Always-on VPN picker).
 
 ## 3. Option B — real phone
@@ -143,8 +144,9 @@ adb connect <phone-ip>:<debug-port>   # the port shown on the Wireless debugging
 ```
 
 **Caveat for VPN tests:** wireless adb runs over the LAN. A **full-tunnel** connect routes the LAN into the mesh too,
-so the adb session drops the moment the tunnel comes up. Either test over USB, or add your LAN to **⚙ Settings →
-Local subnets** (e.g. `192.168.1.0/24`) — those CIDRs become disallowed routes and stay on Wi-Fi.
+so the adb session drops the moment the tunnel comes up — test full tunnels **over USB**. (The Routing page's
+*Local subnets* carve-outs would be the fix on desktop, but they do not take effect on Android yet — the missing
+`ExcludeRoute` binding gap in [android-client.md](../clients/android-client.md#known-issues--platform-limitations).)
 
 ## 4. Build and install the APK
 
@@ -165,6 +167,9 @@ Notes:
   `-p:AdbTarget=-s <serial>`).
 - `INSTALL_FAILED_UPDATE_INCOMPATIBLE` = the installed APK was signed with another debug key (built on another
   machine). `adb uninstall network.idnet.app` first — this wipes profiles, so re-import afterwards.
+- **"My code never runs" after an incremental edit** = a silently stale packaged APK. `rm -rf src/IdNet.Client.Droid/{bin,obj}`
+  then re-publish, and md5-compare the artifact against the one pulled off the device; for test iterations prefer
+  `adb uninstall` over `-r` (stale assemblies survive `-r`).
 - `scripts/build.ps1` has no Android step; on Windows use the `dotnet publish` line directly (or `build.sh` from
   Git Bash/WSL).
 - Optional pre-grants that skip prompts in scripted runs (both are just the normal user-facing permissions):
@@ -205,12 +210,13 @@ adb shell am start -a android.intent.action.VIEW \
 ```
 
 `JoinActivity` fetches the config (this burns the single-use, 10-minute link), imports it as the active profile and
-toasts *"profile '<name>' imported — press Connect"*. Only the join *fetch* goes through the forward; the tunnel
-itself connects to the IPv4 stored in the config. Alternatives: copy the same `…/config` URL (or the raw config
-JSON from the join page's "Download config") and use **⚙ Profiles → Paste**; or `adb push config.json /sdcard/Download/`
-and **Profiles → Import**. A burned or expired link is gone — mint a new device.
+lands the app's Connection page showing *"profile '<name>' imported — press Connect"* (a native toast only on import
+failure). Only the join *fetch* goes through the forward; the tunnel itself connects to the address stored in the
+config (hostnames are resolved by the Engine at connect time). Alternatives: open the SPA's **import modal** with the
+same `…/config` URL or the raw config JSON from the join page's "Download config" (paste into the textarea); or paste
+the link there directly. A burned or expired link is gone — mint a new device.
 
-Then **Connect** in the app (accept the VPN dialog unless pre-granted).
+Then flip **Connect** on the Connection page (accept the VPN dialog unless pre-granted).
 
 ## 6. Verify and diagnose from the terminal
 
@@ -224,9 +230,13 @@ adb shell ping -c 3 1.1.1.1               # full tunnel: egress via the exit nod
 adb exec-out screencap -p > .tmp/shot.png # screenshot of the current screen
 ```
 
-The in-app **Log** screen shows the same lines as `logcat -s idnet`. The connect line prints `transport=udp|tcp`
-and `stealth=always`; reconnect/dead-on-arrival/self-test lines are described in
-[android-client.md](../clients/android-client.md#in-session-auto-reconnect).
+Three logcat tags cover the app: `-s idnet:*` = the Droid shell/service/platform ring (notification texts double as
+lines, `tun interface up in N ms …`, DNS carrier ladder, allowlist bake), `-s DOTNET:*` = the shared Client.Core
+AppLog mirror — those are also the lines the SPA's **Logs page** tails live over the bridge — and `-s idnet-ui:*` =
+dispatcher/event-bridge/page-console. The effective transport shows in the Engine `mesh up:` line (`· tcp`, or
+`· tcp→udp (server lacks data-link)` when the server has none); reconnect / pump-death / self-test lines are
+described in [android-client.md](../clients/android-client.md#in-session-auto-reconnect). For transient on-page UI
+(toasts) trust console-log lines under `idnet-ui` or a screenshot — uiautomator dumps miss idle WebView DOM changes.
 
 Scenario knobs:
 
@@ -249,6 +259,6 @@ Scenario knobs:
 | Join intent: "unable to resolve Intent" | APK not installed on *that* device (`adb -s`), or a typo in `idnet://join?url=` |
 | Toast: link expired / used / 404 | the link was already redeemed (opening `/config` once burns it) or its 10 minutes ran out — mint a new device |
 | Toast: offline / connection refused on the join fetch | forward missing: `ssh -L` not running, `adb reverse` not set (real phone), or `10.0.2.2` used on a real phone |
-| Connected, but no traffic | UDP 7443 blocked between device and server — tick **TCP transport** to confirm, then fix the firewall ([deploy-run.md](deploy-run.md)) |
-| Wireless adb drops at Connect | full tunnel captured the LAN — add it to Local subnets or use USB (section 3) |
+| Connected, but no traffic | UDP 7443 blocked between device and server — switch the transport selector to **TCP** on the Connection page to confirm, then fix the firewall ([deploy-run.md](deploy-run.md)) |
+| Wireless adb drops at Connect | full tunnel captured the LAN — test over USB (Local-subnet carve-outs don't work on Android yet; section 3) |
 | Service dies overnight on a real phone | battery optimisation — set the app to *Unrestricted* |

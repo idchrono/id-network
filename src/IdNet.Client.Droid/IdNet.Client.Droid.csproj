@@ -16,6 +16,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The shared client stack (DesktopApp + OS-neutral API registry + embedded SPA bundle) — since task 08 this IS
+         the shipping UI: MainActivity hosts it in a WebView served from Core's embedded resource
+         IdNet.Client.Web.static.index.html via ApiDispatcher; no asset copy, no listening socket needed. -->
+    <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />
     <ProjectReference Include="..\IdNet.Core\IdNet.Core.csproj" />
   </ItemGroup>
 

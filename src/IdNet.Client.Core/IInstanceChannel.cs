@@ -31,7 +31,50 @@ public static class InstanceChannels
     /// peer can never overflow either endpoint's read buffer.</summary>
     public const int MaxUrlBytes = 4096;
 
+    /// <summary>Host opt-in for the single-instance control channel. Null (every desktop run, which behaves exactly
+    /// as before) decides automatically from the OS: on Android the channel is inert by default — AF_UNIX works there,
+    /// but the app process is already single-instance by construction (<c>VpnService</c> owns it), no second process
+    /// ever starts to hand off a URL (deep links arrive as intents to the running instance), and binding ctl.sock
+    /// would only litter private storage (plan android-web-ui-parity task 01). An Android host that really wants the
+    /// channel sets true; a test or exotic host forces false.</summary>
+    public static bool? Enabled { get; set; }
+
     /// <summary><see cref="WinInstanceChannel"/> (named pipe) on Windows, <see cref="UnixInstanceChannel"/>
-    /// (AF_UNIX socket) everywhere else — .NET implements both natively per platform.</summary>
-    public static IInstanceChannel Create() => OperatingSystem.IsWindows() ? new WinInstanceChannel() : new UnixInstanceChannel();
+    /// (AF_UNIX socket) everywhere else — .NET implements both natively per platform — or an inert channel when the
+    /// decision says the host runs alone (Android default, see <see cref="Enabled"/>).</summary>
+    public static IInstanceChannel Create() =>
+        UseChannelFor(Enabled, OperatingSystem.IsAndroid())
+            ? OperatingSystem.IsWindows() ? new WinInstanceChannel() : new UnixInstanceChannel()
+            : new InertInstanceChannel();
+
+    /// <summary>The pure half of <see cref="Create"/>: explicit host opt-in wins, otherwise every OS but Android
+    /// gets the channel. Split out so tests pin all four shapes without a device (same pattern as
+    /// <c>ClientHost.TokenFileActionFor</c>).</summary>
+    internal static bool UseChannelFor(bool? enabled, bool isAndroid) => enabled ?? !isAndroid;
+}
+
+/// <summary>A single-instance channel that does nothing (<see cref="InstanceChannels.Enabled"/>, plan
+/// android-web-ui-parity task 01): reports this process as the owner so hosts run their normal startup path, binds
+/// no endpoint and never raises <see cref="UrlReceived"/>; <see cref="SendUrl"/> explains why it cannot deliver.</summary>
+public sealed class InertInstanceChannel : IInstanceChannel
+{
+    /// <inheritdoc />
+    public bool OwnsInstance => true;
+
+    /// <inheritdoc />
+    public event Action<string>? UrlReceived
+    {
+        add { } // can never fire — there is no listener behind an inert channel
+        remove { }
+    }
+
+    /// <inheritdoc />
+    public void TryBind() { }
+
+    /// <inheritdoc />
+    public void SendUrl(string url) => throw new InvalidOperationException(
+        "the single-instance control channel is disabled on this platform (InstanceChannels.Enabled = false)");
+
+    /// <inheritdoc />
+    public void Dispose() { }
 }

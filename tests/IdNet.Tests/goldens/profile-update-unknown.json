@@ -1,0 +1,20 @@
+{
+  "method": "PUT",
+  "path": "/api/profiles/no-such-id",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "profile": {
+      "id": "no-such-id",
+      "name": "x",
+      "host": "y",
+      "tcpPort": 7443,
+      "udpPort": 7443,
+      "pskHex": "",
+      "nodeKeyHex": "",
+      "clientId": "",
+      "network": "",
+      "deviceName": ""
+    }
+  }
+}

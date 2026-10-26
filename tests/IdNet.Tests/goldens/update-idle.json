@@ -1,0 +1,11 @@
+{
+  "method": "GET",
+  "path": "/api/update",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "currentVersion": "@build-version@",
+    "state": "up-to-date",
+    "autoUpdate": false
+  }
+}

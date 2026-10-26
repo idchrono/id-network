@@ -26,9 +26,9 @@
        the authenticated registration announcement before it can reach the installer. A domain-scoped network security
        config is not an option — the server is addressed by an arbitrary IP. -->
   <application android:label="idnet" android:allowBackup="false" android:usesCleartextTraffic="true">
-    <!-- Activities are declared via their [Activity] attributes: MainActivity (MainLauncher), ProfileSettingsActivity,
-         ProfileEditActivity, AppPickerActivity, LogActivity, and JoinActivity (the exported idnet://join?url=… deep-link
-         target of the server web ui's join page — see JoinActivity.cs for its [IntentFilter]). -->
+    <!-- Activities are declared via their [Activity] attributes: MainActivity (the WebView shell, MainLauncher) and
+         JoinActivity (the exported idnet://join?url=… deep-link target of the server web ui's join page — see
+         JoinActivity.cs for its [IntentFilter]). The legacy native screens were removed in favour of the SPA. -->
   </application>
 
 </manifest>

@@ -1,0 +1,22 @@
+{
+  "method": "GET",
+  "path": "/api/routing",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "localSubnets": [
+      "192.168.1.0/24"
+    ],
+    "advertisedSubnets": [],
+    "exitRulesEnabled": true,
+    "observeDns": false,
+    "fullTunnel": true,
+    "transport": "udp",
+    "dnsMode": "system",
+    "dohProvider": "cloudflare",
+    "exitNodes": {
+      "groups": [],
+      "rules": []
+    }
+  }
+}

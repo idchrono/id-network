@@ -61,9 +61,10 @@ sources:
 
 # Linux desktop client (`idnet-client-linux`) — architecture
 
-The `IdNet.Client.Droid` analogue for Linux: one self-contained binary (**`idnet-client-linux`**, `src/IdNet.Client.Linux`) that
+One self-contained binary (**`idnet-client-linux`**, `src/IdNet.Client.Linux`) that
 reuses `IdNet.Core` unchanged (same handshake, wire protocol, `MeshNode`, `LinuxTun`) and wraps it in one process
-with three front doors.
+with three front doors. Since plan android-web-ui-parity the **Android app shares this same core** (WebView shell
+over the registry instead of Kestrel), so "the desktop stack" now covers every platform.
 
 > **Project layout.** Everything described here that is not Linux-specific lives in **`src/IdNet.Client.Core`** —
 > `ClientHost` (the program itself: one-shot commands, single instance, service mode, web UI, signals),
@@ -101,7 +102,7 @@ is supported.
 Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`**
 (`{"profiles":[…],"active":"<id>"}`) created **0600** — a profile is credential material (it carries the device's
 private key + network PSK). Missing or corrupt file → reseeded with one empty profile, so the UI always has
-something to select (the Droid behaviour). Old files may still carry a `"mode"` field (`split`/`full`/`extended`) —
+something to select. Old files may still carry a `"mode"` field (`split`/`full`/`extended`) —
 the selectable per-profile mode no longer exists (the connect mode is machine-wide: full tunnel by default, or
 mesh-only with the "Full tunnel" checkbox off — [mesh-only mode](../features/exit-routing/mesh-only-mode.md)), so it is ignored on load and dropped on
 the next save.
@@ -109,7 +110,8 @@ the next save.
 The store also keeps the **last UI selection**: `active` is the profile id to connect with next. A reopened web UI
 restores it, so the user picks nothing twice. A dangling selection (its profile deleted) falls back to the first
 profile on load. The selected exit-node gateway is **not** persisted — it resets to auto-pick on every start
-(Android does persist its choice; see [android-client.md](android-client.md)).
+(Android behaves identically since plan android-web-ui-parity; only a migrated legacy preference landed once in
+`routing.json`'s default-exit-node slot).
 
 Machine-local routing settings live in a separate file, **`~/.config/idnet/routing.json`** (`{"LocalSubnets":[…]}`,
  0600) — owned by `RoutingSettings`, not the profile store. The LAN-bypass subnets (CIDRs that stay on the physical
@@ -129,8 +131,8 @@ seeds the DNS keys once (the ACTIVE profile's choice wins) — an upgrade never 
 values are never overwritten. The web UI edits them on its Routing page (`GET/PUT /api/routing`); they are read at
 connect time, so a change applies to the next connection.
 
-A `Profile` is field-for-field the Android client's (minus the Android-only per-app allowlist, which has no Linux
-equivalent) plus a stable `Id` the API addresses it by:
+A `Profile` is one shared type for every platform plus a stable `Id` the API addresses it by (the phone's per-app
+allowlist never lived in it — it is a `routing.json` slot, `AllowedApps`, rendered only by the Android-only card):
 
 - **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`. **No Stealth field** — control-channel
   + UDP sealing is unconditional in current builds (plan control-channel-stealth-always-on): a profile cannot opt out,
@@ -167,7 +169,11 @@ Deleting a profile that the live tunnel is using is refused (disconnect first). 
 Embedded Kestrel, **127.0.0.1:8788** by default (`--web [PORT]`, `--web off`, `--web-host HOST`, `--web-token CODE`
 — default token is random, printed to stdout/journal at start: `web ui : http://127.0.0.1:8788/?token=…`). Same
 contract style as the server UI: Bearer token on `Authorization`, with a **`?token=` query fallback** because
-`EventSource` cannot set headers (the SSE stream uses it). Null JSON properties are omitted.
+`EventSource` cannot set headers (the SSE stream uses it). Null JSON properties are omitted. Since plan
+android-web-ui-parity the handlers themselves live in an OS-neutral route table (`Web/Api/*Api.cs`,
+`ClientApiRegistry`) and this section is served through `AspNetApiAdapter` — the same registry the Android WebView
+dispatcher resolves intercepted requests against, pinned byte-for-byte by golden contract tests
+(`tests/IdNet.Tests/goldens`).
 
 | endpoint | what it does |
 |---|---|
@@ -463,4 +469,6 @@ the `tun` module load at boot. The UI token is printed to the journal:
 - No tray icon or native GUI — the embedded web UI (or CLI) is the whole interface. No polkit agent yet — non-root interactive use means pre-granted `CAP_NET_ADMIN`.
 - The `IDNETDNS` redirection (see above) needs root/CAP_NET_ADMIN like the rest of the client; without it the local
   resolver still answers on `127.0.0.1:15353` but the host has to point its resolver at it manually. Android's
-  `VpnService` points the phone's resolver at 127.0.0.1 in its direct-doh mode instead — it has no iptables equivalent.
+  `VpnService` bakes a resolver pointing into its tunnel in direct-doh mode instead — 127.0.0.1, or an unowned
+  overlay address on devices whose `VpnService.check` rejects loopback DNS servers
+  ([android-client.md](android-client.md#dns-two-modes-direct-doh-system)).

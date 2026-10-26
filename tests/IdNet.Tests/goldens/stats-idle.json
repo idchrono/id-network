@@ -1,0 +1,32 @@
+{
+  "method": "GET",
+  "path": "/api/stats",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "txBps": 0,
+    "rxBps": 0,
+    "cumulative": {
+      "txBytes": 0,
+      "rxBytes": 0,
+      "txPackets": 0,
+      "rxPackets": 0,
+      "udpTxBytes": 0,
+      "udpRxBytes": 0,
+      "controlDrops": 0,
+      "sessions": 0,
+      "drops": {
+        "noPeer": 0,
+        "noExit": 0,
+        "unroutable": 0,
+        "queueOverflow": 0,
+        "rxAuthFailed": 0,
+        "staleSessions": 0,
+        "accessBlocked": 0,
+        "spoofedSource": 0
+      }
+    },
+    "drops": [],
+    "sessions": []
+  }
+}

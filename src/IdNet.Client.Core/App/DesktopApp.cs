@@ -71,6 +71,14 @@ public sealed class DesktopApp
     /// reboots and redeploys alike. Not touched by service mode: its unit connects via --config.</summary>
     public ConnectionStateStore ConnectionState { get; }
 
+    /// <summary>Host capability for the per-app allowlist surface (plan android-web-ui-parity task 09): Android sets this to a
+    /// PackageManager-backed inventory at startup; desktop registers none, which keeps <c>GET /api/apps</c> answering 404 there.</summary>
+    public IAppInventory? Apps { get; set; }
+
+    /// <summary>Host capability replacing the desktop self-update pipeline behind /api/update* when the OS cannot replace its own
+    /// executable (Android's APK installer flow, plan android-web-ui-parity task 09). Null = today's desktop pipeline, unchanged.</summary>
+    public IClientUpdateHost? UpdateHost { get; set; }
+
     /// <param name="platform">The OS layer the tunnel engine drives. Defaults to <see cref="NoClientPlatform"/> —
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>

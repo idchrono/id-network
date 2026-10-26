@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The WebView shell's theme, day variant. It must NOT pin Light: Chromium derives the page's prefers-color-scheme
+     from the embedding app's resolved night/light theme, and a hard-coded .Light parent kept the SPA light forever
+     (device-verified 2026-10-25: cmd uimode night yes never reached matchMedia under Theme.Material.Light). -->
+<resources>
+  <style name="Shell" parent="@android:style/Theme.Material.Light.NoActionBar" />
+</resources>

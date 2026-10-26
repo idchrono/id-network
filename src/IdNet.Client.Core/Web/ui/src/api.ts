@@ -1,5 +1,7 @@
 // The /api/* fetch wrapper, ported from app.js's api(): JSON content type always on, Bearer token when we have one,
 // 401 → back to the gate (the message is shown there), non-ok → throw with the server's error text.
+// Native mode (plan android-web-ui-parity task 08): the shell never has a token — getToken() stays null there, so no
+// Authorization header is ever sent; the in-process Android host trusts its own intercepted origin by design.
 
 export interface ApiOptions {
   method?: string; // default GET

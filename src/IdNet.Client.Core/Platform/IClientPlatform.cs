@@ -22,6 +22,21 @@ public interface IClientPlatform
     /// <summary>Human-readable platform name for log lines and error messages ("Linux", "macOS").</summary>
     string Name { get; }
 
+    /// <summary>Announced once per connect attempt (and again for every auto-reconnect) BEFORE anything is installed:
+    /// the full session shape the engine is about to build. Default no-op — platforms whose kernel steps are independent
+    /// syscalls never care. Single-shot platforms (Android's VpnService.Builder bakes address + routes + DNS servers at
+    /// <c>Establish()</c>) read this to decide everything they must bake when the TUN finally materializes in
+    /// <see cref="ConfigureInterface"/>.<br/>Plan android-web-ui-parity task 05: added because Engine derived
+    /// full-tunnel-ness (<c>!ExitNode &amp;&amp; !MeshOnly</c>) and the effective DNS mode internally while a one-shot
+    /// platform had no way to learn them before its single establish.</summary>
+    void AnnounceConnect(IdNet.Client.Tunnel.ConnectParams p) { }
+
+    /// <summary>The hook Engine hands to <c>MeshNode.Options.ProtectSocket</c>: exempt one of THIS session's own sockets
+    /// from the tunnel it just created, called before each control/data connect (Android: <c>VpnService.protect(fd)</c>
+    /// keeps idnet's traffic out of its own VPN route). Null (default) = nothing to do — desktops escape their tunnel
+    /// by other means (SO_MARK / table carve-outs), so Engine passes exactly what it passed before this member existed.</summary>
+    Func<System.Net.Sockets.Socket, bool>? SocketProtector => null;
+
     /// <summary>Create the OS TUN device. Throws with an actionable message (missing privileges, no driver).</summary>
     ITun CreateTun();
 

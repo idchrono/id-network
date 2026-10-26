@@ -34,6 +34,7 @@ public sealed class RoutingSettings : IDisposable
     private List<ExitNodeGroup> _exitGroups;
     private bool? _fullTunnel; // null = never set (pre-feature file) or set back to on — treated as ON (full tunnel), so old files keep working unchanged
     private string? _transport; // null = never set (pre-feature file) or set back to udp — treated as udp; only an explicit "tcp" lands in the file (plan tcp-data-transport)
+    private List<string>? _allowedApps; // per-app VPN allowlist (plan android-web-ui-parity task 09): null/empty = no restriction (every app routed). Only a non-empty list lands in the file, so desktop and unrestricted Android files keep their exact old shape.
     private FileSystemWatcher? _watcher;
 
     /// <summary>The default LAN — the seed value profiles used to carry, so a fresh install behaves exactly as before.</summary>
@@ -60,7 +61,7 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel, _transport) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel, _transport, _allowedApps) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -217,6 +218,38 @@ public sealed class RoutingSettings : IDisposable
         _ => null,
     };
 
+    /// <summary>The per-app VPN allowlist (plan android-web-ui-parity task 09): package ids whose traffic alone enters the tunnel;
+    /// EMPTY means no restriction at all (every app routed — the legacy AppPicker's implicit ALL row). Android bakes it into every
+    /// <c>VpnService.Builder.Establish()</c> via <c>AddAllowedApplication</c>; desktop has no such concept and never sets it. A missing
+    /// key reads as empty. Connect-time only: like <see cref="FullTunnel"/>, edits shape the NEXT connect, not the live session.</summary>
+    public IReadOnlyList<string> AllowedApps { get { lock (_gate) { return _allowedApps ?? []; } } }
+
+    /// <summary>Bulk-replaces the per-app allowlist and persists it (the web UI's save path): entries are trimmed, empties dropped
+    /// and duplicates removed while the pick order is kept. An empty/null list clears the slot entirely (key removed = unrestricted),
+    /// so a machine that ends up with no picks keeps the exact pre-slot file shape. No policy re-apply: the value shapes the next
+    /// connect only (like <see cref="SetFullTunnel"/>). Returns null when persisted.</summary>
+    public string? SetAllowedApps(IEnumerable<string>? packages)
+    {
+        var clean = new List<string>();
+        foreach (var raw in (packages ?? []).Select(s => s.Trim()).Where(s => s.Length > 0))
+        {
+            if (!clean.Contains(raw))
+            {
+                clean.Add(raw); // order-preserving dedupe — the picker sends its stable full-list order
+            }
+        }
+
+        lock (_gate)
+        {
+            _allowedApps = clean.Count > 0 ? clean : null; // null serializes as NO key (WhenWritingNull) — "all apps" is the pre-slot shape
+            PersistLocked();
+        }
+        return null;
+    }
+
+    /// <summary>The file projection of the allowlist slot: an actual null whenever unset or empty, so WhenWritingNull drops the key.</summary>
+    private List<string>? AllowedAppsForFile() => _allowedApps is { Count: > 0 } a ? [.. a] : null;
+
     /// <summary>Swaps the shared policy to match current state: stored default + APPLIED rules when enabled, EMPTY when disabled. A rule is applied only while its group resolves against the store's groups (case-insensitive) — legacy ungrouped rows from pre-mandatory-group files stay persisted and listed but are never compiled into the live policy (plan exit-rules-mandatory-groups-collapse). The
     /// observation wish is "enabled AND (≥1 APPLIED rule OR observe flag)" — so a bare observe-on with zero applied rules still turns on the
     /// plumbing while expressing NO routing opinion at all, and a file holding ONLY legacy rows starts no DNS observation. Called with <c>_gate</c> held from every mutation and reload.</summary>
@@ -248,7 +281,10 @@ public sealed class RoutingSettings : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? FullTunnel,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes,
         // Data-plane transport (plan tcp-data-transport): omitted unless tcp — a machine that never switches keeps the exact old file shape.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Transport = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Transport = null,
+        // Per-app VPN allowlist (plan android-web-ui-parity task 09): omitted unless a non-empty list stands — desktop and unrestricted
+        // Android files keep their exact pre-slot shape on every rewrite.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? AllowedApps = null);
 
     /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule nor any
     /// group is set — pre-feature files (and machines that never configure this) keep their exact old shape.</summary>
@@ -499,6 +535,7 @@ public sealed class RoutingSettings : IDisposable
             _dohProvider = fresh.Value.Provider;
             _fullTunnel = fresh.Value.FullTunnel; // a hand edit that drops the key resets to full tunnel at the next connect
             _transport = fresh.Value.Transport;   // likewise: a dropped key resets to udp at the next connect
+            _allowedApps = fresh.Value.AllowedApps; // a hand edit / CLI write that drops the key clears the allowlist (= all apps routed again)
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
             _exitGroups = fresh.Value.Groups; // a hand edit / CLI write that drops the key clears groups — same last-good-state rule as rules themselves
@@ -509,11 +546,11 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. A pre-groups
     /// file simply yields an empty group list — every old shape still parses. DNS values are normalized here: an unknown
     /// mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never reaches connect.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel, string? Transport)? TryLoadAll(string path)
+    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel, string? Transport, List<string>? AllowedApps)? TryLoadAll(string path)
     {
         if (!File.Exists(path))
         {
-            return ([DefaultLan], [], null, null, null, null, null, [], [], null, null);
+            return ([DefaultLan], [], null, null, null, null, null, [], [], null, null, null);
         }
 
         try
@@ -532,13 +569,15 @@ public sealed class RoutingSettings : IDisposable
                 shape?.ExitNodes?.Groups is { } groups && groups.Count > 0 ? [.. groups.Where(g => g is not null).Select(g => g with { Name = g.Name.Trim(), Gateway = g.Gateway.Trim() })] : [],
                 shape?.FullTunnel,
                 // Normalized like the DNS keys: only an explicit tcp survives; udp or an unknown value reads as null (= udp).
-                ParseTransport(shape?.Transport) == DataTransport.Tcp ? "tcp" : null);
+                ParseTransport(shape?.Transport) == DataTransport.Tcp ? "tcp" : null,
+                // Per-app allowlist (task 09): trimmed + empties dropped; an empty list normalizes to null (= no restriction, no key).
+                shape?.AllowedApps is { } aa && aa.Count > 0 ? [.. aa.Select(s => s.Trim()).Where(s => s.Length > 0)] : null);
         }
         catch (Exception) { return null; } // corrupt/partial/unreadable — the caller keeps what it has
     }
 
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
-    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?, string?) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null, null);
+    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?, string?, List<string>?) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null, null, null);
 
     /// <summary>Persists the subnets (and optionally the DNS egress keys — the first-start migration's seed path) while
     /// preserving whatever advertised list, DNS choice, full-tunnel choice and exit-node block are already on disk
@@ -552,7 +591,8 @@ public sealed class RoutingSettings : IDisposable
             dnsMode ?? existing?.Dns, dohProvider ?? existing?.Provider, // an explicit seed wins; otherwise the stored choice survives
             existing?.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel
             BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : []),
-            existing?.Transport)); // a migration must never flip a stored tcp choice back to udp
+            existing?.Transport, // a migration must never flip a stored tcp choice back to udp
+            existing?.AllowedApps)); // …nor drop a configured per-app allowlist
     }
 
     /// <summary>Atomic tmp+move so an external reader (the CLI, a hand edit) never sees a half-written file.</summary>
@@ -566,7 +606,7 @@ public sealed class RoutingSettings : IDisposable
                 Directory.CreateDirectory(dir);
             }
 
-            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _fullTunnel, BuildBlock(_defaultExitNode, _exitGroups, _exitRules), _transport));
+            WriteFile(_path, new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _fullTunnel, BuildBlock(_defaultExitNode, _exitGroups, _exitRules), _transport, AllowedAppsForFile()));
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }
@@ -824,7 +864,8 @@ public sealed class RoutingSettings : IDisposable
                 dnsMode, dohProvider,
                 existing.Value.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel
                 BuildBlock(existing.Value.Default, existing.Value.Groups, existing.Value.Rules),
-                existing.Value.Transport)); // a migration must never flip a stored tcp choice back to udp
+                existing.Value.Transport, // a migration must never flip a stored tcp choice back to udp
+                existing.Value.AllowedApps)); // …nor drop a configured per-app allowlist
         }
         catch (Exception) { /* missing/corrupt profiles.json — best effort */ }
     }

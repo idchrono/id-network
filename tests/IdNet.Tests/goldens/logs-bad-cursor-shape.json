@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/api/logs?cursor=%2B%2F%2F&sort=newest",
+  "status": 400,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "error": "bad 'cursor' — expected an opaque token from a previous response"
+  }
+}

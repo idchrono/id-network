@@ -1,0 +1,25 @@
+{
+  "method": "POST",
+  "path": "/api/routing/check",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "errors": [
+      {
+        "index": 0,
+        "message": "bad regex '[': Invalid pattern '[' at offset 1. Unterminated [] set."
+      },
+      {
+        "index": 1,
+        "message": "bad regex '*.ok.example': Invalid pattern '*.ok.example' at offset 1. Quantifier '*' following nothing."
+      }
+    ],
+    "match": {
+      "ruleIndex": null,
+      "gateway": null,
+      "candidates": [
+        "gwDef"
+      ]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "method": "GET",
+  "path": "/api/state",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "state": "idle",
+    "status": "idle",
+    "stealth": true,
+    "exitNode": false,
+    "meshOnly": false,
+    "subnet": "100.64.0.0/16",
+    "appVersion": "@app-version@",
+    "platform": {
+      "name": "recording",
+      "exitNode": true,
+      "localExit": true
+    },
+    "peers": [],
+    "gateways": []
+  }
+}

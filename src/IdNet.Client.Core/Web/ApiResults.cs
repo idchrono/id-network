@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 
 namespace IdNet.Client.Web;
@@ -10,11 +9,9 @@ namespace IdNet.Client.Web;
 /// mapped status.</summary>
 internal static class ApiResults
 {
-    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, // contract: null properties are omitted
-        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase) }, // enums as "allow"/"block", "include"/"exclude" (lowercase, like every other string in this API — the UI compares them verbatim), not 0/1
-    };
+    /// <summary>The wire serializer now lives in the OS-neutral <see cref="Api.ApiJson"/> (plan android-web-ui-parity task 02) — one source
+    /// of truth shared by both hosts; this alias keeps every existing desktop call site unchanged.</summary>
+    public static JsonSerializerOptions Json => Api.ApiJson.Options;
 
     public static IResult Ok(HttpContext ctx, object payload, int status = StatusCodes.Status200OK)
     {
@@ -28,9 +25,9 @@ internal static class ApiResults
 
     public static IResult Err(HttpContext ctx, string message, int status) => Ok(ctx, new { error = message }, status);
 
-    /// <summary>The canonical UTC ISO timestamp on the log wire shapes (`2026-10-19T12:33:05.123Z`) — byte-for-byte
-    /// the timestamp form of a rendered file line, so an incident's ts copies between SSE, /api/logs and day files.</summary>
-    public static string IsoUtc(DateTime utc) => utc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>The canonical UTC ISO timestamp now lives in the OS-neutral <see cref="Api.Wire"/> (plan android-web-ui-parity task 03) —
+    /// one source shared by both hosts' log wire shapes; this alias keeps the desktop call sites reading naturally.</summary>
+    public static string IsoUtc(DateTime utc) => Api.Wire.IsoUtc(utc);
 
     /// <summary>Bearer-token check (constant-time). The query-string fallback exists because EventSource cannot set
     /// headers — the SSE stream authenticates with ?token=.</summary>

@@ -24,8 +24,16 @@ public static class TunIp
     /// payload (the caller still parses it with <see cref="DnsWire.TryParseQuery"/> — a malformed payload is
     /// answered with FORMERR, not dropped).</summary>
     public static bool TryParseDnsQuery(ReadOnlySpan<byte> ipPacket, out IPEndPoint source, out byte[] dnsQuery)
+        => TryParseDnsQuery(ipPacket, out source, out dnsQuery, null, out _);
+
+    /// <summary>As above, additionally accepting queries aimed at <paramref name="alsoAcceptDestination"/> instead of
+    /// loopback (task-05 spike finding: some OEM VpnService builds reject a loopback DNS server outright, so the
+    /// resolver must be carried on another address the tunnel owns). <paramref name="serverAddress"/> reports which
+    /// one a consumed query was aimed at — replies must come from exactly that address or the querier drops them.</summary>
+    public static bool TryParseDnsQuery(ReadOnlySpan<byte> ipPacket, out IPEndPoint source, out byte[] dnsQuery,
+        IPAddress? alsoAcceptDestination, out IPAddress serverAddress)
     {
-        source = null!; dnsQuery = [];
+        source = null!; dnsQuery = []; serverAddress = IPAddress.Loopback;
         if (ipPacket.Length < IpHeaderMin + UdpHeaderLen)
         {
             return false;
@@ -47,7 +55,8 @@ public static class TunIp
             return false;
         }
 
-        if (!new IPAddress(ipPacket.Slice(16, 4)).Equals(IPAddress.Loopback))
+        var destination = new IPAddress(ipPacket.Slice(16, 4));
+        if (!destination.Equals(IPAddress.Loopback) && !(alsoAcceptDestination is not null && destination.Equals(alsoAcceptDestination)))
         {
             return false;
         }
@@ -68,20 +77,22 @@ public static class TunIp
 
         source = new IPEndPoint(sourceIp, (ushort)sport);
         dnsQuery = ipPacket.Slice(ihl + UdpHeaderLen, payloadLen).ToArray();
+        serverAddress = destination;
         return true;
     }
 
-    /// <summary>Wraps a DNS response as the reply to <paramref name="source"/>: IPv4 (127.0.0.1 → source, DF,
-    /// TTL 64) + UDP (127.0.0.1:53 → source). Both checksums are computed — the kernel checks the UDP one when it
-    /// delivers the packet to the app's socket.</summary>
-    public static byte[] BuildResponse(IPEndPoint source, byte[] dnsResponse)
+    /// <summary>Wraps a DNS response as the reply to <paramref name="source"/>: IPv4 (<paramref name="from"/> → source,
+    /// DF, TTL 64) + UDP (<paramref name="from"/>:53 → source). Both checksums are computed — the kernel checks the UDP
+    /// one when it delivers the packet to the app's socket. <paramref name="from"/> is the address the query was aimed
+    /// at (loopback by default; a carrier IP on devices that reject loopback DNS servers).</summary>
+    public static byte[] BuildResponse(IPEndPoint source, byte[] dnsResponse, IPAddress? from = null)
     {
         if (source.Address.AddressFamily != AddressFamily.InterNetwork)
         {
             throw new ArgumentException("only IPv4 sources are supported", nameof(source));
         }
 
-        var src = IPAddress.Loopback.GetAddressBytes();
+        var src = (from ?? IPAddress.Loopback).GetAddressBytes();
         var dst = source.Address.GetAddressBytes();
         var udpLen = UdpHeaderLen + dnsResponse.Length;
 
@@ -161,6 +172,7 @@ public sealed class TunDnsResponder : IDisposable
     private readonly Action<byte[]> _write;
     private readonly Action<string>? _diag;
     private readonly DiagThrottle _diagThrottle = new(); // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
+    private readonly IPAddress? _carrier; // resolver-carrier address for loopback-rejecting devices (null = 127.0.0.1 only)
     private readonly string? _pinnedName;
     private readonly string _pinnedNameNorm;
     private readonly IPAddress[]? _pinnedIps;
@@ -177,9 +189,14 @@ public sealed class TunDnsResponder : IDisposable
     /// <param name="pinnedProviderIps">The provider host resolved BEFORE the platform DNS switched (at connect
     /// time, over the ordinary network). Empty/missing = the pre-resolve failed; the host then answers SERVFAIL
     /// so the DoH attempt fails fast instead of storming.</param>
+    /// <param name="carrierAddress">Queries aimed at this address are answered like loopback ones (and replied from
+    /// it) — for devices whose VpnService refuses a loopback DNS server, where the platform carries the resolver on
+    /// an address of its own instead (task-05 spike). Null keeps the canonical 127.0.0.1-only behavior.</param>
     public TunDnsResponder(IDeviceDirectory directory, DohClient? doh, Action<byte[]> write,
-        string? pinnedProviderName = null, IPAddress[]? pinnedProviderIps = null, Action<string>? diag = null)
+        string? pinnedProviderName = null, IPAddress[]? pinnedProviderIps = null, Action<string>? diag = null,
+        IPAddress? carrierAddress = null)
     {
+        _carrier = carrierAddress;
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _doh = doh;
         _write = write ?? throw new ArgumentNullException(nameof(write));
@@ -193,16 +210,16 @@ public sealed class TunDnsResponder : IDisposable
     /// reply will be written through the write callback. False for everything else — forward it to the mesh.</summary>
     public bool Consume(ReadOnlySpan<byte> ipPacket)
     {
-        if (!TunIp.TryParseDnsQuery(ipPacket, out var source, out var query))
+        if (!TunIp.TryParseDnsQuery(ipPacket, out var source, out var query, _carrier, out var serverAddress))
         {
             return false;
         }
 
-        _ = Task.Run(() => AnswerAsync(source, query)); // off the reader thread: a 5 s provider timeout is not a tunnel stall
+        _ = Task.Run(() => AnswerAsync(source, query, serverAddress)); // off the reader thread: a 5 s provider timeout is not a tunnel stall
         return true;
     }
 
-    private async Task AnswerAsync(IPEndPoint source, byte[] query)
+    private async Task AnswerAsync(IPEndPoint source, byte[] query, IPAddress serverAddress)
     {
         byte[] response;
         if (DnsWire.TryParseQuery(query, out var id, out var name, out var qtype, out var rd))
@@ -216,7 +233,7 @@ public sealed class TunDnsResponder : IDisposable
             _diagThrottle.Log(_diag, "dns-malformed", "dns: dropped malformed query (answered FORMERR)");
             response = FormErr(query.Length >= 2 ? (ushort)((query[0] << 8) | query[1]) : (ushort)0);
         }
-        try { _write(TunIp.BuildResponse(source, response)); }
+        try { _write(TunIp.BuildResponse(source, response, serverAddress)); } // reply from the address the query was aimed at
         catch { /* the tunnel went away mid-answer — nobody left to receive */ }
     }
 

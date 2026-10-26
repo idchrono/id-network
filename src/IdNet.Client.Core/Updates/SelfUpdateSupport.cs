@@ -15,6 +15,18 @@ public sealed record SelfRestart(string Executable, bool ViaService, string? Ser
 /// <summary>The OS-agnostic parts of a self-update (plan client-auto-update): where this process's own executable lives, the startup cleanup that removes leftovers from a crashed update attempt, and the write-new + rename replace Linux/macOS share. The platform-specific restart lives in each <see cref="IdNet.Client.Platform.IClientPlatform.InstallSelfUpdateAsync"/>.</summary>
 public static class SelfInstall
 {
+    /// <summary>The actionable "this OS cannot self-update in place" reason (null everywhere it can): on Android
+    /// there is no writable executable to rename over — the app binary is an APK owned by the package manager, so
+    /// replacement goes through the install-prompt flow (<c>ApkInstaller</c>, plan android-web-ui-parity) and every
+    /// caller here refuses with this message instead of attempting file surgery. Pure + parameterized so tests pin
+    /// both branches without a device; <see cref="UnsupportedReason"/> applies it to the current OS.</summary>
+    public static string? UnsupportedReasonFor(bool isAndroid) => isAndroid
+        ? "self-update by replacing the executable is not supported on Android — APK updates go through the system package manager"
+        : null;
+
+    /// <summary><see cref="UnsupportedReasonFor"/> for the OS this process runs on — the check each update path makes before touching any file.</summary>
+    public static string? UnsupportedReason => UnsupportedReasonFor(OperatingSystem.IsAndroid());
+
     /// <summary>This process's own executable — the self-update install target (Linux/macOS rename over it, Windows renames it aside). <see cref="Environment.ProcessPath"/> is correct for single-file publishes: it IS the apphost. <c>AppContext.BaseDirectory</c> would be the temp extraction dir a single file unpacks into and must never be treated as an install path. Null only in exotic hosts (some test runners) — callers refuse with an actionable error.</summary>
     public static string? CurrentExecutablePath() => Environment.ProcessPath;
 
@@ -40,6 +52,12 @@ public static class SelfInstall
     /// <summary>The Unix half of an in-place self-update (plan client-auto-update): copy the verified artifact next to the install path as `<target>.new`, give it 0755 and rename it over — atomic on one filesystem, so a crash never leaves a half-written binary at the install path. Returns null on success or a human-readable actionable error when the install path cannot be written (a non-root install must get an error, not a crash).</summary>
     public static string? ReplaceExecutable(string stagedFile, string target)
     {
+        var unsupported = UnsupportedReason; // Android: refuse cleanly instead of attempting rename-over-an-APK-less path (plan android-web-ui-parity task 01)
+        if (unsupported is not null)
+        {
+            return unsupported;
+        }
+
         if (!File.Exists(stagedFile))
         {
             return $"the staged update artifact '{stagedFile}' is missing — download it again, or fetch it manually from your idnet server's /downloads page";

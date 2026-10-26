@@ -52,6 +52,35 @@ public class SelfUpdateInstallTests : IDisposable
     public void Own_Arguments_Are_This_Process_Args_Minus_The_Binary() =>
         Assert.Equal(Environment.GetCommandLineArgs().Skip(1).ToArray(), SelfInstall.OwnArguments()); // what a re-exec passes to the new binary so it comes back doing exactly this one's job
 
+    // ---- Android refusal seam (plan android-web-ui-parity task 01) — pinned without a device ----------------------
+
+    [Fact]
+    public void Android_Reports_Self_Update_Unsupported_Otherwise_Null()
+    {
+        var reason = SelfInstall.UnsupportedReasonFor(true);
+
+        Assert.NotNull(reason); // actionable, names where APK updates actually go instead of a bare "no"
+        Assert.Contains("package manager", reason);
+        Assert.Null(SelfInstall.UnsupportedReasonFor(false)); // Linux/macOS/Windows keep their in-place installers
+    }
+
+    [Fact]
+    public void UnsupportedReason_Mirrors_The_Current_Os_And_Desktop_Replacement_Still_Runs()
+    {
+        Assert.Equal(SelfInstall.UnsupportedReasonFor(OperatingSystem.IsAndroid()), SelfInstall.UnsupportedReason);
+
+        if (SelfInstall.UnsupportedReason is not null)
+        {
+            return; // an actual Android host: ReplaceExecutable must refuse with that reason rather than touch files
+        }
+
+        var staged = Path.Combine(_dir, "staged");
+        var target = Path.Combine(_dir, "idnet-client-x");
+        File.WriteAllBytes(staged, new byte[] { 7 });
+        Assert.Null(SelfInstall.ReplaceExecutable(staged, target)); // the guard never fires on desktop — the normal rename path still succeeds
+        Assert.True(File.Exists(target));
+    }
+
     [Fact]
     public void No_Platform_Refuses_The_Self_Update_By_Name()
     {

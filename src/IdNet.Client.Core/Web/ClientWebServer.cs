@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using IdNet.Client.App;
+using IdNet.Client.Web.Api;
 
 namespace IdNet.Client.Web;
 
@@ -14,9 +15,9 @@ public sealed record WebOptions(string Host, int Port, string Token, DesktopApp 
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the desktop binary — the same pattern (and the same
 /// look) as the server's admin UI, but driving the LOCAL tunnel: profile CRUD + one-time config import,
-/// connect/disconnect, live state + presence over SSE, and the log tail. The endpoint areas are mapped by dedicated
-/// mappers (<c>*Endpoints</c>, one file each); this class only owns Kestrel, the route table order, and disposal.
-/// Static files are embedded resources, so the single-file deploy stays intact.</summary>
+/// connect/disconnect, live state + presence over SSE, and the log tail. Since task 03 (plan android-web-ui-parity) every REST
+/// route is served from the OS-neutral registry through <c>AspNetApiAdapter</c>; this class only owns Kestrel, the route table order,
+/// the hand-mapped SSE stream, and disposal. Static files are embedded resources, so the single-file deploy stays intact.</summary>
 public sealed class ClientWebServer : IAsyncDisposable
 {
     private readonly WebApplication _app;
@@ -52,15 +53,9 @@ public sealed class ClientWebServer : IAsyncDisposable
 
     private void MapApi(WebOptions o)
     {
-        TunnelEndpoints.Map(_app, o);
-        ProfilesEndpoints.Map(_app, o);
-        RoutingEndpoints.Map(_app, o);
-        DomainsEndpoints.Map(_app, o); // captured domains (plan exit-node-domain-capture) — reads/clears the live session's registry
-        ImportEndpoints.Map(_app, o);
-        StatsLogEndpoints.Map(_app, o);
-        PeersEndpoints.Map(_app, o);
-        PortForwardsEndpoints.Map(_app, o); // port forwards (plan port-forwarding): CRUD for the relay's listen→target rules
-        UpdatesEndpoints.Map(_app, o); // client self-update (plan client-auto-update): state mirror + manual apply pipeline
+        // Task 03 (plan android-web-ui-parity): every REST area now lives in the OS-neutral registry; the desktop adapter maps the whole
+        // table verbatim, keeping the historical registration order. Only SSE stays hand-mapped here (task 04 decides its Android transport).
+        _app.MapApiRoutes(o, ClientApiRegistry.All);
         EventsEndpoint.Map(_app, o);
 
         // ---- Static UI (embedded; the catch-all loses to the more specific /api routes) ----

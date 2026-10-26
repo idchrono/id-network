@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/api/apps",
+  "status": 404,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "error": "this platform has no app inventory"
+  }
+}

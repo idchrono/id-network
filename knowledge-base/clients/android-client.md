@@ -1,203 +1,173 @@
 ---
 type: Component
 title: Android client (IdNet.Client.Droid)
-description: .NET for Android client reusing IdNet.Core with platform-specific TUN, in-tunnel DNS answering (per-device direct-doh/system modes via TunDnsResponder), exit-node selection, a UDP/TCP data-plane transport switch, and the one-time join-link flow.
+description: .NET for Android client = a WebView shell over the shared IdNet.Client.Core stack (Engine + DesktopApp + the OS-neutral API registry served by request interception, no HTTP listener), with AndroidPlatform : IClientPlatform on VpnService, migrated JSON stores, in-tunnel DNS answering (direct-doh/system with a loopback-rejecting-device ladder) and the one-time join-link flow.
 tags: [android, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
+generated: { by: agent/qwen3.8, at: 2026-10-26T12:00:00Z }
 sources:
-  - id: dns-plan
-    resource: plans/features/dns-two-mode-unification.md
-    title: Feature plan (two DNS modes on every client; TunDnsResponder resurrect)
-  - id: settings
-    resource: src/IdNet.Client.Droid/ProfileStore.cs
-    title: ConnectionSettings (FullTunnel, AllowedApps, PreferredExitNodeId, Transport, DnsMode, DohProvider)
-  - id: responder
-    resource: src/IdNet.Core/Dns/TunDnsResponder.cs
-    title: TunDnsResponder + TunIp — the in-tunnel DNS answering (zone, pinned host, protected DoH, no UDP fallback)
+  - id: web-ui-plan
+    resource: plans/features/android-web-ui-parity.md
+    title: Feature plan (embed the shared web UI, unify on Client.Core; findings in android-web-ui-parity.findings.md)
+  - id: shell
+    resource: src/IdNet.Client.Droid/MainActivity.cs
+    title: WebView shell — SingleTask, Shell day/night theme, VPN-consent handoff, back-gesture history
+  - id: dispatcher
+    resource: src/IdNet.Client.Droid/ApiDispatcher.cs
+    title: Request-interception host — registry dispatch, native-mode injection, consent/service handoff, body mirror
+  - id: bridge
+    resource: src/IdNet.Client.Droid/EventBridge.cs
+    title: JS-bridge event transport — /__idnet/es-open|es-close + pushed evaluateJavascript frames
+  - id: transport-ts
+    resource: src/IdNet.Client.Core/Web/ui/src/transport.ts
+    title: SPA-side BridgeEventStream (desktop EventSource untouched when __IDNET_NATIVE__ is absent)
+  - id: apphost
+    resource: src/IdNet.Client.Droid/AppHost.cs
+    title: App-wide bootstrap — ConfigPaths override, legacy migration, THE DesktopApp, Droid glue wiring
+  - id: platform
+    resource: src/IdNet.Client.Droid/AndroidPlatform.cs
+    title: AndroidPlatform : IClientPlatform — one-shot Establish baking, DNS carrier ladder, self-test watchdog
   - id: service
     resource: src/IdNet.Client.Droid/IdNetVpnService.cs
-    title: AddDnsServer + responder wiring, provider pre-resolve before Establish()
+    title: Thin foreground-service host — attach/detach, notification wording, action dispatch
+  - id: migration
+    resource: src/IdNet.Client.Droid/LegacySettingsMigration.cs
+    title: One-time SharedPreferences → shared JSON stores move (+ corrupt-blob stash, AllowedApps carry-over)
+  - id: registry
+    resource: src/IdNet.Client.Core/Web/Api/ClientApiRegistry.cs
+    title: OS-neutral route table both hosts serve from (Kestrel adapter on desktop, dispatcher on Android)
+  - id: responder
+    resource: src/IdNet.Core/Dns/TunDnsResponder.cs
+    title: TunDnsResponder + TunIp — the in-tunnel DNS answering (zone, pinned host, protected DoH, carrierAddress)
   - id: applog
     resource: src/IdNet.Client.Droid/AppLog.cs
-    title: AppLog — Debug/Info/Warn/Error ring (500) + Serilog logcat sink (tag idnet, d/i/w/e), level fixed by the release default
-  - id: logactivity
-    resource: src/IdNet.Client.Droid/LogActivity.cs
-    title: log panel — D/I/W/E marker column + per-level colour
+    title: AppLog — Debug/Info/Warn/Error ring (500) + Serilog logcat sink (tag idnet), buffer-only
 ---
 
 # Android client (IdNet.Client.Droid) — architecture
 
-.NET for Android (`net10.0-android`, built against API 36 — the minimum the .NET android workload accepts; runs on Android 8+, including 15) app that reuses `IdNet.Core` unchanged: the same control-plane JSON framing, UDP wire protocol, handshake, heartbeat supervisor and full-tunnel routing logic run inside the phone process. Only platform plumbing is new — three pieces plus a plain code-built UI (`MainActivity`).
+.NET for Android (`net10.0-android`, built against API 36 — the minimum the .NET android workload accepts; runs on Android 8+, including 15) app that is now **the same client as the desktops**: it references `IdNet.Client.Core` (Engine state machine, DesktopApp orchestrator, JSON stores, endpoint handlers, the React SPA bundle) alongside `IdNet.Core`. The hand-built native screens are gone — the phone renders the very same seven-page SPA as Linux/macOS/Windows inside a WebView, fed **in-process through request interception with no HTTP server and no listening socket anywhere**. Only what Android uniquely requires stays native: the WebView shell, the foreground VpnService, the join intent and the APK update installer. Device-verified decisions behind each shape live in [android-web-ui-parity.findings.md](../../plans/features/android-web-ui-parity.findings.md).
 
-## The two seams into Core
+```
+WebView shell ──intercepted requests──▶ ApiDispatcher ──▶ ClientApiRegistry (Client.Core) ─▶ DesktopApp / Engine
+     ▲                                        │                                                │
+EventBridge ◀── JS bridge (pushed frames)      └─ connect/disconnect → IdNetVpnService          ▼
+                                                                                        AndroidPlatform : IClientPlatform
+                                                                                         (VpnService.Builder / Protect)
+```
 
-- **`ITun` → `AndroidTun`**: Android hands out an already-configured tunnel fd from `VpnService.Builder.Establish()` (no `/dev/net/tun`, no root). Reads block for packets apps send; writes deliver decrypted mesh frames into the stack.
-- **`Options.ProtectSocket`** (`Func<Socket,bool>?`): called on every idnet socket — UDP data plane at construction, TCP control before connect, and (tcp transport) the TCP data-link before connect. Android passes `VpnService.Protect((int)socket.Handle)` so idnet's own traffic bypasses its tunnel (loop avoidance). On Linux the hook stays null and SO_MARK policy routing does the job instead; Core guards that path with `OperatingSystem.IsLinux()`.
+## Host bootstrap (`AppHost`)
 
-## Chicken-and-egg: IP before establish, establish needs IP
+Whichever component starts first (a shell activity or the service) calls `AppHost.Init(context)`; everything else reaches the same objects through it:
 
-`Builder.AddAddress()` requires the overlay IP, but MeshNode only receives it after registering — which wants a TUN. **`DeferredTun`** (Core) closes the loop: registration runs against it while writes buffer (bounded, drop-oldest); once `OverlayIp` arrives the service configures routes (`100.64.0.0/16`, plus default when full-tunneling — with the configured local subnets carved out as disallowed routes), calls `Establish()`, and attaches an **`AndroidTun` wrapped in `TunSelfTest`** (Core) which flushes everything in order. The wrapper is transparent for mesh traffic but can inject liveness probes into the tunnel and swallow their kernel-generated replies before routing — see [In-session auto-reconnect](#in-session-auto-reconnect).
+- **Config root**: `ConfigPaths.OverrideDirectory` is set to the app-private files dir before any store resolves a default path — profiles/routing/access-rules/port-forwards/stats all persist there as the shared JSON files ([routing settings](../features/exit-routing/routing-settings.md), desktop-client storage section), not SharedPreferences anymore.
+- **Legacy migration runs BEFORE anything reads the stores** (see [Configuration storage](#configuration-storage-shared-json-stores)).
+- Constructs **THE one `DesktopApp`** on THE one `AndroidPlatform`, then wires what Engine/DesktopApp cannot do themselves: the DNS responder's device directory (live closure over Engine's peers + own identity), the per-app allowlist provider (fresh read of `RoutingSettings.AllowedApps` at every Establish), `UpdateFlow.ProtectSocket` ← platform socket protector, `Engine.UpdateChanged` → `UpdateFlow.OnAnnouncement`, and the two capability seams behind the shared API surfaces: `app.Apps = PackageManagerAppInventory` and `app.UpdateHost = ApkUpdateHost`.
+
+## The WebView shell (`MainActivity`)
+
+One window, no toolbar: a full-screen `WebView` loading the virtual origin `https://idnet.local/`. Component name stays `network.idnet.app.MainActivity` so launcher icons and the notification tap intent keep landing here.
+
+- **No-listener design**: every request from that origin is answered in `ShouldInterceptRequest` — `/api/*` dispatches onto `ClientApiRegistry.TryFind` against the shared DesktopApp; everything else serves the embedded SPA bundle (`IdNet.Client.Web.static.index.html`) with a document-start script injected that sets `window.__IDNET_NATIVE__ = true`. There is deliberately no localhost server; `adb shell ss -ltn` while the app runs shows no idnet listener.
+- **No token gate by construction**: interception happens inside our own process, so the origin IS the trust boundary — the page never sends `Authorization` and the dispatcher trusts it (the registry handlers are auth-free on both hosts; the desktop token middleware lives only in the Kestrel adapter).
+- **Consent handoff** (one of exactly two native affordances left): `POST /api/connect` is intercepted BEFORE registry dispatch → hop to the UI thread for `VpnService.Prepare()` → system dialog when consent is missing (120 s self-clearing deadline) → accepted: start the foreground service with the profile-id extra + synthesize the desktop-shaped 202 `{ok:true}`; denied: an ordinary API error JSON the page toasts. Disconnect routes `ActionStop` through the service likewise. One tap end-to-end, no bespoke failure UI.
+- **One instance** (`LaunchMode SingleTask`): deep links and notification taps reuse the live shell via `OnNewIntent`; stacked shells would each number bridge streams from 1 and pump duplicates. A message handed to a live page arrives as an `idnet-shell-message` CustomEvent `{message, refreshProfiles}` — a natively-imported profile changed profiles.json underneath the SPA, so the page must refetch.
+- **Dark mode follows the system**: Chromium derives `prefers-color-scheme` from the HOST APP THEME, so the shell uses a `Shell` style pair (`Resources/values` + `values-night`) and declares `ConfigurationChanges=UiMode` — a dark/light flip updates the page's media queries live without reloading.
+- Back gesture walks the page history first (sub-page → main), exiting only when there is nowhere left; the page console mirrors to logcat tag `idnet-ui`.
+
+## Live events: the JS-bridge transport (SSE-over-interception is dead)
+
+Device verdict (Samsung SM-A307FN, WebView 155, findings §Task 04): **Chromium delivers an intercepted `WebResourceResponse` body only when the stream CLOSES** — a `text/event-stream` InputStream never reaches the page incrementally, and client-side aborts of such a stream are invisible natively. So `GET /api/events` answers 501 on Android and events ride a bridge instead, while the SPA keeps speaking plain EventSource-shaped code ([transport.ts](../../src/IdNet.Client.Core/Web/ui/src/transport.ts)):
+
+- page → native: tiny GETs `/__idnet/es-open?id=N&url=…` / `/__idnet/es-close?id=N` through the same interception; `es-close` disposing `EventStreams.Subscribe` IS the disconnect contract.
+- native → page: per-frame `window.__idnetEsDeliver(id, name, data)` evaluated on the UI thread; frames come from the SAME `EventStreams` sources the desktop Kestrel SSE endpoint subscribes to — byte-identical payloads, different last hop.
+- `__open`/`__closed` pseudo-frames map to open/error exactly like a socket open and a server-side EOF, including the 3 s auto-reconnect (mirroring Chromium's SSE retry cadence); each reconnect gets a fresh id. Bridge sessions are keyed by `(WebView, int)` because every shell instance numbers its streams from 1.
+- The SPA picks the transport at `openEventStream()`: with `__IDNET_NATIVE__` absent (desktop, vitest) it returns the real `EventSource` — desktop bytes untouched. A whole-body stream adapter (`InterceptedStream`) survives only for download endpoints (`ApiResponse.StreamBody`, e.g. the log download), where "arrives complete at close" is fine.
+- **Request bodies**: `WebResourceRequest.getBody()` is not reachable via JNI on current WebView builds, so an injected fetch patch mirrors string bodies into an `X-Idnet-Body-B64` header (the dispatcher still tries getBody first for future builds).
+
+## Engine on `AndroidPlatform : IClientPlatform`
+
+The full session lifecycle runs on stock [Engine](../clients/desktop-client.md#in-session-auto-reconnect) with zero platform branching (findings §Task 05): register → overlay IP → Connected; pump-death auto-reconnect; user-intent-wins; overlay-IP reassignment re-establish. What the OS layer does:
+
+- **Late-attaching singleton**: AppHost constructs it WITHOUT a VpnService (activities may open first); whichever `IdNetVpnService` instance hosts the tunnel `Attach()`es in OnStartCommand and `Detach()`es in OnDestroy (identity-checked, so an old instance's destroy can't unbind a replacement). Establish() throws when detached; Protect() returns false.
+- **One-shot interface baking**: Android fixes address/routes/DNS at `Builder.Establish()`. Two new OS-neutral hooks carry this shape: `IClientPlatform.AnnounceConnect(ConnectParams)` (default no-op — Engine calls it before CreateTun so the platform knows the session shape to bake; desktop ignores it) and `IClientPlatform.SocketProtector` (default null — Engine passes it as `MeshNode.Options.ProtectSocket`, byte-identical desktop behavior elsewhere). `CreateTun` returns Core's `DeferredTun`; `ConfigureInterface` runs THE one Establish (`SetBlocking(true)` — the fd is non-blocking by default and mesh-only connects died instantly without it) and attaches `AndroidTun` wrapped in `TunSelfTest`. A later call with a DIFFERENT ip is Engine's IP-reassignment watch → fresh Establish + `DeferredTun.Swap` (keeps the mesh node alive). `SetupFullTunnel`/`TeardownFullTunnel` are logged no-ops — the routes were baked.
+- **Full tunnel** = default route minus local subnets as disallowed routes, decided from the announced params (Engine's own formula); see [Known issues](#known-issues--platform-limitations) for the ExcludeRoute binding gap.
+- **Per-app allowlist**: `AllowedPackagesProvider` is read FRESH at every Establish (a web-UI edit lands on the next connect even across pure auto-reconnects), baked via `AddAllowedApplication` — only those apps' traffic enters the tunnel. With an allowlist set the TUN self-test stays off (the kernel does not divert our own probe's reply into the tunnel).
+- **Self-test watchdog lives INSIDE the platform** (mirrors the old service loop: 30 s cadence, 3 s probe, two strikes): two misses kill the fd so Engine's generic pump-death watch rebuilds — one re-establishment mechanism for every platform. Dead-on-arrival converges there too (a pump that dies right after attach exits, arming the bounded loop).
+- **Refused by name**: exit-node role (`a phone cannot NAT the mesh behind its mobile interface…`) and local-exit (`VpnService bakes routes at Establish time…`).
+- **Network handover**: the service's ConnectivityManager default-network OnLost calls the additive OS-neutral `Engine.ForceReconnect()` (drops the live control socket; Core's supervisor redials on the new network instead of waiting out its 60 s dead-link deadline).
 
 ## Service lifecycle (`IdNetVpnService`)
 
-- Started foreground with type **specialUse** (subtype "vpn" property) — mandatory FGS typing on Android 14+; ongoing notification, tap returns to MainActivity.
-- Manifest: service exported under `BIND_VPN_SERVICE` + intent filter `android.net.VpnService`, which also surfaces it in the system's *Always-on VPN* picker; settings persist in SharedPreferences so unattended restarts work.
-- Consent flow: first launch goes through `VpnService.Prepare()` → system dialog (`OnActivityResult`) before `StartForegroundService`.
+~210 lines (was ~580) of what only a VpnService can do — everything else moved to Engine/AndroidPlatform/DesktopApp desired state:
 
-## Exit-node selection
+- Foreground with type **specialUse** (subtype "vpn" property) — mandatory FGS typing on Android 14+; ongoing notification whose wording is rendered from `Engine.State/Status/AutoReconnectActive`, verbatim-compatible with the old bespoke lines ("idnet: connecting…" / "connected — <ip>" / "reconnecting… (attempt N/10)" / "failed — …" / "reconnect failed after 10 attempts — press Connect"); tap returns via `GetLaunchIntentForPackage`. Manifest keeps `BIND_VPN_SERVICE` + the `android.net.VpnService` intent filter, which also surfaces it in the system's *Always-on VPN* picker.
+- Action dispatch: `network.idnet.app.STOP` = user disconnect (`RequestDisconnect` clears the desire synchronously + StopSelf); `network.idnet.app.CONNECT` (+ optional profile-id extra from the SPA) = `RequestConnect`; no action / action `android.net.VpnService` (how Android names its Always-on starts) = **desired-state restore** — `TryRestoreConnection` resumes "wanted connected with profile X" across crashes/reboots/service restarts, StopSelf when no desire stands.
+- `OnDestroy`: finish the session teardown best-effort (server sees PeerLeft), detach from the platform. The desire, if any, stays on disk for the next start.
 
-The phone **consumes** exit-nodes advertised by other mesh members (the server's always-on embedded exit node — see
-[server.md](../server/server.md#embedded-exit-node-embeddedexitnode) — plus Linux clients running `--exit-node`, see
-[node-agent.md](../core/node-agent.md)); it cannot advertise one itself
-(NAT from a phone is not supported). The chain-connection feature that preceded this was removed in its place: there are no more
-multi-hop profiles, and only split (apps allowlist) and full tunnel remain.
-
-- **Discovery** — gateways arrive with peer updates (`Register.Gateway` flag); `MeshNode.GetAvailableGateways()`
-  is the live snapshot. While connected and at least one gateway exists, `MainActivity` shows an **"Exit node"**
-  row: a label ("auto" or the first 8 hex of the chosen id) plus a spinner — "auto (first available)" followed by
-  one entry per gateway (`<nodeIdHex> (<name>, <overlayIp>)`). The list is rebuilt on every state refresh and the
-  persisted choice re-selected when it still exists.
-- **Selection** — picking an item persists `PreferredExitNodeId` in the global connection settings (see below)
-  and applies it immediately via `MeshNode.SetPreferredGateway(nodeIdHex)` — no reconnect: Core re-picks the exit
-  peer for internet-bound traffic (`preferred → anchor → first available`) and sends a `SelectGateway` control
-  message, so the server stores the preference for that client. DNS does not follow the selection — foreign-name
-  egress is the phone's own [DNS mode](#dns-two-modes-direct-doh-system).
-- **At connect time** — the persisted choice rides into `ConnectionConfig.PreferredExitNodeId` →
-  `MeshNode.Options.PreferredGatewayNodeId`, so an always-on restart resumes with the same exit-node. If that
-  gateway is gone, Core falls back to auto-pick (the preference clears on its `PeerLeft`).
-
-**Proxy mode is long gone** — the no-VPN `IdNetProxyService` was deleted earlier: `ProxyMode` is not a field of
-`Profile` or `ConnectionConfig` and there is no proxy UI.
+Deleted outright by the rebase (all covered by Engine supervision): ReestablishLoopAsync, TransitionAsync gate, ArmReconnect/_reconLock, StartIpReassignmentWatch, StartTunSelfTest copy, WatchForTunnelDeath, TunnelDeadOnArrivalException, PendingConfig/ConnectionConfig.
 
 ## In-session auto-reconnect
 
-The tunnel can die while the service runs — most commonly when Android tears the VPN down itself (Wi-Fi↔LTE handover, airplane mode): `AndroidTun`'s read loop hits EOF and exits with no observer, leaving a node "running" on a dead fd. An overlay-IP reassignment after a server restart breaks it too: the VpnService address is fixed at `Establish()` time, so the phone keeps holding a stale one. Worse, some Android builds (observed on an API 35/36 emulator) race netd's wiring of the fresh interface — `Establish()` returns an fd whose read loop dies within milliseconds ("No such device"), or never reads at all: the app sits "connected" with tx=0 forever and no log trace. `IdNetVpnService` supervises every session against all three failure shapes:
+The behaviours this page used to document as bespoke service logic are now the shared [Engine supervision](desktop-client.md#in-session-auto-reconnect) driving the Android platform — all device-proven on a Samsung SM-A307FN (findings §Task 05/07): pump-death detection + bounded reconnect (≤10 attempts, 1 s → 30 s capped backoff), user-intent-wins (Stop during backoff stops the loop; a new Connect supersedes it), overlay-IP reassignment after a server restart (`overlay IP reassigned …: re-establishing the VPN interface` → fresh Establish + Swap, session stays Connected), dead-on-arrival converging on the pump watch, and the TUN liveness self-test via the platform watchdog. Control-link flaps still ride Core's supervisor (`LinkLost`/`LinkRestored`).
 
-- **Dead-on-arrival check** — a non-null pfd is not proof the tunnel works. After attach, connect waits up to 1 s for
-  the pump task (`MeshNode.TunPump`) to exit; if it does, the attempt fails with `TunnelDeadOnArrivalException` and a
-  fresh `Establish()` gets another try — automatically via the loop below when the failure came from a user Connect.
-- **Pump-death detection** — once past that window, `WatchForTunnelDeath` arms on the pump task and fires when it exits without cancellation; an already-running reconnect loop is logged ("deferring to it"), never swallowed silently (the unlogged swallow was how sessions reached "connected" over a dead data plane with no trace).
-- **IP-reassignment watch** — a 5 s poll compares each live node's `OverlayIp` against the address baked into the
-  VpnService at Establish time; a mismatch tears down and re-establishes (the only way to change an Android VPN's
-  address in place).
-- **TUN self-test** (`StartTunSelfTest`, every 30 s, skipped when an app allowlist is set — with one the kernel does not divert its own generated traffic into the tunnel) — covers the reader that never exits but also never reads: `TunSelfTest.ProbeAsync` injects an ICMP echo request addressed to our own overlay IP; the local stack answers it and routes the reply out via the `100.64/16 dev tun` route, so only a live reader sees it (the wrapper swallows such replies by their magic id/seq before mesh routing). Two consecutive misses re-arm the loop; one success resets the count.
-- **Re-establishment loop** (`ReestablishLoopAsync`, its own CTS) — each attempt is one atomic gate-serialized transition: every session change (fresh/superseding user Connect, loop attempts, Stop's teardown) runs through `TransitionAsync` under `_transitionGate`, so a user Connect can never interleave with an in-flight reconnect attempt on the shared session fields. Teardown + full reconnect with the captured config: up to `MeshNode.MaxReconnectAttempts` (10) attempts at `MeshNode.ReconnectBackoff` backoff (1 s → 30 s capped, ≈3 minutes). The notification shows "reconnecting…" then the usual connected line; on exhaustion — state down + "idnet: reconnect failed after 10 attempts — press Connect". Loop-initiated failures do not post user-facing "failed" notifications.
-- **Counter resets** — when a session reaches Connected, and while the loop is armed also when a new default network
-  becomes available (`NetworkCallback.OnAvailable` resets it and pokes the loop) — so outages longer than the ≈3-minute
-  budget can still recover. A first-time connect failure arms the loop only for the transient dead-on-arrival case; other registration failures (server refusal, PSK mismatch) still end in a visible "failed" notification without retrying.
-- **User intent wins** — Stop/Disconnect cancels the loop immediately; a new Connect supersedes it (the "connection
-  already active — restarting" path); `OnDestroy` also cancels and takes the transition gate best-effort (2 s) so its teardown doesn't race an in-flight connect.
-
-Control-link flaps are unchanged: Core's supervisor reconnects those (unbounded), and network handover still calls
-`ForceReconnect()` as before.
+One deliberate divergence from the old app: when Engine's in-session 10-attempt budget exhausts while the **desire** stands, DesktopApp's desired-state supervisor keeps retrying with capped backoff ([self-update doc covers the supervisor](../features/client-updates/client-self-update.md#restoring-the-connection-across-restarts)) instead of hard-stopping at "press Connect"; each attempt shows in the notification.
 
 ## DNS (two modes: direct-doh | system)
 
-DNS is a client-side choice, mirroring the desktop's two-mode story ([client DNS modes](../features/system-dns/client-dns-modes.md)):
-the server neither serves nor advertises DNS, and the phone never steers its :53 anywhere. The per-device choice lives
-in the global connection settings (`ConnectionSettings.DnsMode`, default `system`; a stored `"gateway"` from the
-steering era — or any unrecognized value — reads as `system` through `EffectiveDnsMode`):
+Unchanged client-side choice, mirroring [client DNS modes](../features/system-dns/client-dns-modes.md); stored in `routing.json` (`DnsMode`, default `system`; unknown values read as system):
 
-- **`system` (default)** — idnet touches nothing: no `AddDnsServer`, no responder, no resolver. The phone keeps its
-  normal resolvers and their :53 rides the tunnel as ordinary traffic; `*.idnet` names are reached by overlay IP.
-- **`direct-doh`** — the phone's DNS is answered on the tunnel fd:
-  1. **Pre-resolve before `Establish()`** — the provider host (from `ConnectionSettings.DohProvider`: a preset
-     `cloudflare`/`google`/`adguard` or a custom https URL, through the shared `DohProviders` table) is resolved over
-     the ordinary network while the VPN is not yet up (bounded, kicked off to overlap registration; on failure the
-     provider's own name answers SERVFAIL until reconnect, everything else works).
-  2. **`builder.AddDnsServer("127.0.0.1")`** — the platform resolver sends its queries to loopback, which lands inside
-     the VPN as ordinary packets on the tunnel fd (UDP/53 to 127.0.0.1:53).
-  3. **`TunDnsResponder`** (`src/IdNet.Core/Dns/TunDnsResponder.cs`, resurrected from the archived
-     android-dns-over-https design) consumes those packets off the tunnel's read loop and answers as raw IPv4/UDP
-     packets (the `TunIp` codec computes correct IPv4 + UDP checksums — the kernel validates them on delivery):
-     `<device>.<network>.idnet` from the live member directory (same normalization as the desktop resolver), the
-     pinned provider host from the pre-resolved cache (recursion guard — its name never reaches DoH), and foreign
-     names over `DohClient` on **protected sockets** (`VpnService.protect` — direct egress outside the VPN).
-     **No plain-UDP fallback**: a DoH failure answers SERVFAIL, the same posture as the desktop resolver.
-  4. The responder is disposed **before** the node at teardown (its directory reads the node's peers).
+- **`system` (default)** — idnet touches nothing; the phone keeps its resolvers and their :53 rides the tunnel as ordinary traffic.
+- **`direct-doh`** — answered ON THE TUNNEL FD by `TunDnsResponder`: provider host pre-resolved over the ordinary network before Establish (on failure that name answers SERVFAIL until reconnect), zone names from the live peer directory, foreign names over DoH on **protected sockets**, no plain-UDP fallback. The responder is disposed before the node at teardown.
+- **The loopback ladder** (device finding, findings §Task 05): some devices — proven on Samsung One UI — reject a loopback VPN DNS outright (`AddDnsServer("127.0.0.1")` throws `IllegalArgumentException("Bad address")` from `VpnService.check`). The platform tries rung 1 (string overload), then the InetAddress overload, then falls back to carrying the resolver on an **unowned address inside the overlay subnet** (second-to-last host of the session's /prefix — our OWN interface IP never works: the kernel delivers it in-kernel and queries never reach the fd). For that, Core gained `TunIp.TryParseDnsQuery(…, alsoAcceptDestination)` + `TunDnsResponder(carrierAddress:)`: claim queries aimed at the carrier and reply FROM that exact address. Loopback stays the default everywhere else.
 
-Unlike an Android VPN's `AddDnsServer` of old there is no in-place VPN rebuild for DNS — the tunnel address is fixed
-per session and the responder needs no changes mid-session (the provider pin is refreshed by the pre-resolve at every
-connect). The old "DNS through the exit node" steering switch (and `MeshNode.Options.SteerDns`, which no longer
-exists) is gone entirely — split mode is unaffected, as it always was.
+## Configuration storage (shared JSON stores)
 
-## Configuration storage (`ProfileStore`)
+SharedPreferences are gone after one launch of the new build. All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (fullTunnel, transport, dnsMode/dohProvider, localSubnets, preferred-exit-node default, and the Android-only `AllowedApps` slot), `access-rules.json`, `port-forwards.json`, `stats.json`.
 
-Multiple named profiles live as one JSON array in SharedPreferences; a spinner switches between them, New/Import/Edit/Delete manage the list, and the active index persists so an always-on restart reopens on the same profile. A config saved by a pre-profiles build (flat `host`/`tcp`/... keys) is imported once under its host name. The UI wraps everything in a ScrollView with `AdjustResize`; without it the soft keyboard pushes fields off-screen.
-- Network handover: a `ConnectivityManager` default-network callback invokes `MeshNode.ForceReconnect()` — closes the control socket so Core's supervisor reconnects on the new network immediately instead of waiting out its 60 s dead-link deadline. Teardown cancels the node's CTS (server observes PeerLeft) and disposes through DeferredTun ownership.
+The one-time move ([LegacySettingsMigration.cs](../../src/IdNet.Client.Droid/LegacySettingsMigration.cs)) runs before any store read: profiles array + active index → `profiles.json`; `connection_settings_json` slots → routing via RoutingSettings' own setters; access rules / port forwards re-serialized into the Core stores' PascalCase shape with rule ids verbatim. A corrupt blob is skipped loudly and its raw bytes stashed losslessly under `<files>/legacy-migration/<key>.corrupt.json`; the legacy AllowedApps array (its routing slot did not exist yet when migration shipped) was preserved byte-for-byte at `legacy-migration/allowed-apps.json` and **lands into the real routing.json slot once** on a later start, then the stash is deleted (a user-configured slot wins). The old prefs file is cleared only after every reachable section wrote successfully, existing store files are never overwritten, and a failed run retries next start — nothing silently drops.
 
-## Joining a mesh (the one-time join link — the primary flow)
+## Joining a mesh (the one-time join link — still the primary flow)
 
-1. On the server's web UI, **Add device** (name only — every minted config is stealth-by-default; the legacy
-   `stealth` body field is still accepted but ignored) → a **one-time join link**
-   (`http://<server>:<web-port>/join/<token>`) is shown with a **QR code** and a live expiry countdown
-   (single-use, 10 minutes — the first import burns it; the admin UI never sees the key itself).
-2. **Scan the QR** (phone camera → browser → the join page) and tap **"Open in idnet app"**. The browser fires
-   `idnet://join?url=<…/join/<token>/config>`, which the app's intent filter routes to **`JoinActivity`**
-   (`AndroidManifest`: `VIEW` + `BROWSABLE`/`DEFAULT` + `scheme=idnet host=join`): a near-transparent activity that
-   fetches the config on a worker thread (Core's `ClientConfig.FetchAsync` — this is what consumes the token),
-   imports it, toasts "profile '<name>' imported — press Connect", and hands the user back to the main screen.
-   Every outcome (imported / expired / used / offline) ends in a toast + main screen.
-3. **Connect** → accept the system VPN dialog. The app connects with the imported node key, so the server admits it
-   from its `clients.json` record (and "Revoke" later disables exactly this device — and kills any unspent link of it).
+1. On the server's web UI, **Add device** (name only — configs are stealth-by-default) → a **one-time join link** (`http://<server>:<web-port>/join/<token>`) with QR code and expiry countdown (single-use, 10 minutes).
+2. Scan the QR → browser → **"Open in idnet app"** fires `idnet://join?url=<…/join/<token>/config>` → **`JoinActivity`** (unchanged intent filter: VIEW + BROWSABLE, scheme=idnet host=join; NoHistory so back can't re-burn the link) fetches and imports through `DesktopApp.ImportFromUrlAsync` (this consumes the token; re-import of the same device updates in place), then lands the shell — success shows as an SPA toast via the document-start extra on cold starts or the `idnet-shell-message` event on a live one; errors end in a native toast + main screen.
+3. **Connect** in the Connection page → consent handoff → tunnel up. The imported node key rides along, so the server admits this device from its `clients.json`.
 
-Copy-paste twin: **Profiles → Paste** opens a dialog pre-filled from the clipboard for a link or a raw config JSON
-(links are fetched + burned, JSON parsed in place). File fallback: **Profiles → Import** points the system document
-picker at a config JSON (the join page also offers "Download config (.json)") — for old servers, offline transfer or
-headless channels. All three paths share **`ProfileImport`**: unique name, the per-client identity
-`NodeKeyHex`/`ClientId`/`Network`/`DeviceName` carried verbatim, and a **hostname fix** — the phone connects by IPv4
-literal only, so a config whose `server` is a hostname is resolved (first A record) at import and the IP stored; an
-unresolvable host fails the import with "cannot resolve '<host>' — enter the IPv4 address in ⚙ Settings → Edit"
-instead of saving a profile that could never connect.
+Copy-paste / file import moved into the SPA's Import modal (link URL or raw config JSON, textarea or `.json` file picker) against `/api/import-link` / `/api/import`. A profile without an imported config still cannot connect (refused with a hint to import). Hostname servers are now resolved by Engine **at connect time** like every platform — the old import-time first-A-record fix is gone.
 
-The imported profile's node key is **not editable** in the profile editor (it is the per-client identity the server
-minted); the PSK field is shown as "from imported config". There is no other join flow: a profile without an
-imported config (no node key / network) cannot connect — Connect refuses it with a hint to import a fresh config.
-(The removed legacy form — manual `Host` + `PSK` + a locally generated keypair — is no longer accepted by the server.)
+## Exit-node selection
 
-## Connection settings (global, not per-profile)
+The phone **consumes** exit-nodes advertised by other members (the server's embedded exit, Linux clients running `--exit-node`) and cannot advertise one itself ([node-agent.md](../core/node-agent.md)). Selection is now identical to desktop: gateways arrive in the state frame (`gateways[]`, `activeGateway`); while connected the SPA's Exit Node panel lists them and picking one POSTs `/api/gateway/select` — live re-preference, no reconnect, cleared automatically when that gateway leaves. The choice is session-local like on desktops; the legacy persisted preference migrated once into routing.json's default-exit-node slot (part of the [exit-rules policy](../features/exit-routing/exit-node-domain-routing.md)).
 
-Full-tunnel mode, per-app selection, the preferred exit-node, the **data-plane transport**, the **DNS mode** and the **local subnets** are **global connection settings**, not per-profile fields — LAN bypass has no server-side meaning, so it is configured only on this device.
-The main screen shows a **Full tunnel** checkbox, a **Resolve names over DoH** checkbox, a **TCP transport** checkbox
-under them, an **Apps** label/button that opens the app picker, and (while connected)
-the **Exit node** spinner; the ⚙ Settings screen (`ProfileSettingsActivity`) carries the profile list plus a **Local subnets** field — comma-separated CIDRs saved with one button. All of it applies to whichever profile is currently selected. `ProfileEditActivity` no longer carries these
-fields — it edits only connection identity (name, host, ports). Sealing is unconditional in current builds — there is
-no stealth checkbox or profile field anymore (`ProfileStore.Profile` has no `Stealth`; old profiles carrying one are
-ignored on load and dropped on the next save), and the connect log line prints `stealth=always`.
-The `ProfileStore` persists the settings as one JSON blob (`connection_settings_json`) in SharedPreferences alongside the active profile index, so they survive restarts independently of any single profile; a saved value without the newer key deserializes to its default.
+## Android-only surfaces in the shared SPA
 
-**TCP transport** (plan tcp-data-transport) — `ConnectionSettings.Transport` (`"udp"` default, `"tcp"`; a missing key, null or any other value reads as udp through the `[JsonIgnore] EffectiveTransport` property, normalized locally because Droid only references `IdNet.Core`). Ticking the checkbox ("TCP transport (relay all traffic over TCP; for networks where UDP is lossy or blocked)") saves immediately and applies at the **next connect**: `MainActivity.Connect` puts `EffectiveTransport` into `ConnectionConfig.Transport`, `IdNetVpnService` passes it as `MeshNode.Options.Transport` (reconnects reuse the same config), and the connect log line shows `transport=tcp|udp`. In tcp mode the phone sends no UDP at all — every frame rides one protected TCP data-link to the server (relay-only); a server without data-link support leaves it on UDP with the diag line `transport: server has no tcp data-link — using udp` in the app log. Mechanics: [node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link).
-
-**Resolve names over DoH** (plan [dns-two-mode-unification](../../plans/features/dns-two-mode-unification.md)) —
-`ConnectionSettings.DnsMode` (`"system"` default, `"direct-doh"`; a missing key, a stored `"gateway"` from the
-steering era or any other value reads as system through `EffectiveDnsMode`). The checkbox ("Resolve names over DoH
-(direct — from this phone's own connection). Off = system DNS (don't touch)") saves immediately and applies at the
-**next connect**: checked, `MainActivity.Connect` puts the provider (`ConnectionSettings.DohProvider`, through
-`SafeDohProvider`) into `ConnectionConfig.DohUrl` and the service runs the [in-tunnel DNS
-responder](#dns-two-modes-direct-doh-system) described above; unchecked, the phone's resolvers are left exactly as
-they are. Ticking the checkbox reveals the **provider editor**: a preset spinner (cloudflare / google / adguard /
-custom) plus a free-text URL field for the custom slot — the same `DohProviders` table the desktop DNS card uses.
-This is the Android counterpart of the desktop DNS card's two modes ([client DNS
-modes](../features/system-dns/client-dns-modes.md)).
-
-In full-tunnel mode each configured subnet becomes a **disallowed route** on `VpnService.Builder` (at the initial
-establish), so traffic to it stays on the phone's physical interface — Android's equivalent of the desktop client's
-LAN-bypass routes (`routing.json`). A bad CIDR is logged and skipped per entry instead of failing the tunnel; split
-mode ignores the list entirely.
+- **Per-app VPN card** (`AppsCard` on the Connection page): gated by one line — `String(platform?.name||"").toLowerCase()==="android"` (PackageManager reports `"Android"`, so the compare MUST be case-folded or the card silently vanishes on device while every vitest passes). Candidates come from `GET /api/apps` (launchable packages + labels via PackageManager, no QUERY_ALL_PACKAGES needed); the selection persists through the routing.json `AllowedApps` slot. Desktop registers no inventory → `/api/apps` answers its 404 golden and nothing renders there.
+- **Updates page works on the phone**: `ApkUpdateHost : IClientUpdateHost` serves the standard `/api/update` contract from the APK flow ([client self-update](../features/client-updates/client-self-update.md#android)) — offer from registration announcements, pre-download over the protected socket + SHA-256 verify, POST run stages the APK and opens the system installer; the restart overlay ends when the process dies on replace. Play Protect may reject the final commit for sideloaded builds — the error surfaces and the offer stays live.
 
 ## Logging
 
-Buffer-only by design — no day files, no web API. `AppLog.Debug/Info/Warn/Error` feed a 500-line ring and logcat
-(tag `idnet`, priorities `d`/`i`/`w`/`e`, through a Serilog logger with one logcat sink; messages are literal text).
-The in-app log panel (`LogActivity`) shows each line with a `D`/`I`/`W`/`E` marker and colour (debug dimmed grey, warn
-amber, error red); **copy** still exports the unmarked legacy text. Diagnostics (MeshNode, DNS/DoH, port-forward) are
-debug lines. The level comes from `IdNetLogging.DefaultLevel` (`debug` during trial operation) — there is no flag or
-env on Android; it only changes with a release. See [file logging](../features/logging/file-logging.md#android-srcidnetclientdroidapplogcs).
+Buffer-only by design — no day files on Android. Two rings feed three logcat tags:
+
+- **Client.Core `AppLog`** carries everything Engine/DesktopApp/DNS-side logs; those lines ARE the SPA experience — they fan out as SSE `log` frames over the bridge and fill the Logs page (Live | Search) with copy/download (`GET /api/logs` answers from the ring only — a missing log dir is the documented buffer-only posture). On logcat this ring appears under tag `DOTNET` (the console mirror).
+- **The Droid-side `AppLog`** ([AppLog.cs](../../src/IdNet.Client.Droid/AppLog.cs)) — 500-line ring + Serilog logcat sink, tag `idnet`, priorities d/i/w/e — holds shell/service/platform lines (notification texts double as log lines, DNS carrier ladder, allowlist bake lines). The old native Log screen is gone; read it with `adb logcat -s idnet`.
+- Per-frame UI-stack lines (dispatcher/event bridge/page console) go to their own tag `idnet-ui` ON PURPOSE — logging them into an AppLog that fans out as SSE `log` frames would feed itself.
+
+Filter with `-s idnet:* DOTNET:* idnet-ui:*`. Level fixed by `IdNetLogging.DefaultLevel` (no flag/env on Android). See [file logging](../features/logging/file-logging.md#android-srcidnetclientdroidapplogcs).
+
+## Known issues & platform limitations
+
+- **JNI SIGABRT on display-config change during an active session** (found task 10, ×2 reproduced): a configuration change (e.g. rotation/display event) landing while the tunnel runs crashes the process; evidence `/tmp/opencode/task10-evidence/crash-*.txt`. Needs follow-up before shipping.
+- **LAN-bypass carve-outs are inert on device**: `VpnService.Builder.ExcludeRoute(IpPrefix)` compiles but its Java
+  counterpart is missing from the device-side binding — every call throws `no non-static method …excludeRoute` at
+  runtime and is skipped by the per-entry guard (with a warn line). The pre-Engine service had the identical dead
+  call shape, so behavior is preserved, not regressed; whoever touches route baking next should try an alternative
+  (`AddRoute(…, excluded: false)`) and verify on-device. Until then local subnets do NOT keep LAN traffic off the
+  tunnel on Android.
+- **Play Protect gates self-updates of sideloaded builds**: the PackageInstaller session commits but verification can end in `INSTALL_FAILED_VERIFICATION_FAILURE`; nothing assumes success — the offer survives and Install stays pressable.
+- Aggressive OEM battery managers may still kill the service despite the FGS notification — exclude the app from battery optimization for overnight reconnects.
 
 ## Build & usage
 
-Toolchain, commands and current limits: see [`src/IdNet.Client.Droid/README.md`](../../src/IdNet.Client.Droid/README.md). Setting up an emulator or a real phone for checks and tests (adb, camera-less join, logcat, scenario knobs): [android-test-device.md](../guides/android-test-device.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Core changes it relies on (`ProtectSocket`, `DeferredTun`, `ForceReconnect`, `TunDnsResponder`) are covered by unit/integration tests in the main suite.
+Toolchain, commands and current limits: see [`src/IdNet.Client.Droid/README.md`](../../src/IdNet.Client.Droid/README.md). Setting up an emulator or a real phone for checks and tests (adb, camera-less join, logcat, scenario knobs): [android-test-device.md](../guides/android-test-device.md). The project is intentionally outside `IdNet.slnx` so the Linux build stays SDK-free; Client.Core multi-targets `net10.0;net10.0-android` with the whole Kestrel surface compiled out of the android target, and the shared registry's wire shapes are pinned by golden contract tests (`tests/IdNet.Tests/goldens`) so host drift fails loudly.
 
 The byte-level contract both sides must honor lives in [PROTOCOL.md](../core/PROTOCOL.md), pinned by golden vectors in `tests/IdNet.Tests/ProtocolVectorsTests.cs`.
-

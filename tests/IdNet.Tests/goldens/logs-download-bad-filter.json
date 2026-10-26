@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/api/logs/download?level=bogus",
+  "status": 400,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "error": "bad 'level' — expected debug|info|warn|error"
+  }
+}

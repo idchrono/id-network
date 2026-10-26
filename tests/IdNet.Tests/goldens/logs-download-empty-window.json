@@ -1,0 +1,8 @@
+{
+  "method": "GET",
+  "path": "/api/logs/download?from=2000-01-01T00:00:00Z&to=2000-01-02T00:00:00Z",
+  "status": 200,
+  "contentType": "text/plain; charset=utf-8",
+  "contentDisposition": "attachment; filename=\"idnet-client-@stamp@.log\"",
+  "body": ""
+}

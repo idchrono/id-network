@@ -1,0 +1,9 @@
+{
+  "method": "POST",
+  "path": "/api/connect",
+  "status": 409,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "error": "profile 'golden-nopsk': PSK is empty — import a web-UI config or edit the profile"
+  }
+}

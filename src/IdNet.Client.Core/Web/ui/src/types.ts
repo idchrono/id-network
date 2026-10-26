@@ -202,9 +202,22 @@ export interface RoutingResponse {
   dohProvider?: string | null;
   fullTunnel?: boolean | null; // plan mesh-only-mode: missing key (pre-feature file) reads as on — unchecked = mesh only (overlay IPs reachable, nothing else touched)
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key (pre-feature server) reads as udp
+  allowedApps?: string[] | null; // plan android-web-ui-parity task 09: per-app VPN allowlist — OMITTED when unset ([] = no restriction); android-only in practice
   exitNodes?: {
     default?: string | null;
     groups?: { name: string; gateway: string }[] | null; // [] on pre-groups files
     rules?: WireExitRule[] | null;
   } | null;
+}
+
+// GET /api/apps (plan android-web-ui-parity task 09): the launchable apps an Android host offers for the per-app tunnel
+// allowlist. The route answers 404 wherever no inventory capability is registered (desktop), and the card that consumes it
+// renders only when /api/state.platform.name === "android", so desktop never fetches it.
+export interface AppEntry {
+  label: string;
+  package: string;
+}
+
+export interface AppsResponse {
+  apps?: AppEntry[] | null;
 }

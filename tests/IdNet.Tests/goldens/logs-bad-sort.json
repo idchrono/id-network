@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/api/logs?sort=mid",
+  "status": 400,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "error": "bad 'sort' — expected newest|oldest"
+  }
+}

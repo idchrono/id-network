@@ -16,6 +16,7 @@ import type {
   StatsFrame,
 } from "./types";
 import { appendRulesToGroups, canonicalizeExitRules, nextUid, pushRateSample, type LogLineMeta, type RateSample } from "./utils";
+import { isNativeMode } from "./transport";
 
 // Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the "Full tunnel"
 // mode (the last one is derived from the live session vs the checkbox, see reconnectReasons in utils.ts).
@@ -52,6 +53,7 @@ export interface Store {
   dohProvider: string; // preset name or custom https URL
   fullTunnel: boolean; // the Connection page's "Full tunnel" checkbox (plan mesh-only-mode) — off = mesh only; a pre-feature file reads as on
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
+  allowedApps: string[]; // per-app VPN allowlist (plan android-web-ui-parity task 09, android-only card): package ids whose traffic alone enters the tunnel; [] = every app routed
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
   exitGroups: ExitGroup[]; // {uid,name,gateway} in file order — one label + ONE gateway per group
   exitRules: ExitRule[]; // {uid,id,pattern,gateway,group?} — canonical layout: each group's block then ungrouped last
@@ -135,7 +137,9 @@ export const pageHash = (page: PageName, routingSub?: RoutingSub, logsSub?: Logs
 export function initStore(): Store {
   return {
     token: new URLSearchParams(location.search).get("token") || localStorage.getItem(TOKEN_KEY) || null,
-    authed: false,
+    // The native shell (Android WebView, plan android-web-ui-parity task 08) has no token gate — the API is in-process
+    // and trusted — so it starts signed in; App bootstraps the session data at mount. Desktop keeps starting at the gate.
+    authed: isNativeMode(),
     gateError: "",
     page: pageFromHash(location.hash) ?? "connection", // a reload of "#/routing" reopens Routing
     routingSub: routingSubFromHash(location.hash), // …and "#/routing/capture" reopens its Capture sub-tab
@@ -156,6 +160,7 @@ export function initStore(): Store {
     dohProvider: "cloudflare",
     fullTunnel: true, // full tunnel is the historical behavior — the default until /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
+    allowedApps: [], // no restriction until routing.json carries an allowlist (android-only in practice)
     exitDefault: "",
     exitGroups: [],
     exitRules: [],
@@ -193,8 +198,8 @@ export type Action =
   | { type: "profiles"; profiles: Profile[]; activeId: string | null }
   | { type: "active-id"; id: string | null }
   // routing settings
-  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "transport" | "exitDefault" | "exitGroups" | "exitRules"> }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "transport">> }
+  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "transport" | "allowedApps" | "exitDefault" | "exitGroups" | "exitRules"> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "transport" | "allowedApps">> }
   // exit-rules editor (working set — nothing persists until save)
   | { type: "add-rule-in-group"; groupUid: string; pattern: string } // the ONLY way a rule row is minted in this UI now: inside an EXISTING group, gateway inherited from it
   | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position

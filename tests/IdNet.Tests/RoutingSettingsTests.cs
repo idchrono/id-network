@@ -1362,6 +1362,43 @@ public class RoutingSettingsTests
     // ---- full-tunnel / mesh-only connect mode (plan mesh-only-mode) ------------------------------------------
 
     [Fact]
+    public void AllowedApps_Slot_Persists_Only_A_NonEmpty_List_And_Keeps_Old_File_Shapes()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Empty(r.AllowedApps); // no key yet = unrestricted (every app routed)…
+            Assert.False(File.Exists(path)); // …and reading defaults must not even mint the file, let alone the key
+
+            Assert.Null(r.SetAllowedApps([" com.android.chrome ", "com.android.chrome", "", "com.foo"])); // trims, drops empties, dedupes, keeps order
+            Assert.Equal(["com.android.chrome", "com.foo"], r.AllowedApps.ToArray());
+            Assert.Contains("\"AllowedApps\":[\"com.android.chrome\",\"com.foo\"]", File.ReadAllText(path));
+
+            using (var reloaded = new RoutingSettings(path))   // a fresh process reads the list back — selection survives restarts
+            {
+                Assert.Equal(["com.android.chrome", "com.foo"], reloaded.AllowedApps.ToArray());
+            }
+
+            Assert.Null(r.SetAllowedApps([]));                 // clearing removes the KEY entirely (= all apps again)…
+            Assert.Empty(r.AllowedApps);
+            Assert.DoesNotContain("AllowedApps", File.ReadAllText(path));
+
+            // A pre-slot file with other keys configured gains NO AllowedApps key from an unrelated save.
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"]}""");
+            new RoutingSettings(path).SetLocalSubnets(["10.9.8.0/24"]);
+            Assert.Equal("""{"LocalSubnets":["10.9.8.0/24"]}""", File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
     public void FullTunnel_Defaults_To_On_And_Persists_Only_An_Explicit_Off()
     {
         var path = TempPath();
