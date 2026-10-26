@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-24
 updated: 2026-10-26
 ---
 
 # Android client: embed the shared web UI, unify on IdNet.Client.Core
+
+## Status: Completed (2026-10-26 — 27b80c1)
 
 ## Summary
 
@@ -135,9 +137,9 @@ flowchart LR
 | 11 | Knowledge-base + README update | done | android-client.md rewritten; cross-links fixed across desktop/guide/feature pages; log.md updated |
 
 **Changed areas:** `src/IdNet.Client.Core` (multi-target csproj, Web/Api registry replacing *Endpoints.cs, IClientPlatform/Engine hooks), `src/IdNet.Core/Dns/TunDnsResponder.cs` (carrierAddress param), `src/IdNet.Client.Droid` (full restructure: AppHost/AndroidPlatform/ApiDispatcher/EventBridge/LegacySettingsMigration/shell; all legacy screens deleted), `Web/ui` (transport module, native mode, apps card), tests (+golden harness, migration tests, gating tests).
-**Verification:** dotnet test IdNet.slnx green (~1498; only known load-flakes, each passing isolated re-runs); vitest 219/219; eslint clean; Droid Release publish 0 errors; on-device evidence incl. no-listener proof — full trail in `plans/features/android-web-ui-parity.findings.md` and `/tmp/opencode/task{04..10}*`.
+**Verification:** dotnet test IdNet.slnx green (~1498; only known load-flakes, each passing isolated re-runs); vitest 219/219; eslint clean; Droid Release publish 0 errors; on-device evidence incl. no-listener proof — full trail in `plans/archive/features/android-web-ui-parity.findings.md` and `/tmp/opencode/task{04..10}*`.
 **Manual checks remaining:** QR-camera join scan (deep-link path itself fully automated-proven); Wi-Fi↔LTE handover + overnight Doze/battery battery after the VpnService rebase; visual pass of seven pages dark+light on the physical screen (dark live-toggle log-proven in verification pass).
 
 ### Follow-up defect (escalated by verification pass 2026-10-26, out of this plan's scope)
 
-Native SIGABRT `JNI ERROR: use of deleted/stale Global reference` in `MainActivity_Interceptor.n_shouldInterceptRequest` — reproduced FOUR times total: during display-config change with an active session (task 10, ×2) AND **fully idle under plain accessibility-driven UI churn** (verification pass, ×2; tombstones `/tmp/opencode/task10-evidence/crash-*.txt`, `/tmp/opencode/verify-defect-jni-repro.txt`, `verify-jni-crash-full.txt`). Not display-config-specific, not session-dependent — a lifecycle bug in the WebView request-interceptor's JNI global handling (suspect interceptor instance recreated/disposed while Mono keeps a stale JObject wrapper). Fires on ordinary user interaction patterns → shipping blocker. Tracked as dedicated bug plan **[android-webview-interceptor-jni-sigabrt](../bugs/android-webview-interceptor-jni-sigabrt.md)** (evidence archived under `plans/bugs/evidence-android-jni-sigabrt/`).
+Native SIGABRT `JNI ERROR: use of deleted/stale Global reference` in `MainActivity_Interceptor.n_shouldInterceptRequest` — reproduced FOUR times total: during display-config change with an active session (task 10, ×2) AND **fully idle under plain accessibility-driven UI churn** (verification pass, ×2; tombstones `/tmp/opencode/task10-evidence/crash-*.txt`, `/tmp/opencode/verify-defect-jni-repro.txt`, `verify-jni-crash-full.txt`). Not display-config-specific, not session-dependent — a lifecycle bug in the WebView request-interceptor's JNI global handling (suspect interceptor instance recreated/disposed while Mono keeps a stale JObject wrapper). Fires on ordinary user interaction patterns → shipping blocker. Tracked as dedicated bug plan **[android-webview-interceptor-jni-sigabrt](../../bugs/android-webview-interceptor-jni-sigabrt.md)** (evidence archived under `plans/bugs/evidence-android-jni-sigabrt/`).

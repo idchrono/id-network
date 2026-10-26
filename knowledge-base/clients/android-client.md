@@ -7,7 +7,7 @@ status: stable
 generated: { by: agent/qwen3.8, at: 2026-10-26T12:00:00Z }
 sources:
   - id: web-ui-plan
-    resource: plans/features/android-web-ui-parity.md
+    resource: plans/archive/features/android-web-ui-parity.md
     title: Feature plan (embed the shared web UI, unify on Client.Core; findings in android-web-ui-parity.findings.md)
   - id: shell
     resource: src/IdNet.Client.Droid/MainActivity.cs
@@ -46,7 +46,7 @@ sources:
 
 # Android client (IdNet.Client.Droid) — architecture
 
-.NET for Android (`net10.0-android`, built against API 36 — the minimum the .NET android workload accepts; runs on Android 8+, including 15) app that is now **the same client as the desktops**: it references `IdNet.Client.Core` (Engine state machine, DesktopApp orchestrator, JSON stores, endpoint handlers, the React SPA bundle) alongside `IdNet.Core`. The hand-built native screens are gone — the phone renders the very same seven-page SPA as Linux/macOS/Windows inside a WebView, fed **in-process through request interception with no HTTP server and no listening socket anywhere**. Only what Android uniquely requires stays native: the WebView shell, the foreground VpnService, the join intent and the APK update installer. Device-verified decisions behind each shape live in [android-web-ui-parity.findings.md](../../plans/features/android-web-ui-parity.findings.md).
+.NET for Android (`net10.0-android`, built against API 36 — the minimum the .NET android workload accepts; runs on Android 8+, including 15) app that is now **the same client as the desktops**: it references `IdNet.Client.Core` (Engine state machine, DesktopApp orchestrator, JSON stores, endpoint handlers, the React SPA bundle) alongside `IdNet.Core`. The hand-built native screens are gone — the phone renders the very same seven-page SPA as Linux/macOS/Windows inside a WebView, fed **in-process through request interception with no HTTP server and no listening socket anywhere**. Only what Android uniquely requires stays native: the WebView shell, the foreground VpnService, the join intent and the APK update installer. Device-verified decisions behind each shape live in [android-web-ui-parity.findings.md](../../plans/archive/features/android-web-ui-parity.findings.md).
 
 ```
 WebView shell ──intercepted requests──▶ ApiDispatcher ──▶ ClientApiRegistry (Client.Core) ─▶ DesktopApp / Engine
