@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Web UI: mobile & tablet layouts for both SPAs](tasks/mobile-responsive-web-ui.md) | Client + server SPAs comfortable at ≥400 px and on tablets via a shared responsive layer in `IdNet.WebShared` (card tables, sheet modals, ☰ page menu, coarse-pointer sizing), server light theme, Android edge-to-edge/IME insets. | Implemented (uncommitted); manual checks remain: Droid build with the android workload, Android on-device pass (insets, IME, font scale, touch sizing), user visual sign-off via `npm run dev:demo` (on-device pass may be interrupted by the open interceptor SIGABRT bug) |
+_None open._
 
 ## Bugs
 
@@ -31,6 +31,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Web UI: mobile & tablet layouts for both SPAs (shared responsive layer)](archive/tasks/mobile-responsive-web-ui.md) | task | 2026-10-26 (4541cdd; remaining manual checks remain as deployment-time verification: Droid build with the android workload (zero warnings; `SetSystemBarsAppearance` int-cast binding), Android on-device pass — insets/cutout, IME over a modal, `font_scale 1.3`, ~400 px CSS width, coarse-pointer sizing, bar icons dark+light — and a visual sign-off of both SPAs at 400/768/1280 px via `npm run dev:demo`) |
 | [Android client: embed the shared web UI, unify on IdNet.Client.Core](archive/features/android-web-ui-parity.md) | feature | 2026-10-26 (27b80c1; remaining manual checks remain as deployment-time verification: QR-camera join scan, Wi-Fi↔LTE handover + overnight Doze/battery after the VpnService rebase, visual pass of seven pages dark+light on the physical screen; shipping blocker tracked in bugs/android-webview-interceptor-jni-sigabrt.md) |
 | [Log levels cleanup (debug/info/warn/error) on a Serilog engine](archive/tasks/log-levels-serilog.md) | task | 2026-10-24 (b810c7e; remaining manual checks remain as deployment-time verification: Android Debug+Release build and on-device logcat priorities / LogActivity markers, osx/win trimmed publish, live journald without debug + `IDNET_LOG_LEVEL=info` on a systemd unit + UTC-midnight rotation on a non-UTC host, Windows service level via service-args/registry, browser pass of both Logs UIs; follow-up: backup scheduler retries a failing run without back-off) |
 | [Log search console (client & server Web UI)](archive/features/log-search-console.md) | feature | 2026-10-24 (5bf817b; remaining manual checks remain as deployment-time verification: browser walkthrough of both consoles at ~1200/1440/1920px dark+light incl. virtualized scroll at 5000 loaded rows, live follow against an appending server, old-client copy block pasting into the new server tab, in-browser download with filters) |

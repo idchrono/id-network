@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-26
 updated: 2026-10-26
 ---
 
 # Web UI: mobile & tablet layouts for both SPAs (shared responsive layer)
+
+## Status: Completed (2026-10-26 — 4541cdd)
 
 ## Summary
 
