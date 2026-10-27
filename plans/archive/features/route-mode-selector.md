@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-27
 updated: 2026-10-27
 ---
 
 # Route mode selector: Full tunnel / App split / Domain routing / Mesh only
+
+## Status: Completed (2026-10-27 — bda23b8)
 
 ## Summary
 

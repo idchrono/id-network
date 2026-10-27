@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Route mode selector: Full tunnel / App split / Domain routing / Mesh only](features/route-mode-selector.md) | One explicit, mutually exclusive route mode (`RouteMode` in routing.json) chosen on the Connection page, replacing the Full-tunnel checkbox, the implicit allowlist/“this device” switches and the exit-rules master switch; Android Domain routing disabled in v1. | Implemented, uncommitted; manual checks pending: Android build + on-device (no android workload here), Linux/macOS/Windows per-mode routing, upgrade inference from old routing.json, browser pass |
+_None open._
 
 ## Tasks
 
@@ -31,6 +31,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Route mode selector: Full tunnel / App split / Domain routing / Mesh only](archive/features/route-mode-selector.md) | feature | 2026-10-27 (bda23b8; remaining manual checks remain as deployment-time verification: Droid build with the android workload + on-device App split/Full/Mesh with Domain routing shown disabled, per-mode routing on real Linux/macOS/Windows hosts — Full ignores rules, App split tunnels only the selected apps, Domain routing sends unmatched traffic direct by default, Mesh only — upgrade inference from an old routing.json without `routeMode`, browser pass of the Connection selector and Routing page incl. the empty App split warning) |
 | [Linux: per-app tunnel selection (systemd-scope split tunnel)](archive/features/linux-per-app-split-tunnel.md) | feature | 2026-10-27 (dec0cc4; remaining manual checks remain as deployment-time verification: real GNOME/KDE hosts incl. Flatpak + Snap unit names and exit IP per selected app, SNAT/rp_filter accepted by a real exit node, live list edits + next-connect on/off without breaking open connections, domain rules scoped to selected apps with LAN/mesh reachable for all, IPv6 refused for selected apps only, `run` helper from a terminal, clean `ip rule`/iptables/ip6tables after disconnect, `kill -9` + `cleanup-routing` and service restart) |
 | [Web UI: mobile & tablet layouts for both SPAs (shared responsive layer)](archive/tasks/mobile-responsive-web-ui.md) | task | 2026-10-26 (4541cdd; remaining manual checks remain as deployment-time verification: Droid build with the android workload (zero warnings; `SetSystemBarsAppearance` int-cast binding), Android on-device pass — insets/cutout, IME over a modal, `font_scale 1.3`, ~400 px CSS width, coarse-pointer sizing, bar icons dark+light — and a visual sign-off of both SPAs at 400/768/1280 px via `npm run dev:demo`) |
 | [Android client: embed the shared web UI, unify on IdNet.Client.Core](archive/features/android-web-ui-parity.md) | feature | 2026-10-26 (27b80c1; remaining manual checks remain as deployment-time verification: QR-camera join scan, Wi-Fi↔LTE handover + overnight Doze/battery after the VpnService rebase, visual pass of seven pages dark+light on the physical screen; shipping blocker tracked in bugs/android-webview-interceptor-jni-sigabrt.md) |
