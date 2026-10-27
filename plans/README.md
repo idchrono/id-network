@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Diagnostics ("doctor"): layered check runner + Web UI page + CLI](features/diagnostics-doctor-page.md) | Engine in Client.Core running layer-ordered connectivity checks (server, control plane, mesh-DNS/DoH, TUN/routing, peer path, egress, FM-heuristics) via `/api/diag/run`; new SPA checklist page + `doctor [--json]` CLI passthrough. | Implemented (uncommitted); deployment-time manual checks: live-browser Diagnostics page pass dark+light, macOS/Windows routing probes on real hosts, egress echo through a real exit node |
+_None open._
 
 ## Tasks
 
@@ -31,6 +31,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Diagnostics ("doctor"): layered check runner in Client.Core, Web UI page + CLI passthrough](archive/features/diagnostics-doctor-page.md) | feature | 2026-10-27 (1e1569f; remaining manual checks remain as deployment-time verification: live-browser Diagnostics page pass dark+light with SSE progress and fail hints, macOS/Windows TUN/routing probes on real hosts, egress echo through a real exit node vs mesh-only skip path) |
 | [Route mode selector: Full tunnel / App split / Domain routing / Mesh only](archive/features/route-mode-selector.md) | feature | 2026-10-27 (bda23b8; remaining manual checks remain as deployment-time verification: Droid build with the android workload + on-device App split/Full/Mesh with Domain routing shown disabled, per-mode routing on real Linux/macOS/Windows hosts — Full ignores rules, App split tunnels only the selected apps, Domain routing sends unmatched traffic direct by default, Mesh only — upgrade inference from an old routing.json without `routeMode`, browser pass of the Connection selector and Routing page incl. the empty App split warning) |
 | [Linux: per-app tunnel selection (systemd-scope split tunnel)](archive/features/linux-per-app-split-tunnel.md) | feature | 2026-10-27 (dec0cc4; remaining manual checks remain as deployment-time verification: real GNOME/KDE hosts incl. Flatpak + Snap unit names and exit IP per selected app, SNAT/rp_filter accepted by a real exit node, live list edits + next-connect on/off without breaking open connections, domain rules scoped to selected apps with LAN/mesh reachable for all, IPv6 refused for selected apps only, `run` helper from a terminal, clean `ip rule`/iptables/ip6tables after disconnect, `kill -9` + `cleanup-routing` and service restart) |
 | [Web UI: mobile & tablet layouts for both SPAs (shared responsive layer)](archive/tasks/mobile-responsive-web-ui.md) | task | 2026-10-26 (4541cdd; remaining manual checks remain as deployment-time verification: Droid build with the android workload (zero warnings; `SetSystemBarsAppearance` int-cast binding), Android on-device pass — insets/cutout, IME over a modal, `font_scale 1.3`, ~400 px CSS width, coarse-pointer sizing, bar icons dark+light — and a visual sign-off of both SPAs at 400/768/1280 px via `npm run dev:demo`) |

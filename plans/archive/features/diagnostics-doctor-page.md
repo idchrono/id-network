@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-27
 updated: 2026-10-27
 ---
 
 # Diagnostics ("doctor"): layered check runner in Client.Core, Web UI page + CLI passthrough
+
+## Status: Completed (2026-10-27 — 1e1569f)
 
 ## Summary
 
