@@ -1,11 +1,13 @@
-// The "+ add app" picker of the Routing page's Apps sub-tab (plan full-tunnel-app-domain-rules): the ONLY place the host's whole app
-// inventory renders — the panel itself lists just the selected apps. A search box narrows the candidates (case-insensitive substring
-// on label AND id); the already-selected apps are left out. Clicking an entry hands its id to the panel, which adds + saves it at once
-// (optimistic PUT /api/routing { allowedApps }) — the modal stays open so several apps can be picked in a row; "close" (or Escape /
+// The "+ add app" picker of the Traffic rules sub-tab's app groups (plan traffic-rules-app-groups; born as the Apps sub-tab's picker in
+// plan full-tunnel-app-domain-rules): the ONLY place the host's whole app inventory renders — the editor itself lists just the grouped
+// apps. A group select on top (defaulting to the last group used, else the first — the only one when there is one) picks where an app
+// goes; a search box narrows the candidates (case-insensitive substring on label AND id); apps already in ANY group are left out, since
+// an app lives in at most one group. Clicking an entry hands (group, id) to the editor, which adds it to the DRAFT — nothing is saved
+// here: the status line says "added — press Save". The modal stays open so several apps can be picked in a row; "close" (or Escape /
 // a backdrop click, the shared Modal's behaviour) ends it.
 import { useRef, useState } from "react";
 import Modal from "../../components/Modal";
-import type { AppEntry } from "../../types";
+import type { AppEntry, AppGroupDraft } from "../../types";
 
 // Case-insensitive substring match on the label or the id; a blank query keeps everything.
 function matchesAppQuery(a: AppEntry, query: string): boolean {
@@ -15,29 +17,44 @@ function matchesAppQuery(a: AppEntry, query: string): boolean {
 
 export default function AddAppModal({
   inventory,
-  selected,
+  groups,
+  defaultGroupUid,
   failed,
   onAdd,
   onClose,
 }: {
   inventory: AppEntry[] | null; // null while /api/apps is still in flight
-  selected: readonly string[];
+  groups: readonly AppGroupDraft[]; // the working set — the targets, and (all their members) the apps left out
+  defaultGroupUid: string; // the editor's pick: the last group used, else the first
   failed: boolean; // the enumeration failed — nothing to pick from
-  onAdd: (id: string) => void;
+  onAdd: (groupUid: string, id: string) => void;
   onClose: () => void;
 }) {
+  const [groupUid, setGroupUid] = useState(defaultGroupUid);
   const [query, setQuery] = useState("");
+  const [added, setAdded] = useState("");
   const searchRef = useRef<HTMLInputElement>(null); // a picked entry leaves the list — focus returns to the search box, not <body>
-  const taken = new Set(selected);
+  const target = groups.find((g) => g.uid === groupUid) ?? groups[0];
+  const taken = new Set(groups.flatMap((g) => g.apps));
   const candidates = (inventory ?? []).filter((a) => !taken.has(a.package) && matchesAppQuery(a, query));
 
   let empty: string | null = null;
   if (failed) empty = "the app list could not be loaded";
   else if (inventory === null) empty = "loading apps…";
-  else if (!candidates.length) empty = query.trim() ? "no app matches the search" : "every listed app is already selected";
+  else if (!candidates.length) empty = query.trim() ? "no app matches the search" : "every listed app is already in a group";
 
   return (
-    <Modal title="Add an app to the tunnel" onClose={onClose}>
+    <Modal title="Add an app to an app group" onClose={onClose}>
+      <div className="field">
+        <label htmlFor="add-app-group">app group</label>
+        <select id="add-app-group" value={target?.uid ?? ""} onChange={(e) => setGroupUid(e.target.value)}>
+          {groups.map((g) => (
+            <option key={g.uid} value={g.uid}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+      </div>
       <div className="field">
         <label htmlFor="add-app-search">search</label>
         <input id="add-app-search" ref={searchRef} data-autofocus placeholder="name or id" spellCheck="false" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -50,8 +67,15 @@ export default function AddAppModal({
         <ul id="add-app-candidates" className="apps-list app-picker" aria-label="apps you can add">
           {candidates.map((a) => (
             <li key={a.package}>
-              <button id={"add-app-pick-" + a.package} className="ghost app-pick" title={`add ${a.label} (${a.package})`} onClick={() => {
-                  onAdd(a.package);
+              <button
+                id={"add-app-pick-" + a.package}
+                className="ghost app-pick"
+                title={`add ${a.label} (${a.package}) to ${target?.name ?? "the group"}`}
+                disabled={!target}
+                onClick={() => {
+                  if (!target) return;
+                  onAdd(target.uid, a.package);
+                  setAdded(`${a.label} added to “${target.name}” — press Save to keep it`);
                   searchRef.current?.focus();
                 }}
               >
@@ -61,7 +85,10 @@ export default function AddAppModal({
           ))}
         </ul>
       )}
-      <p className="dim hint">A picked app is saved right away — pick more, or close when done.</p>
+      <p id="add-app-added" className="dim hint" role="status">
+        {added}
+      </p>
+      <p className="dim hint">A picked app joins the group as an unsaved change — pick more, close, then press Save on the Traffic rules bar.</p>
       <div className="btns">
         <button id="add-app-close" className="ghost" onClick={onClose}>
           close

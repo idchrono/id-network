@@ -1,10 +1,13 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
 using IdNet.Client.App;
 using IdNet.Core;
+using IdNet.Core.Mesh;
 using IdNet.Core.Net;
+using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 using IdNet.Client.Platform;
 using IdNet.Client.Updates;
@@ -16,12 +19,14 @@ namespace IdNet.Client.Linux;
 /// <c>/dev/net/tun</c>, <c>ip</c> addressing and full-tunnel policy routing, iptables MASQUERADE for the exit-node
 /// role. Everything here needs root or CAP_NET_ADMIN — exactly what the binary already required. No behavioural
 /// change: each member forwards to the helper the engine used to call directly. Also the per-app tunnel capability
-/// (<see cref="IAppSplitTunnel"/>, plan linux-per-app-split-tunnel) on hosts with the unified cgroup v2 hierarchy: a non-empty
-/// allowlist adds app mode to either base (plan full-tunnel-app-domain-rules): the selected apps' cgroup-marked traffic enters the
-/// tunnel by the app rule at prio 97, ahead of the direct domain carve-outs (98), while the base (TUN catch-all at 100, or the LOCAL
-/// base) decides for everything else — an empty one keeps every step as before. The provider answers non-empty in every full-tunnel
-/// session. And the read-only doctor probes (<see cref="IClientDiagnostics"/>, plan diagnostics-doctor-page).</summary>
-public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDiagnostics
+/// (<see cref="IAppSplitTunnel"/>, plan linux-per-app-split-tunnel) on hosts with the unified cgroup v2 hierarchy: app groups that
+/// route any app add app mode to either base (plan full-tunnel-app-domain-rules; app groups by plan traffic-rules-app-groups): a
+/// tunnel app's cgroup-marked traffic enters the tunnel by the app rule at prio 97, ahead of the direct domain carve-outs (98),
+/// SNATed into its group node's port slot — which the engine reads back per flow (<see cref="IAppFlowGateways"/>); a "this device"
+/// app's leaves physically by the local rule at 98 (its advertised LANs stay in the tunnel at 97); the base (TUN catch-all at 100,
+/// or the LOCAL base) decides for everything else — no routed app keeps every step as before. The provider answers non-empty in
+/// every full-tunnel session. And the read-only doctor probes (<see cref="IClientDiagnostics"/>, plan diagnostics-doctor-page).</summary>
+public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGateways, IClientDiagnostics
 {
     // LAN bypass CIDRs of the current session (plan local-exit-node): a live mode switch must install/remove them with the global rule.
     private IReadOnlyList<string>? _localSubnets;
@@ -104,7 +109,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDia
     internal const string CgroupControllersPath = "/sys/fs/cgroup/cgroup.controllers";
 
     private LinuxDesktopAppInventory? _inventory;
-    private Func<IReadOnlyList<string>>? _allowedAppsProvider; // set by ClientHost when the capability is usable; read fresh at every connect
+    private Func<AppRoutes>? _appRoutesProvider; // set by ClientHost when the capability is usable; read fresh at every connect
 
     /// <inheritdoc />
     public string? AppSplitUnsupported => AppSplitUnsupportedFor(CgroupControllersFile);
@@ -117,80 +122,116 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDia
         File.Exists(cgroupControllersPath) ? null
             : $"per-app tunnel selection needs the unified cgroup v2 hierarchy ({cgroupControllersPath} is missing — cgroup v1/hybrid host)";
 
+    /// <summary>Plan traffic-rules-app-groups: an app group can name its own exit node wherever apps can be selected at all (cgroup v2 —
+    /// the group's node rides the SNAT port-range slot of its cgroup mark); otherwise the same reason as <see cref="AppSplitUnsupported"/>.</summary>
+    public string? AppExitNodesUnsupported => AppSplitUnsupported;
+
     /// <inheritdoc />
     public IAppInventory Inventory => _inventory ??= new LinuxDesktopAppInventory();
 
     /// <inheritdoc />
-    public Func<IReadOnlyList<string>>? AllowedAppsProvider { set => _allowedAppsProvider = value; }
+    public Func<AppRoutes>? AppRoutesProvider { set => _appRoutesProvider = value; }
 
-    /// <summary>The persisted allowlist right now (empty until wired, = every app routed).</summary>
-    internal IReadOnlyList<string> CurrentAllowedApps() => _allowedAppsProvider?.Invoke() ?? [];
+    /// <summary>The app groups' routes right now (empty until wired, = every app follows the base): the tunnel apps with their group's
+    /// node (or <c>""</c>) and the "this device" apps (plan traffic-rules-app-groups).</summary>
+    internal AppRoutes CurrentAppRoutes() => _appRoutesProvider?.Invoke() ?? AppRoutes.Empty;
 
     // Session state: the mode is decided once at setup (empty <-> non-empty takes effect on the next connect, like Android) and read by the teardown.
     private readonly object _appGate = new();
     private volatile bool _appMode;
     private LinuxAppScopeWatcher? _appWatcher;
+    private volatile AppFlowSource? _appFlow;                // what the flow hook reads (null outside app mode = no opinion)
+    private Func<IReadOnlyList<string>>? _advertisedSubnets; // this session's live advertised LANs (TunnelRouting) — under _appGate
+    private readonly HashSet<string> _appLocalSubnets = new(StringComparer.Ordinal); // "this device" advertised-LAN rules installed — under _appGate
+
+    /// <summary>What <see cref="GatewayFor"/> needs of an app session: its port slots and the SNAT source they ride on — the session's
+    /// overlay IP as the <see cref="FlowKey"/> big-endian <see cref="uint"/>.</summary>
+    private sealed record AppFlowSource(AppGatewaySlots Slots, uint Source);
 
     // Test seams (house style, cf. ExecutablePathProvider): production runs NetConfig and watches the real cgroup2 tree; tests record the steps and aim the watcher at a temp dir.
     internal ILinuxRoutingOps Routing { get; set; } = NetConfigRoutingOps.Instance;
-    internal Func<Func<IReadOnlyList<string>>, LinuxAppScopeWatcher> AppScopeWatcherFactory { get; set; } = apps => new LinuxAppScopeWatcher(apps);
+    internal Func<Func<AppRoutes>, AppGatewaySlots, LinuxAppScopeWatcher> AppScopeWatcherFactory { get; set; } = (routes, slots) => new LinuxAppScopeWatcher(routes, slots);
 
     /// <summary>Whether the current session runs in app mode.</summary>
     internal bool AppModeActive => _appMode;
 
-    /// <summary>The app-mode decision (pure): the allowlist's desktop-ids when it is non-empty AND the capability is usable,
-    /// otherwise null (= every app routed, today's commands).</summary>
-    internal static IReadOnlyList<string>? AppModeApps(IReadOnlyList<string> allowedApps, string? unsupported)
+    /// <summary>The app ids the routes name (trimmed, blanks and repeats dropped): the tunnel apps in group order, the "this device"
+    /// apps sorted.</summary>
+    private static (List<string> Tunnel, List<string> Local) RoutedApps(AppRoutes routes) =>
+        ([.. routes.TunnelApps.Keys.Select(a => a.Trim()).Where(a => a.Length > 0).Distinct(StringComparer.Ordinal)],
+         [.. routes.LocalApps.Select(a => a.Trim()).Where(a => a.Length > 0).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]);
+
+    private static string Apps(int count) => $"{count} app{(count == 1 ? "" : "s")}";
+
+    /// <summary>The app-mode decision (pure): the routes when they name at least one app — through the tunnel OR on this device
+    /// (plan traffic-rules-app-groups), blank ids ignored — AND the capability is usable; otherwise null (= every app follows the
+    /// base, today's commands).</summary>
+    internal static AppRoutes? AppModeApps(AppRoutes routes, string? unsupported)
     {
-        var ids = allowedApps.Select(a => a.Trim()).Where(a => a.Length > 0).Distinct(StringComparer.Ordinal).ToList();
-        return ids.Count > 0 && unsupported is null ? ids : null;
+        var (tunnel, local) = RoutedApps(routes);
+        return (tunnel.Count > 0 || local.Count > 0) && unsupported is null ? routes : null;
     }
 
     /// <summary>The info line of an app-mode session.</summary>
-    internal static string AppModeOnMessage(IReadOnlyList<string> apps) =>
-        $"app allowlist ON: {apps.Count} app{(apps.Count == 1 ? "" : "s")} ({string.Join(", ", apps)}) — only their new connections enter the tunnel";
-
-    /// <summary>The one info line for a session shape that never routes by app (mesh-only, exit node) while an allowlist is
-    /// stored; null when there is nothing to say.</summary>
-    internal static string? AllowlistIgnoredMessage(ConnectParams p, IReadOnlyList<string> allowedApps)
+    internal static string AppModeOnMessage(AppRoutes routes)
     {
-        var count = allowedApps.Count(a => a.Trim().Length > 0);
+        var (tunnel, local) = RoutedApps(routes);
+        var parts = new List<string>();
+        if (tunnel.Count > 0)
+        {
+            parts.Add($"{Apps(tunnel.Count)} through the tunnel ({string.Join(", ", tunnel)})");
+        }
+
+        if (local.Count > 0)
+        {
+            parts.Add($"{Apps(local.Count)} on this device ({string.Join(", ", local)})");
+        }
+
+        return $"app groups ON: {string.Join(" · ", parts)} — only their new connections follow their group";
+    }
+
+    /// <summary>The one info line for a session shape that never routes by app (mesh-only, exit node) while app groups route apps;
+    /// null when there is nothing to say.</summary>
+    internal static string? AllowlistIgnoredMessage(ConnectParams p, AppRoutes routes)
+    {
+        var (tunnel, local) = RoutedApps(routes);
+        var count = tunnel.Count + local.Count;
         if (count == 0 || (!p.MeshOnly && !p.ExitNode))
         {
             return null;
         }
 
-        return $"app allowlist ignored: {count} app{(count == 1 ? "" : "s")} selected, but a {(p.MeshOnly ? "mesh-only" : "exit-node")} session never routes this host's own internet traffic through the tunnel";
+        return $"app groups ignored: {Apps(count)} in app groups, but a {(p.MeshOnly ? "mesh-only" : "exit-node")} session never routes this host's own internet traffic by app";
     }
 
-    /// <summary>MeshOnly / exit-node sessions never reach the setup paths, so the allowlist cannot apply there — say so once per
+    /// <summary>MeshOnly / exit-node sessions never reach the setup paths, so the app groups cannot apply there — say so once per
     /// connect (plan linux-per-app-split-tunnel). Replaces the interface's default no-op; nothing is installed here.</summary>
     public void AnnounceConnect(ConnectParams p)
     {
-        if (AllowlistIgnoredMessage(p, SafeAllowedApps()) is { } note)
+        if (AllowlistIgnoredMessage(p, SafeAppRoutes()) is { } note)
         {
             AppLog.Info(note);
         }
     }
 
-    private IReadOnlyList<string> SafeAllowedApps()
+    private AppRoutes SafeAppRoutes()
     {
-        try { return CurrentAllowedApps(); }
-        catch (Exception ex) { AppLog.Warn($"app allowlist unreadable ({ex.Message}) — treated as empty (every app routed)"); return []; }
+        try { return CurrentAppRoutes(); }
+        catch (Exception ex) { AppLog.Warn($"app groups unreadable ({ex.Message}) — treated as empty (every app follows the session's routing)"); return AppRoutes.Empty; }
     }
 
-    /// <summary>Decide this session's mode from a fresh allowlist read. True = app mode: the flag is set BEFORE anything is
-    /// installed, so the teardown the engine runs after a failed setup removes the app-mode state too.</summary>
+    /// <summary>Decide this session's mode from a fresh routes read. True = app mode: the flag is set BEFORE anything is installed,
+    /// so the teardown the engine runs after a failed setup removes the app-mode state too.</summary>
     private bool BeginAppSession(TunnelRouting r)
     {
         EndAppSession(); // never two sessions' state at once (the engine always tears down first; this only guards a missed teardown)
-        var allowed = SafeAllowedApps();
-        var unsupported = allowed.Count > 0 ? AppSplitUnsupported : null; // the cgroup probe only when it can matter
-        if (AppModeApps(allowed, unsupported) is not { } apps)
+        var routes = SafeAppRoutes();
+        var unsupported = routes.IsEmpty ? null : AppSplitUnsupported; // the cgroup probe only when it can matter
+        if (AppModeApps(routes, unsupported) is not { } appRoutes)
         {
             if (unsupported is not null)
             {
-                AppLog.Warn($"app allowlist ignored: {unsupported} — every app is routed this session");
+                AppLog.Warn($"app groups ignored: {unsupported} — every app is routed this session");
             }
 
             return false;
@@ -201,30 +242,104 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDia
             throw new InvalidOperationException("per-app tunnel selection needs the overlay IP (the SNAT source) — routing not installed");
         }
 
-        _appMode = true;
-        AppLog.Info(AppModeOnMessage(apps));
+        lock (_appGate)
+        {
+            _appMode = true;
+            _advertisedSubnets = r.AdvertisedSubnets;
+            _appFlow = new AppFlowSource(new AppGatewaySlots(), LanCidr.ToUInt32(r.OverlayIp)); // empty slots: no opinion until the watcher's first tick assigns them
+        }
+
+        AppLog.Info(AppModeOnMessage(appRoutes));
         return true;
     }
 
-    /// <summary>App mode on top of the base just installed: the marking chains, the LAN bypass + app rule, then the scope watcher.</summary>
+    /// <summary>App mode on top of the base just installed: the marking chains and SNAT slots, the LAN bypass + tunnel-app rule, the
+    /// "this device" rule and its advertised-LAN rules — all before any scope is marked, so no marked connection ever meets a missing
+    /// rule — then the scope watcher.</summary>
     private void StartAppMode(TunnelRouting r)
     {
         Routing.SetupAppMode(r.Interface, r.OverlayIp!); // BeginAppSession refused a null overlay IP
         Routing.InstallAppTunnelDefault(r.LocalSubnets);
+        Routing.InstallAppLocalRule(); // whatever the routes say right now: a group may turn to "this device" mid-session
+        SyncAppLocalSubnets();
         StartAppScopeWatcher();
     }
 
-    /// <summary>Start the scope watcher on the live provider (allowlist edits apply at its next safety rescan, at most 5 s later).
-    /// Its first scan + apply runs synchronously, so already running selected apps are tagged before the setup returns.</summary>
+    /// <summary>Start the scope watcher on the live provider and this session's slots (app-group edits apply at its next safety
+    /// rescan, at most 5 s later). Its first scan + apply runs synchronously, so already running app-group apps are tagged before the
+    /// setup returns.</summary>
     private void StartAppScopeWatcher()
     {
-        var watcher = AppScopeWatcherFactory(SafeAllowedApps);
+        var watcher = AppScopeWatcherFactory(SafeAppRoutes, _appFlow!.Slots); // BeginAppSession set it
         lock (_appGate) { _appWatcher = watcher; }
         watcher.Start();
     }
 
-    /// <summary>App-mode half of the teardown: stop the watcher (flushes its per-scope rules), then remove the app-mode chains and
-    /// app rule. No-op outside app mode, so an empty allowlist keeps exactly today's teardown. Never throws.</summary>
+    /// <summary>Plan traffic-rules-app-groups: the directory's advertised LANs moved — follow them with the "this device" apps'
+    /// advertised-LAN rules (either base). No-op outside app mode; never throws.</summary>
+    public void AdvertisedSubnetsChanged() => SyncAppLocalSubnets();
+
+    /// <summary>Converge the "this device" apps' advertised-LAN rules (<see cref="NetConfig.AppLocalSubnetCommand"/>) on the session's
+    /// live advertised LANs: one rule per CIDR while app mode is on, in BOTH bases — without it their LAN traffic would match the
+    /// local rule and leave physically. Serialized with the session's start and end under the app gate; a failed add stays out of the
+    /// applied set and is retried on the next change; an unreadable list changes nothing.</summary>
+    private void SyncAppLocalSubnets()
+    {
+        lock (_appGate)
+        {
+            if (!_appMode)
+            {
+                return;
+            }
+
+            IReadOnlyList<string> live;
+            try { live = _advertisedSubnets?.Invoke() ?? []; }
+            catch (Exception ex) { AppLog.Warn($"app groups: advertised LANs unreadable ({ex.Message}) — \"this device\" rules unchanged"); return; }
+
+            var want = new HashSet<string>(live.Select(c => c.Trim()).Where(c => c.Length > 0), StringComparer.Ordinal);
+            foreach (var cidr in _appLocalSubnets.Except(want).Order(StringComparer.Ordinal).ToList())
+            {
+                Routing.RemoveAppLocalSubnet(cidr); // best effort by contract
+                _appLocalSubnets.Remove(cidr);
+            }
+
+            foreach (var cidr in want.Except(_appLocalSubnets).Order(StringComparer.Ordinal).ToList())
+            {
+                try
+                {
+                    Routing.AddAppLocalSubnet(cidr);
+                    _appLocalSubnets.Add(cidr);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn($"app groups: could not keep the advertised LAN {cidr} reachable for \"this device\" apps: {ex.Message} — retried on the next directory change");
+                }
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Plan traffic-rules-app-groups: Linux reads the app group's node back from the SNAT source port — a TCP / UDP flow
+    /// from this app session's overlay IP (the SNAT source) to a destination outside the overlay space whose source port lies in
+    /// slot k ≥ 1 (<see cref="Rt.AppPortRange"/>) belongs to the node slot k stands for. Range 0 (non-app traffic, groups without a
+    /// node), mesh destinations, other sources, other protocols and a session without app mode have no opinion. Lock-free: one
+    /// volatile read, then the slots' snapshot.</remarks>
+    public string? GatewayFor(FlowKey flow) =>
+        _appFlow is { } app && flow.Protocol is (6 or 17) && flow.SrcIp == app.Source && !InOverlaySpace(flow.DstIp)
+            ? app.Slots.GatewayForPort(flow.SrcPort)
+            : null;
+
+    /// <summary>The overlay-space check over a <see cref="FlowKey"/> address (allocation-free).</summary>
+    private static bool InOverlaySpace(uint ip)
+    {
+        Span<byte> bytes = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(bytes, ip);
+        return IpV4.IsOverlaySpace(bytes);
+    }
+
+    /// <summary>App-mode half of the teardown: stop the watcher (flushes its per-scope rules), then remove the app-mode chains, the
+    /// tunnel-app rule and every "this device" rule. The flow hook stops answering first. No-op outside app mode, so a session without
+    /// app groups keeps exactly today's teardown. Never throws.</summary>
     private void EndAppSession()
     {
         LinuxAppScopeWatcher? watcher;
@@ -235,6 +350,9 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDia
             _appWatcher = null;
             wasAppMode = _appMode;
             _appMode = false;
+            _appFlow = null;
+            _advertisedSubnets = null;
+            _appLocalSubnets.Clear(); // the teardown below drains them by their fwmark selector
         }
 
         if (!wasAppMode)

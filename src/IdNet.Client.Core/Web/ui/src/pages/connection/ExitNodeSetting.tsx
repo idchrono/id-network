@@ -1,5 +1,5 @@
 // The Connection card's "Exit node" setting line — since plan full-tunnel-app-domain-rules Full tunnel's TARGET picker: where traffic goes
-// that neither a selected app (the Routing page's Apps) nor a domain rule (the Routing page's Rules) claims. Options: "auto (first
+// that neither an app group nor a domain rule (both on the Routing page's Traffic rules, plan traffic-rules-app-groups) claims. Options: "auto (first
 // available)", the mesh exit-nodes, and "this device (direct)" where the host can send traffic out its own internet — per-destination
 // routing (platform.localExit) or a per-app VPN (platform.apps; on Android "this device" means only the selected apps use the tunnel).
 // A pick is PERSISTED first as ExitNodes.Default (PUT /api/routing { exitNodes: { default } }: null = auto, "local", a node id), then
@@ -20,7 +20,7 @@ import { AUTO_TARGET, LOCAL_EXIT, gatewayLabel, gatewayStatusLine, localTargetOf
 import { MESH_ONLY_HINT } from "./meshOnly";
 
 // the old visible label ("Unmatched traffic goes to") survives as the line's tooltip; the line itself reads "Exit node"
-const TITLE = "Full tunnel: where unmatched traffic goes — traffic no selected app or domain rule claims";
+const TITLE = "Full tunnel: where unmatched traffic goes — traffic no app group or domain rule claims";
 
 export default function ExitNodeSetting() {
   const { d, api, toast, selectGateway } = useClient();
@@ -108,10 +108,10 @@ export default function ExitNodeSetting() {
         </p>
       )}
       <Hint>
-        Full tunnel decides in a fixed order: a selected app (Routing → Apps) sends all its traffic through the tunnel; otherwise a matching domain rule
-        (Routing → Rules) sends it through that rule's exit-node or straight out this device; everything else goes to the target picked here — auto (the
-        first available exit-node), a mesh exit-node, or this device's own internet (direct). The pick is stored and also used by the next connect; a live
-        session switches right away.
+        Full tunnel decides in a fixed order (Routing → Traffic rules): an app in an app group sends all its traffic the group's way — through its
+        exit-node or straight out this device; otherwise a matching domain rule sends it through that rule's exit-node or straight out this device;
+        everything else goes to the target picked here — auto (the first available exit-node), a mesh exit-node, or this device's own internet (direct).
+        The pick is stored and also used by the next connect; a live session switches right away.
       </Hint>
     </>
   );

@@ -1,20 +1,29 @@
 // Characterization tests for the pure helpers — they pin CURRENT behavior so later refactors have a safety net.
 import { describe, expect, it } from "vitest";
 import { LOGCONSOLE_SHARED } from "@shared/logconsole/version";
-import type { AccessRule, CapturedDomain, ExitGroup, ExitRule } from "../types";
+import { initStore, type Store } from "../store";
+import type { AccessRule, AppGroupDraft, CapturedDomain, ExitGroup, ExitRule } from "../types";
 import {
   ALL_NODES,
   dnsModeLineView,
   effectiveLogLevel,
   isIncidentLine,
   appendRulesToGroups,
+  appGatewayOptionIds,
   canonicalizeExitRules,
   capturedFamilies,
+  defaultAppGateway,
   fmtBytes,
   fmtDur,
   groupRefResolves,
+  isAppGroupsDirty,
+  isTrafficDirty,
+  nextConnectRouteMode,
   parsePortSpecs,
   peerDefaultAction,
+  reconnectReasons,
+  trafficSavedMessage,
+  tunnelApps,
   visibleFamilies,
   checkResultLine,
   compareFamilies,
@@ -23,6 +32,7 @@ import {
   routingCheckBody,
   rulePatternSet,
   sortVisibleFamilies,
+  wireAppGroups,
   wireExitNodes,
 } from "../utils";
 
@@ -238,6 +248,122 @@ describe("routing check (POST /api/routing/check)", () => {
     expect(checkResultLine({ ruleIndex: 1, gateway: "local", candidates: [] }, wire, "", gws)).toBe("rule #2 → this device (own internet)");
     expect(checkResultLine({ ruleIndex: null, gateway: null, candidates: ["gwD"] }, wire, "gwD", gws)).toBe("no rule → default home");
     expect(checkResultLine({ ruleIndex: null, gateway: null, candidates: [] }, wire, "", gws)).toBe("no rule → auto-pick");
+  });
+});
+
+// ---- plan traffic-rules-app-groups ----------------------------------------------------------------------------------------
+const ag = (name: string, gateway: string, apps: string[], uid = "a-" + name): AppGroupDraft => ({ uid, name, gateway, apps });
+
+describe("traffic rules dirty tracking (isTrafficDirty / isAppGroupsDirty)", () => {
+  const savedApps = [ag("Browsers", "gw1", ["firefox", "chromium"]), ag("Local", "local", ["steam"])];
+  const base = (): Store => ({ ...initStore(), appGroups: savedApps, exitSaved: { groups: [], rules: [], appGroups: savedApps } });
+
+  it("clean when only uids differ or a group's apps are listed in another order (members are a SET)", () => {
+    const s = base();
+    expect(isTrafficDirty(s)).toBe(false);
+    const reUid = { ...s, appGroups: s.appGroups.map((g) => ({ ...g, uid: g.uid + "x" })) };
+    expect(isTrafficDirty(reUid)).toBe(false);
+    const reordered = { ...s, appGroups: [{ ...s.appGroups[0], apps: ["chromium", "firefox"] }, s.appGroups[1]] };
+    expect(isTrafficDirty(reordered)).toBe(false);
+    expect(isAppGroupsDirty(reordered)).toBe(false);
+  });
+
+  it("dirty on a group's name, gateway, order, membership, or an added / deleted group", () => {
+    const s = base();
+    const dirty = (appGroups: AppGroupDraft[]) => isTrafficDirty({ ...s, appGroups }) && isAppGroupsDirty({ ...s, appGroups });
+    expect(dirty([{ ...savedApps[0], name: "Web" }, savedApps[1]])).toBe(true);
+    expect(dirty([{ ...savedApps[0], gateway: "gw2" }, savedApps[1]])).toBe(true);
+    expect(dirty([savedApps[1], savedApps[0]])).toBe(true); // group order
+    expect(dirty([{ ...savedApps[0], apps: ["firefox"] }, savedApps[1]])).toBe(true); // an app removed…
+    expect(dirty([{ ...savedApps[0], apps: ["firefox", "firefox"] }, savedApps[1]])).toBe(true); // …or swapped (a set, not a count)
+    expect(dirty([...savedApps, ag("Work", "", [])])).toBe(true);
+    expect(dirty([savedApps[0]])).toBe(true);
+  });
+
+  it("a domain-only edit is traffic-dirty but NOT app-dirty — the save then omits exitNodes.appGroups", () => {
+    const s = { ...base(), exitGroups: [{ uid: "g1", name: "G", gateway: "gw1" }] };
+    expect(isTrafficDirty(s)).toBe(true);
+    expect(isAppGroupsDirty(s)).toBe(false);
+  });
+});
+
+describe("app group helpers", () => {
+  it("tunnelApps: every member of a non-local group (\"not chosen\" included), in group order, each once", () => {
+    expect(tunnelApps([ag("A", "gw1", ["x", "y"]), ag("L", "local", ["z"]), ag("M", "", ["w", "x"])])).toEqual(["x", "y", "w"]);
+    expect(tunnelApps([ag("L", "local", ["z"])])).toEqual([]);
+    expect(tunnelApps([])).toEqual([]);
+  });
+
+  it("wireAppGroups: trimmed names, gateway and apps as they are, never the client uid", () => {
+    const wire = wireAppGroups([ag(" Browsers ", "gw1", ["firefox"]), ag("Mig", "", [])]);
+    expect(wire).toEqual([
+      { name: "Browsers", gateway: "gw1", apps: ["firefox"] },
+      { name: "Mig", gateway: "", apps: [] },
+    ]);
+    expect(JSON.stringify(wire)).not.toContain("uid");
+  });
+
+  it("appGatewayOptionIds: the exit-rule picker's ids plus the nodes app groups name — never \"\" or local", () => {
+    const rules: ExitRule[] = [{ uid: "r", id: "", pattern: "p", gateway: "gwRule", group: "G" }, { uid: "r2", id: "", pattern: "q", gateway: "", group: "G" }];
+    const ids = appGatewayOptionIds([{ nodeId: "gw1" }], rules, "gwDef", [ag("A", "gwOffline", []), ag("L", "local", []), ag("M", "", []), ag("B", "gw1", [])]);
+    expect(ids).toEqual(["gw1", "gwRule", "gwDef", "gwOffline"]);
+  });
+
+  it("defaultAppGateway: the live node pick, else the first node, else this device — \"\" only where a node cannot be picked", () => {
+    const linux = { name: "Linux", apps: true, localExit: true, appExitNodes: true };
+    expect(defaultAppGateway(linux, ["gw1", "gw2"], "gw2")).toBe("gw2");
+    expect(defaultAppGateway(linux, ["gw1", "gw2"], "local")).toBe("gw1");
+    expect(defaultAppGateway(linux, [], null)).toBe("local");
+    expect(defaultAppGateway({ name: "Android", apps: true, localExit: false, appExitNodes: false }, ["gw1"], "gw1")).toBe("");
+  });
+});
+
+describe("the next connect reads the SAVED app groups, never the draft", () => {
+  const android = { name: "Android", apps: true, localExit: false };
+  const st = { state: "connected" as const, platform: android, routeMode: "full" as const };
+  const withGroups = (saved: AppGroupDraft[], draft: AppGroupDraft[]): Store => ({ ...initStore(), st, routeMode: "full", exitDefault: "local", appGroups: draft, exitSaved: { groups: [], rules: [], appGroups: saved } });
+
+  it("nextConnectRouteMode: Android + this device + no SAVED tunnel app → mesh; a draft that adds or removes one changes nothing", () => {
+    expect(nextConnectRouteMode(withGroups([], [ag("A", "gw1", ["x"])]))).toBe("mesh"); // the draft's tunnel app is not saved yet
+    expect(nextConnectRouteMode(withGroups([ag("A", "gw1", ["x"])], []))).toBe("full"); // the draft dropped it — still saved
+    expect(nextConnectRouteMode(withGroups([ag("L", "local", ["x"])], []))).toBe("mesh"); // a "this device" group carries nothing into the VPN
+    expect(nextConnectRouteMode(withGroups([ag("M", "", ["x"])], []))).toBe("full"); // "not chosen" still uses the tunnel
+  });
+
+  it("reconnectReasons: the mode reason follows the saved groups too", () => {
+    const pending = (s: Store) => reconnectReasons({ ...s, pendingReconnect: [] });
+    expect(pending(withGroups([ag("A", "gw1", ["x"])], []))).toEqual([]); // live full == next full: the unsaved removal is no reason to reconnect
+    expect(pending(withGroups([], [ag("A", "gw1", ["x"])]))).toEqual(["mode"]); // saved: none → next connect runs mesh — the draft's app does not hide it
+  });
+});
+
+describe("trafficSavedMessage (the one toast after a Traffic rules save)", () => {
+  const linux = { name: "Linux", apps: true, localExit: true, appExitNodes: true };
+  const android10 = { name: "Android", apps: true, localExit: false, appExitNodes: true };
+  const android9 = { name: "Android", apps: true, localExit: false, appExitNodes: false, appExitNodesReason: "choosing an exit node per app needs Android 10 or newer" };
+  const one = [ag("A", "gw1", ["x"])];
+
+  it("domain rules alone: they apply live (only the app part has a next-connect story)", () => {
+    expect(trafficSavedMessage({ platform: linux, exitDefault: "", savedAppGroups: one, sentAppGroups: null })).toBe("traffic rules saved — rules apply live");
+    expect(trafficSavedMessage({ platform: null, exitDefault: "", savedAppGroups: [], sentAppGroups: null })).toBe("traffic rules saved — rules apply live");
+  });
+
+  it("linux: edits while app groups are on switch new connections live; turning them on / off waits for the next connect", () => {
+    const msg = (saved: AppGroupDraft[], sent: AppGroupDraft[]) => trafficSavedMessage({ platform: linux, exitDefault: "", savedAppGroups: saved, sentAppGroups: sent });
+    expect(msg(one, [ag("A", "gw2", ["x"])])).toBe("traffic rules saved — rules apply live; app groups: new connections switch within a few seconds (open ones stay where they are)");
+    expect(msg([], one)).toBe("traffic rules saved — rules apply live; app groups turn on at the next connect");
+    expect(msg(one, [ag("A", "gw1", [])])).toBe("traffic rules saved — rules apply live; app groups turn off at the next connect");
+    expect(msg([], [ag("Empty", "gw1", [])])).toBe("traffic rules saved — rules apply live"); // no app anywhere: nothing changes for any connection
+  });
+
+  it("android: membership at the next connect, node switches live on 10+; this device + no tunnel app reaches only the mesh", () => {
+    expect(trafficSavedMessage({ platform: android10, exitDefault: "", savedAppGroups: [], sentAppGroups: one })).toBe(
+      "traffic rules saved; app groups apply at the next connect (a group's exit-node change switches new connections live)",
+    );
+    expect(trafficSavedMessage({ platform: android9, exitDefault: "gw1", savedAppGroups: [], sentAppGroups: [ag("A", "", ["x"])] })).toBe("traffic rules saved; app groups apply at the next connect");
+    expect(trafficSavedMessage({ platform: android10, exitDefault: "local", savedAppGroups: one, sentAppGroups: [ag("L", "local", ["x"])] })).toBe(
+      "traffic rules saved; no app group uses the tunnel — the next connect reaches only the mesh, internet goes direct",
+    );
   });
 });
 

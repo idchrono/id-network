@@ -5,6 +5,7 @@
 import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import type {
   AccessRule,
+  AppGroupDraft,
   CapturedDomain,
   DiagStatus,
   ExitGroup,
@@ -55,13 +56,15 @@ export interface Store {
   routeMode: RouteMode; // plan route-mode-selector: the Connection page's stored "Routing mode" (next connect) — the live session's is st.routeMode
   fullTunnel: boolean; // DERIVED by the reducer (= routeMode !== "mesh", plan mesh-only-mode's old checkbox) — kept for its readers (DnsCard); never patched directly
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
-  allowedApps: string[]; // per-app VPN allowlist (plan android-web-ui-parity task 09, android-only card): package ids whose traffic alone enters the tunnel; [] = every app routed
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
   exitGroups: ExitGroup[]; // {uid,name,gateway} in file order — one label + ONE gateway per group
   exitRules: ExitRule[]; // {uid,id,pattern,gateway,group?} — canonical layout: each group's block then ungrouped last
+  appGroups: AppGroupDraft[]; // plan traffic-rules-app-groups: {uid,name,gateway,apps} in file order — the Traffic rules sub-tab's app part (a draft until save, like the rules)
   routingRev: number; // bumped when the routing fields were re-fetched from the server (refresh / profile ops, exactly the
   // moments app.js called renderLocalSubnets+renderDnsSettings+renderAdvertisedSubnets) — page drafts re-sync on it
-  exitSaved: { groups: ExitGroup[]; rules: ExitRule[] }; // the last server truth of the exit-rules editor — isExitDirty compares against it, discard restores it
+  // The last server truth of the Traffic rules sub-tab (domain groups + rules + app groups) — isTrafficDirty compares against it, discard
+  // restores it, and everything that predicts the NEXT connect (nextConnectRouteMode, the reconnect banner) reads its app groups, never the draft.
+  exitSaved: { groups: ExitGroup[]; rules: ExitRule[]; appGroups: AppGroupDraft[] };
   pendingReconnect: ReconnectReason[]; // next-connect settings saved during the live session; cleared when a session connects
 
   capturedDomains: CapturedDomain[]; // live session's capture registry, newest first
@@ -92,10 +95,19 @@ export const LOG_CAP = 400; // app.js kept the last 400 lines
 export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "firewall", "statistics", "updates", "diagnostics", "logs"]; // nav order — plan web-ui-dns-updates-pages split DNS and Updates out of Connection; diagnostics added after Updates (plan diagnostics-doctor-page)
 
 // The Routing page's sub-tabs (plan dashboard redesign): view-only, mirrored into the hash as "#/routing/<sub>".
-// A bare "#/routing" means rules; an unknown sub is invalid like an unknown page.
-export type RoutingSub = "rules" | "apps" | "dns" | "capture";
+// A bare "#/routing" means rules — the Traffic rules sub-tab (plan traffic-rules-app-groups merged the old Rules and Apps sub-tabs
+// into it); an unknown sub is invalid like an unknown page.
+export type RoutingSub = "rules" | "dns" | "capture";
 
-export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "apps", "dns", "capture"];
+export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "dns", "capture"];
+
+// Retired sub-tab names that still parse, so an old bookmark keeps landing (plan traffic-rules-app-groups: "#/routing/apps" → Traffic
+// rules). A Map, not an object literal: the hash segment is user input and "constructor" must not resolve through the prototype.
+const ROUTING_SUB_ALIASES: ReadonlyMap<string, RoutingSub> = new Map([["apps", "rules"]]);
+
+// A "#/routing/<sub>" segment → its sub-tab (a current name or a retired alias), else null = not a routing sub at all.
+const routingSubOf = (sub: string): RoutingSub | null =>
+  (ROUTING_SUBS as readonly string[]).includes(sub) ? (sub as RoutingSub) : (ROUTING_SUB_ALIASES.get(sub) ?? null);
 
 // The Logs page's sub-tabs (plan log-search-console task 07), same mechanism as Routing: mirrored as "#/logs/search",
 // a bare "#/logs" means live. LogConsole serializes its committed query INTO that segment ("#/logs/search?q=…") via
@@ -113,17 +125,18 @@ export function pageFromHash(hash: string): PageName | null {
   const m = /^(#\/[a-z]+)(?:\/([a-z]+))?$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
   if (!m || !(PAGES as readonly string[]).includes(m[1].slice(2))) return null;
   const page = m[1].slice(2);
-  const subsOk = m[2] === undefined || (m[1] === "#/routing" && (ROUTING_SUBS as readonly string[]).includes(m[2])) || (m[1] === "#/logs" && (LOGS_SUBS as readonly string[]).includes(m[2]));
+  const subsOk = m[2] === undefined || (m[1] === "#/routing" && routingSubOf(m[2]) !== null) || (m[1] === "#/logs" && (LOGS_SUBS as readonly string[]).includes(m[2]));
   if (!subsOk) return null; // only routing and logs carry subs, and only the known ones parse
   return page as PageName;
 }
 
-// The sub-tab a hash selects: its explicit "#/routing/<sub>" value when valid, else the default "rules" (a bare or
-// other page — callers pair this with pageFromHash, which already rejected any invalid second segment).
+// The sub-tab a hash selects: its explicit "#/routing/<sub>" value when valid (a retired alias maps to its successor — "apps" is
+// Traffic rules now), else the default "rules" (a bare or other page — callers pair this with pageFromHash, which already rejected
+// any invalid second segment).
 export function routingSubFromHash(hash: string): RoutingSub {
   const cut = hash.indexOf("?");
   const m = /^#\/([a-z]+)\/([a-z]+)$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
-  return m && m[1] === "routing" && (ROUTING_SUBS as readonly string[]).includes(m[2]) ? (m[2] as RoutingSub) : "rules";
+  return (m && m[1] === "routing" && routingSubOf(m[2])) || "rules";
 }
 
 // …and the Logs twin: an explicit "#/logs/search" wins, anything else means live.
@@ -168,12 +181,12 @@ export function initStore(): Store {
     routeMode: "full", // full tunnel is the historical behavior — the default until /api/routing says otherwise
     fullTunnel: true, // derived from routeMode
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
-    allowedApps: [], // no restriction until routing.json carries an allowlist (android-only in practice)
     exitDefault: "",
     exitGroups: [],
     exitRules: [],
+    appGroups: [], // no app groups until routing.json carries some
     routingRev: 0,
-    exitSaved: { groups: [], rules: [] },
+    exitSaved: { groups: [], rules: [], appGroups: [] },
     pendingReconnect: [],
     capturedDomains: [],
     captureSelected: {},
@@ -208,8 +221,8 @@ export type Action =
   | { type: "profiles"; profiles: Profile[]; activeId: string | null }
   | { type: "active-id"; id: string | null }
   // routing settings
-  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "allowedApps" | "exitDefault" | "exitGroups" | "exitRules"> }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "allowedApps" | "exitDefault">> }
+  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault" | "exitGroups" | "exitRules" | "appGroups"> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault">> }
   // exit-rules editor (working set — nothing persists until save)
   | { type: "add-rule-in-group"; groupUid: string; pattern: string } // the ONLY way a rule row is minted in this UI now: inside an EXISTING group, gateway inherited from it
   | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position
@@ -221,7 +234,15 @@ export type Action =
   | { type: "add-rules"; rules: ExitRule[] } // group-header "+ pattern" and the capture section's "add selected to rules" (callers mint each uid)
   | { type: "move-exit-rule"; uid: string; dir: -1 | 1 } // swap with the neighbour in the SAME block only; a no-op at block edges
   | { type: "move-group"; uid: string; dir: -1 | 1 } // the group moves together with its whole member block
-  | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved) — the other routing drafts are untouched
+  // app-groups editor (plan traffic-rules-app-groups; the same working set — nothing persists until the Traffic rules save). No reorder:
+  // group order carries no meaning for the user, so there is no ↑/↓ and no move action.
+  | { type: "add-app-group"; uid: string; name: string; gateway: string } // empty for now — apps land in it through "+ add app"
+  | { type: "rename-app-group"; uid: string; to: string }
+  | { type: "set-app-group-gateway"; uid: string; gateway: string } // a node id, "local" or "" (not chosen)
+  | { type: "delete-app-group"; uid: string } // the member apps go with it — they simply leave every group
+  | { type: "add-app"; groupUid: string; app: string } // a no-op when the app is already in ANY group (one membership per app) or the group is gone
+  | { type: "remove-app"; groupUid: string; app: string }
+  | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved: domain groups, rules AND app groups) — the other routing drafts are untouched
   // apply semantics
   | { type: "reconnect-pending"; reason: ReconnectReason } // a next-connect setting was saved — counts only while connected
   // captured domains
@@ -296,7 +317,13 @@ export function reducer(s: Store, a: Action): Store {
       return { ...s, activeId: a.id };
 
     case "routing-settings":
-      return { ...s, ...a.settings, fullTunnel: a.settings.routeMode !== "mesh", exitSaved: { groups: a.settings.exitGroups, rules: a.settings.exitRules }, routingRev: s.routingRev + 1 };
+      return {
+        ...s,
+        ...a.settings,
+        fullTunnel: a.settings.routeMode !== "mesh",
+        exitSaved: { groups: a.settings.exitGroups, rules: a.settings.exitRules, appGroups: a.settings.appGroups }, // working set + snapshot share the arrays until the first edit replaces one
+        routingRev: s.routingRev + 1,
+      };
     case "routing-patch": {
       const routeMode = a.patch.routeMode ?? s.routeMode; // fullTunnel follows the mode — one source of truth (plan route-mode-selector)
       return { ...s, ...a.patch, routeMode, fullTunnel: routeMode !== "mesh" };
@@ -361,12 +388,36 @@ export function reducer(s: Store, a: Action): Store {
       const canon = canonicalizeExitRules(s.exitRules, groups); // members follow their header — display order == match priority == saved order
       return { ...s, exitGroups: canon.groups, exitRules: canon.rules };
     }
+    case "add-app-group":
+      return { ...s, appGroups: [...s.appGroups, { uid: a.uid, name: a.name, gateway: a.gateway, apps: [] }] };
+    case "rename-app-group":
+      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
+      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.uid ? { ...g, name: a.to } : g)) };
+    case "set-app-group-gateway":
+      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
+      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.uid ? { ...g, gateway: a.gateway } : g)) };
+    case "delete-app-group":
+      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
+      return { ...s, appGroups: s.appGroups.filter((g) => g.uid !== a.uid) }; // its apps go with it: they are in no group any more
+    case "add-app": {
+      // ONE membership per app — the server rejects an app listed by two groups ("app “x” is in two groups"), so the draft never builds one
+      const app = a.app.trim();
+      if (!app || !s.appGroups.some((g) => g.uid === a.groupUid) || s.appGroups.some((g) => g.apps.includes(app))) return s;
+      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.groupUid ? { ...g, apps: [...g.apps, app] } : g)) };
+    }
+    case "remove-app": {
+      const g = s.appGroups.find((x) => x.uid === a.groupUid);
+      if (!g || !g.apps.includes(a.app)) return s;
+      return { ...s, appGroups: s.appGroups.map((x) => (x.uid === a.groupUid ? { ...x, apps: x.apps.filter((p) => p !== a.app) } : x)) };
+    }
+
     case "discard-exit-edits":
       // fresh uids so no row of the dropped working set keeps its DOM; routingRev stays — the other cards' drafts are not reset
       return {
         ...s,
         exitGroups: s.exitSaved.groups.map((g) => ({ ...g, uid: nextUid() })),
         exitRules: s.exitSaved.rules.map((r) => ({ ...r, uid: nextUid() })),
+        appGroups: s.exitSaved.appGroups.map((g) => ({ ...g, uid: nextUid(), apps: [...g.apps] })),
       };
 
     case "reconnect-pending":

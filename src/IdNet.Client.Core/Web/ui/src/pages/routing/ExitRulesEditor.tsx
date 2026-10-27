@@ -1,10 +1,10 @@
-// The per-domain exit-node rule editor (plan exit-node-rule-groups): the header actions, the readonly unmatched-traffic mirror
-// and the rules table with its group header rows. Plan full-tunnel-app-domain-rules: the controls act in Full tunnel (the Connection
+// The per-domain exit-node rule editor (plan exit-node-rule-groups): the section head with its actions, the readonly unmatched-traffic
+// mirror and the rules table with its group header rows. Plan full-tunnel-app-domain-rules: the controls act in Full tunnel (the Connection
 // page's Routing mode) and are disabled with a dim hint in Mesh only (or on a host without per-destination routing); the old master
-// switch is gone (the mode replaced it). Renders the top of the "Exit nodes" card only — the
-// DNS-observation panel and the capture section are siblings in the same card (RoutingPage), so a 1 Hz stats frame or a
-// capture poll never re-renders this table. While the working set differs from the last save (isExitDirty) the save
-// button is highlighted and "discard" restores the saved snapshot — the nav dot + beforeunload guard live in UnsavedDot.
+// switch is gone (the mode replaced it). Plan traffic-rules-app-groups: this is the "Domain rules" section of the Traffic rules sub-tab,
+// under the app groups — save / discard moved to that sub-tab's ONE bar (TrafficRulesPanel), which covers app groups, domain groups and
+// rules together (isTrafficDirty); the nav dot + beforeunload guard live in UnsavedDot. The DNS-observation panel and the capture section
+// are other sub-tabs (RoutingPage), so a 1 Hz stats frame or a capture poll never re-renders this table.
 // Group blocks are FOLDED by default: member rows appear only while their header's chevron says open, and that state is
 // local React (nothing persisted) keyed on group NAME because uids are re-minted on every refetch/discard — a save or a
 // discard must not silently fold the table. Rules can no longer be ungrouped: "+ add rule" opens AddRuleModal (existing
@@ -13,8 +13,6 @@
 // blocks (groups); a debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
 // the "test domain" field.
 import { useMemo, useState, type ReactNode } from "react";
-import ApplyBadge from "../../components/ApplyBadge";
-import { useConfirm } from "../../components/Confirm";
 import { gatewayOptions } from "../../components/GatewayOptions";
 import { ChevronDownIcon, ChevronUpIcon, TrashIcon } from "../../components/icons";
 import TableWrap from "../../components/TableWrap";
@@ -22,15 +20,14 @@ import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
 import type { ExitGroup } from "../../types";
-import { AUTO_TARGET, LOCAL_EXIT, checkResultLine, gatewayLabel, groupRefResolves, isExitDirty, unmatchedTarget, unmatchedTargetLabel } from "../../utils";
+import { AUTO_TARGET, LOCAL_EXIT, checkResultLine, gatewayLabel, groupRefResolves, unmatchedTarget, unmatchedTargetLabel } from "../../utils";
 import { routingInertHint } from "../connection/meshOnly";
 import AddRuleModal from "./AddRuleModal";
 import GroupHeaderRow from "./GroupHeaderRow";
 import NewGroupModal from "./NewGroupModal";
 
 export default function ExitRulesEditor() {
-  const { d, getState, saveExitNodes } = useClient();
-  const ask = useConfirm();
+  const { d, getState } = useClient();
   const s = useStore(
     (x) => ({
       gateways: x.st.gateways,
@@ -40,7 +37,6 @@ export default function ExitRulesEditor() {
       exitDefault: x.exitDefault,
       exitGroups: x.exitGroups,
       exitRules: x.exitRules,
-      dirty: isExitDirty(x),
     }),
     shallowEqual,
   );
@@ -75,16 +71,6 @@ export default function ExitRulesEditor() {
   // rows — so what you see top-to-bottom IS the match priority a save writes back. i indexes s.exitRules; header rows are
   // not rules and never advance it. Rows key on the rule's client uid, so deleting a middle row leaves the other rows' DOM
   // (focus, caret) where it was. Members of a FOLDED group are skipped entirely — their block renders as its header alone.
-  const discard = async () => {
-    const ok = await ask({
-      title: "Discard unsaved changes?",
-      message: "The exit rules and groups go back to the last saved state; nothing else on this page changes.",
-      confirmLabel: "discard",
-      danger: true,
-    });
-    if (ok) d({ type: "discard-exit-edits" });
-  };
-
   const { exitRules, exitGroups } = s;
   const ruleRows = useMemo(() => {
     const rows: ReactNode[] = [];
@@ -146,11 +132,9 @@ export default function ExitRulesEditor() {
 
   return (
     <>
-      {/* card-head unification: the .net-head pattern — title left, actions right via .spacer */}
-      <div className="net-head">
-        <h2>
-          Exit nodes <ApplyBadge kind="on-save" />
-        </h2>
+      {/* a section head inside the Traffic rules sub-tab (the .net-head pattern, .sub = mid-card spacing) — its save / discard live on the sub-tab's bar */}
+      <div className="net-head sub">
+        <h3>Domain rules</h3>
         <span className="dim">
           Per-domain exit-node routing — regex rules (first matching rule wins); unmatched traffic goes to the target picked
           on the Connection page
@@ -162,20 +146,6 @@ export default function ExitRulesEditor() {
         {/* rules can only be born inside an existing group now — with none yet there is nowhere to put one, so the button waits for a group */}
         <button id="add-rule" className="ghost" disabled={inert || exitGroups.length === 0} title={!exitGroups.length ? "create a group first" : undefined} onClick={() => setShowAddRule(true)}>
           + add rule
-        </button>
-        {s.dirty && (
-          <button id="discard-exit-edits" className="ghost" onClick={() => void discard()}>
-            discard
-          </button>
-        )}
-        <button
-          id="save-exit-nodes"
-          className={"primary" + (s.dirty ? " dirty" : "")}
-          title={s.dirty ? "unsaved changes" : undefined}
-          disabled={inert}
-          onClick={() => void saveExitNodes()}
-        >
-          save
         </button>
       </div>
 

@@ -4,11 +4,17 @@ title: Node agent (MeshNode)
 description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T10:52:50Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
 sources:
   - id: meshnode
     resource: src/IdNet.Core/Mesh/MeshNode.cs
-    title: MeshNode engine (incl. the TCP data-link lifecycle)
+    title: MeshNode engine (incl. the TCP data-link lifecycle; Options.FlowGatewayFor and the per-flow first step of PickExitPeer)
+  - id: flow-key
+    resource: src/IdNet.Core/Mesh/FlowKey.cs
+    title: FlowKey — the IPv4 TCP/UDP 5-tuple handed to the host's app-gateway hook (parsed by IpV4.TryFlow)
+  - id: fragment-affinity
+    resource: src/IdNet.Core/Mesh/FragmentAffinity.cs
+    title: FragmentAffinity — later fragments of a hooked datagram follow its first fragment (1 024 entries, 5 s)
   - id: transport
     resource: src/IdNet.Core/Mesh/DataTransport.cs
     title: DataTransport { Udp, Tcp }
@@ -47,7 +53,7 @@ The UDP socket is bound to an ephemeral local port in the constructor (so receiv
 flowchart TD
     P[packet from TUN] --> D{dst maps to a peer?}
     D -- yes --> S{session ready?}
-    D -- "no, full tunnel / configured resolver" --> X[PickExitPeer:<br/>preferred → anchor → first gateway]
+    D -- "no, full tunnel / configured resolver" --> X[PickExitPeer:<br/>app node → rules → LAN subnet →<br/>preferred → candidates → anchor → first gateway]
     D -- "no, not tunneled" --> DROP[ignore, not our mesh]
     X --> S
     S -- no --> Q[buffer packet; start handshake HsInit]
@@ -191,7 +197,7 @@ the first seen) → any available → none. A runtime switch needs no reconnect 
 outbound packet, so the server stores the per-client preference. DNS does not follow the selection — foreign-name
 egress is each client's own DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). When the preferred gateway leaves (`PeerLeft`) its
 preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit node" dropdown on the Connection card
-(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
+(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node hooks that wrap this order (none of them on the server's embedded exit, exit-node sessions or Mesh only): `Options.FlowGatewayFor` — the exit node a flow's app group names (plan traffic-rules-app-groups; only for non-DNS IPv4 TCP/UDP packets, parsed allocation-free by `IpV4.TryFlow` into a `FlowKey`, skipped for destinations inside a live advertised LAN subnet; the later fragments of a datagram whose first fragment it routed follow that node through `FragmentAffinity`) — then the matched domain rules (`RuleGatewaysFor`) ahead of the preference and the policy candidates (`GatewayCandidatesFor`) after it; independent of the hooks, the advertiser of a LAN subnet containing the destination ([LAN access](../features/exit-routing/lan-subnet-access.md)) is picked right after the rules, before the preference ([route modes](../features/exit-routing/route-modes.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
 
 ## Heartbeat & reconnect (control channel)
 

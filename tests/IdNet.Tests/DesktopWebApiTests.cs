@@ -5,9 +5,11 @@ using System.Text.Json.Nodes;
 using IdNet.Core;
 using IdNet.Client;
 using IdNet.Client.App;
+using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using IdNet.Client.Web;
+using IdNet.Core.Tun;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -890,6 +892,236 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("unknown group 'YT'", await orphan.Content.ReadAsStringAsync());
     }
 
+    // ---- /api/routing: app groups (plan traffic-rules-app-groups) -------------------------------
+
+    private async Task<JsonElement> GetJsonAsync(string path)
+    {
+        using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, path)).Content.ReadAsStringAsync());
+        return doc.RootElement.Clone();
+    }
+
+    /// <summary>GET /api/routing's <c>exitNodes.appGroups</c> as "name@gateway:app,app | …".</summary>
+    private static string AppGroupsText(JsonElement routing) => string.Join(" | ", routing.GetProperty("exitNodes").GetProperty("appGroups").EnumerateArray()
+        .Select(g => $"{g.GetProperty("name").GetString()}@{g.GetProperty("gateway").GetString()}:{string.Join(",", g.GetProperty("apps").EnumerateArray().Select(a => a.GetString()))}"));
+
+    private static async Task<string?> ErrorAsync(HttpResponseMessage res)
+    {
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        return doc.RootElement.GetProperty("error").GetString();
+    }
+
+    private const string KeptAppGroup = """{"exitNodes":{"appGroups":[{"name":"Kept","gateway":"local","apps":["com.kept"]}]}}""";
+
+    [Fact]
+    public async Task Routing_App_Groups_Replace_On_Present_Keep_On_Absent_And_Clear_On_Empty()
+    {
+        var fresh = await GetJsonAsync("/api/routing");
+        Assert.Equal(0, fresh.GetProperty("exitNodes").GetProperty("appGroups").GetArrayLength()); // [] when none…
+        Assert.False(fresh.TryGetProperty("allowedApps", out _));                                 // …and no mirror
+
+        // A present array replaces — stored trimmed, empty ids dropped, a repeat inside one group kept once.
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"appGroups":[{"name":" Work ","gateway":"node-a","apps":[" firefox ","firefox",""]},{"name":"Direct","gateway":"local","apps":["steam"]},{"name":"Later","gateway":"","apps":["chromium"]}]}}""");
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        var routing = await GetJsonAsync("/api/routing");
+        Assert.Equal("Work@node-a:firefox | Direct@local:steam | Later@:chromium", AppGroupsText(routing));
+        // allowedApps stays as the read-only mirror: the tunnel apps (node + not chosen groups), never "this device" ones.
+        Assert.Equal(["firefox", "chromium"], routing.GetProperty("allowedApps").EnumerateArray().Select(a => a.GetString()!).ToArray());
+
+        // Absent or null keeps: a domain-rules save, an explicit null and an unrelated slot leave the app groups alone.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"G","gateway":"gw"}],"rules":[{"pattern":"x[.]","gateway":"gw","group":"G"}]}}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"appGroups":null}}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"tcp"}""")).StatusCode);
+        routing = await GetJsonAsync("/api/routing");
+        Assert.Equal("Work@node-a:firefox | Direct@local:steam | Later@:chromium", AppGroupsText(routing));
+        Assert.Single(routing.GetProperty("exitNodes").GetProperty("rules").EnumerateArray());
+
+        // Another present array replaces the whole list; only "this device" apps left → no mirror.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptAppGroup)).StatusCode);
+        routing = await GetJsonAsync("/api/routing");
+        Assert.Equal("Kept@local:com.kept", AppGroupsText(routing));
+        Assert.False(routing.TryGetProperty("allowedApps", out _));
+
+        // [] clears.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"appGroups":[]}}""")).StatusCode);
+        Assert.Equal("", AppGroupsText(await GetJsonAsync("/api/routing")));
+    }
+
+    [Theory]
+    [InlineData("""{"exitNodes":{"appGroups":[{"name":"Work","gateway":"local","apps":[]},{"name":" WORK ","gateway":"node-a","apps":[]}]}}""", "an app group named “WORK” already exists")]
+    [InlineData("""{"exitNodes":{"appGroups":[{"name":"A","gateway":"node-a","apps":["firefox"]},{"name":"B","gateway":"local","apps":[" firefox "]}]}}""", "app “firefox” is in two groups: “A” and “B”")]
+    [InlineData("""{"exitNodes":{"appGroups":[{"name":"G1","gateway":"n1","apps":[]},{"name":"G2","gateway":"n2","apps":[]},{"name":"G3","gateway":"n3","apps":[]},{"name":"G4","gateway":"n4","apps":[]},{"name":"G5","gateway":"n5","apps":[]},{"name":"G6","gateway":"n6","apps":[]},{"name":"G7","gateway":"n7","apps":[]},{"name":"G8","gateway":"n8","apps":[]},{"name":"G9","gateway":"n9","apps":[]}]}}""", "app groups can use at most 8 different exit nodes (found 9)")]
+    [InlineData("""{"exitNodes":{"appGroups":[{"gateway":"local","apps":["firefox"]}]}}""", "app group #1: the name must not be empty")]
+    // The old flat list is refused outright — any allowedApps key, even null or [], next to otherwise valid slots.
+    [InlineData("""{"allowedApps":["firefox"]}""", "allowedApps was replaced by exitNodes.appGroups")]
+    [InlineData("""{"transport":"tcp","allowedApps":null}""", "allowedApps was replaced by exitNodes.appGroups")]
+    [InlineData("""{"localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]},"allowedApps":[]}""", "allowedApps was replaced by exitNodes.appGroups")]
+    public async Task Routing_Invalid_App_Groups_And_The_Old_App_List_Are_400_And_Save_Nothing(string body, string message)
+    {
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptAppGroup)).StatusCode);
+        var before = (await GetJsonAsync("/api/routing")).GetRawText();
+        var fileBefore = File.ReadAllText(_routingPath);
+
+        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: body);
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Equal(message, await ErrorAsync(bad));
+
+        Assert.Equal(before, (await GetJsonAsync("/api/routing")).GetRawText()); // not one slot of the body landed…
+        Assert.Equal(fileBefore, File.ReadAllText(_routingPath));               // …in memory or on disk
+    }
+
+    [Fact]
+    public async Task Routing_A_Bad_Rule_Pattern_Leaves_The_Stored_App_Groups_Unchanged()
+    {
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptAppGroup)).StatusCode);
+
+        // Valid app groups next to a rule whose pattern does not compile: ONE merge validates both, so the 400 writes neither.
+        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"G","gateway":"gw"}],"rules":[{"pattern":"(","gateway":"gw","group":"G"}],"appGroups":[{"name":"New","gateway":"node-a","apps":["firefox"]}]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.StartsWith("rule #1: bad regex '('", await ErrorAsync(bad));
+
+        var routing = await GetJsonAsync("/api/routing");
+        Assert.Equal("Kept@local:com.kept", AppGroupsText(routing));
+        Assert.Equal(0, routing.GetProperty("exitNodes").GetProperty("groups").GetArrayLength());
+        Assert.Equal(0, routing.GetProperty("exitNodes").GetProperty("rules").GetArrayLength());
+        using var reloaded = new RoutingSettings(_routingPath); // and on disk
+        Assert.Equal("Kept", Assert.Single(reloaded.AppGroups).Name);
+    }
+
+    [Fact]
+    public async Task State_Platform_App_Exit_Nodes_Follow_The_App_List_And_The_Platform()
+    {
+        // This fixture's app has no platform layer and no app inventory: no app list, so neither per-app nodes nor a reason.
+        var platform = (await GetJsonAsync("/api/state")).GetProperty("platform");
+        Assert.False(platform.GetProperty("apps").GetBoolean());
+        Assert.False(platform.GetProperty("appExitNodes").GetBoolean());
+        Assert.False(platform.TryGetProperty("appExitNodesReason", out _)); // null = omitted
+
+        // An app list on a platform without the capability (the interface default — Windows, macOS, NoClientPlatform): the reason shows.
+        _app.Apps = new FakeInventory();
+        platform = (await GetJsonAsync("/api/state")).GetProperty("platform");
+        Assert.True(platform.GetProperty("apps").GetBoolean());
+        Assert.False(platform.GetProperty("appExitNodes").GetBoolean());
+        Assert.Equal("choosing an exit node per app is not available on this platform", platform.GetProperty("appExitNodesReason").GetString());
+
+        // Android 8–9 shape: apps work, nodes per app do not — and a group without a gateway is still accepted there.
+        await using (var older = new PlatformWeb(new AppNodesPlatform("choosing an exit node per app needs Android 10 or newer")))
+        {
+            platform = (await older.GetJsonAsync("/api/state")).GetProperty("platform");
+            Assert.True(platform.GetProperty("apps").GetBoolean());
+            Assert.False(platform.GetProperty("appExitNodes").GetBoolean());
+            Assert.Equal("choosing an exit node per app needs Android 10 or newer", platform.GetProperty("appExitNodesReason").GetString());
+            Assert.Equal(HttpStatusCode.OK, (await older.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Later","gateway":"","apps":["firefox"]}]}}""")).StatusCode);
+        }
+
+        // A capable host (Linux cgroup v2, Android 10+): per-app nodes on, no reason — and every app group must name a gateway.
+        await using var capable = new PlatformWeb(new AppNodesPlatform(null));
+        platform = (await capable.GetJsonAsync("/api/state")).GetProperty("platform");
+        Assert.True(platform.GetProperty("appExitNodes").GetBoolean());
+        Assert.False(platform.TryGetProperty("appExitNodesReason", out _));
+
+        var noGateway = await capable.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"]},{"name":"Later","gateway":" ","apps":["chromium"]}]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, noGateway.StatusCode);
+        Assert.Equal("app group “Later” needs an exit node or this device", await ErrorAsync(noGateway));
+        Assert.Empty(capable.App.Routing.AppGroups); // nothing saved
+
+        Assert.Equal(HttpStatusCode.OK, (await capable.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"]},{"name":"Direct","gateway":"local","apps":["steam"]}]}}""")).StatusCode);
+        Assert.Equal("Work@node-a:firefox | Direct@local:steam", AppGroupsText(await capable.GetJsonAsync("/api/routing")));
+
+        // A stored group without a gateway (migrated from the old list) never blocks a domain-rules save that does not carry app groups.
+        Assert.Null(capable.App.Routing.SetAllowedApps(["firefox"]));
+        Assert.Equal(HttpStatusCode.OK, (await capable.PutRoutingAsync("""{"exitNodes":{"groups":[{"name":"G","gateway":"gw"}],"rules":[{"pattern":"x[.]","gateway":"gw","group":"G"}]}}""")).StatusCode);
+        Assert.Equal("Apps@:firefox", AppGroupsText(await capable.GetJsonAsync("/api/routing")));
+    }
+
+    /// <summary>One launchable app — enough for <c>platform.apps</c> to turn true.</summary>
+    private sealed class FakeInventory : IAppInventory
+    {
+        public IReadOnlyList<LaunchableApp> ListApps() => [new LaunchableApp("Firefox", "firefox")];
+    }
+
+    /// <summary>A second web server over its own <see cref="DesktopApp"/> (temp files, an app inventory) and a given platform — for
+    /// the per-app exit-node capability this fixture's platformless app cannot show (plan traffic-rules-app-groups).</summary>
+    private sealed class PlatformWeb : IAsyncDisposable
+    {
+        private readonly string _dir = Directory.CreateTempSubdirectory("idnet-web-platform-").FullName;
+        private readonly ClientWebServer _web;
+        private readonly HttpClient _http;
+
+        public DesktopApp App { get; }
+
+        public PlatformWeb(IClientPlatform platform)
+        {
+            App = new DesktopApp(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"), Path.Combine(_dir, "rules.json"),
+                Path.Combine(_dir, "port-forwards.json"), Path.Combine(_dir, "routing.json"), platform,
+                Path.Combine(_dir, "update-settings.json"), Path.Combine(_dir, "connection-state.json"))
+            {
+                Apps = new FakeInventory(),
+            };
+            _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, App));
+            _web.Start();
+            _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
+        }
+
+        private Task<HttpResponseMessage> SendAsync(HttpMethod m, string path, string? rawBody = null)
+        {
+            var req = new HttpRequestMessage(m, path)
+            {
+                Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token) },
+            };
+            if (rawBody is not null)
+            {
+                req.Content = new StringContent(rawBody, Encoding.UTF8, "application/json");
+            }
+
+            return _http.SendAsync(req);
+        }
+
+        public Task<HttpResponseMessage> PutRoutingAsync(string rawBody) => SendAsync(HttpMethod.Put, "/api/routing", rawBody);
+
+        public async Task<JsonElement> GetJsonAsync(string path)
+        {
+            using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, path)).Content.ReadAsStringAsync());
+            return doc.RootElement.Clone();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _http.Dispose();
+            await _web.DisposeAsync();
+            App.Engine.Shutdown(); // idle — nothing connected; same teardown as the other DesktopApp fixtures
+            App.Dispose();
+            try { Directory.Delete(_dir, true); } catch { /* temp cleanup */ }
+        }
+    }
+
+    /// <summary>A platform that only answers the per-app exit-node capability (plan traffic-rules-app-groups); nothing here connects,
+    /// so every kernel-touching member refuses.</summary>
+    private sealed class AppNodesPlatform(string? appExitNodesUnsupported) : IClientPlatform
+    {
+        public string Name => "app-nodes";
+        public string? AppExitNodesUnsupported => appExitNodesUnsupported;
+        public ITun CreateTun() => throw new NotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException();
+        public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException();
+        public void TeardownFullTunnel(TunnelRouting routing) { }
+        public string? ExitNodeUnsupported => "not needed in this test";
+        public void SetupExitNodeNat() => throw new NotSupportedException();
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => throw new NotSupportedException();
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => "not needed in this test";
+        public void SetupLocalExitBase(TunnelRouting routing) => throw new NotSupportedException();
+        public void InstallGlobalTunnelDefault() => throw new NotSupportedException();
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress destination) => throw new NotSupportedException();
+        public void AddTunnelRoute(IPAddress destination) => throw new NotSupportedException();
+        public void AddTunnelSubnet(string cidr) => throw new NotSupportedException();
+        public void RemoveDirectRoute(IPAddress destination) { }
+        public void RemoveTunnelRoute(IPAddress destination) { }
+        public void RemoveTunnelSubnet(string cidr) { }
+        public void CleanupRouting() { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new NotSupportedException();
+    }
+
     // ---- /api/routing/check: dry-run pattern validation + test domain (plan client-web-ui-improvements) ----------
 
     private async Task<JsonElement> CheckAsync(string rawBody)
@@ -1138,14 +1370,15 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("""{"routeMode":"split","transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "unknown route mode 'split' — use full or mesh")]
-    [InlineData("""{"routeMode":1,"transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "routeMode must be a string — use full or mesh")]
-    [InlineData("""{"routeMode":true,"transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "routeMode must be a string — use full or mesh")]
-    [InlineData("""{"routeMode":["apps"],"transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "routeMode must be a string — use full or mesh")]
+    // Plan traffic-rules-app-groups: the selected apps ride exitNodes.appGroups — they must not land either.
+    [InlineData("""{"routeMode":"split","transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "unknown route mode 'split' — use full or mesh")]
+    [InlineData("""{"routeMode":1,"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "routeMode must be a string — use full or mesh")]
+    [InlineData("""{"routeMode":true,"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "routeMode must be a string — use full or mesh")]
+    [InlineData("""{"routeMode":["apps"],"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "routeMode must be a string — use full or mesh")]
     [InlineData("""{"routeMode":"","exitNodes":{"default":"node-a"},"advertisedSubnets":["10.8.0.0/24"]}""", "unknown route mode '' — use full or mesh")]
     // Plan full-tunnel-app-domain-rules: the removed modes get their own text — and save nothing either.
     [InlineData("""{"routeMode":"domains","transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"default":"local"}}""", "route mode 'domains' was removed — use full or mesh")]
-    [InlineData("""{"routeMode":" Apps ","transport":"tcp","allowedApps":["firefox"]}""", "route mode 'Apps' was removed — use full or mesh")]
+    [InlineData("""{"routeMode":" Apps ","transport":"tcp","exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "route mode 'Apps' was removed — use full or mesh")]
     public async Task Routing_Route_Mode_Removed_Unknown_Or_Non_String_Is_400_And_Saves_Nothing(string body, string message)
     {
         string before;

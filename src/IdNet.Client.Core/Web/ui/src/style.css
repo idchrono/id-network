@@ -123,7 +123,7 @@ header {
 
 .conn-primary { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); } /* THE primary action row: profile picker + big Connect toggle (sticky target) */
 .conn-settings { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s3); } /* machine-wide settings as stacked lines, below the primary row */
-.apps-list { max-height: 340px; overflow-y: auto; list-style: none; margin: 0 0 var(--s3); padding: 0; } /* the Routing → Apps selected list and the add-app picker (plan full-tunnel-app-domain-rules): a launcher list can be long — scroll inside instead of stretching the page */
+.apps-list { max-height: 340px; overflow-y: auto; list-style: none; margin: 0 0 var(--s3); padding: 0; } /* the add-app picker (plan full-tunnel-app-domain-rules, traffic-rules-app-groups): a launcher list can be long — scroll inside instead of stretching the page */
 .apps-list button { font-size: 12px; padding: var(--s1) var(--s2); display: inline-flex; align-items: center; gap: var(--s1); } /* same box as .row-actions icons */
 .app-picker button.app-pick { width: 100%; justify-content: flex-start; text-align: left; border-color: transparent; } /* a whole picker entry is one button */
 .conn-setting { display: flex; align-items: center; gap: var(--s2); width: max-content; } /* one labelled setting line: control + text + ApplyBadge */
@@ -179,6 +179,7 @@ button.small { font-size: 12px; padding: 2px 8px; }
 .net-head { display: flex; align-items: baseline; gap: var(--s3); margin-bottom: var(--s3); flex-wrap: wrap; }
 .net-head.sub { margin-top: var(--s5); }
 .net-head h2 { font-size: var(--fs-lg); color: var(--text); text-transform: none; letter-spacing: 0; margin: 0; }
+.net-head h3 { font-size: var(--fs-md); color: var(--text); margin: 0; } /* a section head under a card's h2 (Traffic rules: App groups, Domain rules) */
 .spacer { flex: 1; }
 
 /* form fields inside a page card (the DNS section) — mirroring the modal's .card rules */
@@ -209,12 +210,14 @@ tr.prof-row { cursor: pointer; }
 tr.prof-row:hover > td { background: var(--panel-2); }
 tr.prof-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-/* rule-group header rows (plan exit-node-rule-groups): one band per group — name + its ONE gateway, members below inherit it */
-#exit-rules tr.er-group > td { background: var(--panel-2); border-top: 1px solid var(--line); padding: 6px 10px; }
-#exit-rules .er-group-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-#exit-rules .er-gname { width: auto; min-width: 220px; max-width: 340px; font-weight: 600; }
-#exit-rules .er-group-cell button { font-size: 12px; flex-shrink: 0; }
+/* rule-group header rows (plan exit-node-rule-groups): one band per group — name + its ONE gateway, members below inherit it;
+   the app groups table (plan traffic-rules-app-groups) reuses the same band for its group headers */
+#exit-rules tr.er-group > td, #app-groups tr.er-group > td { background: var(--panel-2); border-top: 1px solid var(--line); padding: 6px 10px; }
+#exit-rules .er-group-cell, #app-groups .er-group-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#exit-rules .er-gname, #app-groups .er-gname { width: auto; min-width: 220px; max-width: 340px; font-weight: 600; }
+#exit-rules .er-group-cell button, #app-groups .er-group-cell button { font-size: 12px; flex-shrink: 0; }
 #exit-rules th.er-pattern-col { width: 42%; }
+#app-groups select.needs-gateway { border-color: var(--warn); } /* a migrated "not chosen" app group where a node can be picked — the save refuses it until one is */
 /* the dry-run check (POST /api/routing/check): advisory — the outline + message never block save */
 input.input-error, input.input-error:focus { border-color: var(--err); }
 .er-error { color: var(--err); font-size: 12px; margin-top: 3px; }
@@ -359,10 +362,10 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 /* ---- compact (< 600px, plan mobile-responsive-web-ui): the id/page-specific half of the shared responsive.css zone — generic fixes live there ---- */
 @media (max-width: 599.98px) {
   .conn-setting { width: auto; flex-wrap: wrap; } /* max-content would keep a long setting line wider than the phone */
-  #exit-rules .er-gname { min-width: 0; flex: 1 1 160px; } /* the group-name input shares its band with the gateway picker + buttons */
+  #exit-rules .er-gname, #app-groups .er-gname { min-width: 0; flex: 1 1 160px; } /* the group-name input shares its band with the gateway picker + buttons */
   /* card tables (responsive.css table.rt): the group/family bands' id rules outrank the shared section-header look — drop their table-band fill + padding */
-  #exit-rules tr.er-group > td, #capture-table tr.cap-family > td { background: none; border-top: none; padding: 0; }
-  #exit-rules .er-group-cell { flex: 1 1 100%; min-width: 0; } /* fill the section line, never wider: a long gateway label wraps the picker instead of overflowing the card */
+  #exit-rules tr.er-group > td, #app-groups tr.er-group > td, #capture-table tr.cap-family > td { background: none; border-top: none; padding: 0; }
+  #exit-rules .er-group-cell, #app-groups .er-group-cell { flex: 1 1 100%; min-width: 0; } /* fill the section line, never wider: a long gateway label wraps the picker instead of overflowing the card */
   #capture-table tr.cap-member > td:nth-child(2) { padding-left: 0; } /* the member indent is the card itself now */
   #exit-rules .er-error { flex-basis: 100%; text-align: left; } /* the dry-run message on its own line under the pattern input */
   .log-filter { width: auto; flex: 1 1 140px; min-width: 0; } /* fills what the wrapped Log head leaves instead of a fixed 220 px */

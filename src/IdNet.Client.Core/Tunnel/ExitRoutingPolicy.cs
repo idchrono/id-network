@@ -17,6 +17,13 @@ public static class Gateway
 /// list, so a group's position in the file is its priority relative to other groups.</summary>
 public sealed record ExitNodeGroup(string Name, string Gateway);
 
+/// <summary>A named group of apps with ONE gateway for all its members (plan traffic-rules-app-groups) — the app counterpart of
+/// <see cref="ExitNodeGroup"/>. <see cref="Gateway"/> is a node id (the members' internet traffic leaves through that node),
+/// <c>local</c> (<see cref="IdNet.Client.Tunnel.Gateway.Local"/>: this device — the members stay outside the tunnel) or <c>""</c> =
+/// not chosen (the members use the tunnel and follow the Connection page target, like a pre-feature app list). <see cref="Apps"/>
+/// holds Android package names / Linux desktop ids; an app belongs to at most one group. Order carries no priority.</summary>
+public sealed record AppGroup(string Name, string Gateway, IReadOnlyList<string> Apps);
+
 /// <summary>One per-domain exit-node routing rule (plan exit-node-domain-rules): traffic whose destination domain
 /// matches <see cref="Pattern"/> leaves through the gateway <see cref="Gateway"/>. Rules are evaluated in file
 /// order — for one IP mapped from several domains, the FIRST matching rule by file order wins across all its names.

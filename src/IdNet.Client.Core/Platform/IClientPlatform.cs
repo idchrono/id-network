@@ -7,9 +7,13 @@ namespace IdNet.Client.Platform;
 /// resolved server address (carved back out of a full tunnel so idnet's own traffic never loops) and the overlay
 /// address the mesh handed out, plus the LAN CIDRs that must stay on the physical interface.</summary>
 /// <remarks><paramref name="ServerIp"/> and <paramref name="OverlayIp"/> are null only on the teardown path taken
-/// before a session ever registered — a platform that needs them must degrade to a best-effort flush.</remarks>
+/// before a session ever registered — a platform that needs them must degrade to a best-effort flush.
+/// <paramref name="AdvertisedSubnets"/> (plan traffic-rules-app-groups) reads the LAN subnets the directory's gateways currently
+/// advertise, live — for routing that must follow them in EITHER base (Linux app mode: the "this device" apps' advertised-LAN rules),
+/// re-read on every <see cref="IClientPlatform.AdvertisedSubnetsChanged"/>; null = none known (teardown paths, tests).</remarks>
 public sealed record TunnelRouting(
-    string Interface, IPAddress? ServerIp, IPAddress? OverlayIp, IReadOnlyList<string>? LocalSubnets);
+    string Interface, IPAddress? ServerIp, IPAddress? OverlayIp, IReadOnlyList<string>? LocalSubnets,
+    Func<IReadOnlyList<string>>? AdvertisedSubnets = null);
 
 /// <summary>The OS layer of the client: creating the TUN device, addressing it, full-tunnel routing (every desktop
 /// connection routes all traffic through the mesh's exit node) and exit-node NAT. <see cref="Engine"/> is written
@@ -104,9 +108,23 @@ public interface IClientPlatform
     void RemoveTunnelRoute(IPAddress destination);
     void RemoveTunnelSubnet(string cidr);
 
+    /// <summary>The directory's advertised LAN subnets moved (plan traffic-rules-app-groups): re-read
+    /// <see cref="TunnelRouting.AdvertisedSubnets"/> of the current session and converge whatever follows them in EITHER base (Linux
+    /// app mode keeps the "this device" apps' advertised LANs in the tunnel). Called off the control thread for rule-applying sessions;
+    /// best effort, must not throw. Default no-op — the LOCAL base's own into-tunnel subnet rules ride <see cref="AddTunnelSubnet"/>.</summary>
+    void AdvertisedSubnetsChanged() { }
+
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: remove whatever routing/DNS state a killed
     /// process may have left behind (incl. per-destination local-exit routes).</summary>
     void CleanupRouting();
+
+    // ---- per-app exit nodes (plan traffic-rules-app-groups) ---------------------------------------------------
+
+    /// <summary>Why this host cannot send an app group's traffic through the group's own exit node, or null when it can (Linux on
+    /// cgroup v2, Android 10+ — the app's gateway rides the data path there). Without it app groups still take "this device" or
+    /// "not chosen" (follow the Connection page target), and a saved group need not name a gateway. Default: not available — Windows,
+    /// macOS and test fakes select no apps at all. Mirrored to <c>/api/state.platform.appExitNodes</c> / <c>appExitNodesReason</c>.</summary>
+    string? AppExitNodesUnsupported => "choosing an exit node per app is not available on this platform";
 
     // ---- self-update: install a verified artifact over this process's own executable (plan client-auto-update) ---
 

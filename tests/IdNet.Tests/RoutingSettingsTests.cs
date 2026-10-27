@@ -2,6 +2,7 @@ using IdNet.Client.App;
 using IdNet.Client.Storage;
 using IdNet.Core.Mesh;
 using Xunit;
+using AppGroup = IdNet.Client.Tunnel.AppGroup;
 
 namespace IdNet.Tests;
 
@@ -1379,7 +1380,8 @@ public class RoutingSettingsTests
 
             Assert.Null(r.SetAllowedApps([" com.android.chrome ", "com.android.chrome", "", "com.foo"])); // trims, drops empties, dedupes, keeps order
             Assert.Equal(["com.android.chrome", "com.foo"], r.AllowedApps.ToArray());
-            Assert.Contains("\"AllowedApps\":[\"com.android.chrome\",\"com.foo\"]", File.ReadAllText(path));
+            Assert.Contains("\"AllowedApps\":[\"com.android.chrome\",\"com.foo\"]", File.ReadAllText(path)); // plan traffic-rules-app-groups: the tunnel-app mirror…
+            Assert.Contains("""AppGroups":[{"Name":"Apps","Gateway":"","Apps":["com.android.chrome","com.foo"]}]""", File.ReadAllText(path)); // …of the one migrated group
 
             using (var reloaded = new RoutingSettings(path))   // a fresh process reads the list back — selection survives restarts
             {
@@ -1400,6 +1402,305 @@ public class RoutingSettingsTests
             if (File.Exists(path))
             {
                 File.Delete(path);
+            }
+        }
+    }
+
+    // ---- app groups (plan traffic-rules-app-groups) -----------------------------------------------------------
+
+    private static string AppGroupsText(RoutingSettings r) => string.Join(" | ", r.AppGroups.Select(g => $"{g.Name}@{g.Gateway}:{string.Join(",", g.Apps)}"));
+
+    [Fact]
+    public void App_Groups_Roundtrip_Through_The_File_With_The_Tunnel_App_Mirror()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Empty(r.AppGroups);
+            Assert.Null(r.MergeExitBlock(false, null, null, null,
+            [
+                new AppGroup(" Work ", " node-a ", [" firefox ", "firefox", "", "org.telegram.desktop"]),
+                new AppGroup("Direct", "local", ["steam"]),
+                new AppGroup("Later", "", ["chromium"]),
+                new AppGroup("Empty", "node-b", []), // an empty group is fine, like an empty domain group
+            ]));
+
+            // Stored trimmed, empty ids dropped, a repeat inside one group kept once.
+            Assert.Equal("Work@node-a:firefox,org.telegram.desktop | Direct@local:steam | Later@:chromium | Empty@node-b:", AppGroupsText(r));
+            // Tunnel apps = members of node and not-chosen groups, in group order; "this device" members apart.
+            Assert.Equal(["firefox", "org.telegram.desktop", "chromium"], r.TunnelApps);
+            Assert.Equal(r.TunnelApps, r.AllowedApps); // AllowedApps keeps its meaning: the apps that use the tunnel
+            Assert.Equal(["steam"], r.LocalApps);
+
+            var raw = File.ReadAllText(path);
+            Assert.Contains("""AppGroups":[{"Name":"Work","Gateway":"node-a","Apps":["firefox","org.telegram.desktop"]},{"Name":"Direct","Gateway":"local","Apps":["steam"]},{"Name":"Later","Gateway":"","Apps":["chromium"]},{"Name":"Empty","Gateway":"node-b","Apps":[]}]""", raw);
+            Assert.Contains("\"AllowedApps\":[\"firefox\",\"org.telegram.desktop\",\"chromium\"]", raw); // the top-level mirror: tunnel apps only
+
+            using (var reloaded = new RoutingSettings(path)) // a fresh process reads the groups back — ExitNodes.AppGroups is the truth
+            {
+                Assert.Equal(AppGroupsText(r), AppGroupsText(reloaded));
+                Assert.Equal(["steam"], reloaded.LocalApps);
+            }
+
+            Assert.Null(r.MergeExitBlock(false, null, null, null, [new AppGroup("Direct", "local", ["steam"])])); // only "this device" apps left…
+            raw = File.ReadAllText(path);
+            Assert.Contains("AppGroups", raw);
+            Assert.DoesNotContain("AllowedApps", raw); // …so the mirror has nothing to carry: no key
+            Assert.Empty(r.AllowedApps);
+
+            Assert.Null(r.MergeExitBlock(false, null, null, null, [])); // [] clears every group — the block and the mirror go with them
+            Assert.Empty(r.AppGroups);
+            Assert.DoesNotContain("ExitNodes", File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"LocalSubnets":[],"AllowedApps":[" com.a ","com.b","com.a",""],"ExitNodes":{"Default":"node-a","Rules":[]}}""", "node-a")] // the default is a node: the apps followed it
+    [InlineData("""{"LocalSubnets":[],"AllowedApps":["com.a","com.b"],"ExitNodes":{"Default":"local","Rules":[]}}""", "")] // "this device" is no node: not chosen
+    [InlineData("""{"LocalSubnets":[],"AllowedApps":["com.a","com.b"]}""", "")] // no default (auto): not chosen
+    public void A_PreFeature_App_List_Migrates_Into_One_Apps_Group_Persisted_By_The_Next_Write(string json, string gateway)
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, json);
+            using (var r = new RoutingSettings(path))
+            {
+                var group = Assert.Single(r.AppGroups);
+                Assert.Equal(("Apps", gateway), (group.Name, group.Gateway));
+                Assert.Equal(["com.a", "com.b"], group.Apps);
+                Assert.Equal(["com.a", "com.b"], r.AllowedApps); // the same apps keep using the tunnel
+                Assert.Equal(json, File.ReadAllText(path));      // reading alone never rewrites the file…
+
+                r.SetLocalSubnets(["10.0.0.0/8"]);               // …the next write persists the migrated group
+            }
+
+            var raw = File.ReadAllText(path);
+            Assert.Contains($$"""AppGroups":[{"Name":"Apps","Gateway":"{{gateway}}","Apps":["com.a","com.b"]}]""", raw);
+            Assert.Contains("\"AllowedApps\":[\"com.a\",\"com.b\"]", raw); // the mirror keeps an older build routing them
+            using var reloaded = new RoutingSettings(path);
+            Assert.Equal($"Apps@{gateway}:com.a,com.b", AppGroupsText(reloaded));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"LocalSubnets":["10.9.8.0/24"]}""")]
+    [InlineData("""{"LocalSubnets":["10.9.8.0/24"],"ExitNodes":{"Default":"node-a","Rules":[]}}""")]
+    [InlineData("""{"LocalSubnets":["10.9.8.0/24"],"ExitNodes":{"Default":"local","Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"x","Gateway":"n1","Group":"G"}]}}""")]
+    public void A_File_Without_App_Keys_Keeps_Its_Exact_Shape_On_Every_Rewrite(string json)
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, json);
+            using var r = new RoutingSettings(path);
+            Assert.Empty(r.AppGroups);
+
+            r.SetLocalSubnets(["10.9.8.0/24"]); // a full rewrite with the same content…
+            Assert.Equal(json, File.ReadAllText(path));
+            Assert.Null(r.MergeExitBlock(false, null, null, null)); // …and an exit-block merge that keeps the (empty) app groups
+            Assert.Equal(json, File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Hand_Edited_App_Groups_Load_Leniently_The_First_Group_Wins_With_A_Warning()
+    {
+        var path = TempPath();
+        var app = $"org.dup.{Guid.NewGuid():N}";  // unique: no parallel test can log these lines
+        var name = $"team-{Guid.NewGuid():N}";
+        var twin = name.ToUpperInvariant();       // the same name, case-insensitively
+        try
+        {
+            File.WriteAllText(path, $$"""
+                {"LocalSubnets":[],"ExitNodes":{"AppGroups":[
+                  {"Name":" {{name}} ","Gateway":" node-a ","Apps":[" {{app}} ","",null,"com.x","com.x"]},
+                  {"Name":"Other","Gateway":"local","Apps":["{{app}}","com.y"]},
+                  {"Name":"{{twin}}","Gateway":"node-b","Apps":["com.z"]},
+                  {"Name":"Bare"}]},
+                 "AllowedApps":["com.not-read"]}
+                """);
+            using var r = new RoutingSettings(path);
+
+            // Trimmed, empty / null ids dropped, a repeat inside a group kept once; a group without Apps loads empty.
+            Assert.Equal($"{name}@node-a:{app},com.x | Other@local:com.y | Bare@:", AppGroupsText(r));
+            // One warning per problem and load (≥: a late watcher event on the hand-written file may reload it once more).
+            Assert.True(CountLog($"routing.json: app “{app}” is in two groups: “{name}” and “Other” — keeping it in “{name}”") >= 1);
+            Assert.True(CountLog($"routing.json: a second app group named “{twin}” — keeping the first, dropping this one") >= 1);
+            Assert.Equal([app, "com.x"], r.AllowedApps); // ExitNodes.AppGroups present: the top-level AllowedApps is a mirror, never read
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void A_Hand_Edit_Over_The_Node_Limit_Loads_As_Is_And_Never_Blocks_A_Rules_Save()
+    {
+        var path = TempPath();
+        try
+        {
+            var groups = string.Join(",", Enumerable.Range(1, 9).Select(i => $$"""{"Name":"G{{i}}","Gateway":"node-{{i}}","Apps":["app.{{i}}"]}"""));
+            File.WriteAllText(path, """{"LocalSubnets":[],"ExitNodes":{"Rules":[],"AppGroups":[""" + groups + "]}}");
+            using var r = new RoutingSettings(path);
+            Assert.Equal(9, r.AppGroups.Count); // loads as is — only writes are validated
+
+            // A save that does not carry app groups keeps them unvalidated — over the limit, or not chosen on a host that needs a node.
+            Assert.Null(r.MergeExitBlock(false, null, [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-w", "Work")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-w")], null, requireAppGateway: true));
+            using (var reloaded = new RoutingSettings(path))
+            {
+                Assert.Equal(9, reloaded.AppGroups.Count);
+                Assert.Single(reloaded.ExitRules);
+            }
+
+            // Sending them back is a write: rejected, nothing changes.
+            Assert.Equal("app groups can use at most 8 different exit nodes (found 9)", r.MergeExitBlock(false, null, null, null, [.. r.AppGroups]));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Merge_Rejects_Every_Invalid_App_Group_List_Before_Writing_Any_Slot()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.MergeExitBlock(false, null, null, null, [new AppGroup("Kept", "local", ["com.kept"])]));
+            var before = File.ReadAllText(path);
+
+            void Rejected(string expected, List<AppGroup> groups, bool requireAppGateway = false)
+            {
+                // The same merge also replaces the default, rules and groups — none of them may land either.
+                Assert.Equal(expected, r.MergeExitBlock(true, "node-new", [], [new IdNet.Client.Tunnel.ExitNodeGroup("G", "gw-g")], groups, requireAppGateway));
+                Assert.Equal(before, File.ReadAllText(path));
+                Assert.Equal("Kept@local:com.kept", AppGroupsText(r));
+                Assert.Null(r.DefaultExitNodeId);
+                Assert.Empty(r.ExitGroups);
+            }
+
+            Rejected("app group #2: the name must not be empty", [new("A", "local", []), new("  ", "local", [])]);
+            Rejected("an app group named “work” already exists", [new("Work", "node-a", []), new(" work ", "local", [])]); // case-insensitive
+            Rejected("app “firefox” is in two groups: “A” and “B”", [new("A", "node-a", ["firefox"]), new("B", "local", [" firefox "])]);
+            Rejected("app group “A” needs an exit node or this device", [new("A", " ", ["firefox"])], requireAppGateway: true);
+            Rejected("app groups can use at most 8 different exit nodes (found 9)", [.. Enumerable.Range(1, 9).Select(i => new AppGroup($"G{i}", $"node-{i}", []))]);
+
+            // Not chosen is fine where the host cannot pick a node per app (no gateway required)…
+            Assert.Null(r.MergeExitBlock(false, null, null, null, [new AppGroup("A", "", ["firefox"])]));
+            Assert.Equal("A@:firefox", AppGroupsText(r));
+
+            // …and the limit counts distinct NODES: 8 nodes (one named twice) plus "this device" and not chosen pass.
+            List<AppGroup> eight = [.. Enumerable.Range(1, 8).Select(i => new AppGroup($"G{i}", $"node-{i}", [$"app.{i}"])),
+                new("Again", "node-1", []), new("Here", "local", ["app.local"]), new("Later", "", ["app.later"])];
+            Assert.Null(r.MergeExitBlock(false, null, null, null, eight));
+            Assert.Equal(11, r.AppGroups.Count);
+            Assert.Equal(11, new RoutingSettings(path).AppGroups.Count);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void SetAllowedApps_Replaces_The_App_Groups_With_The_Migrated_Group()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.MergeExitBlock(false, null, null, null, [new AppGroup("Work", "node-a", ["com.w"]), new AppGroup("Direct", "local", ["com.d"])]));
+
+            Assert.Null(r.SetAllowedApps([" com.a ", "com.a", "", "com.b"])); // no default (auto) → not chosen
+            Assert.Equal("Apps@:com.a,com.b", AppGroupsText(r));
+            Assert.Empty(r.LocalApps); // the whole list is replaced
+
+            Assert.Null(r.SetExitNodes("node-x", []));  // a node default…
+            Assert.Null(r.SetAllowedApps(["com.c"]));
+            Assert.Equal("Apps@node-x:com.c", AppGroupsText(r)); // …becomes the group's gateway
+            Assert.Null(r.SetExitNodes("local", []));   // "this device" is no node
+            Assert.Null(r.SetAllowedApps(["com.c"]));
+            Assert.Equal("Apps@:com.c", AppGroupsText(r));
+            Assert.Equal("Apps@:com.c", AppGroupsText(new RoutingSettings(path)));
+
+            Assert.Null(r.SetAllowedApps([])); // an empty list clears every group
+            Assert.Empty(r.AppGroups);
+            Assert.DoesNotContain("AppGroups", File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void The_Static_Rewrite_Paths_Keep_The_App_Groups()
+    {
+        var routing = TempPath();
+        var profiles = TempPath("profiles");
+        try
+        {
+            const string groups = """{"Name":"Work","Gateway":"node-a","Apps":["com.w"]},{"Name":"Direct","Gateway":"local","Apps":["com.d"]}""";
+            File.WriteAllText(routing, $$"""{"LocalSubnets":["10.1.0.0/16"],"ExitNodes":{"Rules":[],"AppGroups":[{{groups}}]},"AllowedApps":["com.w"]}""");
+
+            RoutingSettings.Save(routing, ["10.2.0.0/16"]); // the first-start seed path rewrites the whole file…
+            var raw = File.ReadAllText(routing);
+            Assert.Contains("10.2.0.0/16", raw);
+            Assert.Contains(groups, raw);                        // …keeping the app groups…
+            Assert.Contains("\"AllowedApps\":[\"com.w\"]", raw); // …and their mirror
+
+            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DohProvider":"google"}],"Active":"p1"}""");
+            RoutingSettings.SeedFromLegacyProfiles(profiles, routing); // an existing file without DNS keys gains them…
+            raw = File.ReadAllText(routing);
+            Assert.Contains("\"DohProvider\":\"google\"", raw);
+            Assert.Contains(groups, raw); // …and keeps the app groups too
+        }
+        finally
+        {
+            foreach (var f in new[] { routing, profiles })
+            {
+                if (File.Exists(f))
+                {
+                    File.Delete(f);
+                }
             }
         }
     }

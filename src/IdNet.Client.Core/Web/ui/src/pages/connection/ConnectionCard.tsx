@@ -50,9 +50,9 @@ export default function ConnectionCard({ onImport, onNewProfile }: { onImport: (
     d({ type: "routing-patch", patch: { routeMode: next } });
     try {
       await api("/api/routing", { method: "PUT", body: JSON.stringify({ routeMode: next }) });
-      // the Android fallback (DesktopApp.ConnectRouteMode): "this device" with no selected apps connects mesh only — say so right away
+      // the Android fallback (DesktopApp.ConnectRouteMode): "this device" with no SAVED app group using the tunnel connects mesh only — say so right away
       const fallback = next === "full" && nextConnectRouteMode(getState()) === "mesh";
-      toast(`${MODE_WORDS[next]}; applies at the next connect` + (fallback ? " — unmatched traffic goes direct and no apps are selected: only the mesh is reachable" : ""));
+      toast(`${MODE_WORDS[next]}; applies at the next connect` + (fallback ? " — unmatched traffic goes direct and no app group uses the tunnel: only the mesh is reachable" : ""));
     } catch (e) {
       d({ type: "routing-patch", patch: { routeMode: prev } }); // revert so the selector never lies about state
       toast((e as Error).message, true);
@@ -117,7 +117,7 @@ export default function ConnectionCard({ onImport, onNewProfile }: { onImport: (
         {s.pending && s.liveMode && (
           <p id="route-mode-pending" className="dim hint">
             this session runs {routeModeLabel(s.liveMode)} — {routeModeLabel(s.next)}
-            {s.next !== s.routeMode && " (unmatched traffic goes direct and no apps are selected)"} applies at the next connect
+            {s.next !== s.routeMode && " (unmatched traffic goes direct and no app group uses the tunnel)"} applies at the next connect
           </p>
         )}
         <label

@@ -1,13 +1,16 @@
 ---
 type: Domain
 title: Mesh-only mode (the "Mesh only" route mode)
-description: The Mesh only route mode — the session joins the mesh with zero host footprint, peers reachable by overlay IP only; stored exit rules, app list, DNS mode and observation wishes are ignored, and the choice applies at connect time only. Also what an unknown stored route mode reads as, and what Android runs for target "this device" with no app selected.
+description: The Mesh only route mode — the session joins the mesh with zero host footprint, peers reachable by overlay IP only; stored exit rules, app groups, DNS mode and observation wishes are ignored, and the choice applies at connect time only. Also what an unknown stored route mode reads as, and what Android runs for target "this device" when no app group uses the tunnel.
 tags: [client, tunnel, routing, dns, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T10:52:50Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
 sources:
+  - id: app-groups-plan
+    resource: plans/features/traffic-rules-app-groups.md
+    title: Traffic rules with app groups — the Android fallback counts tunnel apps only; the Traffic rules sub-tab (app groups included) is inert in mesh
   - id: full-tunnel-plan
-    resource: plans/features/full-tunnel-app-domain-rules.md
+    resource: plans/archive/features/full-tunnel-app-domain-rules.md
     title: Full tunnel with app and domain rules — two modes; unknown stored values read as mesh; Android empty-list fallback
   - id: route-mode-plan
     resource: plans/archive/features/route-mode-selector.md
@@ -44,7 +47,7 @@ sources:
     title: DNS card on its own tab — under mesh-only it stays VISIBLE with an in-card warning instead of hiding (plan web-ui-dns-updates-pages)
   - id: ui-routing
     resource: src/IdNet.Client.Core/Web/ui/src/pages/RoutingPage.tsx
-    title: Rules / Apps / DNS observation / Capture sub-tabs disabled with MESH_ONLY_HINT in mesh
+    title: Traffic rules / DNS observation / Capture sub-tabs disabled with MESH_ONLY_HINT in mesh
   - id: tests
     resource: tests/IdNet.Tests/MeshOnlyModeTests.cs
     title: Engine matrix (zero platform calls, zone-only forcing, refusal order); settings/API/stats slots in RoutingSettingsTests + DesktopWebApiTests + StatsTests
@@ -67,10 +70,11 @@ Two other ways into a mesh-only session:
 - **An unknown stored value.** A `RouteMode` this build does not know — including the removed `apps` / `domains` modes —
   reads as mesh with a warning (`routing.json: route mode '<x>' is no longer supported — reading it as mesh only; …`)
   until the user picks Full tunnel ([route modes](route-modes.md#storage)).
-- **Android, target "this device", no app selected.** With Full tunnel stored on a host without per-destination routing,
-  a `local` target and an empty `AllowedApps`, nothing would enter the tunnel. `DesktopApp.ConnectRouteMode` then passes
+- **Android, target "this device", no tunnel app.** With Full tunnel stored on a host without per-destination routing,
+  a `local` target and no app group that uses the tunnel (`RoutingSettings.TunnelApps` empty — "this device" groups do not
+  count, their apps go direct anyway), nothing would enter the tunnel. `DesktopApp.ConnectRouteMode` then passes
   `MeshOnly = true` with the effective mode `mesh` and logs
-  `route mode: unmatched traffic goes direct and no apps are selected — this session runs mesh only …` ([route modes](route-modes.md#connect-the-effective-mode)).
+  `route mode: unmatched traffic goes direct and no app group uses the tunnel — this session runs mesh only …` ([route modes](route-modes.md#connect-the-effective-mode)).
 
 # What a mesh-only session skips
 
@@ -89,8 +93,9 @@ Two other ways into a mesh-only session:
   [redirection](../system-dns/dns-redirect.md) is ever installed.
   `*.idnet` still answers if you query the loopback resolver directly, but nothing points the system at it — mesh names
   do not resolve for host applications, by design: access is overlay-IP only.
-- **Exit routing and the app list are ignored.** The stored default, rules, groups, the observation wish and the app
-  allowlist never apply (the engine's `RulesApply` gate is false for a mesh-only session) — exactly like an
+- **Exit routing and the app groups are ignored.** The stored default, rules, groups, the observation wish and the app
+  groups never apply (the engine's `RulesApply` gate is false for a mesh-only session, so no flow hook either, and
+  `DesktopApp.SessionAppRoutes` is empty) — exactly like an
   exit-node session ignores them for its own flows ([exit-node domain routing](exit-node-domain-routing.md),
   [local exit node](local-exit-node.md)).
 
@@ -125,7 +130,7 @@ platform check, endpoint resolution and any TUN creation — with exactly `mesh 
 
 - Connection page: "Mesh only" is the second option (`value="mesh"`) of the "Routing mode" select (`<select id="route-mode">`), the first of the three stacked `.conn-settings` lines in the card below the hoisted connect bar. A pick is saved optimistically
   via `PUT /api/routing {routeMode: "mesh"}` and reverted on failure, with a toast saying it applies at the next connect ([route modes](route-modes.md#interface)).
-- While the stored mode is mesh: the Full-tunnel target picker (the card's third line, "Exit node", under Transport) is not rendered (the stored `ExitNodes.Default` untouched, no auto-clear) and the dim hint `MESH_ONLY_HINT` ("mesh only — internet, DNS and exit routing are untouched") takes its place under Transport (there is no separate Exit Node card; the Connection page is one centred column at every width, ≥1200px included). On the Routing page the Rules, DNS observation and Capture controls disable with the same hint, and the Apps sub-tab shows `#apps-inert` with add/remove disabled. Picking another mode restores exactly what was configured.
+- While the stored mode is mesh: the Full-tunnel target picker (the card's third line, "Exit node", under Transport) is not rendered (the stored `ExitNodes.Default` untouched, no auto-clear) and the dim hint `MESH_ONLY_HINT` ("mesh only — internet, DNS and exit routing are untouched") takes its place under Transport (there is no separate Exit Node card; the Connection page is one centred column at every width, ≥1200px included). On the Routing page the Traffic rules (app groups and domain rules — the bar's Save disabled), DNS observation and Capture controls disable with the same hint; the App groups section shows `#app-groups-inert` with its add/remove/edit controls disabled. Picking another mode restores exactly what was configured.
 - The DNS settings no longer sit under this panel: since plan web-ui-dns-updates-pages they live on their own **DNS** tab (`pages/dns/DnsCard.tsx`) and do NOT hide there while mesh-only is set — the card stays visible and editable with an in-card warning "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections." (the stored mode likewise untouched, applying at the next full-tunnel connect).
 - While connected AND the live session's mode differs from the one the next connect would run, a line
   (`#route-mode-pending`, "this session runs … — … applies at the next connect") explains that the session keeps the

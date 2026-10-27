@@ -137,6 +137,26 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
   return fetchMock;
 }
 
+/** Makes PUT /api/routing stateful the way RoutingApi merges it (plan traffic-rules-app-groups' save → re-fetch round trip): top-level
+ *  keys replace, `exitNodes` merges PER KEY (a present key replaces, an absent one keeps — so a save without `appGroups` keeps the
+ *  stored app groups), and the next GET reads back what was saved. Everything else still answers from the stubServer table. Returns a
+ *  getter for the stored routing document. Install it AFTER stubServer (it wraps the table-backed implementation). */
+export function persistRoutingPuts(fetchMock: ReturnType<typeof stubServer>, initial: Record<string, unknown>): () => Record<string, unknown> {
+  const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+  let current = clone(initial);
+  const passthrough = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path !== "/api/routing") return passthrough(path, init);
+    if (init?.method === "PUT") {
+      const { exitNodes, ...rest } = JSON.parse(String(init.body)) as Record<string, unknown>;
+      current = { ...current, ...rest, ...(exitNodes ? { exitNodes: { ...(current.exitNodes as object | undefined), ...(exitNodes as object) } } : {}) };
+    }
+    const body = clone(current);
+    return { status: 200, ok: true, statusText: "OK", json: async () => body };
+  });
+  return () => current;
+}
+
 export const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
 
 export async function renderAuthed() {

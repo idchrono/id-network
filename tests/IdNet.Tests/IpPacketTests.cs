@@ -1,5 +1,6 @@
 using System.Net;
 using Xunit;
+using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 
 namespace IdNet.Tests;
@@ -70,6 +71,99 @@ public class IpPacketTests
 
     [Fact]
     public void DstPort_Is_Null_When_There_Is_No_Room_For_A_Transport_Header() => Assert.Null(IpV4.DstPort(new byte[20]));
+
+    // ---- IpV4.TryFlow (plan traffic-rules-app-groups) ---------------------------------------
+
+    /// <summary>192.0.2.10:<paramref name="srcPort"/> → 198.51.100.20:<paramref name="dstPort"/> over <paramref name="proto"/>, with
+    /// <paramref name="optionWords"/> 4-byte option words in the header (IHL = 5 + words) and an 8-byte transport stub behind them.</summary>
+    private static byte[] FlowPacket(int proto, int srcPort, int dstPort, int optionWords = 0)
+    {
+        var ihl = 20 + optionWords * 4;
+        var pkt = new byte[ihl + 8];
+        pkt[0] = (byte)(0x40 | (ihl / 4));
+        pkt[2] = (byte)(pkt.Length >> 8); pkt[3] = (byte)pkt.Length; // total length
+        pkt[6] = 0x40; // DF — not a fragment
+        pkt[8] = 64;   // TTL
+        pkt[9] = (byte)proto;
+        pkt[12] = 192; pkt[13] = 0; pkt[14] = 2; pkt[15] = 10;
+        pkt[16] = 198; pkt[17] = 51; pkt[18] = 100; pkt[19] = 20;
+        pkt.AsSpan(20, ihl - 20).Fill(0x01); // NOP options: a parser that ignores IHL would read 0x0101 as both ports
+        pkt[ihl] = (byte)(srcPort >> 8); pkt[ihl + 1] = (byte)srcPort;
+        pkt[ihl + 2] = (byte)(dstPort >> 8); pkt[ihl + 3] = (byte)dstPort;
+        return pkt;
+    }
+
+    [Fact]
+    public void TryFlow_Reads_A_Tcp_Flow()
+    {
+        Assert.True(IpV4.TryFlow(FlowPacket(6, 51234, 443), out var flow));
+        Assert.Equal(new FlowKey(6, 0xC000020Au, 51234, 0xC6336414u, 443), flow); // addresses big-endian: the first octet is the top byte
+        Assert.Equal(LanCidr.ToUInt32(IPAddress.Parse("192.0.2.10")), flow.SrcIp);     // the same form the subnet matcher uses…
+        Assert.Equal(IPAddress.Parse("198.51.100.20"), LanCidr.FromUInt32(flow.DstIp)); // …and its inverse gives the address back
+    }
+
+    [Theory]
+    [InlineData(0)]  // IHL 5
+    [InlineData(1)]  // IHL 6 — one option word
+    [InlineData(10)] // IHL 15 — the 60-byte maximum
+    public void TryFlow_Reads_A_Udp_Flow_Behind_The_Real_Header_Length(int optionWords)
+    {
+        Assert.True(IpV4.TryFlow(FlowPacket(17, 40000, 53, optionWords), out var flow));
+        Assert.Equal(new FlowKey(17, 0xC000020Au, 40000, 0xC6336414u, 53), flow); // the ports behind the options, not the 0x0101 filler
+    }
+
+    [Fact]
+    public void TryFlow_Reads_The_First_Fragment_Which_Still_Carries_The_Transport_Header()
+    {
+        var pkt = FlowPacket(17, 40000, 4500);
+        pkt[6] = 0x20; // MF set, fragment offset 0
+        Assert.True(IpV4.TryFlow(pkt, out var flow));
+        Assert.Equal(40000, flow.SrcPort);
+    }
+
+    [Theory]
+    [InlineData(1)]  // ICMP — no transport ports
+    [InlineData(2)]  // IGMP
+    [InlineData(47)] // GRE
+    public void TryFlow_Rejects_Protocols_Without_Ports(int proto)
+    {
+        Assert.False(IpV4.TryFlow(FlowPacket(proto, 40000, 443), out var flow));
+        Assert.Equal(default, flow);
+    }
+
+    [Fact]
+    public void TryFlow_Rejects_An_Ipv6_Packet()
+    {
+        var pkt = FlowPacket(6, 40000, 443);
+        pkt[0] = 0x65; // IPv6 version nibble, IHL bits left sane so only the version gate trips
+        Assert.False(IpV4.TryFlow(pkt, out _));
+    }
+
+    [Theory]
+    [InlineData(0, 19)] // shorter than the base header
+    [InlineData(0, 23)] // the dst port is cut off
+    [InlineData(1, 26)] // the packet ends inside the options — the ports were never reached
+    public void TryFlow_Rejects_A_Truncated_Packet(int optionWords, int length) =>
+        Assert.False(IpV4.TryFlow(FlowPacket(6, 40000, 443, optionWords).AsSpan(0, length), out _));
+
+    [Fact]
+    public void TryFlow_Rejects_An_Ihl_Below_The_Minimum_Header()
+    {
+        var pkt = FlowPacket(6, 40000, 443);
+        pkt[0] = 0x41; // IHL=1
+        Assert.False(IpV4.TryFlow(pkt, out _));
+    }
+
+    [Theory]
+    [InlineData(0x00, 0x01)] // offset 1 (8 bytes), no flags
+    [InlineData(0x20, 0xB9)] // MF set, offset 185 — a middle fragment
+    [InlineData(0x1F, 0xFF)] // the largest offset — the last bits of the field
+    public void TryFlow_Rejects_A_Non_First_Fragment(int flagsAndOffsetHigh, int offsetLow) // its "ports" would be payload bytes
+    {
+        var pkt = FlowPacket(17, 40000, 53);
+        pkt[6] = (byte)flagsAndOffsetHigh; pkt[7] = (byte)offsetLow;
+        Assert.False(IpV4.TryFlow(pkt, out _));
+    }
 
     // ---- IpV4.IsUdpDnsQuery (plan gateway-doh-dns) -------------------------------------------
 

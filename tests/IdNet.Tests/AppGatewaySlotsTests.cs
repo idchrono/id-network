@@ -1,0 +1,209 @@
+using IdNet.Client.App;
+using IdNet.Client.Linux;
+using IdNet.Client.Tunnel;
+using IdNet.Core.Net;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>Plan traffic-rules-app-groups step 5: the Linux slot table that ties an app group's exit node to a SNAT source-port range.
+/// Slots 1–8 go to the distinct nodes of the routes in group order, stay with their node while it is used, keep answering their old
+/// node once freed (its open connections) until reused — never-used slots first, then the oldest-freed; a 9th node rides slot 0 with
+/// one warning. The engine's side reads a node back from a port (<see cref="AppGatewaySlots.GatewayForPort"/>); the scope watcher's
+/// side reads an app's mark (<see cref="AppGatewaySlots.MarkFor"/>). Pure — no kernel, no clock.</summary>
+public sealed class AppGatewaySlotsTests
+{
+    private readonly List<string> _warnings = [];
+
+    private AppGatewaySlots NewSlots() => new(_warnings.Add);
+
+    /// <summary>One app per node ("app-&lt;node&gt;"), one group per node, in the given order.</summary>
+    private static AppRoutes Nodes(params string[] nodes) => AppRoutes.From([.. nodes.Select(n => new AppGroup(n, n, [$"app-{n}"]))]);
+
+    private static int Port(int slot) => Rt.AppPortRange(slot).First + 7; // somewhere inside the slot's range
+
+    [Fact]
+    public void Without_Routes_No_Port_Has_An_Opinion()
+    {
+        var slots = NewSlots();
+
+        Assert.All(Enumerable.Range(0, Rt.AppSlots), k => Assert.Null(slots.GatewayForPort(Port(k))));
+        Assert.Equal(0, slots.SlotOf("gw-a"));
+        slots.Update(AppRoutes.Empty);
+        Assert.Null(slots.GatewayForPort(Port(1)));
+    }
+
+    [Fact]
+    public void Slots_Go_To_The_Distinct_Nodes_In_Group_Order()
+    {
+        var slots = NewSlots();
+        var routes = AppRoutes.From(
+        [
+            new AppGroup("Video", "gw-b", ["org.example.video"]),
+            new AppGroup("Browsers", "gw-a", ["firefox", "chromium"]),
+            new AppGroup("More video", "gw-b", ["org.example.tv"]),  // the same node again: no second slot
+            new AppGroup("Apps", "", ["org.example.notes"]),          // no node chosen: never a slot
+            new AppGroup("Direct", Gateway.Local, ["org.example.maps"]),
+        ]);
+
+        slots.Update(routes);
+
+        Assert.Equal(1, slots.SlotOf("gw-b")); // first in group order
+        Assert.Equal(2, slots.SlotOf("gw-a"));
+        Assert.Equal("gw-b", slots.GatewayForPort(Port(1)));
+        Assert.Equal("gw-a", slots.GatewayForPort(Port(2)));
+        Assert.Null(slots.GatewayForPort(Port(0))); // range 0: non-app traffic and groups without a node
+        Assert.All(Enumerable.Range(3, 6), k => Assert.Null(slots.GatewayForPort(Port(k)))); // never used
+        Assert.Empty(_warnings);
+    }
+
+    [Fact]
+    public void A_Node_Keeps_Its_Slot_Across_Route_Updates_And_A_Freed_Slot_Still_Answers_Its_Old_Node()
+    {
+        var slots = NewSlots();
+        slots.Update(Nodes("gw-a", "gw-b"));
+        Assert.Equal((1, 2), (slots.SlotOf("gw-a"), slots.SlotOf("gw-b")));
+
+        slots.Update(Nodes("gw-b", "gw-c")); // gw-a's group moved to gw-c; gw-b now comes first in group order
+
+        Assert.Equal(2, slots.SlotOf("gw-b"));                 // sticky — group order does not reshuffle
+        Assert.Equal(3, slots.SlotOf("gw-c"));                 // a never-used slot, not gw-a's freed one
+        Assert.Equal(0, slots.SlotOf("gw-a"));                 // no app is marked for it any more…
+        Assert.Equal("gw-a", slots.GatewayForPort(Port(1)));   // …but its open connections still leave through it
+
+        slots.Update(Nodes("gw-b", "gw-c", "gw-a"));           // back again: it reclaims its own slot, nothing is re-pointed
+        Assert.Equal((1, 2, 3), (slots.SlotOf("gw-a"), slots.SlotOf("gw-b"), slots.SlotOf("gw-c")));
+    }
+
+    [Fact]
+    public void Freed_Slots_Are_Reused_Oldest_Freed_First_Once_No_Slot_Is_Left_Unused()
+    {
+        var slots = NewSlots();
+        string[] eight = ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"];
+        slots.Update(Nodes(eight));
+        Assert.Equal(Enumerable.Range(1, 8), eight.Select(slots.SlotOf));
+
+        slots.Update(Nodes([.. eight.Except(["n3"])]));         // n3 freed first…
+        slots.Update(Nodes([.. eight.Except(["n3", "n6"])]));   // …then n6
+        Assert.Equal("n3", slots.GatewayForPort(Port(3)));
+        Assert.Equal("n6", slots.GatewayForPort(Port(6)));
+
+        slots.Update(Nodes([.. eight.Except(["n3", "n6"]), "x"]));
+        Assert.Equal(3, slots.SlotOf("x"));                     // the oldest-freed slot
+        Assert.Equal("x", slots.GatewayForPort(Port(3)));       // n3's surviving connections now follow x (the documented reuse risk)
+        Assert.Equal("n6", slots.GatewayForPort(Port(6)));
+
+        slots.Update(Nodes([.. eight.Except(["n3", "n6"]), "x", "y"]));
+        Assert.Equal(6, slots.SlotOf("y"));
+        Assert.Empty(_warnings);
+    }
+
+    [Fact]
+    public void More_Than_Eight_Nodes_Ride_Slot_0_With_One_Warning()
+    {
+        var slots = NewSlots();
+        string[] ten = ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10"];
+        var routes = Nodes(ten);
+
+        slots.Update(routes);
+        slots.Update(routes); // every watcher tick re-reads the routes: still one warning
+
+        Assert.Equal(Enumerable.Range(1, 8), ten.Take(8).Select(slots.SlotOf)); // the first 8 by group order
+        Assert.Equal(0, slots.SlotOf("n9"));
+        Assert.Equal(0, slots.SlotOf("n10"));
+        Assert.Equal(Rt.AppTunnelMark(0), slots.MarkFor("app-n9", routes)); // slot 0: no app opinion, the rules decide
+        Assert.Equal(Rt.AppTunnelMark(8), slots.MarkFor("app-n8", routes));
+        var warning = Assert.Single(_warnings);
+        Assert.Contains("more than 8 exit nodes", warning);
+        Assert.Contains("n9, n10", warning);
+
+        slots.Update(Nodes([.. ten.Except(["n2"])])); // a slot frees up: the first node without one takes it
+        Assert.Equal(2, slots.SlotOf("n9"));
+        Assert.Equal(0, slots.SlotOf("n10"));
+        Assert.Single(_warnings);
+    }
+
+    [Theory]
+    [InlineData(0, null)]
+    [InlineData(1023, null)]     // below the slot space
+    [InlineData(1024, null)]     // range 0 starts
+    [InlineData(8191, null)]     // range 0 ends
+    [InlineData(8192, "n1")]     // slot 1 starts
+    [InlineData(15359, "n1")]
+    [InlineData(15360, "n2")]
+    [InlineData(22527, "n2")]
+    [InlineData(22528, "n3")]
+    [InlineData(29695, "n3")]
+    [InlineData(29696, "n4")]
+    [InlineData(36863, "n4")]
+    [InlineData(36864, "n5")]
+    [InlineData(44031, "n5")]
+    [InlineData(44032, "n6")]
+    [InlineData(51199, "n6")]
+    [InlineData(51200, "n7")]
+    [InlineData(58367, "n7")]
+    [InlineData(58368, "n8")]
+    [InlineData(65535, "n8")]    // slot 8 ends at the last port
+    [InlineData(65536, null)]
+    public void Gateway_For_Port_Follows_The_Range_Boundaries(int port, string? node)
+    {
+        var slots = NewSlots();
+        slots.Update(Nodes("n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"));
+
+        Assert.Equal(node, slots.GatewayForPort(port));
+    }
+
+    [Fact]
+    public void Marks_Per_App_Kind_With_The_Desktop_Suffix_Tolerated_On_Either_Side()
+    {
+        var slots = NewSlots();
+        var routes = AppRoutes.From(
+        [
+            new AppGroup("EU", "gw-eu", ["firefox.desktop"]),
+            new AppGroup("US", "gw-us", ["org.telegram.desktop"]),
+            new AppGroup("Apps", "", ["org.example.notes"]),
+            new AppGroup("Direct", Gateway.Local, ["code"]),
+        ]);
+        slots.Update(routes);
+
+        Assert.Equal(Rt.AppTunnelMark(1), slots.MarkFor("firefox", routes));               // tunnel app with a node → its slot's mark
+        Assert.Equal(Rt.AppTunnelMark(2), slots.MarkFor("org.telegram.desktop", routes));  // an id that legitimately ends in .desktop
+        Assert.Equal(Rt.AppTunnelMark(0), slots.MarkFor("org.example.notes", routes));     // no node chosen → slot 0's mark
+        Assert.Equal(Rt.AppLocalMark, slots.MarkFor("code.desktop", routes));              // "this device" → the local mark
+        Assert.Null(slots.MarkFor("org.example.other", routes));                           // in no group: not marked at all
+        Assert.Equal(0x14945, slots.MarkFor("firefox", routes));
+    }
+
+    [Fact]
+    public async Task Concurrent_Readers_Only_Ever_See_A_Whole_Table()
+    {
+        var slots = NewSlots();
+        using var stop = new CancellationTokenSource();
+        var seen = new HashSet<string>();
+        var reader = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                for (var k = 0; k < Rt.AppSlots; k++)
+                {
+                    if (slots.GatewayForPort(Port(k)) is { } node)
+                    {
+                        lock (seen)
+                        {
+                            seen.Add(node);
+                        }
+                    }
+                }
+            }
+        });
+
+        for (var i = 0; i < 500; i++)
+        {
+            slots.Update(i % 2 == 0 ? Nodes("gw-a", "gw-b") : Nodes("gw-c"));
+        }
+
+        await stop.CancelAsync();
+        await reader.WaitAsync(TimeSpan.FromSeconds(10)); // a torn table would have thrown (index out of range) or answered a foreign id
+        Assert.Subset(new HashSet<string> { "gw-a", "gw-b", "gw-c" }, seen);
+    }
+}

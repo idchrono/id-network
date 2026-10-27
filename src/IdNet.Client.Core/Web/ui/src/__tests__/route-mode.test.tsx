@@ -6,11 +6,14 @@
 // own internet) that persists ExitNodes.Default and live-selects; hidden in Mesh only. Plan exit-node-picker-in-connection-card moved it
 // from its own Exit Node card into the Connection card's .conn-settings, under Transport. The app list no longer renders on the Connection
 // page. The Routing page's rule/group/observation/capture controls act in Full tunnel and are disabled in Mesh only.
+// Plan traffic-rules-app-groups: the flat app list became app groups — every next-connect prediction (the Android "this device" + no
+// tunnel app → mesh only fallback, the pending line, the reconnect banner) reads the SAVED app groups, never an unsaved draft.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MESH_ONLY_HINT } from "../pages/connection/meshOnly";
+import type { AppGroupDraft } from "../types";
 import { localTargetOffered, nextConnectRouteMode, parseRouteMode, routeModePending, unmatchedTarget, unmatchedTargetLabel } from "../utils";
-import { renderAuthed, settle, stubServer } from "./fakeServer";
+import { persistRoutingPuts, renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {
   cleanup();
@@ -25,11 +28,14 @@ const PLATFORM_ALL = { name: "Linux", apps: true, localExit: true };
 const ANDROID = { name: "Android", apps: true, localExit: false, localExitReason: "VpnService routes are fixed at connect" };
 const WINDOWS_NO_WFP = { name: "Windows", localExit: false, localExitReason: "no WFP filter" };
 const connected = (extra: Record<string, unknown> = {}) => ({ state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM_ALL, gateways: GATEWAYS, routeMode: "full", ...extra });
-const routing = (extra: Record<string, unknown> = {}, exitDefault = "") => ({
+const routing = (extra: Record<string, unknown> = {}, exitDefault = "", appGroups: { name: string; gateway: string; apps: string[] }[] = []) => ({
   localSubnets: [],
-  exitNodes: { default: exitDefault, groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }] },
+  exitNodes: { default: exitDefault, groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }], appGroups },
   ...extra,
 });
+// the next-connect helpers read exitSaved.appGroups — a saved snapshot with these groups (the draft is irrelevant to them)
+const saved = (...appGroups: AppGroupDraft[]) => ({ groups: [], rules: [], appGroups });
+const tunnelGroup = (apps: string[]): AppGroupDraft => ({ uid: "t", name: "Browsers", gateway: "gw1", apps });
 
 type FetchMock = ReturnType<typeof stubServer>;
 const puts = (fm: FetchMock) => fm.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
@@ -59,23 +65,25 @@ describe("route-mode helpers", () => {
     expect(parseRouteMode({})).toBe("full");
   });
 
-  it("the next connect's mode mirrors DesktopApp.ConnectRouteMode: Android's 'this device' + no selected apps runs mesh only", () => {
+  it("the next connect's mode mirrors DesktopApp.ConnectRouteMode: Android's 'this device' + no saved tunnel app runs mesh only", () => {
     const st = { state: "connected" as const, platform: ANDROID };
-    expect(nextConnectRouteMode({ st, routeMode: "full", allowedApps: [], exitDefault: "local" })).toBe("mesh");
-    expect(nextConnectRouteMode({ st, routeMode: "full", allowedApps: ["com.a"], exitDefault: "local" })).toBe("full");
-    expect(nextConnectRouteMode({ st, routeMode: "full", allowedApps: [], exitDefault: "" })).toBe("full"); // auto: every app in the VPN
-    expect(nextConnectRouteMode({ st, routeMode: "full", allowedApps: [], exitDefault: "gw1" })).toBe("full");
-    expect(nextConnectRouteMode({ st: { ...st, platform: PLATFORM_ALL }, routeMode: "full", allowedApps: [], exitDefault: "local" })).toBe("full"); // per-destination routing: domains still apply
-    expect(nextConnectRouteMode({ st: { ...st, exitNode: true }, routeMode: "full", allowedApps: [], exitDefault: "local" })).toBe("full"); // an exit node ignores apps/domains
-    expect(nextConnectRouteMode({ st, routeMode: "mesh", allowedApps: ["com.a"], exitDefault: "gw1" })).toBe("mesh");
+    expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved(), exitDefault: "local" })).toBe("mesh");
+    expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved(tunnelGroup(["com.a"])), exitDefault: "local" })).toBe("full");
+    expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved({ ...tunnelGroup(["com.a"]), gateway: "local" }), exitDefault: "local" })).toBe("mesh"); // a "this device" group carries nothing into the VPN
+    expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved({ ...tunnelGroup(["com.a"]), gateway: "" }), exitDefault: "local" })).toBe("full"); // "not chosen" still uses the tunnel
+    expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved(), exitDefault: "" })).toBe("full"); // auto: every app in the VPN
+    expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved(), exitDefault: "gw1" })).toBe("full");
+    expect(nextConnectRouteMode({ st: { ...st, platform: PLATFORM_ALL }, routeMode: "full", exitSaved: saved(), exitDefault: "local" })).toBe("full"); // per-destination routing: domains still apply
+    expect(nextConnectRouteMode({ st: { ...st, exitNode: true }, routeMode: "full", exitSaved: saved(), exitDefault: "local" })).toBe("full"); // an exit node ignores apps/domains
+    expect(nextConnectRouteMode({ st, routeMode: "mesh", exitSaved: saved(tunnelGroup(["com.a"])), exitDefault: "gw1" })).toBe("mesh");
   });
 
   it("pending compares the live mode against that effective mode, never while idle", () => {
     const st = { state: "connected" as const, platform: ANDROID };
-    expect(routeModePending({ st: { ...st, routeMode: "mesh" }, routeMode: "full", allowedApps: [], exitDefault: "local" })).toBe(false); // the fallback ran — nothing pending
-    expect(routeModePending({ st: { ...st, routeMode: "mesh" }, routeMode: "full", allowedApps: ["com.a"], exitDefault: "local" })).toBe(true); // an app got selected since
-    expect(routeModePending({ st: { ...st, routeMode: "full" }, routeMode: "mesh", allowedApps: [], exitDefault: "" })).toBe(true);
-    expect(routeModePending({ st: { state: "idle" }, routeMode: "mesh", allowedApps: [], exitDefault: "" })).toBe(false);
+    expect(routeModePending({ st: { ...st, routeMode: "mesh" }, routeMode: "full", exitSaved: saved(), exitDefault: "local" })).toBe(false); // the fallback ran — nothing pending
+    expect(routeModePending({ st: { ...st, routeMode: "mesh" }, routeMode: "full", exitSaved: saved(tunnelGroup(["com.a"])), exitDefault: "local" })).toBe(true); // a tunnel app got saved since
+    expect(routeModePending({ st: { ...st, routeMode: "full" }, routeMode: "mesh", exitSaved: saved(), exitDefault: "" })).toBe(true);
+    expect(routeModePending({ st: { state: "idle" }, routeMode: "mesh", exitSaved: saved(), exitDefault: "" })).toBe(false);
   });
 
   it("the unmatched-traffic target: missing = auto, 'local' = this device (direct), else the node", () => {
@@ -160,29 +168,55 @@ describe("routing mode selector", () => {
     expect(describedBy(c)).toEqual(["route-mode-desc"]);
   });
 
-  it("Android fallback: 'this device' + no selected apps (live: mesh) is not pending; picking Full says it connects mesh only", async () => {
-    const { c } = await boot(connected({ platform: ANDROID, routeMode: "mesh", meshOnly: true }), routing({ routeMode: "full", allowedApps: [] }, "local"));
+  it("Android fallback: 'this device' + no tunnel app (live: mesh) is not pending; picking Full says it connects mesh only", async () => {
+    const { c } = await boot(connected({ platform: ANDROID, routeMode: "mesh", meshOnly: true }), routing({ routeMode: "full" }, "local", [{ name: "Local", gateway: "local", apps: ["com.a"] }])); // a "this device" group only
     expect(c.querySelector("#route-mode-pending")).toBeNull();
     expect(c.querySelector("#reconnect-banner")).toBeNull();
 
-    const r = await boot(connected({ platform: ANDROID, routeMode: "mesh", meshOnly: true }), routing({ routeMode: "mesh", allowedApps: [] }, "local"));
+    const r = await boot(connected({ platform: ANDROID, routeMode: "mesh", meshOnly: true }), routing({ routeMode: "mesh" }, "local"));
     pick(r.c, "full");
     await settle();
-    expect(document.body.textContent).toContain(`${FULL_WORDS}; applies at the next connect — unmatched traffic goes direct and no apps are selected: only the mesh is reachable`);
+    expect(document.body.textContent).toContain(`${FULL_WORDS}; applies at the next connect — unmatched traffic goes direct and no app group uses the tunnel: only the mesh is reachable`);
   });
 
   it("Android fallback while a Full session runs: the pending line names why the next connect runs mesh only", async () => {
-    const { c } = await boot(connected({ platform: ANDROID, routeMode: "full" }), routing({ routeMode: "full", allowedApps: [] }, "local"));
+    const { c } = await boot(connected({ platform: ANDROID, routeMode: "full" }), routing({ routeMode: "full" }, "local"));
     expect(c.querySelector("#route-mode-pending")?.textContent).toBe(
-      "this session runs Full tunnel — Mesh only (unmatched traffic goes direct and no apps are selected) applies at the next connect",
+      "this session runs Full tunnel — Mesh only (unmatched traffic goes direct and no app group uses the tunnel) applies at the next connect",
     );
     expect(describedBy(c)).toEqual(["route-mode-desc", "route-mode-pending"]);
   });
 
+  it("the reconnect banner and the pending line ignore an unsaved app-group draft — only the save moves them", async () => {
+    const appGroups = [{ name: "Browsers", gateway: "gw1", apps: ["com.a"] }];
+    const rt = routing({ routeMode: "full" }, "local", appGroups); // Android, "this device" target, ONE tunnel app saved: the next connect runs Full
+    const fetchMock = stubServer({ "/api/state": connected({ platform: { ...ANDROID, appExitNodes: true } }), "/api/routing": rt });
+    persistRoutingPuts(fetchMock, rt);
+    const { view } = await renderAuthed();
+    const c = view.container;
+    expect(c.querySelector("#reconnect-banner")).toBeNull();
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    await settle();
+    act(() => (c.querySelector('#app-groups tr[data-app-group="Browsers"] button[aria-expanded]') as HTMLButtonElement).click());
+    act(() => (document.getElementById("app-remove-com.a") as HTMLButtonElement).click()); // the DRAFT has no tunnel app now…
+    expect(c.querySelector("#app-groups-empty-warning")).not.toBeNull(); // …the editor warns about the draft…
+    expect(c.querySelector("#reconnect-banner")).toBeNull(); // …but nothing predicts a mode change from an unsaved draft
+    act(() => (c.querySelector('[data-page="connection"]') as HTMLButtonElement).click());
+    expect(c.querySelector("#route-mode-pending")).toBeNull();
+
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    await act(async () => (c.querySelector("#save-traffic-rules") as HTMLButtonElement).click());
+    await settle();
+    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)"); // saved: the next connect runs mesh only
+    act(() => (c.querySelector('[data-page="connection"]') as HTMLButtonElement).click());
+    expect(c.querySelector("#route-mode-pending")?.textContent).toContain("no app group uses the tunnel");
+  });
+
   it("the app list no longer renders on the Connection page (and /api/apps is not fetched there), even in Full tunnel on a capable host", async () => {
-    const { c, fetchMock } = await boot(connected(), routing({ routeMode: "full", allowedApps: ["firefox.desktop"] }));
+    const { c, fetchMock } = await boot(connected(), routing({ routeMode: "full" }, "", [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }]));
     expect(c.querySelector("#apps-card")).toBeNull();
-    expect(fetchMock.mock.calls.filter(([p]) => String(p) === "/api/apps")).toHaveLength(0);
+    expect(c.querySelector("#app-groups")).not.toBeNull(); // mounted on the hidden Routing page…
+    expect(fetchMock.mock.calls.filter(([p]) => String(p) === "/api/apps")).toHaveLength(0); // …but its inventory waits for Traffic rules to show
   });
 });
 
@@ -334,8 +368,12 @@ describe("Routing page gating", () => {
     await settle();
     return r;
   }
-  const controls = ["#new-group", "#add-rule", "#save-exit-nodes", "#observe-dns", "#capture-add"];
+  // the domain-rule controls; the Traffic rules bar's save is checked on its own (disabled while nothing is dirty, in every mode)
+  const controls = ["#new-group", "#add-rule", "#observe-dns", "#capture-add"];
   const disabled = (c: HTMLElement) => controls.map((id) => [id, c.querySelector<HTMLButtonElement | HTMLInputElement>(id)!.disabled]);
+  const appControls = ["#new-app-group", "#add-app"];
+  const appDisabled = (c: HTMLElement) => appControls.map((id) => [id, c.querySelector<HTMLButtonElement>(id)!.disabled]);
+  const withApps = (extra: Record<string, unknown> = {}) => routing({ routeMode: "full", ...extra }, "", [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }]);
 
   it("the master switch is gone in every mode", async () => {
     const { c } = await openRouting(routing({ routeMode: "full", exitRulesEnabled: false }));
@@ -343,19 +381,26 @@ describe("Routing page gating", () => {
     expect(c.querySelector("#page-routing")!.textContent).not.toContain("per-domain exit routing (off");
   });
 
-  it("full: rule, group, observation and capture-add controls are enabled, no hint; the mirror reads auto while the default is unset", async () => {
-    const { c } = await openRouting(routing({ routeMode: "full" }));
+  it("full: rule, group, app-group, observation and capture-add controls are enabled, no hint; the mirror reads auto while the default is unset", async () => {
+    const { c } = await openRouting(withApps());
     expect(disabled(c)).toEqual(controls.map((id) => [id, false]));
+    expect(appDisabled(c)).toEqual(appControls.map((id) => [id, false]));
+    expect(c.querySelector<HTMLButtonElement>("#save-traffic-rules")!.disabled).toBe(true); // nothing to save yet
     act(() => (c.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
     expect(c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!.disabled).toBe(false);
     expect(c.querySelector<HTMLInputElement>("#exit-rules .er-gname")!.disabled).toBe(false);
     expect(c.querySelector("#exit-rules-inert")).toBeNull();
+    expect(c.querySelector("#app-groups-inert")).toBeNull();
     expect(c.querySelector("#capture-inert")).toBeNull();
     expect(c.querySelector("#dns-obs-inert")).toBeNull();
     expect(c.querySelector('label[for="exit-default"]')?.textContent).toBe("unmatched traffic → (picked on the Connection page)");
     expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe("auto");
-    expect(c.querySelector("#routing-panel-rules")!.textContent).toContain("Rules apply in Full tunnel");
-    expect(c.querySelector("#routing-panel-rules")!.textContent).toContain("Selected apps (the Apps tab) beat them");
+    // ONE merged "how it works" for the sub-tab: the order (app groups, then domain rules, then the target) and where each applies
+    const panel = c.querySelector("#routing-panel-rules")!;
+    expect(panel.querySelectorAll("details.hint")).toHaveLength(1);
+    expect(panel.textContent).toContain("Traffic rules apply in Full tunnel");
+    expect(panel.textContent).toContain("App groups come first");
+    expect(panel.textContent).toContain("Then the domain rules");
   });
 
   it.each([
@@ -366,22 +411,27 @@ describe("Routing page gating", () => {
     expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe(shown);
   });
 
-  it("mesh: everything disabled with the mesh-only hint (DNS observation included)", async () => {
-    const { c } = await openRouting(routing({ routeMode: "mesh" }));
+  it("mesh: everything disabled with the mesh-only hint (app groups and DNS observation included)", async () => {
+    const { c } = await openRouting(withApps({ routeMode: "mesh" }));
     expect(disabled(c)).toEqual(controls.map((id) => [id, true]));
+    expect(appDisabled(c)).toEqual(appControls.map((id) => [id, true]));
+    expect(c.querySelector<HTMLButtonElement>("#save-traffic-rules")!.disabled).toBe(true);
     act(() => (c.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click()); // folding stays available
     expect(c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!.disabled).toBe(true);
     expect(c.querySelector<HTMLInputElement>("#exit-rules .er-gname")!.disabled).toBe(true);
     expect(c.querySelector("#exit-rules-inert")?.textContent).toBe(MESH_ONLY_HINT);
+    expect(c.querySelector("#app-groups-inert")?.textContent).toBe(MESH_ONLY_HINT);
     expect(c.querySelector("#capture-inert")?.textContent).toBe(MESH_ONLY_HINT);
     expect(c.querySelector("#dns-obs-inert")?.textContent).toBe(MESH_ONLY_HINT);
   });
 
-  it("full on a host without per-destination routing (Android): disabled with the host's own reason", async () => {
-    const { c } = await openRouting(routing({ routeMode: "full" }), connected({ platform: ANDROID }));
+  it("full on a host without per-destination routing (Android): domain controls disabled with the host's own reason — app groups stay live", async () => {
+    const { c } = await openRouting(withApps(), connected({ platform: ANDROID }));
     expect(disabled(c)).toEqual(controls.map((id) => [id, true]));
     expect(c.querySelector("#exit-rules-inert")?.textContent).toBe(
       "domain rules are not available on Android — VpnService routes are fixed at connect; rules are kept, not applied",
     );
+    expect(appDisabled(c)).toEqual(appControls.map((id) => [id, false])); // the per-app VPN is exactly what Android CAN do
+    expect(c.querySelector("#app-groups-inert")).toBeNull();
   });
 });

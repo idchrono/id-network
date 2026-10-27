@@ -1,14 +1,17 @@
 ---
 type: Domain
 title: Route modes (Full tunnel / Mesh only)
-description: One explicit route mode in routing.json (full | mesh) decides at connect time whether a session routes internet traffic or stays mesh-only. Full tunnel applies the selected apps, then the per-domain exit rules, then one unmatched-traffic target (auto | node | this device) — with keyless inference from FullTunnel, unknown stored values read as mesh, the FullTunnel:false mirror and the Android empty-list mesh fallback.
+description: One explicit route mode in routing.json (full | mesh) decides at connect time whether a session routes internet traffic or stays mesh-only. Full tunnel applies the app groups (each with ONE gateway — an exit node, this device, or not chosen), then the per-domain exit rules, then one unmatched-traffic target (auto | node | this device) — with keyless inference from FullTunnel, unknown stored values read as mesh, the FullTunnel:false mirror, the Linux SNAT port-range slots and the Android VPN membership + owner-uid lookup that carry an app's gateway, and the Android mesh fallback for target "this device" without a tunnel app.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T10:52:50Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
 sources:
+  - id: plan-app-groups
+    resource: plans/features/traffic-rules-app-groups.md
+    title: Feature plan traffic-rules-app-groups (app groups with their own gateway, the new rule order, Linux SNAT slots, Android membership + owner lookup, the Traffic rules sub-tab)
   - id: plan
-    resource: plans/features/full-tunnel-app-domain-rules.md
-    title: Feature plan full-tunnel-app-domain-rules (two modes, rule order, unmatched target, Linux re-slot, Routing → Apps)
+    resource: plans/archive/features/full-tunnel-app-domain-rules.md
+    title: Archived feature plan full-tunnel-app-domain-rules (two modes, rule order, unmatched target, Linux re-slot, Routing → Apps)
   - id: plan-selector
     resource: plans/archive/features/route-mode-selector.md
     title: Archived predecessor plan route-mode-selector (the one explicit RouteMode key; its four-mode model was replaced)
@@ -20,34 +23,64 @@ sources:
     title: RouteMode { Full, Mesh } + RouteModes wire names / Parse / TryParse / ToWire / IsRemoved
   - id: store
     resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
-    title: RouteMode key, keyless inference, unknown → mesh + warning, RouteModeStored, SetRouteMode + error texts, FullTunnel mirror + SetFullTunnel shim
+    title: RouteMode key, keyless inference, unknown → mesh + warning, RouteModeStored, SetRouteMode + error texts, FullTunnel mirror + SetFullTunnel shim, AppGroups / TunnelApps / LocalApps
   - id: app
     resource: src/IdNet.Client.Core/App/DesktopApp.cs
-    title: ConnectRouteMode (Android empty-list fallback → mesh), ConnectAppsOnlyVpn / AppsOnlyVpn, SessionAllowedApps, /api/state routeMode + platform.appsReason
+    title: ConnectRouteMode (Android this device + no tunnel app → mesh), ConnectAppsOnlyVpn / AppsOnlyVpn, SessionAppRoutes, /api/state routeMode + platform.appsReason / appExitNodes / appExitNodesReason
+  - id: caps
+    resource: src/IdNet.Client.Core/App/HostCapabilities.cs
+    title: AppRoutes (TunnelApps → node id or "", LocalApps), IAppSplitTunnel.AppRoutesProvider, IAppFlowGateways
+  - id: membership
+    resource: src/IdNet.Client.Core/App/AppVpnMembership.cs
+    title: Android VPN membership — Allowed (apps-only VPN) or Disallowed ("this device" apps), never both
+  - id: resolver
+    resource: src/IdNet.Client.Core/App/AppFlowGatewayResolver.cs
+    title: Android 10+ per-flow app gateway — owner uid → packages → tunnel app → node; flow cache 8 192 (UDP 2 min / TCP 30 min idle), uid cache 10 min
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
-    title: ConnectParams.RouteMode / AppsOnlyVpn, RulesApply gating, EffectiveDefault (missing = auto), wantLocalBase, SelectGateway("local") + AppliesAtNextConnect
+    title: ConnectParams.RouteMode / AppsOnlyVpn, RulesApply gating, FlowGatewayHookFor, the advertised-subnet hand-off, EffectiveDefault (missing = auto), wantLocalBase, SelectGateway("local") + AppliesAtNextConnect
+  - id: platform-seam
+    resource: src/IdNet.Client.Core/Platform/IClientPlatform.cs
+    title: AppExitNodesUnsupported (default reason), AdvertisedSubnetsChanged (default no-op), TunnelRouting.AdvertisedSubnets
+  - id: meshnode
+    resource: src/IdNet.Core/Mesh/MeshNode.cs
+    title: Options.FlowGatewayFor — the app step first in PickExitPeer (skipped inside live advertised LAN subnets), fragment affinity
+  - id: flow
+    resource: src/IdNet.Core/Protocol/IpPacket.cs
+    title: IpV4.TryFlow (allocation-free IPv4 TCP/UDP 5-tuple → FlowKey) and TryFragment
   - id: router
     resource: src/IdNet.Client.Core/Tunnel/LocalExitRouter.cs
     title: missingDefault ctor parameter — the engine passes null (a missing default is auto)
   - id: rt
     resource: src/IdNet.Core/Net/NetConfig.cs
-    title: Linux ip rule slots Rt.PrioLanBypass 96 / PrioAppTunnel 97 / PrioDirect 98 + legacy slots, cleanup-routing drains
+    title: Linux ip rule slots 96 / 97 / 98 (masked tunnel-app rule, "this device" rules), app marks 0x4945 | slot << 16 and 0x4946, SNAT port-range slots, cleanup-routing drains
   - id: linux
     resource: src/IdNet.Client.Linux/LinuxPlatform.cs
-    title: app mode in both the TUN base (SetupFullTunnel) and the LOCAL base (SetupLocalExitBase)
+    title: app mode in both bases, IAppFlowGateways (source port → node), the "this device" rule and its advertised-LAN rules kept in sync
+  - id: slots
+    resource: src/IdNet.Client.Linux/AppGatewaySlots.cs
+    title: Slot table — slots 1–8 per distinct node, sticky, oldest-freed reuse, a ninth node → slot 0
+  - id: watcher
+    resource: src/IdNet.Client.Linux/LinuxAppScopeWatcher.cs
+    title: scope → mark diff (a group gateway change remarks the scope), ≤ 5 s safety rescan
   - id: linux-ops
     resource: src/IdNet.Client.Linux/LinuxRoutingOps.cs
-    title: InstallAppTunnelDefault = LAN bypass 96 + app rule 97; RemoveAppTunnelDefault removes the app rule only
+    title: InstallAppTunnelDefault = LAN bypass 96 + masked app rule 97; InstallAppLocalRule / AddAppLocalSubnet / RemoveAppLocalSubnet
+  - id: probe
+    resource: src/IdNet.Core/Net/LinuxProbe.cs
+    title: Doctor rule parsing — the "this device" rules at 98 / 97 are current, the old prio-101 app rule is debris
   - id: host
     resource: src/IdNet.Client.Core/App/ClientHost.cs
-    title: route-mode CLI dispatch, Linux allowlist provider = SessionAllowedApps, AppsUnsupported
+    title: route-mode CLI dispatch, Linux AppRoutesProvider = SessionAppRoutes, the "app groups:" connect note, AppsUnsupported
   - id: droid-host
     resource: src/IdNet.Client.Droid/AppHost.cs
-    title: Android AllowedPackagesProvider — the list only in an AppsOnlyVpn session, else null (every app)
+    title: Android VpnMembershipProvider = AppVpnMembership.For(AppsOnlyVpn, SessionAppRoutes) + AppRoutesProvider for the owner lookup
+  - id: droid-platform
+    resource: src/IdNet.Client.Droid/AndroidPlatform.cs
+    title: Establish bakes Allowed (AddAllowedApplication) or Disallowed (AddDisallowedApplication) packages; IAppFlowGateways on API 29+ (GetConnectionOwnerUid); AppExitNodesUnsupported below Android 10
   - id: api
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
-    title: GET/PUT /api/routing routeMode slot (400 for removed and unknown names), fullTunnel alias
+    title: GET/PUT /api/routing routeMode slot (400 for removed and unknown names), fullTunnel alias, exitNodes.appGroups, allowedApps → 400
   - id: api-tunnel
     resource: src/IdNet.Client.Core/Web/Api/TunnelApi.cs
     title: POST /api/gateway/select answers AppliesAtNextConnect as 200 { appliesAtNextConnect, message }
@@ -63,21 +96,30 @@ sources:
   - id: ui-picker
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ExitNodeSetting.tsx
     title: Full-tunnel target picker (auto / nodes / this device) — the Connection card's "Exit node" line under Transport — persisting ExitNodes.Default and live-selecting
-  - id: ui-apps
-    resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AppsPanel.tsx
-    title: Routing → Apps sub-tab — selected apps only, immediate save, capability gate
+  - id: ui-traffic-rules
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
+    title: Routing → Traffic rules sub-tab — ONE Save / Discard bar, the app groups above the domain rules, one hint
+  - id: ui-app-groups
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AppGroupsEditor.tsx
+    title: App groups table (AppGroupHeaderRow, NewAppGroupModal), capability gates, drafts
   - id: ui-add-app
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AddAppModal.tsx
-    title: "+ add app" modal with search over the inventory minus the selected apps
+    title: '"+ add app" modal — group select, search over the inventory minus the apps already in a group'
+  - id: ui-gateway-options
+    resource: src/IdNet.Client.Core/Web/ui/src/components/GatewayOptions.tsx
+    title: AppGatewayOptions — follow the Connection page target / this device / nodes, gated by platform.apps and appExitNodes
+  - id: ui-save
+    resource: src/IdNet.Client.Core/Web/ui/src/App.tsx
+    title: saveTrafficRules — ONE PUT with exitNodes.appGroups only when the app part is dirty
   - id: ui-utils
     resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
-    title: ROUTE_MODES, nextConnectRouteMode, routeModePending, unmatchedTarget / unmatchedTargetLabel, localTargetOffered
+    title: ROUTE_MODES, nextConnectRouteMode / routeModePending (saved app groups), isTrafficDirty / isAppGroupsDirty, tunnelApps, trafficSavedMessage, unmatchedTarget / unmatchedTargetLabel, localTargetOffered
   - id: ui-inert
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/meshOnly.ts
     title: MESH_ONLY_HINT + routingInertHint (mesh, or a host without per-destination routing)
   - id: tests
     resource: tests/IdNet.Tests/RouteModeEngineTests.cs
-    title: Mode matrix (Full + target auto/node/local, Android per-app VPN + empty-list fallback, exit-node sessions, session allowlist) — plus RoutingSettingsTests, RouteModeCliTests, DesktopWebApiTests, Linux*CommandTests, ui route-mode / apps-panel tests
+    title: Mode matrix (Full + target auto/node/local, Android per-app VPN + the no-tunnel-app fallback, exit-node sessions, session app routes, the flow-hook gate, the advertised-subnet hand-off) — plus RoutingSettingsTests, RouteModeCliTests, DesktopWebApiTests, AppFlowGatewayPickTests, AppFlowFragmentAffinityTests, AppGatewaySlotsTests, Linux*Tests, AppVpnMembershipTests, AppFlowGatewayResolverTests, ui route-mode / app-groups tests
 ---
 
 # Purpose
@@ -86,25 +128,32 @@ How this machine routes its traffic while connected is ONE explicit choice, stor
 [routing.json](routing-settings.md) and picked in the Connection page's "Routing mode" select of the shared web UI (or with
 the `route-mode` CLI). Every client (Linux, macOS, Windows, Android) gets the same select. There are two modes:
 
-- **Full tunnel** (`full`) routes internet traffic. It applies the app list and the per-domain exit rules in one fixed
+- **Full tunnel** (`full`) routes internet traffic. It applies the app groups and the per-domain exit rules in one fixed
   order and sends everything else to one explicit target.
 - **Mesh only** (`mesh`) joins the mesh and touches nothing else on the host ([mesh-only mode](mesh-only-mode.md)).
 
 History: plan route-mode-selector (archived) introduced the key with four mutually exclusive modes. Plan
 full-tunnel-app-domain-rules removed the two middle ones, the former "apps" and "domains" modes; their app list and domain
-rules now apply inside Full tunnel. A stored `apps` / `domains` value now reads as Mesh only (see [Storage](#storage)).
+rules now apply inside Full tunnel. A stored `apps` / `domains` value now reads as Mesh only (see [Storage](#storage)). Plan
+traffic-rules-app-groups turned the flat app list into **app groups** — a name plus ONE gateway, like the domain groups — so
+an app can leave through its own exit node, and merged the Routing page's Rules and Apps sub-tabs into one **Traffic rules**
+sub-tab with one Save.
 
-Switching modes never clears anything: the app list, the rules, the groups and `ExitNodes.Default` all stay stored. The
-mode applies at **connect time only**. A live session keeps the mode it connected with, and a change applies at the next
-connect.
+Switching modes never clears anything: the app groups, the rules, the domain groups and `ExitNodes.Default` all stay
+stored. The mode applies at **connect time only**. A live session keeps the mode it connected with, and a change applies
+at the next connect.
 
 # The rule order in Full tunnel
 
 For internet-bound traffic of a Full-tunnel session, the first match wins:
 
-1. **A selected app** (routing.json `AllowedApps`, edited in Routing → Apps) → the tunnel, always — even to a domain whose
-   rule says "this device". Its gateway: a matching node rule → the picked node → auto. Packets inside the tunnel carry no
-   app identity, so an app cannot have its own exit node.
+1. **An app in an app group** (routing.json `ExitNodes.AppGroups`, edited in Routing → Traffic rules) → the group's
+   gateway, for ALL of that app's internet traffic — even to a domain whose rule says otherwise:
+   - **an exit node** → through that node. While it is offline (not advertised) the app's flows fall through to step 2,
+     then the picked node, then auto;
+   - **this device** (`local`) → direct, outside the tunnel;
+   - **not chosen** (`""` — a group migrated from the old flat app list, or one saved on a host that cannot pick a node per
+     app) → the tunnel, through a matching node rule › the picked node › auto (the old "selected app" behaviour).
 2. **A matching domain rule** ([exit-node domain routing](exit-node-domain-routing.md)) → a node rule sends it through the
    tunnel via that node; a `local` rule sends it direct ([local exit node](local-exit-node.md)).
 3. **Everything unmatched** → the **target** picked on the Connection page, stored as `ExitNodes.Default`:
@@ -115,37 +164,60 @@ For internet-bound traffic of a Full-tunnel session, the first match wins:
    | a node id | that node | TUN-default |
    | `"local"` | **this device (direct)** | LOCAL-default (direct by default, per-destination into-tunnel routes for node rules) |
 
-LAN traffic (`LocalSubnets` bypass) and mesh traffic are unaffected for every app. Exit-node sessions ignore apps and
+Decided before the order, for every app: LAN traffic (`LocalSubnets` bypass) stays physical, mesh traffic stays in the mesh,
+and a destination inside a LAN subnet some gateway advertises ([LAN access](lan-subnet-access.md)) goes to that subnet's
+advertiser — only it can reach that LAN, so it outranks an app group's node too. On Linux a "this device" app still reaches
+the mesh and the advertised LANs; on Android it is outside the VPN and reaches neither. Exit-node sessions ignore apps and
 domains exactly as before.
+
+Pinning a flow to its app's node needs the app's identity on the data path, which packets inside the tunnel do not carry:
+Linux encodes the group's node in the SNAT source-port range ([Linux slots](#linux-ip-rule-and-snat-slots)), Android 10+
+asks the system which app owns each new flow ([owner lookup](#app-routes-vpn-membership-and-the-flow-hook)). Only IPv4
+TCP/UDP flows carry it: a node group's other traffic (ICMP…) enters the tunnel without a node of its own (node rule › picked
+node › auto).
 
 ```mermaid
 flowchart LR
-  M{route mode} -->|full| A{selected app?}
-  A -->|yes| T1[tunnel: node rule › picked node › auto]
+  M{route mode} -->|full| A{app group?}
+  A -->|node X| N["node X (offline: rule › picked › auto)"]
+  A -->|this device| D1[direct, outside the tunnel]
+  A -->|not chosen| T1[tunnel: node rule › picked node › auto]
   A -->|no| R{domain rule?}
   R -->|node| T2[tunnel via that node]
-  R -->|local| D[direct]
+  R -->|local| D2[direct]
   R -->|none| U[target: auto / node / this device]
   M -->|mesh| X[mesh only]
 ```
 
 ## Per platform
 
-A platform that can do only one half of the order applies that half:
+A platform that can do only part of the order applies that part:
 
-| | Linux (cgroup v2) | Linux (cgroup v1) | macOS / Windows | Android |
-|---|---|---|---|---|
-| Selected apps | ✅ (systemd scopes, live edits) | — (`appsReason`) | — (no app inventory) | ✅ only with target "this device" (per-app VPN), next connect |
-| Domain rules, DNS observation, capture | ✅ | ✅ | ✅ | — (`localExitReason`) |
-| Target "this device (direct)" | ✅ LOCAL base | ✅ LOCAL base | ✅ LOCAL base | ✅ = only the selected apps use the VPN |
-| Mesh only | ✅ | ✅ | ✅ | ✅ |
+| | Linux (cgroup v2) | Linux (cgroup v1) | macOS / Windows | Android 10+ | Android 8–9 |
+|---|---|---|---|---|---|
+| App groups (`platform.apps`) | ✅ systemd scopes, live edits | — (`appsReason`) | — (no app inventory) | ✅ VPN membership, next connect | ✅ VPN membership, next connect |
+| A group's own exit node (`platform.appExitNodes`) | ✅ SNAT port-range slot | — | — | ✅ owner-uid lookup per new flow | — (`appExitNodesReason`) |
+| Group gateway "this device" | ✅ direct; mesh + advertised LANs stay reachable | — | — | ✅ outside the VPN, no mesh | ✅ outside the VPN, no mesh |
+| Domain rules, DNS observation, capture | ✅ | ✅ | ✅ | — (`localExitReason`) | — (`localExitReason`) |
+| Target "this device (direct)" | ✅ LOCAL base | ✅ LOCAL base | ✅ LOCAL base | ✅ = only the tunnel apps use the VPN | ✅ = only the tunnel apps use the VPN |
+| Mesh only | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-- **macOS / Windows**: Full tunnel behaves like the former domain mode — target "this device" → LOCAL base, auto/node →
-  TUN base with direct carve-outs. The Apps sub-tab shows the "not available" reason.
+- **Linux (cgroup v2)**: `IClientPlatform.AppExitNodesUnsupported` = `AppSplitUnsupported` (null). Saving the app groups
+  requires a gateway on every group (a node or this device); a migrated not-chosen group keeps working until its app part
+  is saved again.
+- **Linux (cgroup v1), macOS, Windows**: no app list, so the App groups section is inactive (`appsReason` on cgroup v1, else
+  "app selection is not available on this device") and Full tunnel = domain rules + target. On macOS / Windows Full tunnel
+  behaves like the former domain mode — target "this device" → LOCAL base, auto/node → TUN base with direct carve-outs.
+  The interface default of `AppExitNodesUnsupported` ("choosing an exit node per app is not available on this platform")
+  covers Windows, macOS and test fakes.
 - **Android** (`Platform.LocalExitUnsupported` set — VpnService bakes routes at `Establish()`): domain rule controls are
-  disabled with `platform.localExitReason`. Target auto/node → every app in the VPN. Target "this device" + a non-empty
-  app list → `AddAllowedApplication` for the selected apps only, everything else direct. Target "this device" + an empty
-  list → the connect runs mesh only and logs why (see [Connect](#connect-the-effective-mode)).
+  disabled with `platform.localExitReason`. Which apps use the VPN is baked at `Establish()` (next connect) from the app
+  groups: target "this device" + a tunnel app → an apps-only VPN (`AddAllowedApplication` for the tunnel apps, everything
+  else direct); any other Full session → every app except the "this device" apps (`AddDisallowedApplication`). Target
+  "this device" with no tunnel app → the connect runs mesh only and logs why (see [Connect](#connect-the-effective-mode)).
+  Android 10+ (API 29) pins each new flow to its group's node with `ConnectivityManager.getConnectionOwnerUid`; Android 8–9
+  lack that call — the node options are disabled with "choosing an exit node per app needs Android 10 or newer", and a
+  group there keeps or is saved with "follow the Connection page target", the one way to put apps into the tunnel.
 
 The DNS mode (`system` / `direct-doh`, [client DNS modes](../system-dns/client-dns-modes.md)) stays independent of the
 route mode; Mesh only still forces zone-only DNS.
@@ -156,7 +228,7 @@ route mode; Mesh only still forces zone-only DNS.
   Parsing is trimmed and case-insensitive. `RouteModes.IsRemoved` recognises the removed names `apps` / `domains` only so
   the CLI and the API can say "was removed" instead of "unknown".
 - **Reading the key** (`TryLoadAll` → `ReadRouteMode`, the same path for the watcher hot reload):
-  - absent → inference: `FullTunnel: false` → `mesh`, otherwise `full`. The app list, the rules and the default are no
+  - absent → inference: `FullTunnel: false` → `mesh`, otherwise `full`. The app groups, the rules and the default are no
     inference inputs any more.
   - a known name → that mode.
   - present but unknown, including the removed `apps` / `domains` and garbage → **`mesh`**, with one warning per distinct
@@ -175,6 +247,10 @@ route mode; Mesh only still forces zone-only DNS.
 - **`ExitRulesEnabled`** is round-tripped verbatim and read by nothing. The exit-routing policy is always compiled
   (`ApplyPolicyLocked`); the engine decides per session.
 - **`ExitNodes.Default`** is the Full-tunnel target: missing = auto, `"local"` = this device, a node id = that node.
+- **`ExitNodes.AppGroups`** holds the app groups (`[{ "Name", "Gateway", "Apps" }]`), with the top-level `AllowedApps`
+  written as a mirror of the tunnel apps; a pre-app-groups `AllowedApps` list loads as one group "Apps" — file shape,
+  migration and the save-time limits (unique names, one group per app, at most 8 distinct nodes) are in
+  [routing settings](routing-settings.md).
 
 Upgrade consequences, by design (plan Risks):
 
@@ -184,7 +260,11 @@ Upgrade consequences, by design (plan Risks):
 - former `full` users: their stored rules and app list start applying, and DNS observation runs in every Full session
   that wishes it;
 - a keyless file no longer turns app split on from a non-empty `AllowedApps` (an Android legacy allowlist keeps every app
-  in the VPN until "this device" is picked).
+  in the VPN until "this device" is picked);
+- a flat `AllowedApps` list (plan full-tunnel-app-domain-rules) becomes ONE app group "Apps" whose gateway is
+  `ExitNodes.Default` when that is a node id, else not chosen — its apps keep using the tunnel exactly as before; on hosts
+  that pick a node per app the next save of the app groups asks for a gateway. An older build rewriting the file drops
+  `ExitNodes.AppGroups`, but the `AllowedApps` mirror keeps the tunnel apps, so the next upgrade migrates them back.
 
 # Connect: the effective mode
 
@@ -194,26 +274,44 @@ Upgrade consequences, by design (plan Risks):
 |---|---|---|---|
 | `mesh` | — | `mesh` (`MeshOnly = true`) | — |
 | `full` | exit-node session | `full` (it ignores apps/domains anyway) | — |
-| `full` | `Platform.LocalExitUnsupported` set (Android), `ExitNodes.Default == "local"`, empty `AllowedApps` | `mesh` (`MeshOnly = true`) | `route mode: unmatched traffic goes direct and no apps are selected — this session runs mesh only (only the mesh is reachable, internet goes direct)` |
+| `full` | `Platform.LocalExitUnsupported` set (Android), `ExitNodes.Default == "local"`, no tunnel app (`RoutingSettings.TunnelApps` empty — "this device" groups do not count, their apps go direct anyway) | `mesh` (`MeshOnly = true`) | `route mode: unmatched traffic goes direct and no app group uses the tunnel — this session runs mesh only (only the mesh is reachable, internet goes direct)` |
 | `full` | otherwise | `full` | — |
 
 `DesktopApp.ConnectAppsOnlyVpn()` computes the session's **`AppsOnlyVpn`** flag: a non-exit-node Full session on a
-platform with `LocalExitUnsupported` whose stored default is `local` and whose list is non-empty. Both travel in
-`ConnectParams` (`RouteMode` default `Full`, `MeshOnly`, `AppsOnlyVpn`). `Engine.RouteMode` reports the live session's
-effective mode (`Mesh` for any mesh-only session, null while idle); `Engine.AppsOnlyVpn` / `DesktopApp.AppsOnlyVpn` the live
-flag (false while idle).
+platform with `LocalExitUnsupported` whose stored default is `local` and where an app group uses the tunnel (`TunnelApps`
+non-empty). Both travel in `ConnectParams` (`RouteMode` default `Full`, `MeshOnly`, `AppsOnlyVpn`). `Engine.RouteMode`
+reports the live session's effective mode (`Mesh` for any mesh-only session, null while idle); `Engine.AppsOnlyVpn` /
+`DesktopApp.AppsOnlyVpn` the live flag (false while idle).
 
 # Engine gating
 
 `ConnectParams.RulesApply = RouteMode == Full && !ExitNode && !MeshOnly` is the one per-session gate. The mesh-only branch
 of `PumpAsync` is not touched.
 
-- **Rule hooks.** `GatewayCandidatesFor` / `RuleGatewaysFor` are handed to the `MeshNode` when `RulesApply` is true. App
-  traffic that enters the tunnel gets its gateway from `MeshNode.PickExitPeer` (rule gateways → advertised LAN subnet →
-  preferred → policy candidates → anchor → first available); a `local` id simply falls through.
+- **Rule hooks.** `GatewayCandidatesFor` / `RuleGatewaysFor` are handed to the `MeshNode` when `RulesApply` is true.
+- **App flow hook.** `MeshNode.Options.FlowGatewayFor = Engine.FlowGatewayHookFor(p, platform)`: the platform's
+  `IAppFlowGateways.GatewayFor` when `RulesApply` holds and the platform implements it (Linux; Android, where it answers
+  null below API 29), else null — mesh-only and exit-node sessions, the server's embedded exit node and Windows / macOS
+  pay one null check per packet and parse nothing.
+- **The pick.** `MeshNode.PickExitPeer(destination, flow)` walks: **the app's node** (only with a flow — a non-DNS IPv4
+  TCP/UDP packet that `IpV4.TryFlow` parsed into a `FlowKey`; skipped without asking the host when a live advertised LAN
+  subnet contains the destination; an offline, unknown or `local` answer falls through) → rule gateways → advertised LAN
+  subnet (longest prefix) → preferred → policy candidates → anchor → first available. Without a flow (no hook, DNS, ICMP…,
+  the "active gateway" state read) the walk is exactly the pre-app-groups one, and `ActiveGatewayNodeId` still reports the
+  selection; a `local` id simply falls through.
+- **Fragments.** Only a first fragment carries the ports. When the hook routes one, `FragmentAffinity` remembers its node
+  by (source, destination, protocol, IP identification) for 5 s (at most 1 024 datagrams, oldest evicted) and the later
+  fragments follow it while that node still advertises, so a large app datagram never splits across two exits. Only a
+  hooked node allocates the table.
 - **DNS observation.** The observation wish, observe-only capture, the `onForwardedAnswer` recording hook and
   `DnsStatus.ObservationActive` require `RulesApply` ([domain capture mode](domain-capture-mode.md)).
-- **Hot reload.** `OnExitRoutingChanged` returns early for sessions without `RulesApply`.
+- **Hot reload.** `OnExitRoutingChanged` returns early for sessions without `RulesApply`. App-group edits do not go
+  through it (the policy fingerprint ignores them): the Linux scope watcher and the Android owner lookup read the session's
+  app routes live, and the Android VPN membership waits for the next connect.
+- **Advertised LANs.** `Engine.OnAdvertisedSubnetsChanged` re-applies the local-exit router and, for every `RulesApply`
+  session, calls `IClientPlatform.AdvertisedSubnetsChanged()` (default no-op; Linux re-syncs the "this device" apps'
+  advertised-LAN rules in either base). The session's `TunnelRouting.AdvertisedSubnets` is a live reader of the node's
+  advertised LANs.
 - **Routing base.** `EffectiveDefault(preferred) = preferred ?? ExitRouting.Default` (missing = auto) and
   `wantLocalBase = RulesApply && EffectiveDefault == local`. On a `LocalExitUnsupported` platform the LOCAL base is not
   available: an `AppsOnlyVpn` session logs `local exit: unmatched traffic of non-selected apps goes direct (per-app VPN)`
@@ -226,57 +324,135 @@ of `PumpAsync` is not touched.
   `Engine.AppliesAtNextConnect` ("this exit target applies at the next connect — reconnect to switch"), which
   `POST /api/gateway/select` answers as 200 `{ ok, appliesAtNextConnect: true, message }`.
 
-## Platform allowlist providers
+## App routes, VPN membership and the flow hook
 
-Both hosts read the app list through `DesktopApp.SessionAllowedApps()`: the stored list while the **live session's**
-effective mode is `Full` (the stored mode answers only while idle), empty for mesh and exit-node sessions.
+Both hosts read the app groups through `DesktopApp.SessionAppRoutes()` (the successor of the flat-list
+`SessionAllowedApps`): `AppRoutes.From(Routing.AppGroups)` — `TunnelApps` (app → its group's node id, or `""` when not
+chosen, in group order) and `LocalApps` (the "this device" apps), an app in at most one of them (the first group wins) —
+while the **live session's** effective mode is `Full` (the stored mode answers only while idle), `AppRoutes.Empty` for
+mesh and exit-node sessions. A pure static half, `SessionAppRoutes(live, exitNode, stored, groups)`, is what the tests pin.
 
-- **Linux.** `IAppSplitTunnel.AllowedAppsProvider` uses it. A stored mode switch made mid-session never flips the live app
-  mode; the scope watcher re-reads the provider every ≤ 5 s, so list edits land live.
-- **Android.** `AllowedPackagesProvider = app.AppsOnlyVpn && list non-empty ? list : null`. `null` keeps every app in the
-  VPN; the list is baked at `Establish()`.
+- **Linux.** `ClientHost` wires `IAppSplitTunnel.AppRoutesProvider = () => app.SessionAppRoutes()`. A stored mode switch
+  made mid-session never flips the live app mode; the scope watcher re-reads the routes every ≤ 5 s, so app-group edits
+  reach new connections live. `LinuxPlatform` is also the session's `IAppFlowGateways` — the source-port slot names the
+  node ([below](#linux-ip-rule-and-snat-slots)). Every session start logs a connect note such as
+  `app groups: 2 apps via node gw-eu, 1 app via the Connection page target (no node chosen) · 1 app on this device`
+  (nothing without app routes).
+- **Android — VPN membership.** `AppHost` wires
+  `VpnMembershipProvider = () => AppVpnMembership.For(app.AppsOnlyVpn, app.SessionAppRoutes())`, read fresh at every
+  `Establish()`: an apps-only VPN → `Allowed` = the tunnel apps (`AddAllowedApplication`); any other session → `Disallowed`
+  = the "this device" apps (`AddDisallowedApplication`; idnet's own package is never disallowed, unknown packages are
+  skipped with a warning); never both (the builder refuses a mix); both null → every app in the VPN. Membership changes
+  apply at the next connect.
+- **Android — owner lookup (API 29+).** `AndroidPlatform : IAppFlowGateways` delegates to the pure
+  `AppFlowGatewayResolver` (Client.Core), fed by `AppRoutesProvider = () => app.SessionAppRoutes()`. A NEW flow reads the
+  routes live — when no tunnel app's group names a node nothing is asked — then
+  `ConnectivityManager.getConnectionOwnerUid(TCP|UDP, (source = the VPN address, source port), (destination, port))` →
+  uid (`Process.INVALID_UID` → no opinion) → `PackageManager.getPackagesForUid` (cached 10 min — uids are reused after an
+  uninstall) → the first package that is a tunnel app → its group's node (`""` → no opinion; never `local`). The answer,
+  null included, is cached per flow — protocol + source port + destination + destination port, at most 8 192 flows,
+  forgotten after 2 min (UDP) / 30 min (TCP) without a packet; inserting into a full cache drops the expired flows first,
+  then the least recently seen — so a group's node change reaches new flows at once while open ones keep their node. A
+  lookup exception answers null with at most one warning per minute. JNI posture: the four Java address objects are
+  disposed per call and no reference outlives it (plan bug android-webview-interceptor-jni-sigabrt must not get a new
+  suspect). On Android 8–9 the resolver is never built and the hook answers null at once.
 
-## Linux `ip rule` slots
+## Linux `ip rule` and SNAT slots
 
-App mode (a non-empty list on a cgroup v2 host) starts in BOTH bases — `SetupFullTunnel` (TUN) and `SetupLocalExitBase`
-(LOCAL): `BeginAppSession` → base setup → `SetupAppMode` + `InstallAppTunnelDefault` + `StartAppScopeWatcher`. The app rule
-is independent of the base; `Install/RemoveGlobalTunnelDefault` (a live target flip) toggle only the prio-100 catch-all
-and never touch the app rule.
+App mode (a cgroup v2 host whose app routes name any app — through the tunnel OR on this device) starts in BOTH bases —
+`SetupFullTunnel` (TUN) and `SetupLocalExitBase` (LOCAL): `BeginAppSession` → base setup → `SetupAppMode` (the chains and
+SNAT slots) + `InstallAppTunnelDefault` (LAN bypass 96 + the masked tunnel-app rule 97) + `InstallAppLocalRule` (drains
+every `0x4946` rule a killed run left, adds the local rule 98) + one 97 rule per advertised LAN for the "this device" apps +
+`StartAppScopeWatcher`. The app rules are independent of the base; `Install/RemoveGlobalTunnelDefault` (a live target flip)
+toggle only the prio-100 catch-all and never touch them.
 
 | prio | rule | constant |
 |---|---|---|
 | 96 | LAN bypass `to <LocalSubnet> lookup main` | `Rt.PrioLanBypass` |
-| 97 | selected apps `fwmark 0x4945 lookup 200` | `Rt.PrioAppTunnel` |
-| 98 | direct carve-outs `to <ip>/32 lookup main` (`local` rules on the TUN base) | `Rt.PrioDirect` |
+| 97 | tunnel apps `fwmark 0x4945/0xffff lookup 200` (one rule for every slot) + per advertised LAN `to <cidr> fwmark 0x4946/0xffff lookup 200` (the "this device" apps keep reaching it through the tunnel) | `Rt.PrioAppTunnel` |
+| 98 | direct carve-outs `to <ip>/32 lookup main` (`local` rules on the TUN base) + the "this device" apps `fwmark 0x4946/0xffff lookup main` | `Rt.PrioDirect` |
 | 99 | idnet's own marked sockets → main (loop avoidance) | `Rt.PrioMarked` |
 | 100 | catch-all into table 200 (TUN base) / per-domain into-tunnel `/32`s (LOCAL base) | `Rt.PrioTunnel` |
 | 101 | advertised LAN subnets into the tunnel (LOCAL base) | `Rt.PrioTunnelSubnet` |
 
-- LAN bypass beats the app rule, so the LAN stays physical for selected apps; the app rule beats the direct carve-outs, so
-  a selected app enters the tunnel even for a `local` domain.
-- In an app session the LAN bypass is installed by `InstallAppTunnelDefault` even on the LOCAL base, and a live flip to
-  the LOCAL base (`RemoveGlobalTunnelDefault`) removes only the catch-all, keeping the bypass.
-- Crash recovery: teardown also deletes the old slots of earlier builds (LAN bypass at 98 = `Rt.LegacyPrioLanBypass`, the
-  app rule at 101 = `Rt.LegacyPrioAppTunnel`, always with the fwmark selector). `cleanup-routing` runs the app-mode
-  teardown and drains every rule at 96 and 98 with selector-less deletes (`NetCommand.UntilFails`).
-- The doctor's routing probe (`LinuxProbe.Assess`) judges the two-mode shapes: mesh = nothing of ours; full = the fwmark
-  escape is mandatory, an app rule at 101 is debris ([diagnostics doctor](../diagnostics/diagnostics-doctor.md)).
+- LAN bypass beats every app rule, so the LAN stays physical for every app. The tunnel-app rule beats the direct
+  carve-outs, so a node or not-chosen app enters the tunnel even for a `local` domain. The "this device" rule at 98 sends
+  those apps out the main table before the catch-all and the into-tunnel rules; the mesh stays reachable through the main
+  table's overlay route and the advertised LANs through their rules at 97, which `AdvertisedSubnetsChanged` keeps equal to
+  the directory's live list in both bases (a failed add is retried on the next change).
+- **Marks** (`Rt`): tunnel slot k → `0x4945 | k << 16` (`AppTunnelMark`; slot 0 is `Rt.AppMark` = `0x4945`), "this
+  device" → `0x4946` (`AppLocalMark`). The rules compare the low 16 bits (`AppMarkMask` = `0xffff`), so one rule routes all
+  nine slots; idnet's own sockets keep `0x4944`.
+- **SNAT port-range slots** (`IDNETAPPNAT`, static for the whole app session): nine equal ranges over 1024–65535
+  (`AppPortBase` 1024, `AppPortSpan` 7 168, `AppPortRange(slot)` / inverse `AppPortSlot(port)`):
 
-More on the app mechanics (scopes, marking, `run` helper): [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux).
+  | slot | mark | SNAT source ports | carries |
+  |---|---|---|---|
+  | 0 | `0x4945` | 1024–8191 | non-app TCP/UDP entering the TUN (mark 0, destination outside `100.64.0.0/10`), the tunnel apps of not-chosen groups and of nodes past the 8th → no app opinion |
+  | 1 | `0x14945` | 8192–15359 | the 1st exit node the app groups use |
+  | 2 | `0x24945` | 15360–22527 | the 2nd |
+  | 3 | `0x34945` | 22528–29695 | the 3rd |
+  | 4 | `0x44945` | 29696–36863 | the 4th |
+  | 5 | `0x54945` | 36864–44031 | the 5th |
+  | 6 | `0x64945` | 44032–51199 | the 6th |
+  | 7 | `0x74945` | 51200–58367 | the 7th |
+  | 8 | `0x84945` | 58368–65535 | the 8th |
+  | local | `0x4946` | — not SNATed into a slot (MASQUERADEd when it leaves the physical interface with the overlay source) | "this device" groups |
+
+  Range 0 is why a slot holds 7 168 ports and not ≈ 8 000: non-app traffic enters the TUN with arbitrary ephemeral ports,
+  so it is confined to its own range instead of being mistaken for an app slot. A tunnel app's other protocols take the
+  masked `--mark 0x4945/0xffff` SNAT without a port range (iptables accepts ranges only with tcp / udp). The chains
+  themselves are listed under [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux).
+- **Slot table** (`AppGatewaySlots`, one per session): slots 1–8 go to the distinct nodes of the routes in group order and
+  are sticky — a node keeps its slot while any group uses it. A freed slot keeps pointing at its old node (its open
+  connections stay there) until it is reused: a returning node reclaims its own slot, a new node takes a never-used slot
+  first, then the oldest-freed one. A ninth node (only a hand-edited file gets there — the API caps app groups at 8
+  distinct nodes) rides slot 0 and the session warns ONCE. The scope watcher updates the table before it marks any scope.
+- **Reading it back.** `LinuxPlatform.GatewayFor(flow)` answers the node of slot k ≥ 1 for a TCP/UDP flow whose source is
+  the session's overlay IP (the SNAT source) and whose destination is outside `100.64.0.0/10`; slot 0, mesh destinations,
+  other sources and protocols, and a session without app mode have no opinion. It is lock-free (one volatile read, then the
+  slot snapshot). Because `LinuxPlatform` implements `IAppFlowGateways`, every Linux full-tunnel session gets the hook and a
+  fragment table, app groups or not.
+- **Consequences.** During an app session every new non-app internet connection leaving through the TUN is SNATed into
+  1024–8191 (7 168 concurrent connections per destination address / port / protocol; mesh traffic keeps its ports). Open
+  connections keep their connmark — their old slot, their old node — across a group gateway change; a slot reused after
+  more than 8 nodes in ONE session re-points that slot's surviving connections to the new node.
+- **Crash recovery.** Teardown deletes the masked tunnel-app rule AND the previous build's exact `fwmark 0x4945` rule at 97
+  (`AppTunnelDefaultDeleteCommands`), drains every `fwmark 0x4946/0xffff` rule at 98 and 97 (`AppLocalDrainCommands`, delete
+  until absent — no CIDR needs to be known) and the old slots of earlier builds (LAN bypass at 98 = `Rt.LegacyPrioLanBypass`,
+  the app rule at 101 = `Rt.LegacyPrioAppTunnel`, always with the fwmark selector). `cleanup-routing` runs the same app-mode
+  teardown first, then drains every rule at 96 and 98 with selector-less deletes (`NetCommand.UntilFails`).
+- The doctor's routing probe (`LinuxProbe.Assess`) judges the two-mode shapes: mesh = nothing of ours (a "this device" rule
+  counts as a leftover); full = the fwmark escape is mandatory, the app rules — tunnel apps at 97 (masked, or the previous
+  exact form), "this device" at 98 and their LAN rules at 97 — are reported in the healthy detail, and an app rule at 101
+  is debris ([diagnostics doctor](../diagnostics/diagnostics-doctor.md)).
+
+More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux).
 
 # Interface
 
-- **Web API.** `GET /api/routing` returns `routeMode` (`full` | `mesh`) and a derived `fullTunnel` (`mode != mesh`). `PUT`
-  accepts `routeMode`:
-  - a non-string is a 400 (`routeMode must be a string — use full or mesh`); `apps` / `domains` are a 400
+- **Web API.** `GET /api/routing` returns `routeMode` (`full` | `mesh`), a derived `fullTunnel` (`mode != mesh`),
+  `exitNodes.appGroups` (`[{ name, gateway, apps }]`, `[]` when none; gateway `""` = not chosen) and `allowedApps`, a
+  read-only mirror of the tunnel apps (omitted while empty). `PUT` accepts:
+  - `routeMode`: a non-string is a 400 (`routeMode must be a string — use full or mesh`); `apps` / `domains` are a 400
     (`route mode '<x>' was removed — use full or mesh`); any other unknown name is a 400
     (`unknown route mode '<x>' — use full or mesh`);
   - it is validated with the other 400-capable slots before anything is written; JSON null means absent;
   - `fullTunnel` is still accepted as an alias through the shim, and ignored when `routeMode` is present;
-  - `exitNodes.default`: null = auto, `"local"` = this device, a node id = that node.
+  - `exitNodes.default`: null = auto, `"local"` = this device, a node id = that node;
+  - `exitNodes.appGroups`: a present array replaces (`[]` clears), absent or null keeps. It is validated inside the same
+    `MergeExitBlock` as `groups` / `rules` (with `requireAppGateway` = the platform's `AppExitNodesUnsupported is null`), so
+    a 400 caused by any part writes nothing: `app group #N: the name must not be empty`,
+    `an app group named “X” already exists` (case-insensitive), `app “firefox” is in two groups: “A” and “B”`,
+    `app group “X” needs an exit node or this device` (only where a node per app can be picked),
+    `app groups can use at most 8 different exit nodes (found N)` (`local` and `""` do not count);
+  - any `allowedApps` key is a 400 `allowedApps was replaced by exitNodes.appGroups`, checked with the other pre-write
+    validations.
 
   `/api/state.routeMode` is the live effective mode (`full` / `mesh`), omitted while idle. `/api/state.platform.appsReason`
-  carries why the Apps sub-tab is unavailable when the host knows (Linux cgroup v1 text) — see
+  carries why the app groups are unavailable when the host knows (Linux cgroup v1 text); `platform.appExitNodes` is true
+  where an app group can name its own node (`apps` and `AppExitNodesUnsupported is null`: Linux cgroup v2, Android 10+) and
+  `appExitNodesReason` says why not while the app list itself works (Android 8–9) — see
   [desktop-client](../../clients/desktop-client.md#the-local-web-api-token-gated).
 - **CLI**, shared in Client.Core, so it works in every desktop binary:
   - `<binary> route-mode` prints `route mode: full|mesh`, with ` (inferred — not stored yet)` when applicable;
@@ -286,7 +462,8 @@ More on the app mechanics (scopes, marking, `run` helper): [per-app tunnel](../.
     store is opened, so nothing is written;
   - `exit-rules enable|disable` exits 2 with `error: the exit-rules switch was replaced by route modes — use 'route-mode full' (rules apply in full tunnel)`;
   - `exit-rules list` prints `(not applied — route mode is mesh; the settings below are kept, 'route-mode full' applies them)`
-    only in mesh.
+    only in mesh;
+  - the CLI never edits app groups (`exit-rules` edits the domain groups and rules only).
 - **Web UI — Connection page** (shared SPA):
   - "Routing mode": a native `<select id="route-mode">` inside `label.conn-setting` with a next-connect badge and two
     options, "Full tunnel" and "Mesh only" (`ROUTE_MODES`). A pick is saved optimistically with `PUT {routeMode}` and
@@ -295,8 +472,10 @@ More on the app mechanics (scopes, marking, `run` helper): [per-app tunnel](../.
     on this machine is touched"). The select's `aria-describedby` is `route-mode-desc`, plus `route-mode-pending` while
     rendered.
   - `#route-mode-pending` appears while the live session runs another mode than the next connect would. The comparison uses
-    the effective next-connect mode (`nextConnectRouteMode`: mesh for a host without local exit + target `local` + empty
-    list), so the Android fallback never reads as pending. The reconnect banner reason is "routing mode".
+    the effective next-connect mode (`nextConnectRouteMode`: mesh for a host without local exit + target `local` + no tunnel
+    app in the SAVED app groups — " (unmatched traffic goes direct and no app group uses the tunnel)"), so the Android
+    fallback never reads as pending and an unsaved app-group draft never changes it. The reconnect banner reason is
+    "routing mode".
   - The **target picker** (`ExitNodeSetting`, `#gateway-select`) is the Connection card's third setting line, "Exit node",
     under Transport (no apply badge; its status/hint lines sit under it — there is no separate Exit Node card, and the
     Connection page is a single column at every width, ≥1200px included). It is shown in Full tunnel, connected or not,
@@ -306,47 +485,99 @@ More on the app mechanics (scopes, marking, `run` helper): [per-app tunnel](../.
     the selected apps use the tunnel". A pick does `PUT /api/routing { exitNodes: { default } }` (auto = null), then —
     only while a Full session is live — `POST /api/gateway/select`; an `appliesAtNextConnect` answer or an idle/mesh
     session toasts "applies at the next connect".
-- **Web UI — Routing page** (`#/routing/<sub>`): sub-tabs **Rules | Apps | DNS observation | Capture**.
-  - Rules, groups, DNS observation and Capture are enabled in Full tunnel. `routingInertHint` disables them with
+- **Web UI — Routing page** (`#/routing/<sub>`): sub-tabs **Traffic rules | DNS observation | Capture**
+  (`RoutingSub = "rules" | "dns" | "capture"`; bare `#/routing` is Traffic rules; an old `#/routing/apps` link opens
+  Traffic rules and is rewritten to `#/routing` in place, without a dead Back step).
+  - **Traffic rules** (`TrafficRulesPanel`): ONE bar `#traffic-rules-bar` — h2 "Traffic rules" with the on-save badge,
+    `#discard-traffic-rules` (confirmed; shown while dirty) and `#save-traffic-rules`, enabled while anything is dirty and
+    the stored mode is not Mesh only (on Android that means app-group edits, since the domain rules are inert there) — then
+    the **App groups** section, then the **Domain rules** section (`ExitRulesEditor`, without a save of its own —
+    [exit-node domain routing](exit-node-domain-routing.md#interface)), then one hint that follows the host (Linux menu
+    apps and the `run` helper; Android next connect and "outside the VPN"; no app list).
+  - **App groups** (`AppGroupsEditor`, table `#app-groups`): like the domain groups — header rows (`AppGroupHeaderRow`:
+    fold chevron, all folded by default and name-keyed; the name committed on blur / Enter, empty reverts, a duplicate
+    toasts + reverts; the gateway select; the app count; delete, confirmed when non-empty, the members go with it) and
+    member rows (label + id + `#app-remove-<id>`; the id alone when the inventory lacks it); no ↑/↓, the order means
+    nothing. `#new-app-group` opens `NewAppGroupModal` (name + gateway; it starts on the live pick when that is a node,
+    else the first node, else this device — on a host without `appExitNodes` on "follow the Connection page target").
+    `#add-app` (disabled until a group exists) opens `AddAppModal`: a group select `#add-app-group` (the last group used,
+    else the first), a search box `#add-app-search` (case-insensitive substring on label and id) over `/api/apps` minus the
+    apps already in ANY group; a click adds to the draft ("… added to “G” — press Save to keep it", `#add-app-added`) and
+    the modal stays open.
+  - **Gateway options** (`AppGatewayOptions`): "follow the Connection page target" (listed for a `""` group or on a host
+    without `appExitNodes`, selectable only there — elsewhere disabled, and the row highlights "pick an exit node", which
+    Save refuses), "this device (own internet)" (needs `platform.apps`; on Android titled "outside the VPN — no mesh
+    access"), then the nodes (`appGatewayOptionIds`: live gateways, rule gateways, the default and every node an app group
+    names) — enabled by `platform.appExitNodes`, else disabled with `appExitNodesReason`.
+  - **Gates.** Without `platform.apps === true` the section shows only `#app-groups-unavailable` (`appsReason` or "app
+    selection is not available on this device") and fetches nothing; with it `/api/apps` is fetched once, when the Traffic
+    rules sub-tab is first shown. `#app-groups-nodes-unavailable` gives the node reason ("… — a group can send its apps out
+    this device or follow the Connection page target"). In Mesh only `#app-groups-inert` shows `MESH_ONLY_HINT` and the
+    controls are disabled. `#app-groups-empty-warning` ("no app group uses the tunnel — only the mesh is reachable, internet
+    goes direct") appears on a host without local exit whose target is `local` and whose DRAFT has no tunnel app. Apply
+    badges: next connect, plus live on Linux.
+  - **Save** (`saveTrafficRules` in `App.tsx`; Capture's "add selected to rules" runs it too, so it saves pending app edits
+    as well): ONE `PUT /api/routing { exitNodes: { groups, rules, appGroups? } }`, with `appGroups` only when the app part
+    is dirty (`isAppGroupsDirty`), so a rules-only save never re-validates app groups the user did not touch. A dirty app
+    part with a `""` group on an `appExitNodes` host toasts "app group “X” needs an exit node or this device — pick one in
+    its row, then save" and sends nothing. One toast (`trafficSavedMessage`): "traffic rules saved — rules apply live"
+    ("traffic rules saved" where `localExit === false`), plus, when the app part was sent, on Linux "app groups: new
+    connections switch within a few seconds (open ones stay where they are)" / "app groups turn on at the next connect" /
+    "app groups turn off at the next connect", on Android "app groups apply at the next connect" (+ " (a group's exit-node
+    change switches new connections live)" with `appExitNodes`) or, target "this device" without a tunnel app, "no app group
+    uses the tunnel — the next connect reaches only the mesh, internet goes direct".
+  - **Unsaved.** `isTrafficDirty` (domain groups and rules as before; app groups by name + gateway in order, apps as sets)
+    drives the bar, the Routing nav dot ("unsaved traffic rules") and the `beforeunload` guard; Discard restores app
+    groups, domain groups and rules together. The reconnect banner, `nextConnectRouteMode` and `routeModePending` read the
+    SAVED app groups (`tunnelApps(exitSaved.appGroups)`), never the draft.
+  - Domain rules, groups, DNS observation and Capture are enabled in Full tunnel. `routingInertHint` disables them with
     `MESH_ONLY_HINT` in mesh, and with "domain rules are not available on <platform> — <reason>; rules are kept, not
     applied" on a host with `platform.localExit === false` (Android). The read-only mirror reads "unmatched traffic →
-    auto | <node> | this device (direct)" (`unmatchedTargetLabel`), picked on the Connection page. The Rules hint says
-    selected apps (the Apps tab) beat the rules.
-  - **Apps** (`#/routing/apps`, `AppsPanel`): lists ONLY the selected apps (`#apps-list`: label + id + remove button
-    `#app-remove-<id>`; id only when the inventory no longer has it). "+ add app" (`#add-app`) opens `AddAppModal`: a
-    search box `#add-app-search` (case-insensitive substring on label and id) over `/api/apps` minus the selected apps;
-    a click adds and saves, and the modal stays open. Add/remove save at once with `PUT /api/routing { allowedApps }`,
-    optimistic with revert + toast on failure. Without `platform.apps === true` the panel shows `#apps-unavailable`
-    (`appsReason` or "app selection is not available on this device") and fetches nothing; with it, `/api/apps` is fetched
-    once, the first time the sub-tab is shown. `#apps-empty-warning` appears when the host has no local exit, the target
-    is `local` and the list is empty (Android: the next connect would be mesh only). In mesh the panel shows `#apps-inert`
-    (`MESH_ONLY_HINT`) and disables add/remove. Apply badges: Linux turning the list on/off → next connect, edits while
-    on → live; Android → next connect.
+    auto | <node> | this device (direct)" (`unmatchedTargetLabel`), picked on the Connection page.
   - The DNS card still keys off the derived `fullTunnel`.
 
 # Verification
 
 - `RouteModeEngineTests`: Full + target auto/node (TUN base, router, rule hooks, observation, `local` accepted), Full +
-  target `local` (LOCAL base), a `LocalExitUnsupported` platform + `local` + list (AppsOnlyVpn, no fallback warning) and +
-  empty list (mesh), exit-node sessions ignore apps/domains, live `/api/state.routeMode`, the session allowlist against a
-  mid-session stored change.
+  target `local` (LOCAL base), a `LocalExitUnsupported` platform + `local` + a tunnel group (AppsOnlyVpn, no fallback
+  warning) and + only "this device" groups (mesh), exit-node sessions ignore apps/domains, live `/api/state.routeMode`, the
+  session app routes against a mid-session stored change, the flow hook handed over only for rule-applying sessions on an
+  `IAppFlowGateways` host, the advertised-subnet hand-off to the platform, the connect note.
+- `AppFlowGatewayPickTests` / `AppFlowFragmentAffinityTests`: an app node beats a matching rule and the selection, an
+  offline id leaves them in charge, a LAN-bound app flow goes to the subnet's advertiser, the same packets without a hook
+  follow the old order, DNS and ICMP never reach the hook; fragments follow their first fragment, nothing is remembered
+  without a hook, the table stays bounded. `IpPacketTests`: `TryFlow`.
 - `RoutingSettingsTests`: absent key (FullTunnel false/true/absent), `apps` / `domains` / garbage → mesh + warning +
-  canonical rewrite, hot reload of a garbled key, full = no key, the mirror, the shim, switching never clears state.
-- `LinuxPlatformAppModeTests`, `LinuxLocalExitCommandTests`, `LinuxAppSplitCommandTests`: app mode in both bases, exact
-  command lists with slots 96/97/98, base flips leave the app rule alone, cleanup removes new and old slots.
-- `RouteModeCliTests`, `DesktopWebApiTests`: removed names rejected with the exact messages, nothing written.
-- Vitest: `route-mode.test.tsx`, `apps-panel.test.tsx`, `exit-rules.test.tsx`, `hash-a11y.test.tsx`,
-  `apply-semantics.test.tsx`.
-- Still manual (plan): per-app exit IPs on Linux with each target, a `local` rule hit by a selected app, `ip rule` state per
-  slot, live target flip, `kill -9` + `cleanup-routing`, Android this device + list / + empty list / node, upgrades from
-  files with `apps`, `domains`, garbage and no key.
+  canonical rewrite, hot reload of a garbled key, full = no key, the mirror, the shim, switching never clears state, app
+  groups (round-trip, `AllowedApps` mirror, migration, lenient load, every merge error).
+- `LinuxPlatformAppModeTests`, `LinuxLocalExitCommandTests`, `LinuxAppSplitCommandTests`, `AppGatewaySlotsTests`,
+  `LinuxAppScopeWatcherTests`, `DiagChecksTunRoutingTests`: app mode in both bases (also with only "this device" apps),
+  exact command lists (per-value restores, per-slot SNAT, catch-all, MASQUERADE, rules 96/97/98), base flips leave the app
+  rules alone, the advertised-LAN rules follow the directory, cleanup removes new and old forms, slot assignment /
+  stickiness / reuse / overflow, remarking on a gateway change, the probe's verdicts.
+- `AppVpnMembershipTests`, `AppFlowGatewayResolverTests`, `AppRoutesTests`: the Android membership split, the owner lookup
+  (node, no opinion, shared uid, cache hits, UDP / TCP expiry, 8 192 cap, rate-limited warning, routes change → new flows
+  only), the routes split and the connect-note text.
+- `RouteModeCliTests`, `DesktopWebApiTests`: removed names rejected with the exact messages, nothing written; app groups
+  replace / keep / clear, each 400, a bad rule leaves the app groups unwritten, `allowedApps` → 400, the platform flags.
+- Vitest: `route-mode.test.tsx` (the banner ignores an unsaved draft), `app-groups.test.tsx`, `exit-rules.test.tsx`,
+  `hash-a11y.test.tsx` (labels and `#/routing/apps`), `apply-semantics.test.tsx`, `store.test.ts`, `utils.test.ts`.
+- Still manual (plans): on a real Linux cgroup v2 host each app group's apps show their node's exit IP, "this device" apps
+  the host's own IP while still reaching the mesh and advertised LANs, open connections stay on their old node after a
+  gateway change, large UDP datagrams of a pinned app arrive, `ip rule` / iptables / ip6tables are clean after disconnect
+  and after `kill -9` + `cleanup-routing`; on Android 10+ per-group nodes and "this device" apps (and the owner lookup's
+  first-packet latency), on Android 8–9 the disabled node select; plus the earlier per-target checks (a `local` rule hit
+  by a tunnel app, live target flip, upgrades from files with `apps`, `domains`, garbage and no key).
 
 # Dependencies & scope
 
-- Out of scope (plan): domain rules on Android (VpnService bakes routes at `Establish()`); app selection on macOS and
-  Windows (no app inventory); a per-app exit node; `RouteMode` in the stats session record (`SessionInfo.MeshOnly`
-  stays); removing the `ExitRulesEnabled` key.
+- Out of scope (plans): domain rules on Android (VpnService bakes routes at `Establish()`); app groups on macOS and
+  Windows (no app inventory) and on Linux cgroup v1; a per-app "auto" gateway (groups take "this device", a node or — when
+  migrated — not chosen); CLI editing of app groups; per-app statistics, per-app DNS and IPv6 inside the tunnel;
+  `RouteMode` in the stats session record (`SessionInfo.MeshOnly` stays); removing the `ExitRulesEnabled` key.
 - Builds on [exit-node domain routing](exit-node-domain-routing.md), [local exit node](local-exit-node.md),
-  [domain capture mode](domain-capture-mode.md), [mesh-only mode](mesh-only-mode.md) and the
-  [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux) / [Android allowlist](../../clients/android-client.md).
-- No protocol or server change.
+  [domain capture mode](domain-capture-mode.md), [mesh-only mode](mesh-only-mode.md),
+  [LAN access through an exit node](lan-subnet-access.md) and the
+  [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux) / [Android VPN membership](../../clients/android-client.md).
+- No protocol or server change: an app's node is decided on the client and its traffic reaches that node as ordinary
+  exit traffic.

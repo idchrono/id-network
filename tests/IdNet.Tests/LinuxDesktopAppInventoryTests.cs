@@ -180,15 +180,17 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         var platform = new LinuxPlatform { CgroupControllersFile = controllers };
         var app = NewApp(platform);
 
-        Assert.Empty(platform.CurrentAllowedApps()); // not wired yet = empty allowlist (every app routed)
+        Assert.True(platform.CurrentAppRoutes().IsEmpty); // not wired yet = empty allowlist (every app routed)
         ClientHost.WireAppSplitTunnel(app, platform);
 
         Assert.Same(platform.Inventory, app.Apps);
         Assert.True(StatePlatform(app).GetProperty("apps").GetBoolean());
         Assert.Equal(JsonValueKind.Null, StatePlatform(app).GetProperty("appsReason").ValueKind); // supported → no reason (omitted on the wire)
-        Assert.Empty(platform.CurrentAllowedApps());
+        Assert.True(StatePlatform(app).GetProperty("appExitNodes").GetBoolean()); // plan traffic-rules-app-groups: cgroup v2 can pick a node per app group…
+        Assert.Equal(JsonValueKind.Null, StatePlatform(app).GetProperty("appExitNodesReason").ValueKind); // …so no reason
+        Assert.True(platform.CurrentAppRoutes().IsEmpty);
         Assert.Null(app.Routing.SetAllowedApps(["firefox", "org.telegram.desktop"]));
-        Assert.Equal(["firefox", "org.telegram.desktop"], platform.CurrentAllowedApps()); // read fresh, not captured at wiring time
+        Assert.Equal(["firefox", "org.telegram.desktop"], platform.CurrentAppRoutes().TunnelApps.Keys); // read fresh, not captured at wiring time
     }
 
     [Fact]
@@ -203,7 +205,10 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.False(StatePlatform(app).GetProperty("apps").GetBoolean());
         Assert.Equal(platform.AppSplitUnsupported, StatePlatform(app).GetProperty("appsReason").GetString()); // plan route-mode-selector: the App split segment's disabled reason
         Assert.Contains("cgroup v2", StatePlatform(app).GetProperty("appsReason").GetString());
-        Assert.Empty(platform.CurrentAllowedApps());
+        Assert.False(StatePlatform(app).GetProperty("appExitNodes").GetBoolean()); // plan traffic-rules-app-groups: no app list, no node per app…
+        Assert.Equal(JsonValueKind.Null, StatePlatform(app).GetProperty("appExitNodesReason").ValueKind); // …and appsReason already says why
+        Assert.Equal(platform.AppSplitUnsupported, platform.AppExitNodesUnsupported); // the platform names the same cgroup reason
+        Assert.True(platform.CurrentAppRoutes().IsEmpty);
     }
 
     // ---- helpers -------------------------------------------------------------------------------

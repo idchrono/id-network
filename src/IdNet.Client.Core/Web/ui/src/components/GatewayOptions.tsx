@@ -1,8 +1,9 @@
 // The exit-node gateway picker shared by rule rows, group headers and the new-group modal — app.js's gwOptionsHtml.
 // First option is the "local" sentinel (plan local-exit-node): on unsupported OSes it stays VISIBLE but disabled with the
 // reason in its tooltip, so a saved row that already names it still renders. Selection itself lives on the parent <select>
-// (controlled by the store), like every React select — the option list is pure presentation.
-import type { ExitRule, GatewayInfo } from "../types";
+// (controlled by the store), like every React select — the option list is pure presentation. AppGatewayOptions is the app-group
+// twin (plan traffic-rules-app-groups), gated by the app capabilities instead of per-destination routing.
+import type { ExitRule, GatewayInfo, PlatformInfo } from "../types";
 import { LOCAL_EXIT, gatewayLabel, gatewayOptionIds } from "../utils";
 
 export interface GatewayOption {
@@ -32,5 +33,41 @@ export function LocalExitOption({
     >
       {supported ? "this device (own internet)" : "this device (own internet) — not available here"}
     </option>
+  );
+}
+
+// "this device" for an app group on a per-app VPN (no per-destination routing: Android): its apps stay OUTSIDE the VPN — no mesh either.
+export const APP_LOCAL_OUTSIDE_VPN = "outside the VPN — no mesh access";
+
+// The app-group gateway picker's options (plan traffic-rules-app-groups), shared by the group header rows and the new-app-group modal.
+// "follow the Connection page target" (gateway "" — a group migrated from the old app list that never chose) is listed while it is the
+// current value and stays SELECTABLE only on a host that cannot pick a node per app (Android 8–9: the one way to put apps into the
+// tunnel there); where nodes can be picked it shows disabled — the row highlights "pick an exit node" and the save refuses it. "this
+// device" needs the app list (platform.apps); on a per-app VPN its apps are outside the VPN, without mesh access (said in the tooltip,
+// and next to the select by the row). The nodes need platform.appExitNodes — else they stay listed (a stored pick still renders) but
+// disabled with the host's reason.
+export function AppGatewayOptions({ platform, gwOpts, current }: { platform?: PlatformInfo | null; gwOpts: GatewayOption[]; current: string }) {
+  const nodesOk = platform?.appExitNodes === true;
+  const nodesWhy = platform?.appExitNodesReason?.trim() || "choosing an exit node per app is not available on this device";
+  return (
+    <>
+      {(current === "" || !nodesOk) && (
+        <option value="" disabled={nodesOk} title={nodesOk ? "pick an exit node or this device for this group" : "the group's apps use the tunnel — the Connection page target (or auto) decides where they leave"}>
+          follow the Connection page target
+        </option>
+      )}
+      <option
+        value={LOCAL_EXIT}
+        disabled={platform?.apps !== true}
+        title={platform?.localExit !== true ? APP_LOCAL_OUTSIDE_VPN : "this device's own internet — direct, outside the tunnel"}
+      >
+        this device (own internet)
+      </option>
+      {gwOpts.map((o) => (
+        <option key={o.id} value={o.id} disabled={!nodesOk} title={nodesOk ? undefined : nodesWhy}>
+          {o.label}
+        </option>
+      ))}
+    </>
   );
 }

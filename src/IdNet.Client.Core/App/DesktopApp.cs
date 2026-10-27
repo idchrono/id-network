@@ -89,26 +89,29 @@ public sealed class DesktopApp
     /// sub-tab explains itself with it, plan full-tunnel-app-domain-rules).</summary>
     public string? AppsUnsupported { get; set; }
 
-    /// <summary>The allowlist the platform applies right now (plan route-mode-selector) — what both hosts' allowlist providers
-    /// return (Linux <see cref="IAppSplitTunnel.AllowedAppsProvider"/>, Android's <c>AllowedPackagesProvider</c>): the stored list
-    /// while the LIVE session runs full tunnel (plan full-tunnel-app-domain-rules: the app list applies inside it), otherwise
-    /// empty — a mesh-only or an exit-node session ignores apps. Connect-time semantics: a stored-mode switch mid-session never
-    /// flips a live session (the Linux scope watcher re-reads this every ≤ 5 s), while list edits inside full tunnel still land
-    /// live. Setup runs after the session exists, so the connect-time read already sees the mode being connected; only while
-    /// idle (the pre-session connect note) does the stored mode answer.</summary>
-    public IReadOnlyList<string> SessionAllowedApps() =>
-        Engine.ExitNode ? [] : SessionAllowedApps(Engine.RouteMode, () => Routing.RouteMode, Routing.AllowedApps);
+    /// <summary>The app routes the platform applies right now (plan traffic-rules-app-groups; plan route-mode-selector's allowlist
+    /// before it) — what both hosts read (Linux <see cref="IAppSplitTunnel.AppRoutesProvider"/>, Android's VPN membership through
+    /// <see cref="AppVpnMembership"/>): the routes of the stored app groups while the LIVE session runs full tunnel (plan
+    /// full-tunnel-app-domain-rules: the apps apply inside it), otherwise <see cref="AppRoutes.Empty"/> — a mesh-only or an exit-node
+    /// session ignores apps. Connect-time semantics: a stored-mode switch mid-session never flips a live session (the Linux scope
+    /// watcher re-reads this every ≤ 5 s), while app-group edits inside full tunnel still land live. Setup runs after the session
+    /// exists, so the connect-time read already sees the mode being connected; only while idle (the pre-session connect note) does
+    /// the stored mode answer.</summary>
+    public AppRoutes SessionAppRoutes() =>
+        SessionAppRoutes(Engine.RouteMode, Engine.ExitNode, () => Routing.RouteMode, Routing.AppGroups);
 
-    /// <summary>Pure half of <see cref="SessionAllowedApps()"/>: <paramref name="allowedApps"/> when the session's mode (the stored
-    /// one, read lazily, only while no session is live) is full tunnel, otherwise empty.</summary>
-    internal static IReadOnlyList<string> SessionAllowedApps(RouteMode? live, Func<RouteMode> stored, IReadOnlyList<string> allowedApps) =>
-        (live ?? stored()) == RouteMode.Full ? allowedApps : [];
+    /// <summary>Pure half of <see cref="SessionAppRoutes()"/>: the routes of <paramref name="appGroups"/> when the session's mode (the
+    /// stored one, read lazily, only while no session is live) is full tunnel and the live session is no exit node
+    /// (<paramref name="exitNode"/>, false while idle), otherwise <see cref="AppRoutes.Empty"/>.</summary>
+    internal static AppRoutes SessionAppRoutes(RouteMode? live, bool exitNode, Func<RouteMode> stored, IReadOnlyList<AppGroup> appGroups) =>
+        !exitNode && (live ?? stored()) == RouteMode.Full ? AppRoutes.From(appGroups) : AppRoutes.Empty;
 
     /// <summary>Whether the LIVE session runs a per-app VPN (plan full-tunnel-app-domain-rules): on a platform without
     /// per-destination routing (Android) a full-tunnel session whose unmatched-traffic target is this device (<c>local</c>) can
-    /// only honour it by restricting the VPN to the selected apps — everything else goes direct. Computed at connect
+    /// only honour it by restricting the VPN to the tunnel apps — everything else goes direct. Computed at connect
     /// (<see cref="ConnectAppsOnlyVpn"/>) and carried by the session, so a mid-session edit applies at the next connect; false
-    /// while idle. Android's allowlist provider bakes the list only while this holds (otherwise every app is in the VPN).</summary>
+    /// while idle. Android's VPN membership (<see cref="AppVpnMembership"/>) admits only the tunnel apps while this holds; otherwise
+    /// every app but the "this device" ones is in the VPN (plan traffic-rules-app-groups).</summary>
     public bool AppsOnlyVpn => Engine.AppsOnlyVpn;
 
     /// <summary>Host capability replacing the desktop self-update pipeline behind /api/update* when the OS cannot replace its own
@@ -213,6 +216,7 @@ public sealed class DesktopApp
     public object GetState()
     {
         var e = Engine;
+        var appExitNodesUnsupported = e.Platform.AppExitNodesUnsupported; // plan traffic-rules-app-groups: read once (Linux probes the cgroup tree)
         return new
         {
             state = e.State.ToString().ToLowerInvariant(),
@@ -239,6 +243,8 @@ public sealed class DesktopApp
                 localExitReason = e.Platform.LocalExitUnsupported,
                 apps = Apps is not null, // plan linux-per-app-split-tunnel: GET /api/apps answers (Android; Linux on cgroup v2) — the SPA's gate for the per-app card
                 appsReason = Apps is null ? AppsUnsupported : null, // plan route-mode-selector: why the app list is unavailable, when the host knows (Linux cgroup v1); null = no specific reason (the SPA shows a generic text) — plan full-tunnel-app-domain-rules: explains the Routing → Apps sub-tab
+                appExitNodes = Apps is not null && appExitNodesUnsupported is null, // plan traffic-rules-app-groups: can an app group name its own exit node (Linux cgroup v2, Android 10+)?
+                appExitNodesReason = Apps is not null ? appExitNodesUnsupported : null, // …why not while the app list itself works (Android 8–9); null otherwise
             },
             peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new
@@ -504,13 +510,13 @@ public sealed class DesktopApp
             DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider,
             // Plan mesh-only-mode: read at connect time — mesh-only sessions skip every platform routing/DNS call (zero host
             // footprint) and conflict with the exit-node role. Plan route-mode-selector: derived from the route mode (mesh, or —
-            // plan full-tunnel-app-domain-rules — Android's direct target with no apps selected), and the EFFECTIVE mode rides
-            // along so the engine gates rules per session.
+            // plan full-tunnel-app-domain-rules — Android's direct target with no app group using the tunnel), and the EFFECTIVE
+            // mode rides along so the engine gates rules per session.
             MeshOnly: meshOnly,
             // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
             Transport: TransportOverride ?? Routing.Transport,
             RouteMode: routeMode,
-            // Plan full-tunnel-app-domain-rules: a per-app VPN session (Android, direct target, apps selected) — read by AppHost's allowlist provider.
+            // Plan full-tunnel-app-domain-rules: a per-app VPN session (Android, direct target, tunnel apps) — read by AppHost's VPN membership provider.
             AppsOnlyVpn: !meshOnly && ConnectAppsOnlyVpn()));
         if (err is null)
         {
@@ -524,10 +530,11 @@ public sealed class DesktopApp
 
     /// <summary>The route mode a connect starting NOW runs with (plan route-mode-selector), from the stored mode. Plan
     /// full-tunnel-app-domain-rules: mesh stays mesh; full stays full — except on a platform without per-destination routing
-    /// (Android) whose unmatched-traffic target is this device and whose app list is empty: nothing would enter the tunnel, so
-    /// the session runs mesh-only (logged) and the effective mode is <see cref="RouteMode.Mesh"/>. An exit-node session ignores
-    /// apps/domains exactly as before, so the fallback never applies to it; a stored Mesh still conflicts with the exit role
-    /// (the engine refuses).</summary>
+    /// (Android) whose unmatched-traffic target is this device and where no app group uses the tunnel (plan
+    /// traffic-rules-app-groups: <see cref="RoutingSettings.TunnelApps"/> is empty — "this device" groups don't count, their apps
+    /// go direct anyway): nothing would enter the tunnel, so the session runs mesh-only (logged) and the effective mode is
+    /// <see cref="RouteMode.Mesh"/>. An exit-node session ignores apps/domains exactly as before, so the fallback never applies to
+    /// it; a stored Mesh still conflicts with the exit role (the engine refuses).</summary>
     internal (RouteMode Mode, bool MeshOnly) ConnectRouteMode()
     {
         var mode = Routing.RouteMode;
@@ -541,9 +548,9 @@ public sealed class DesktopApp
             return (mode, false);
         }
 
-        if (UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.AllowedApps.Count == 0)
+        if (UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.TunnelApps.Count == 0)
         {
-            AppLog.Warn("route mode: unmatched traffic goes direct and no apps are selected — this session runs mesh only (only the mesh is reachable, internet goes direct)");
+            AppLog.Warn("route mode: unmatched traffic goes direct and no app group uses the tunnel — this session runs mesh only (only the mesh is reachable, internet goes direct)");
             return (RouteMode.Mesh, true);
         }
 
@@ -552,9 +559,10 @@ public sealed class DesktopApp
 
     /// <summary>Whether a connect starting NOW runs a per-app VPN (plan full-tunnel-app-domain-rules, see <see cref="AppsOnlyVpn"/>):
     /// a full-tunnel, non-exit-node session on a platform without per-destination routing whose unmatched-traffic target is
-    /// this device and whose app list is non-empty.</summary>
+    /// this device and where an app group uses the tunnel (plan traffic-rules-app-groups: <see cref="RoutingSettings.TunnelApps"/>
+    /// non-empty).</summary>
     internal bool ConnectAppsOnlyVpn() =>
-        !ExitNode && Routing.RouteMode == RouteMode.Full && UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.AllowedApps.Count > 0;
+        !ExitNode && Routing.RouteMode == RouteMode.Full && UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.TunnelApps.Count > 0;
 
     /// <summary>The platform cannot route per destination (<see cref="IClientPlatform.LocalExitUnsupported"/>) and the effective
     /// unmatched-traffic target is this device: the stored <c>ExitNodes.Default</c> is <c>local</c> (missing = auto; the desktop

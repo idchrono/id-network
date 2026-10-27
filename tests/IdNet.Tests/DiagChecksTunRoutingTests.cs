@@ -307,6 +307,79 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("cleanup-routing", detail);
     }
 
+    // ---- app groups (plan traffic-rules-app-groups): the masked tunnel-app rule, the "this device" rules ---------------
+
+    private const string LinuxRulesAppGroups = """
+        0:	from all lookup local
+        96:	from all to 192.168.1.0/24 lookup main
+        97:	from all fwmark 0x4945/0xffff lookup 200
+        97:	from all to 10.20.0.0/16 fwmark 0x4946/0xffff lookup 200
+        98:	from all to 203.0.113.9 lookup main
+        98:	from all fwmark 0x4946/0xffff lookup main
+        99:	from all fwmark 0x4944/0xffffffff lookup main
+        100:	from all lookup 200
+        32766:	from all lookup main
+        32767:	from all lookup default
+        """;
+
+    [Fact]
+    public void LinuxRules_FullMode_AppGroupRules_AreCurrent()
+    {
+        var rules = LinuxProbe.ParseRules(LinuxRulesAppGroups);
+        Assert.True(rules.AppRuleAtPrio97);         // the masked rule routes every tunnel slot
+        Assert.True(rules.LocalAppSubnetAtPrio97);  // a "this device" app's advertised LAN — not mistaken for the tunnel-app rule…
+        Assert.True(rules.LocalAppRuleAtPrio98);    // …and their rule next to the direct carve-outs (which carry no fwmark)
+        Assert.False(rules.LegacyAppRuleAtPrio101);
+        Assert.False(rules.TunnelSubnetAtPrio101);
+
+        var (ok, detail) = LinuxProbe.Assess(rules, "full");
+
+        Assert.True(ok); // no stale-rule finding for the new rules
+        Assert.Contains("selected-app rule at prio 97", detail);
+        Assert.Contains("this-device app rule at prio 98", detail);
+        Assert.Contains("this-device advertised-LAN rules at prio 97", detail);
+        Assert.DoesNotContain("stale", detail);
+    }
+
+    [Fact]
+    public void LinuxRules_FullMode_ThisDeviceRulesAloneAreCurrent_AndTheDirectCarveOutsAreNotThem()
+    {
+        var onlyLocal = LinuxProbe.ParseRules("""
+            98:	from all fwmark 0x4946/0xffff lookup main
+            99:	from all fwmark 0x4944/0xffffffff lookup main
+            """);
+        Assert.True(onlyLocal.LocalAppRuleAtPrio98);
+        Assert.False(onlyLocal.AppRuleAtPrio97);
+        Assert.True(LinuxProbe.Assess(onlyLocal, "full").Ok);
+
+        var carveOutsOnly = LinuxProbe.ParseRules("98:\tfrom all to 203.0.113.9 lookup main\n99:\tfrom all fwmark 0x4944/0xffffffff lookup main\n");
+        Assert.False(carveOutsOnly.LocalAppRuleAtPrio98);
+    }
+
+    [Fact]
+    public void LinuxRules_FullMode_TheLegacySlotIsStillFlaggedNextToTheNewRules()
+    {
+        var rules = LinuxProbe.ParseRules(LinuxRulesAppGroups + "\n101:\tfrom all fwmark 0x4945 lookup 200\n");
+        Assert.True(rules.LegacyAppRuleAtPrio101);
+
+        var (ok, detail) = LinuxProbe.Assess(rules, "full");
+
+        Assert.False(ok);
+        Assert.Contains("stale app rule from an older build at prio 101", detail);
+        Assert.Contains("cleanup-routing", detail);
+    }
+
+    [Fact]
+    public void LinuxRules_MeshMode_ThisDeviceLeftoversFail()
+    {
+        var localRule = LinuxProbe.Assess(LinuxProbe.ParseRules("98:\tfrom all fwmark 0x4946/0xffff lookup main\n"), "mesh");
+        Assert.False(localRule.Ok); // a killed app session's "this device" rule
+        Assert.Contains("local-app@98:True", localRule.Detail);
+
+        Assert.False(LinuxProbe.Assess(LinuxProbe.ParseRules("97:\tfrom all to 10.20.0.0/16 fwmark 0x4946/0xffff lookup 200\n"), "mesh").Ok);
+        Assert.True(LinuxProbe.Assess(LinuxProbe.ParseRules("98:\tfrom all to 203.0.113.9 lookup main\n"), "mesh").Ok); // a direct carve-out is no app rule — judged exactly as before
+    }
+
     [Fact]
     public void LinuxRules_FullMode_AppRuleWithoutFwmarkEscape_IsTheFm2Signature()
     {

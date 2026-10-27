@@ -15,7 +15,8 @@
       "name": "recording",
       "exitNode": true,
       "localExit": true,
-      "apps": false
+      "apps": false,
+      "appExitNodes": false
     },
     "peers": [],
     "gateways": []

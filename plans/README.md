@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Traffic rules: app groups with their own exit node](features/traffic-rules-app-groups.md) | Rules + Apps sub-tabs merged into one "Traffic rules" sub-tab with one Save; apps get groups like domains, each with one gateway ("this device" or an exit node) that outranks domain rules — Linux via SNAT port-range slots, Android 10+ via owner-uid lookup. | Implemented 2026-10-27, uncommitted. Manual checks remain: Droid build with the android workload (Android edits uncompiled here), full `dotnet test` on a Linux host, live Linux cgroup v2 host (per-app exit IPs, "this device" + MASQUERADE, rp_filter, cleanup), Android 10+ / 8–9 devices, browser pass of Traffic rules |
 
 ## Tasks
 

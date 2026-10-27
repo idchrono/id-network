@@ -33,11 +33,12 @@ describe("hash routing", () => {
     expect(pageFromHash("#/updates/logs")).toBeNull();
   });
 
-  it("parses Routing's sub-tab; a bare or other hash means rules", () => {
+  it("parses Routing's sub-tab; a bare or other hash means rules (Traffic rules)", () => {
     expect(routingSubFromHash("#/routing/capture")).toBe("capture");
     expect(routingSubFromHash("#/routing/dns")).toBe("dns");
-    expect(routingSubFromHash("#/routing/apps")).toBe("apps"); // plan full-tunnel-app-domain-rules: the Apps sub-tab
-    expect(pageFromHash("#/routing/apps")).toBe("routing");
+    expect(routingSubFromHash("#/routing/apps")).toBe("rules"); // plan traffic-rules-app-groups: the retired Apps sub-tab lands on Traffic rules…
+    expect(pageFromHash("#/routing/apps")).toBe("routing"); // …so an old bookmark still parses
+    expect(pageFromHash("#/routing/constructor")).toBeNull(); // the alias lookup never walks the prototype
     expect(routingSubFromHash("#/routing/rules")).toBe("rules");
     expect(routingSubFromHash("#/routing")).toBe("rules"); // bare → default, no rewrite needed
     expect(routingSubFromHash("#/connection")).toBe("rules");
@@ -52,6 +53,8 @@ describe("hash routing", () => {
     const s = initStore();
     expect(s.page).toBe("routing");
     expect(s.routingSub).toBe("capture");
+    history.replaceState(null, "", "/#/routing/apps"); // an old Apps bookmark reopens Traffic rules
+    expect(initStore()).toMatchObject({ page: "routing", routingSub: "rules" });
   });
 
   it("a reload of #/routing opens Routing; nav writes the hash and marks aria-current", async () => {
@@ -144,17 +147,13 @@ describe("hash routing", () => {
     expect(location.hash).toBe("#/routing"); // …and stays in that canonical form (no rewrite to "#/routing/rules")
     const panel = (sub: string) => root.querySelector(`[data-routing-panel="${sub}"]`) as HTMLElement;
     const tab = (sub: string) => root.querySelector<HTMLButtonElement>(`[data-routing-sub="${sub}"]`)!;
-    expect([...root.querySelectorAll("[data-routing-sub]")].map((b) => b.textContent)).toEqual(["Rules", "Apps", "DNS observation", "Capture"]);
+    // plan traffic-rules-app-groups: Rules + Apps merged into ONE Traffic rules sub-tab (internal key "rules")
+    expect([...root.querySelectorAll("[data-routing-sub]")].map((b) => b.textContent)).toEqual(["Traffic rules", "DNS observation", "Capture"]);
+    expect([...root.querySelectorAll("[data-routing-panel]")].map((p) => p.getAttribute("data-routing-panel"))).toEqual(["rules", "dns", "capture"]); // no Apps panel remains
     expect(panel("rules").classList.contains("hidden")).toBe(false); // exactly one visible surface at a time…
-    expect(panel("apps").classList.contains("hidden")).toBe(true); // …the others mounted-but-hidden, ids queryable
-    expect(panel("dns").classList.contains("hidden")).toBe(true);
+    expect(panel("dns").classList.contains("hidden")).toBe(true); // …the others mounted-but-hidden, ids queryable
     expect(panel("capture").classList.contains("hidden")).toBe(true);
-
-    act(() => tab("apps").click());
-    expect(location.hash).toBe("#/routing/apps"); // the Apps sub-tab mirrors into the hash like the others
-    expect(panel("apps").classList.contains("hidden")).toBe(false);
-    expect(panel("rules").classList.contains("hidden")).toBe(true);
-    expect(tab("apps").getAttribute("aria-selected")).toBe("true");
+    expect(tab("rules").getAttribute("aria-selected")).toBe("true");
 
     act(() => tab("capture").click());
     expect(location.hash).toBe("#/routing/capture"); // the hash mirrors the sub-tab (Back can walk it)
@@ -184,18 +183,21 @@ describe("hash routing", () => {
     expect(visiblePage(root)).toEqual(["page-connection"]);
   });
 
-  it("a reload of #/routing/apps reopens Apps (and only then fetches /api/apps on a capable host)", async () => {
+  it("an old #/routing/apps link opens Traffic rules, rewritten IN PLACE to the bare #/routing (and fetches /api/apps on a capable host)", async () => {
     const fetchMock = stubServer({
-      "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true } },
-      "/api/routing": { localSubnets: [], routeMode: "full", allowedApps: ["firefox.desktop"], exitNodes: { default: "", rules: [] } },
+      "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true } },
+      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [], appGroups: [{ name: "Browsers", gateway: "local", apps: ["firefox.desktop"] }] } },
       "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
     });
     history.replaceState(null, "", "/#/routing/apps");
+    const entries = history.length;
     const { view } = await renderAuthed();
-    expect(location.hash).toBe("#/routing/apps"); // no rewrite to rules
-    const apps = view.container.querySelector('[data-routing-panel="apps"]')!;
-    expect(apps.classList.contains("hidden")).toBe(false);
-    await waitFor(() => expect(apps.querySelector('#apps-list [data-app="firefox.desktop"]')!.textContent).toContain("Firefox"));
+    expect(location.hash).toBe("#/routing"); // the canonical form of the Traffic rules view…
+    expect(history.length).toBe(entries); // …replaced, not pushed: no dead Back step onto the same view
+    const rules = view.container.querySelector('[data-routing-panel="rules"]')!;
+    expect(rules.classList.contains("hidden")).toBe(false);
+    act(() => (rules.querySelector('#app-groups tr[data-app-group="Browsers"] button[aria-expanded]') as HTMLButtonElement).click());
+    await waitFor(() => expect(rules.querySelector('#app-groups tr[data-app="firefox.desktop"]')!.textContent).toContain("Firefox"));
     expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/apps")).toHaveLength(1);
   });
 
@@ -260,29 +262,32 @@ describe("accessibility sweep", () => {
 
   it("labels every form control on every page and in every modal; wraps every table", async () => {
     stubServer({
-      "/api/state": { state: "connected", status: "connected", peers: [{ nodeId: "aa11", name: "peer-a" }], gateways: [{ nodeId: "gw1", name: "gw" }], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true } }, // apps: true → the Apps sub-tab's add-app modal joins the sweep
-      "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
-      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a.com", gateway: "gw1", group: "G" }, { id: "r2", pattern: "b.com", gateway: "gw1" }] } },
+      "/api/state": { state: "connected", status: "connected", peers: [{ nodeId: "aa11", name: "peer-a" }], gateways: [{ nodeId: "gw1", name: "gw" }], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true } }, // apps: true → the app groups editor and its modals join the sweep
+      "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }, { label: "VLC", package: "vlc.desktop" }] },
+      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a.com", gateway: "gw1", group: "G" }, { id: "r2", pattern: "b.com", gateway: "gw1" }], appGroups: [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }] } },
       "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "x", domainGroup: "example.com", groupSuggestedPattern: "e" }] },
       "/api/stats": { rxBps: 0, txBps: 0, drops: [{ atUtc: "2026-01-01T00:00:00Z", reason: "r", linkUptimeSec: 1, reconnectAttempt: 1 }] },
     });
     const { view } = await renderAuthed();
     const root = view.container;
-    act(() => nav(root, "routing").click());
-    act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="apps"]')!.click()); // first show of Apps fetches the inventory for its modal
+    act(() => nav(root, "routing").click()); // Traffic rules is the default sub-tab — its first show fetches the inventory for the add-app modal
     await settle();
     // the capture poll now keys off the Capture sub-tab (not just Routing), so open it to feed #capture-table — every id
     // stays queryable regardless because all three panels remain mounted under .hidden
     act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="capture"]')!.click());
     await settle();
-    // sanity: the dynamic rows exist, so their controls are part of the sweep — member rows are folded by default now, unfold G first (the legacy ungrouped row never renders at all)
+    // sanity: the dynamic rows exist, so their controls are part of the sweep — member rows are folded by default now, unfold G and the app
+    // group first (the legacy ungrouped row never renders at all)
     act(() => (root.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
+    act(() => (root.querySelector('#app-groups tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
     expect(root.querySelectorAll("#exit-rules .er-pattern").length).toBe(1);
+    expect(root.querySelectorAll("#app-groups tr[data-app]").length).toBe(1);
+    expect(root.querySelectorAll("#app-groups .er-gname").length).toBe(1);
     expect(root.querySelectorAll("#capture-table .cap-check").length).toBe(1);
     expect(root.querySelector("#gateway-select")).not.toBeNull();
     expect(unlabelled(root)).toEqual([]);
 
-    for (const opener of ["#new-profile", "#import-cfg", "#add-access-rule", "#new-group", "#add-rule", "#add-app"]) { // #add-rule = the exit-rules modal — its group pick + pattern input must be labelled too; #add-app = the Apps sub-tab picker (its search box)
+    for (const opener of ["#new-profile", "#import-cfg", "#add-access-rule", "#new-group", "#add-rule", "#new-app-group", "#add-app"]) { // #add-rule = the exit-rules modal — its group pick + pattern input must be labelled too; #new-app-group / #add-app = the app groups modals (name + gateway; group pick + search box)
       act(() => (root.querySelector(opener) as HTMLButtonElement).click());
       const dlg = document.querySelector('[role="dialog"]')!;
       expect(dlg).not.toBeNull();

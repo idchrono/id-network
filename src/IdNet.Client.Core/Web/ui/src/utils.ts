@@ -1,5 +1,5 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
-import type { AccessRule, CapturedDomain, ExitGroup, ExitRule, PeerInfo, PlatformInfo, RouteMode, StateFrame, WireExitRule } from "./types";
+import type { AccessRule, AppGroupDraft, CapturedDomain, ExitGroup, ExitRule, PeerInfo, PlatformInfo, RouteMode, StateFrame, WireAppGroup, WireExitRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
 export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not an advertised node
@@ -81,19 +81,21 @@ export function parseRouteMode(data: { routeMode?: string | null; fullTunnel?: b
 }
 
 // The mode a connect starting now would run with — DesktopApp.ConnectRouteMode mirrored: on a host without per-destination
-// routing (Android: platform.localExit !== true) the "this device" target with NO selected apps leaves nothing for the VPN to
-// carry, so that connect runs mesh only; an exit-node session keeps the stored mode (it ignores apps and domains either way).
-export function nextConnectRouteMode(s: Pick<Store, "st" | "routeMode" | "allowedApps" | "exitDefault">): RouteMode {
+// routing (Android: platform.localExit !== true) the "this device" target with NO tunnel app (RoutingSettings.TunnelApps: the apps of
+// app groups whose gateway is not "this device") leaves nothing for the VPN to carry, so that connect runs mesh only; an exit-node
+// session keeps the stored mode (it ignores apps and domains either way). Plan traffic-rules-app-groups: it reads the SAVED app groups
+// (exitSaved) — the next connect uses routing.json, never an unsaved draft of the Traffic rules sub-tab.
+export function nextConnectRouteMode(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault">): RouteMode {
   const mode = s.routeMode;
   if (mode === "mesh" || s.st.exitNode) return mode;
-  if (s.st.platform?.localExit !== true && unmatchedTarget(s.exitDefault) === LOCAL_EXIT && s.allowedApps.length === 0) return "mesh";
+  if (s.st.platform?.localExit !== true && unmatchedTarget(s.exitDefault) === LOCAL_EXIT && tunnelApps(s.exitSaved.appGroups).length === 0) return "mesh";
   return mode;
 }
 
 // Does the live session run a different mode than the next connect would? Compared against the EFFECTIVE next-connect mode,
 // so the Android empty-list fallback (live: mesh) never reads as "pending". A backend without st.routeMode falls back to the
 // mesh-only comparison (plan mesh-only-mode). Idle: never pending.
-export function routeModePending(s: Pick<Store, "st" | "routeMode" | "allowedApps" | "exitDefault">): boolean {
+export function routeModePending(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault">): boolean {
   if (s.st.state !== "connected") return false;
   const next = nextConnectRouteMode(s);
   return s.st.routeMode ? s.st.routeMode !== next : !!s.st.meshOnly !== (next === "mesh");
@@ -154,6 +156,47 @@ export function gatewayOptionIds(
   for (const r of rules) if (!ids.includes(r.gateway)) ids.push(r.gateway); // keep saved rows renderable offline
   if (exitDefault && !ids.includes(exitDefault)) ids.push(exitDefault);
   return ids.filter((id) => id !== LOCAL_EXIT);
+}
+
+// ---- app groups (plan traffic-rules-app-groups) ----------------------------------------------------
+// An app group sends EVERY member app's internet traffic one way, ahead of the domain rules: a node id (through that exit node — an
+// offline node falls back to rules › picked target › auto), "local" (this device: direct, outside the tunnel) or "" (not chosen — a
+// group migrated from the old flat app list: through the tunnel, rules › picked target › auto). An app lives in at most one group.
+
+// The node options of an app group's gateway picker: the exit-rule picker's set (gatewayOptionIds — live gateways, saved rule
+// gateways, the default) plus every node an app group already names, so a configured pick stays renderable while its node is
+// offline. Neither "" (not chosen) nor "local" is in it — the picker renders those two itself, gated by the host's capabilities.
+export function appGatewayOptionIds(
+  gateways: { nodeId: string }[] | null | undefined,
+  rules: ExitRule[],
+  exitDefault: string,
+  appGroups: readonly { gateway: string }[],
+): string[] {
+  const ids = gatewayOptionIds(gateways, rules, exitDefault).filter((id) => id !== ""); // a hand-edited rule without a gateway must not collide with "not chosen"
+  for (const g of appGroups) if (g.gateway && g.gateway !== LOCAL_EXIT && !ids.includes(g.gateway)) ids.push(g.gateway);
+  return ids;
+}
+
+// The apps that use the tunnel — RoutingSettings.TunnelApps mirrored: the members of every group whose gateway is not "this device"
+// ("not chosen" included), in group order, each once. Android connects mesh only when the target is "this device" and this is empty.
+export function tunnelApps(groups: readonly { gateway: string; apps: readonly string[] }[]): string[] {
+  const out: string[] = [];
+  for (const g of groups) if (g.gateway !== LOCAL_EXIT) for (const app of g.apps) if (!out.includes(app)) out.push(app);
+  return out;
+}
+
+// The app groups as the server takes them (PUT exitNodes.appGroups): names trimmed, the client uid never sent.
+export function wireAppGroups(groups: readonly AppGroupDraft[]): WireAppGroup[] {
+  return groups.map((g) => ({ name: g.name.trim(), gateway: g.gateway, apps: [...g.apps] }));
+}
+
+// The gateway a NEW app group starts with. A host that picks a node per app (platform.appExitNodes) starts on the live pick when it
+// is a node, else the first node option, else this device — never "not chosen", which a save would refuse there. Elsewhere (Android
+// 8–9) a group cannot name a node, so it starts on "" (follow the Connection page target): the one way to put apps INTO the tunnel there.
+export function defaultAppGateway(platform: PlatformInfo | null | undefined, nodeIds: readonly string[], activeGateway?: string | null): string {
+  if (platform?.appExitNodes !== true) return "";
+  if (activeGateway && activeGateway !== LOCAL_EXIT && nodeIds.includes(activeGateway)) return activeGateway;
+  return nodeIds[0] ?? LOCAL_EXIT;
 }
 
 // Canonical layout: each group's members form ONE contiguous block (groups in file order), ungrouped rules last — so the
@@ -268,22 +311,71 @@ export function checkResultLine(
 
 // ---- apply semantics -------------------------------------------------------------------------
 
-// Is the exit-rules working set different from the last saved snapshot? Client uids never count (a discard or a re-fetch
-// mints fresh ones); groups compare by name + gateway + order, rules by id + pattern + gateway + group + order. Memoized
-// on the three array references, so the 1 Hz stats frame (which leaves them alone) costs one comparison of pointers.
-type ExitDirtyInput = Pick<Store, "exitGroups" | "exitRules" | "exitSaved">;
-let dirtyMemo: { groups: ExitGroup[]; rules: ExitRule[]; saved: Store["exitSaved"]; v: boolean } | null = null;
+// Is the Traffic rules working set different from the last saved snapshot (plan traffic-rules-app-groups: domain groups, rules AND
+// app groups — one Save covers all three)? Client uids never count (a discard or a re-fetch mints fresh ones); groups of both kinds
+// compare by name + gateway + order, rules by id + pattern + gateway + group + order, an app group's members as a SET (the order apps
+// were added in means nothing). Memoized on the four references, so the 1 Hz stats frame (which leaves them alone) costs one
+// comparison of pointers.
+type TrafficDirtyInput = Pick<Store, "exitGroups" | "exitRules" | "appGroups" | "exitSaved">;
+let dirtyMemo: { groups: ExitGroup[]; rules: ExitRule[]; appGroups: AppGroupDraft[]; saved: Store["exitSaved"]; v: boolean } | null = null;
 
-export function isExitDirty(s: ExitDirtyInput): boolean {
+const sameAppSet = (a: readonly string[], b: readonly string[]): boolean => {
+  const sb = new Set(b);
+  const sa = new Set(a);
+  return sa.size === sb.size && [...sa].every((x) => sb.has(x));
+};
+
+const sameAppGroups = (a: readonly AppGroupDraft[], b: readonly AppGroupDraft[]): boolean =>
+  a.length === b.length && a.every((g, i) => g.name === b[i].name && g.gateway === b[i].gateway && sameAppSet(g.apps, b[i].apps));
+
+export function isTrafficDirty(s: TrafficDirtyInput): boolean {
   const m = dirtyMemo;
-  if (m && m.groups === s.exitGroups && m.rules === s.exitRules && m.saved === s.exitSaved) return m.v;
+  if (m && m.groups === s.exitGroups && m.rules === s.exitRules && m.appGroups === s.appGroups && m.saved === s.exitSaved) return m.v;
   const sameGroups = (a: ExitGroup[], b: ExitGroup[]) => a.length === b.length && a.every((g, i) => g.name === b[i].name && g.gateway === b[i].gateway);
   const sameRules = (a: ExitRule[], b: ExitRule[]) =>
     a.length === b.length &&
     a.every((r, i) => r.id === b[i].id && r.pattern === b[i].pattern && r.gateway === b[i].gateway && (r.group ?? null) === (b[i].group ?? null));
-  const v = !sameGroups(s.exitGroups, s.exitSaved.groups) || !sameRules(s.exitRules, s.exitSaved.rules);
-  dirtyMemo = { groups: s.exitGroups, rules: s.exitRules, saved: s.exitSaved, v };
+  const v = !sameGroups(s.exitGroups, s.exitSaved.groups) || !sameRules(s.exitRules, s.exitSaved.rules) || !sameAppGroups(s.appGroups, s.exitSaved.appGroups);
+  dirtyMemo = { groups: s.exitGroups, rules: s.exitRules, appGroups: s.appGroups, saved: s.exitSaved, v };
   return v;
+}
+
+// The app part alone — the save sends exitNodes.appGroups ONLY when this is true, so a domain-rules save never re-validates (or
+// rewrites) app groups the user did not touch (e.g. a migrated "not chosen" group on a host that would now refuse it).
+export function isAppGroupsDirty(s: Pick<Store, "appGroups" | "exitSaved">): boolean {
+  return !sameAppGroups(s.appGroups, s.exitSaved.appGroups);
+}
+
+// The ONE toast after a Traffic rules save (plan traffic-rules-app-groups). Domain rules apply to the live session at once — except on
+// a host without per-destination routing (localExit false: Android, Windows without WFP), where they are kept, not applied. The app
+// part — said only when it was sent (`sentAppGroups`) — keeps the old Apps panel's per-OS words: a per-app VPN (apps, no per-destination
+// routing: Android) bakes which apps are inside at connect, while a group's node switch reaches new connections at once where the host
+// picks nodes per app (Android 10+), and "this device" as the target with no tunnel app left means the next connect reaches only the
+// mesh; Linux re-reads the app groups while app mode is on (any app in any group), so edits reach NEW connections within seconds and
+// only turning app mode on or off waits for the next connect. `savedAppGroups` is the snapshot BEFORE this save.
+export function trafficSavedMessage(o: {
+  platform?: PlatformInfo | null;
+  exitDefault: string;
+  savedAppGroups: readonly { gateway: string; apps: readonly string[] }[];
+  sentAppGroups: readonly { gateway: string; apps: readonly string[] }[] | null;
+}): string {
+  const p = o.platform;
+  const head = p?.localExit === false ? "traffic rules saved" : "traffic rules saved — rules apply live";
+  const sent = o.sentAppGroups;
+  if (!sent) return head;
+  let apps: string;
+  if (p?.apps === true && p.localExit !== true) {
+    if (unmatchedTarget(o.exitDefault) === LOCAL_EXIT && tunnelApps(sent).length === 0) apps = "no app group uses the tunnel — the next connect reaches only the mesh, internet goes direct";
+    else apps = "app groups apply at the next connect" + (p.appExitNodes === true ? " (a group's exit-node change switches new connections live)" : "");
+  } else {
+    const before = o.savedAppGroups.some((g) => g.apps.length > 0);
+    const after = sent.some((g) => g.apps.length > 0);
+    if (before && after) apps = "app groups: new connections switch within a few seconds (open ones stay where they are)";
+    else if (after) apps = "app groups turn on at the next connect";
+    else if (before) apps = "app groups turn off at the next connect";
+    else return head; // no app in any group before or after (an empty group was added, renamed…) — nothing changes for any connection
+  }
+  return `${head}; ${apps}`;
 }
 
 export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", mode: "routing mode", transport: "transport" };
@@ -291,7 +383,8 @@ export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "D
 // What the reconnect banner lists, in a fixed order: the stored reasons (DNS / local subnets saved mid-session) plus
 // "mode" while the live session's mode disagrees with the stored route mode (routeModePending, plan route-mode-selector) —
 // derived, so picking the live mode back clears it. Empty unless connected: an idle client applies everything at its next connect anyway.
-export function reconnectReasons(s: Pick<Store, "st" | "routeMode" | "allowedApps" | "exitDefault" | "pendingReconnect">): ReconnectReason[] {
+// The mode half reads the SAVED app groups (exitSaved) — an unsaved app edit never raises the banner (plan traffic-rules-app-groups).
+export function reconnectReasons(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault" | "pendingReconnect">): ReconnectReason[] {
   if (s.st.state !== "connected") return [];
   const modePending = routeModePending(s);
   return (["dns", "subnets", "mode", "transport"] as const).filter((r) => (r === "mode" ? modePending : s.pendingReconnect.includes(r)));

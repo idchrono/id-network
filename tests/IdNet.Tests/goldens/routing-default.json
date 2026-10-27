@@ -17,7 +17,8 @@
     "dohProvider": "cloudflare",
     "exitNodes": {
       "groups": [],
-      "rules": []
+      "rules": [],
+      "appGroups": []
     }
   }
 }

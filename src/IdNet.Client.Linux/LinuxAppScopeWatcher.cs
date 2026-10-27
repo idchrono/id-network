@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using IdNet.Client.App;
 using IdNet.Core.Net;
 
 namespace IdNet.Client.Linux;
@@ -9,32 +11,38 @@ namespace IdNet.Client.Linux;
 /// form <c>-m cgroup --path</c> takes) and the desktop-id <see cref="AppScopeName.TryParse"/> derived from its name.</summary>
 public readonly record struct AppScope(string Path, string DesktopId);
 
-/// <summary>What one tick must change: the full desired path set (sorted — the restore payload) and, for logging, which scopes
-/// enter and which paths leave it relative to what is installed.</summary>
-public sealed record AppScopeDiff(IReadOnlyList<string> Desired, IReadOnlyList<AppScope> Added, IReadOnlyList<string> Removed)
+/// <summary>What one tick must change: the full desired path → mark set (sorted by path — the restore payload) and, for logging,
+/// which scopes enter it, which paths leave it and which installed scopes need another mark (plan traffic-rules-app-groups: their
+/// app group's gateway changed) relative to what is installed.</summary>
+public sealed record AppScopeDiff(IReadOnlyDictionary<string, int> Desired, IReadOnlyList<AppScope> Added, IReadOnlyList<string> Removed, IReadOnlyList<AppScope> Remarked)
 {
-    public bool Changed => Added.Count > 0 || Removed.Count > 0;
+    public bool Changed => Added.Count > 0 || Removed.Count > 0 || Remarked.Count > 0;
 }
 
 /// <summary>One scan of the user managers' cgroup subtrees: the app units found and the directories to watch for changes.</summary>
 public sealed record AppScopeScan(IReadOnlyList<AppScope> Scopes, IReadOnlyList<string> WatchDirs);
 
 /// <summary>Keeps the per-scope chains (<see cref="NetConfig.AppScopeChain"/> / <see cref="NetConfig.AppV6Chain"/>) equal to "the
-/// running app units whose desktop-id is in the allowlist" (plan linux-per-app-split-tunnel step 7). Every tick scans each
-/// <c>user.slice/user-*.slice/user@*.service/</c> subtree (descending through slices), reads the allowlist fresh, diffs against the
+/// running app units an app group routes, each with its group's mark" (plan linux-per-app-split-tunnel step 7, marks by plan
+/// traffic-rules-app-groups). Every tick scans each <c>user.slice/user-*.slice/user@*.service/</c> subtree (descending through
+/// slices), reads the app routes fresh, updates the port slots (<see cref="AppGatewaySlots"/>), diffs path → mark against the
 /// installed set and — when it changed — rewrites both chains atomically via <see cref="NetConfig.AppScopeRestoreCommands"/>
-/// (never per-rule add/delete: stale rules poison iptables-legacy, spike finding 2b). A failed restore (a path vanished between
-/// scan and apply) keeps the old content; the watcher marks itself dirty and rewrites on the next event/tick. Change detection:
-/// inotify on every scanned directory (spike finding 5) plus a slow safety rescan, which also picks up allowlist edits; 500 ms
-/// polling when inotify cannot be initialised (and off Linux). <see cref="Refresh"/> applies an edit at once. Never throws out
-/// of a tick; <see cref="Stop"/> flushes everything it installed.</summary>
+/// (never per-rule add/delete: stale rules poison iptables-legacy, spike finding 2b). A new mark tags NEW connections only: open
+/// ones keep their connmark — their old slot, their old node. A failed restore (a path vanished between scan and apply) keeps the
+/// old content; the watcher marks itself dirty and rewrites on the next event/tick. Change detection: inotify on every scanned
+/// directory (spike finding 5) plus a slow safety rescan, which also picks up app-group edits (≤ 5 s); 500 ms polling when inotify
+/// cannot be initialised (and off Linux). <see cref="Refresh"/> applies an edit at once. Never throws out of a tick;
+/// <see cref="Stop"/> flushes everything it installed.</summary>
 public sealed class LinuxAppScopeWatcher : IDisposable
 {
     public const string DefaultCgroupRoot = "/sys/fs/cgroup";
 
     private const int MaxDepth = 16; // slices nest a few levels; a bound keeps a hostile delegated subtree from running us deep
 
-    private readonly Func<IReadOnlyList<string>> _allowedApps;
+    private static readonly IReadOnlyDictionary<string, int> NoScopes = ReadOnlyDictionary<string, int>.Empty;
+
+    private readonly Func<AppRoutes> _routes;
+    private readonly AppGatewaySlots _slots;
     private readonly string _cgroupRoot;
     private readonly Action<IReadOnlyList<NetCommand>> _runner;
     private readonly TimeSpan _safetyRescan;
@@ -42,7 +50,7 @@ public sealed class LinuxAppScopeWatcher : IDisposable
     private readonly bool _useInotify;
     private readonly object _gate = new();
 
-    private HashSet<string> _installed = new(StringComparer.Ordinal);
+    private Dictionary<string, int> _installed = new(StringComparer.Ordinal); // path → mark
     private bool _dirty;           // the kernel may differ from _installed (a restore failed half-way) → rewrite on the next tick
     private bool _failureLogged;   // one warning per failure streak, debug afterwards
     private IReadOnlyList<string> _lastWatchDirs = [];
@@ -51,21 +59,25 @@ public sealed class LinuxAppScopeWatcher : IDisposable
     private int _wakeFd = -1;      // eventfd that interrupts the inotify poll on Stop
     private readonly ManualResetEventSlim _stopSignal = new(false);
 
-    /// <param name="allowedApps">Fresh read of <c>RoutingSettings.AllowedApps</c> (desktop-ids), called on every tick.</param>
+    /// <param name="routes">Fresh read of the app groups' routes (<c>DesktopApp.SessionAppRoutes</c>), called on every tick.</param>
+    /// <param name="slots">The session's port slots — updated from the routes on every tick and shared with the flow hook that reads
+    /// the node back from a source port.</param>
     /// <param name="cgroupRoot">The cgroup2 mount (test seam: a temp-dir fake tree).</param>
     /// <param name="runner">Executes a command list, throwing on failure (default <see cref="NetConfig.RunAll"/>; test seam).</param>
     /// <param name="safetyRescan">Interval of the full rescan alongside inotify (default 5 s).</param>
     /// <param name="pollInterval">Rescan interval when inotify is unavailable (default 500 ms).</param>
     /// <param name="useInotify">False forces polling (tests; inotify is also skipped off Linux).</param>
     public LinuxAppScopeWatcher(
-        Func<IReadOnlyList<string>> allowedApps,
+        Func<AppRoutes> routes,
+        AppGatewaySlots slots,
         string cgroupRoot = DefaultCgroupRoot,
         Action<IReadOnlyList<NetCommand>>? runner = null,
         TimeSpan? safetyRescan = null,
         TimeSpan? pollInterval = null,
         bool useInotify = true)
     {
-        _allowedApps = allowedApps;
+        _routes = routes;
+        _slots = slots;
         _cgroupRoot = cgroupRoot;
         _runner = runner ?? NetConfig.RunAll;
         _safetyRescan = safetyRescan ?? TimeSpan.FromSeconds(5);
@@ -76,7 +88,13 @@ public sealed class LinuxAppScopeWatcher : IDisposable
     /// <summary>The cgroup paths whose rules are currently installed (snapshot).</summary>
     public IReadOnlyCollection<string> Installed
     {
-        get { lock (_gate) { return [.. _installed]; } }
+        get { lock (_gate) { return [.. _installed.Keys]; } }
+    }
+
+    /// <summary>The installed rules as path → mark (snapshot).</summary>
+    public IReadOnlyDictionary<string, int> InstalledMarks
+    {
+        get { lock (_gate) { return new Dictionary<string, int>(_installed, StringComparer.Ordinal); } }
     }
 
     /// <summary>"inotify", "poll" or "stopped" — for logs and tests.</summary>
@@ -130,8 +148,8 @@ public sealed class LinuxAppScopeWatcher : IDisposable
 
             try
             {
-                _runner(NetConfig.AppScopeRestoreCommands([]));
-                foreach (var path in _installed.Order(StringComparer.Ordinal))
+                _runner(NetConfig.AppScopeRestoreCommands(NoScopes));
+                foreach (var path in _installed.Keys.Order(StringComparer.Ordinal))
                 {
                     AppLog.Debug($"app scope -{path} (watcher stopped)");
                 }
@@ -152,9 +170,9 @@ public sealed class LinuxAppScopeWatcher : IDisposable
         _stopSignal.Dispose();
     }
 
-    /// <summary>One synchronous scan → diff → apply on the caller's thread (an allowlist edit takes effect at once). Never throws;
-    /// a failure is logged and retried on the next tick. No-op after <see cref="Stop"/> (until the next <see cref="Start"/>), so a
-    /// late allowlist edit never re-adds rules to chains a teardown is removing.</summary>
+    /// <summary>One synchronous scan → slots → diff → apply on the caller's thread (an app-group edit takes effect at once). Never
+    /// throws; a failure is logged and retried on the next tick. No-op after <see cref="Stop"/> (until the next <see cref="Start"/>), so
+    /// a late edit never re-adds rules to chains a teardown is removing.</summary>
     public void Refresh()
     {
         lock (_gate)
@@ -168,17 +186,24 @@ public sealed class LinuxAppScopeWatcher : IDisposable
             {
                 var scan = Scan(_cgroupRoot);
                 _lastWatchDirs = scan.WatchDirs;
-                var diff = Diff(_installed, scan.Scopes, _allowedApps());
+                var routes = _routes();
+                _slots.Update(routes); // first: a node's slot exists (and answers the flow hook) before any connection is marked with it
+                var diff = Diff(_installed, scan.Scopes, routes, _slots);
                 if (!diff.Changed && !_dirty)
                 {
                     return;
                 }
 
                 _dirty = true; // until both restores went through
-                _runner(NetConfig.AppScopeRestoreCommands(diff.Desired.ToArray()));
+                _runner(NetConfig.AppScopeRestoreCommands(diff.Desired));
                 foreach (var scope in diff.Added)
                 {
-                    AppLog.Debug($"app scope +{scope.Path} ({scope.DesktopId})");
+                    AppLog.Debug($"app scope +{scope.Path} ({scope.DesktopId}) mark 0x{diff.Desired[scope.Path]:x}");
+                }
+
+                foreach (var scope in diff.Remarked)
+                {
+                    AppLog.Debug($"app scope ~{scope.Path} ({scope.DesktopId}) mark 0x{_installed[scope.Path]:x} → 0x{diff.Desired[scope.Path]:x} (new connections only)");
                 }
 
                 foreach (var path in diff.Removed)
@@ -199,24 +224,37 @@ public sealed class LinuxAppScopeWatcher : IDisposable
         }
     }
 
-    /// <summary>Pure: the scopes whose desktop-id is allowed form the desired set; compare it with what is installed.</summary>
-    public static AppScopeDiff Diff(IReadOnlyCollection<string> installed, IEnumerable<AppScope> scopes, IEnumerable<string> allowedApps)
+    /// <summary>Pure over its inputs: every scope an app group routes forms the desired set, with the mark
+    /// <see cref="AppGatewaySlots.MarksFor"/> gives its app under <paramref name="routes"/> and the <paramref name="slots"/> as they
+    /// are; compare it with what is installed — a scope whose mark changed (its group's gateway moved) counts as a change too.</summary>
+    public static AppScopeDiff Diff(IReadOnlyDictionary<string, int> installed, IEnumerable<AppScope> scopes, AppRoutes routes, AppGatewaySlots slots)
     {
-        var allow = AppScopeName.AllowSet(allowedApps);
-        var wanted = new SortedDictionary<string, AppScope>(StringComparer.Ordinal);
+        var marks = slots.MarksFor(routes);
+        var wanted = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var added = new List<AppScope>();
+        var remarked = new List<AppScope>();
         foreach (var scope in scopes)
         {
-            if (AppScopeName.IsAllowed(scope.DesktopId, allow))
+            if (AppGatewaySlots.Lookup(scope.DesktopId, marks) is not { } mark || !wanted.TryAdd(scope.Path, mark))
             {
-                wanted[scope.Path] = scope;
+                continue; // no app group routes it (or the scan listed the path twice)
+            }
+
+            if (!installed.TryGetValue(scope.Path, out var current))
+            {
+                added.Add(scope);
+            }
+            else if (current != mark)
+            {
+                remarked.Add(scope);
             }
         }
 
-        var installedSet = installed as IReadOnlySet<string> ?? new HashSet<string>(installed, StringComparer.Ordinal);
         return new AppScopeDiff(
-            [.. wanted.Keys],
-            [.. wanted.Values.Where(s => !installedSet.Contains(s.Path))],
-            [.. installed.Where(p => !wanted.ContainsKey(p)).Order(StringComparer.Ordinal)]);
+            wanted,
+            [.. added.OrderBy(s => s.Path, StringComparer.Ordinal)],
+            [.. installed.Keys.Where(p => !wanted.ContainsKey(p)).Order(StringComparer.Ordinal)],
+            [.. remarked.OrderBy(s => s.Path, StringComparer.Ordinal)]);
     }
 
     /// <summary>Scan every <c>user.slice/user-*.slice/user@*.service</c> subtree under <paramref name="cgroupRoot"/>: slices are

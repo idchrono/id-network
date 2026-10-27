@@ -1,12 +1,13 @@
-// The Routing tab's "unsaved changes" dot: rendered inside the nav button while the exit-rules working set differs from
-// the last save (isExitDirty), and the one place a beforeunload guard is registered — only while dirty, so a clean page
-// never triggers the browser's leave prompt. Its own subscriber, so the shell doesn't re-render on edits.
+// The Routing tab's "unsaved changes" dot: rendered inside the nav button while the traffic rules working set — app groups, domain
+// groups and rules, the Traffic rules sub-tab's one Save (plan traffic-rules-app-groups) — differs from the last save (isTrafficDirty),
+// and the one place a beforeunload guard is registered — only while dirty, so a clean page never triggers the browser's leave prompt.
+// Its own subscriber, so the shell doesn't re-render on edits.
 import { useEffect } from "react";
 import { useStore } from "../store";
-import { isExitDirty } from "../utils";
+import { isTrafficDirty } from "../utils";
 
 export default function UnsavedDot() {
-  const dirty = useStore(isExitDirty);
+  const dirty = useStore(isTrafficDirty);
 
   useEffect(() => {
     if (!dirty) return;
@@ -19,7 +20,7 @@ export default function UnsavedDot() {
   }, [dirty]);
 
   return dirty ? (
-    <span className="dirty-dot" role="img" aria-label="unsaved changes" title="unsaved changes">
+    <span className="dirty-dot" role="img" aria-label="unsaved traffic rules" title="unsaved traffic rules — save or discard them on Routing → Traffic rules">
       •
     </span>
   ) : null;

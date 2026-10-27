@@ -1,14 +1,17 @@
 ---
 type: Domain
 title: LAN access through an exit node (advertised subnets)
-description: Reach the physical LAN behind a gateway — manual CIDR declaration, LanSubnets directory propagation, subnet-aware PickExitPeer and into-tunnel rules for the LOCAL-default base. v1 = Linux desktop full tunnel.
+description: Reach the physical LAN behind a gateway — manual CIDR declaration, LanSubnets directory propagation, subnet-aware PickExitPeer (an advertised LAN outranks an app group's own exit node), into-tunnel rules for the LOCAL-default base, and on Linux per-LAN rules that keep the advertised LANs reachable for "this device" app groups in either base. v1 = Linux desktop full tunnel.
 tags: [client, server, protocol, routing, exit-node]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
 sources:
   - id: plan
-    resource: plans/features/exit-node-lan-access.md
+    resource: plans/archive/features/exit-node-lan-access.md
     title: Feature plan (semantics + acceptance criteria)
+  - id: app-groups-plan
+    resource: plans/features/traffic-rules-app-groups.md
+    title: Traffic rules with app groups — the advertised-subnet step outranks an app's node; "this device" apps keep the advertised LANs on Linux (rules at prio 97, both bases)
   - id: cidr
     resource: src/IdNet.Core/Protocol/LanCidr.cs
     title: Shared CIDR parse/policy/match helper (canonical form, MinPrefix, overlay-space rejection)
@@ -20,13 +23,19 @@ sources:
     title: Server-side authority — SanitizeLanSubnets (gateways only, drop malformed), directory emission
   - id: meshnode
     resource: src/IdNet.Core/Mesh/MeshNode.cs
-    title: _subnetRoutes snapshot + AdvertisedSubnetRoutesChanged event; PickExitPeer subnet step
+    title: _subnetRoutes snapshot + AdvertisedSubnetRoutesChanged event; PickExitPeer subnet step; InAdvertisedSubnet (the app step yields to it)
   - id: router
     resource: src/IdNet.Client.Core/Tunnel/LocalExitRouter.cs
     title: Into-tunnel CIDR rules for the LOCAL-default base (applied set, state file, PNSE degrade)
+  - id: engine
+    resource: src/IdNet.Client.Core/Tunnel/Engine.cs
+    title: OnAdvertisedSubnetsChanged — re-applies the router and calls IClientPlatform.AdvertisedSubnetsChanged for rule-applying sessions; TunnelRouting.AdvertisedSubnets live reader
   - id: netconfig
     resource: src/IdNet.Core/Net/NetConfig.cs
-    title: Rt.PrioTunnelSubnet + Add/RemoveTunnelSubnet (ip rule at priority 101, lookup 200)
+    title: Rt.PrioTunnelSubnet + Add/RemoveTunnelSubnet (ip rule at priority 101, lookup 200); AppLocalSubnetCommand (to <cidr> fwmark 0x4946/0xffff priority 97 lookup 200)
+  - id: linux
+    resource: src/IdNet.Client.Linux/LinuxPlatform.cs
+    title: SyncAppLocalSubnets — the "this device" apps' advertised-LAN rules, installed with app mode and kept equal to the directory's list
   - id: store
     resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
     title: routing.json advertisedSubnets slot (validated on save, WhenWritingNull)
@@ -36,15 +45,16 @@ sources:
 
 A mesh device behind an exit node can already reach the *mesh* and (via NAT through that gateway) the internet — but not the **physical LAN** sitting behind the gateway's WAN interface (the VM running `idnet-client-linux --exit-node`, a NAS, printers). This feature lets each gateway declare which CIDRs are its local LAN; every client then routes matching destinations to *that* gateway and, under the LOCAL-default base ([local exit node](local-exit-node.md)), pulls those subnets into the tunnel so they actually traverse it. The server's embedded exit node is not a candidate here: it advertises no LAN subnets (there is no desktop routing surface on the server), so LAN access always needs an **external** gateway running the client's exit role.
 
-v1 scope: **Linux desktop full-tunnel clients** (the only platform with a working local-exit router). macOS/Windows refuse subnet installation by name and degrade cleanly; split-mode routes and other platforms are deferred to v2 ([plan](../../../plans/features/exit-node-lan-access.md)).
+v1 scope: **Linux desktop full-tunnel clients** (the only platform with a working local-exit router). macOS/Windows refuse subnet installation by name and degrade cleanly; split-mode routes and other platforms are deferred to v2 ([plan](../../../plans/archive/features/exit-node-lan-access.md)).
 
 # How it works, end to end
 
 1. **Declaration.** The gateway operator lists CIDRs in `routing.json` (`advertisedSubnets`, Routing page → "Advertised LANs" card — visible only while this device is an exit node). Saved via the same tri-state PUT as every other routing slot (absent = keep, present replaces/clears) and validated by [LanCidr](#lancidr-policy) before anything reaches disk.
 2. **Capture at connect.** The list rides `ConnectParams.AdvertisedLanSubnets` → `MeshNode.Options.LanSubnets`. It is captured once per connection, so an edit takes effect on the next re-registration (no live push in v1).
 3. **Registration + directory propagation.** `Register.LanSubnets` carries it to the server; the server applies its authority — a non-gateway's list is stripped even if present, malformed entries are dropped individually (never fatal), duplicates collapse by canonical form — and every member sees the result in `PeerEntry.LanSubnets` via `Registered.Peers` / `peer-joined`. The field is **not** covered by the membership MAC: same trust level as the `Gateway` flag itself ([security notes](../../core/security-and-limitations.md)).
-4. **Pick.** `MeshNode.PickExitPeer(destinationIp)` walks, in order: matched per-domain rules → **advertised LAN subnet containing that IP (longest prefix wins)** → preferred gateway (Connection-page pick) → policy candidates → anchored/first available ([rules concept](exit-node-domain-routing.md)). The subnet step only fires for a known destination outside the overlay space; an advertiser whose peer is gone simply contributes no route, so traffic falls through to normal selection — never blackholed.
-5. **Into-tunnel rules (LOCAL-default base).** When this client's exit routing runs on the local-exit base, `LocalExitRouter` installs each advertised subnet as a CIDR rule pointing at the tunnel (`ip -4 rule add from <cidr> lookup 200`, priority `PrioTunnelSubnet = 101`). Under TUN-default there is nothing to do — the global default already sends everything through. The applied set lives in the router's state file (crash-recovery mirror, removed by `cleanup-routing`) and tracks provider changes live via `MeshNode.AdvertisedSubnetRoutesChanged` → `Apply()`.
+4. **Pick.** `MeshNode.PickExitPeer(destinationIp, flow)` walks, in order: the exit node of the flow's app group ([route modes](route-modes.md#engine-gating)) → matched per-domain rules → **advertised LAN subnet containing that IP (longest prefix wins)** → preferred gateway (Connection-page pick) → policy candidates → anchored/first available ([rules concept](exit-node-domain-routing.md)). The subnet step only fires for a known destination outside the overlay space; an advertiser whose peer is gone simply contributes no route, so traffic falls through to normal selection — never blackholed. **An advertised LAN outranks an app group's node** (plan traffic-rules-app-groups): the app step is skipped — the host is not even asked — when a LAN subnet of a CURRENTLY advertised gateway contains the destination (`InAdvertisedSubnet`), because only that subnet's advertiser can reach the address.
+5. **Into-tunnel rules (LOCAL-default base).** When this client's exit routing runs on the local-exit base, `LocalExitRouter` installs each advertised subnet as a CIDR rule pointing at the tunnel (`ip rule add to <cidr> priority 101 lookup 200`, `PrioTunnelSubnet = 101`). Under TUN-default there is nothing to do — the global default already sends everything through. The applied set lives in the router's state file (crash-recovery mirror, removed by `cleanup-routing`) and tracks provider changes live via `MeshNode.AdvertisedSubnetRoutesChanged` → `Apply()`.
+6. **"This device" apps keep the advertised LANs (Linux, either base — plan traffic-rules-app-groups).** An app group whose gateway is "this device" marks its apps' connections `0x4946` and sends them out the main table by the local rule at prio 98 (`fwmark 0x4946/0xffff lookup main`, [route modes](route-modes.md#linux-ip-rule-and-snat-slots)) — without more, their traffic to an advertised LAN would leave physically, where that LAN is not reachable. So while app mode is on, `LinuxPlatform` keeps one rule per advertised LAN ahead of it: `ip rule add to <cidr> fwmark 0x4946/0xffff priority 97 lookup 200` (`NetConfig.AppLocalSubnetCommand`), in the TUN base AND the LOCAL base. The list comes from the session's live reader (`TunnelRouting.AdvertisedSubnets` = the node's advertised subnet routes); `Engine.OnAdvertisedSubnetsChanged` calls `IClientPlatform.AdvertisedSubnetsChanged()` for every rule-applying session (default no-op elsewhere) and `SyncAppLocalSubnets` diffs the installed set against it under the app-session gate (a failed add is retried on the next change). The initial set is installed before the scope watcher marks anything; teardown and `cleanup-routing` drain every `fwmark 0x4946/0xffff` rule by its selector, so no CIDR has to be known after a crash. Such a flow then enters the tunnel, where the subnet step above picks the advertiser. On Android a "this device" app is outside the VPN and reaches neither the mesh nor an advertised LAN.
 
 # LanCidr policy
 
@@ -58,13 +68,15 @@ One shared helper (`IdNet.Core/Protocol/LanCidr.cs`) is the single source of tru
 
 The subnet rule sits at **priority 101, lookup 200** — deliberately *above* `PrioMarked = 99` so SO_MARK-tagged tunnel-escape packets never match a subnet rule and loop back into the TUN. It must also NOT share slot 100 with the global-tunnel-default install/remove: those operations delete non-selectively at their priority, which would silently tear out every advertised-subnet rule (and vice versa). The plan originally suggested 99; that was wrong for exactly this reason — see `Rt.PrioTunnelSubnet`'s doc comment.
 
+The "this device" apps' LAN rules (step 6) sit at 97, ahead of `PrioMarked`, but they compare the mark (`fwmark 0x4946/0xffff`), so idnet's own `0x4944` sockets never match them; they share the slot with the tunnel apps' rule (`fwmark 0x4945/0xffff`), and every add / delete names its destination and fwmark selector, so neither touches the other.
+
 # Platform behavior & degradation
 
 | Platform | Subnet rules | Notes |
 |---|---|---|
-| Linux desktop (full tunnel) | installed/removed via NetConfig | the v1 target; state-file tracked, crash-recovered |
+| Linux desktop (full tunnel) | installed/removed via NetConfig | the v1 target; state-file tracked, crash-recovered; with app groups on a cgroup v2 host also the "this device" apps' rules at 97 in both bases (step 6) |
 | macOS / Windows | `AddTunnelSubnet` throws `PlatformNotSupportedException` by name | `LocalExitRouter` catches it **once**, logs once and skips subnets for the session lifetime (no log flood); per-IP exit routing keeps working. Remove is a no-op stub so teardown paths stay uniform |
-| Android | n/a | no local-exit router at all; directory fields still flow harmlessly |
+| Android | n/a | no local-exit router at all; directory fields still flow harmlessly. The pick's subnet step still outranks an app group's node for apps inside the VPN; "this device" app groups sit outside the VPN and reach no advertised LAN |
 
 # Limitations & deferred work
 

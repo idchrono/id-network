@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Net;
+using IdNet.Core.Mesh;
 
 namespace IdNet.Core.Protocol;
 
@@ -44,6 +46,67 @@ public static class IpV4
         }
 
         return (pkt[ihl + 2] << 8) | pkt[ihl + 3];             // dstPort sits at bytes 2-3 of the transport header
+    }
+
+    /// <summary>The flow an IPv4 TCP/UDP packet belongs to (plan traffic-rules-app-groups): protocol, both addresses as
+    /// big-endian <see cref="uint"/>s (see <see cref="FlowKey"/>) and both ports, read behind the header's real length (IHL —
+    /// options are skipped). Allocation-free: it runs per packet while an app-gateway hook is wired. False for everything
+    /// else — other protocols (ICMP carries no ports), IPv6, an IHL below the minimum, a packet too short for the port fields,
+    /// and a non-first fragment (its transport header rode in the first fragment; what sits at the port offset is payload).</summary>
+    public static bool TryFlow(ReadOnlySpan<byte> pkt, out FlowKey flow)
+    {
+        flow = default;
+        if (pkt.Length < 20 || (pkt[0] >> 4) != 4)
+        {
+            return false; // IPv4 only, same gate as Destination
+        }
+
+        var ihl = ((int)(pkt[0] & 0x0F)) * 4;
+        if (ihl < 20 || pkt.Length < ihl + 4)
+        {
+            return false;      // garbage IHL, or no room for the transport header's port fields
+        }
+
+        if (((pkt[6] & 0x1F) << 8 | pkt[7]) != 0)
+        {
+            return false;  // fragment offset non-zero -> ports not present in this fragment
+        }
+
+        var protocol = pkt[9];
+        if (protocol is not (6 or 17))
+        {
+            return false;              // TCP / UDP only
+        }
+
+        flow = new FlowKey(protocol,
+            BinaryPrimitives.ReadUInt32BigEndian(pkt.Slice(12, 4)), (pkt[ihl] << 8) | pkt[ihl + 1],      // srcPort: bytes 0-1 of the transport header
+            BinaryPrimitives.ReadUInt32BigEndian(pkt.Slice(16, 4)), (pkt[ihl + 2] << 8) | pkt[ihl + 3]); // dstPort: bytes 2-3
+        return true;
+    }
+
+    /// <summary>The reassembly key of an IPv4 FRAGMENT (plan traffic-rules-app-groups): source, destination, protocol and IP
+    /// identification (<see cref="FragmentKey"/>), plus whether this is the datagram's first fragment (offset 0 — the one that carries
+    /// the transport header). False for an unfragmented packet (MF clear, offset 0), IPv6 and a malformed header. Allocation-free.</summary>
+    internal static bool TryFragment(ReadOnlySpan<byte> pkt, out FragmentKey key, out bool first)
+    {
+        key = default;
+        first = false;
+        if (pkt.Length < 20 || (pkt[0] >> 4) != 4 || (pkt[0] & 0x0F) < 5)
+        {
+            return false; // IPv4 with a sane IHL only, same gate as Destination
+        }
+
+        var moreFragments = (pkt[6] & 0x20) != 0;
+        var offset = ((pkt[6] & 0x1F) << 8) | pkt[7];
+        if (!moreFragments && offset == 0)
+        {
+            return false; // a whole datagram
+        }
+
+        key = new FragmentKey(BinaryPrimitives.ReadUInt32BigEndian(pkt.Slice(12, 4)), BinaryPrimitives.ReadUInt32BigEndian(pkt.Slice(16, 4)),
+            pkt[9], BinaryPrimitives.ReadUInt16BigEndian(pkt.Slice(4, 2)));
+        first = offset == 0;
+        return true;
     }
 
     /// <summary>True when this is an unfragmented IPv4/UDP datagram with destination port 53 — the shape of every DNS

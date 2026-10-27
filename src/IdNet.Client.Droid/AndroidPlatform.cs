@@ -22,14 +22,17 @@
 //                          dies right after attach exits, and WatchForTunnelDeath arms the bounded loop).
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using Android.App;
 using Android.Net;
 using Android.OS;
+using IdNet.Client.App;
 using IdNet.Client.Platform;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Dns;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
+using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 using OperationCanceledException = System.OperationCanceledException;
 using Uri = System.Uri;
@@ -38,10 +41,12 @@ namespace IdNet.Client.Droid;
 
 /// <summary>The Android OS layer of <see cref="Engine"/>: everything kernel-shaped goes through one
 /// <c>VpnService.Builder.Establish()</c> per interface generation, wrapped in <see cref="DeferredTun"/> +
-/// <see cref="TunSelfTest"/>, with sockets exempted via <c>VpnService.Protect</c>.</summary>
-public sealed class AndroidPlatform : IClientPlatform
+/// <see cref="TunSelfTest"/>, with sockets exempted via <c>VpnService.Protect</c>. On Android 10+ also the per-flow app gateway
+/// (<see cref="IAppFlowGateways"/>, plan traffic-rules-app-groups): which app group's exit node a new flow's app is pinned to.</summary>
+public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
 {
     private readonly object _gate = new();
+    private readonly AppFlowGatewayResolver? _flowGateways; // plan traffic-rules-app-groups step 6.4: Android 10+ only (the owner lookup is API 29) — null = no flow has an app opinion
     private VpnService? _service;               // the LIVE foreground-service instance while the tunnel lives (late-attached: activities may init the app long before any service exists)
 
     private ConnectParams? _announced;      // the session shape announced before CreateTun — what Establish bakes
@@ -56,8 +61,16 @@ public sealed class AndroidPlatform : IClientPlatform
     private CancellationTokenSource? _selfTestCts;
 
     /// <summary>A platform built without a service is fully usable until a connect actually reaches Establish —
-    /// AppHost constructs it at first activity start; IdNetVpnService.Attach()es before every RequestConnect.</summary>
-    public AndroidPlatform(VpnService? service = null) => _service = service;
+    /// AppHost constructs it at first activity start; IdNetVpnService.Attach()es before every RequestConnect. On Android 10+ it also
+    /// builds the per-flow app gateway resolver (<see cref="GatewayFor"/>, plan traffic-rules-app-groups step 6.4).</summary>
+    public AndroidPlatform(VpnService? service = null)
+    {
+        _service = service;
+        if (OperatingSystem.IsAndroidVersionAtLeast(29))
+        {
+            _flowGateways = new AppFlowGatewayResolver(FlowOwnerUid, PackagesForUid, () => AppRoutesProvider?.Invoke() ?? AppRoutes.Empty);
+        }
+    }
 
     /// <summary>Binds the currently running foreground service (its Protect + Builder back every OS touch).</summary>
     public void Attach(VpnService service) { lock (_gate) _service = service ?? throw new ArgumentNullException(nameof(service)); }
@@ -66,16 +79,17 @@ public sealed class AndroidPlatform : IClientPlatform
     public void Detach(VpnService service) { lock (_gate) if (ReferenceEquals(_service, service)) _service = null; }
 
 
-    /// <summary>The per-app VPN allowlist source, read FRESH at every Establish so a mid-session edit lands on the next connect even
-    /// when no service start interleaves it (auto-reconnect). The host wires this to the shared routing.json slot
-    /// (<c>RoutingSettings.AllowedApps</c>, plan android-web-ui-parity task 09); null or empty = unrestricted. Baked via
-    /// <c>AddAllowedApplication</c>: only these apps' traffic enters the tunnel.</summary>
-    public Func<IReadOnlyList<string>?>? AllowedPackagesProvider { get; set; }
+    /// <summary>The session's VPN membership (plan traffic-rules-app-groups, <c>AppVpnMembership.For</c> over the routing.json app
+    /// groups), read FRESH at every Establish so a mid-session edit lands on the next connect even when no service start interleaves
+    /// it (auto-reconnect). EITHER <c>Allowed</c> — only these packages' traffic enters the tunnel (<c>AddAllowedApplication</c>, a
+    /// per-app VPN) — OR <c>Disallowed</c> — every app but these "this device" packages (<c>AddDisallowedApplication</c>); the builder
+    /// refuses a mix. Both null (or no provider) = unrestricted.</summary>
+    public Func<(IReadOnlyList<string>? Allowed, IReadOnlyList<string>? Disallowed)>? VpnMembershipProvider { get; set; }
 
-    private IReadOnlyList<string>? AllowedPackagesNow()
+    private (IReadOnlyList<string>? Allowed, IReadOnlyList<string>? Disallowed) VpnMembershipNow()
     {
-        try { return AllowedPackagesProvider?.Invoke(); }
-        catch (Exception ex) { AppLog.Warn($"app allowlist unreadable ({ex.GetType().Name}: {ex.Message}) — treating as unrestricted"); return null; }
+        try { return VpnMembershipProvider?.Invoke() ?? default; }
+        catch (Exception ex) { AppLog.Warn($"app groups unreadable ({ex.GetType().Name}: {ex.Message}) — treating the VPN as unrestricted"); return default; }
     }
 
     /// <summary>Where the direct-doh resolver gets its mesh directory. The responder answers ON THIS platform's fd but
@@ -89,6 +103,10 @@ public sealed class AndroidPlatform : IClientPlatform
 
     public string? LocalExitUnsupported => "VpnService bakes routes at Establish time — Android has no per-destination route management without root";
 
+    /// <summary>Plan traffic-rules-app-groups: a group's own exit node needs the flow-owner lookup
+    /// (<c>ConnectivityManager.GetConnectionOwnerUid</c>, API 29) — Android 8–9 keep app groups without a node choice.</summary>
+    public string? AppExitNodesUnsupported => Build.VERSION.SdkInt >= BuildVersionCodes.Q ? null : "choosing an exit node per app needs Android 10 or newer";
+
     // ---- session announcement + socket protection -------------------------------------------------------------
 
     public void AnnounceConnect(ConnectParams p) { lock (_gate) _announced = p; }
@@ -101,6 +119,47 @@ public sealed class AndroidPlatform : IClientPlatform
         if (svc is null) return false; // no live service instance to ask — a session that reached this was established through one anyway
         try { return svc.Protect((int)s.Handle); } catch { return false; } // same posture as the pre-Engine service's lambda
     }
+
+    // ---- per-app exit nodes (plan traffic-rules-app-groups step 6.4) ------------------------------------------------
+
+    /// <summary>The live session's app routes (<c>DesktopApp.SessionAppRoutes()</c>), set by AppHost and read by the owner lookup on
+    /// every NEW flow — so a group's node change reaches new flows at once while open ones keep theirs. Null = no app routed.</summary>
+    public Func<AppRoutes>? AppRoutesProvider { get; set; }
+
+    /// <summary>The exit node a tunnelled flow's app is pinned to. Android 10+ asks the system which app owns a NEW flow
+    /// (<see cref="AppFlowGatewayResolver"/> holds all the logic and the per-flow cache); Android 8–9 have no owner lookup, so this
+    /// answers null at once there (<see cref="AppExitNodesUnsupported"/> says why) and the usual exit pick decides.</summary>
+    public string? GatewayFor(FlowKey flow) => _flowGateways?.GatewayFor(flow);
+
+    /// <summary>The uid owning the socket of <paramref name="flow"/>: <c>ConnectivityManager.getConnectionOwnerUid</c>, which answers the
+    /// active VPN app for connections on its own interface — local = the TUN packet's source (this session's VPN address), remote = its
+    /// destination. Null when the system knows no owner (<c>Process.INVALID_UID</c>); a refusal throws and the resolver logs it.
+    /// JNI hygiene (the open SIGABRT bug, plans/bugs/android-webview-interceptor-jni-sigabrt.md): the four Java objects built here are
+    /// ours and are disposed before returning; the ConnectivityManager is a system service the context caches, whose managed peer other
+    /// code may share (IdNetVpnService keeps one) — disposing it would pull the reference from under them — so it is fetched per call
+    /// and neither disposed nor stored. Nothing here keeps a Java reference past the call.</summary>
+    [SupportedOSPlatform("android29.0")]
+    private static int? FlowOwnerUid(FlowKey flow)
+    {
+        var cm = (ConnectivityManager?)global::Android.App.Application.Context.GetSystemService(global::Android.Content.Context.ConnectivityService)
+            ?? throw new InvalidOperationException("no ConnectivityManager");
+        using var localIp = Java.Net.InetAddress.GetByAddress(LanCidr.FromUInt32(flow.SrcIp).GetAddressBytes()); // raw bytes: never a name lookup
+        using var remoteIp = Java.Net.InetAddress.GetByAddress(LanCidr.FromUInt32(flow.DstIp).GetAddressBytes());
+        using var local = new Java.Net.InetSocketAddress(localIp, flow.SrcPort);
+        using var remote = new Java.Net.InetSocketAddress(remoteIp, flow.DstPort);
+        var protocol = flow.Protocol == AppFlowGatewayResolver.IpProtoTcp
+            ? global::Android.Systems.OsConstants.IpprotoTcp
+            : global::Android.Systems.OsConstants.IpprotoUdp; // the resolver hands over TCP / UDP flows only
+        var uid = cm.GetConnectionOwnerUid(protocol, local, remote);
+        return uid == global::Android.OS.Process.InvalidUid ? null : uid;
+    }
+
+    /// <summary>The packages sharing <paramref name="uid"/>: <c>PackageManager.getPackagesForUid</c> (null → none; launcher apps — the
+    /// ones the app picker offers — are visible through the manifest's launcher query). Same JNI posture: the app's PackageManager peer
+    /// may be shared, so it is fetched per call and neither disposed nor stored; the binding copies the returned Java array into managed
+    /// strings.</summary>
+    private static IReadOnlyList<string> PackagesForUid(int uid) =>
+        global::Android.App.Application.Context.PackageManager?.GetPackagesForUid(uid) ?? [];
 
     // ---- TUN lifecycle ------------------------------------------------------------------------------------------
 
@@ -204,12 +263,35 @@ public sealed class AndroidPlatform : IClientPlatform
                 pinnedProviderName: host, pinnedProviderIps: pinnedIps, m => AppLog.Debug($"[dns] {m}"), carrierAddress: carrier);
         }
 
-        var allowedApps = AllowedPackagesNow(); // fresh per establish — routing.json edits land without needing a service restart
+        var (allowedApps, disallowedApps) = VpnMembershipNow(); // fresh per establish — routing.json edits land without needing a service restart
         if (allowedApps is { Count: > 0 })
         {
             foreach (var pkg in allowedApps)
                 try { builder.AddAllowedApplication(pkg); } catch (Exception ex) { AppLog.Warn($"skipping app {pkg}: {ex.Message}"); }
             AppLog.Info($"app allowlist baked: only these {allowedApps.Count} apps enter the tunnel ({string.Join(", ", allowedApps)}) — everything else keeps direct egress");
+        }
+        else if (disallowedApps is { Count: > 0 }) // never both: the builder throws on a mix of allowed and disallowed apps
+        {
+            // Plan traffic-rules-app-groups: "this device" apps leave outside the VPN. idnet itself always stays inside — the
+            // tunnel self-test and the on-fd resolver must keep seeing its own traffic.
+            var ownPackage = service.PackageName;
+            var excluded = new List<string>();
+            foreach (var pkg in disallowedApps)
+            {
+                if (pkg == ownPackage)
+                {
+                    AppLog.Warn($"skipping app {pkg}: idnet itself always stays inside the VPN");
+                    continue;
+                }
+
+                try { builder.AddDisallowedApplication(pkg); excluded.Add(pkg); }
+                catch (Exception ex) { AppLog.Warn($"skipping app {pkg}: {ex.Message}"); }
+            }
+
+            if (excluded.Count > 0)
+            {
+                AppLog.Info($"app groups baked: these {excluded.Count} \"this device\" apps keep direct egress ({string.Join(", ", excluded)}) — every other app enters the tunnel");
+            }
         }
 
         var swTun = System.Diagnostics.Stopwatch.StartNew();
@@ -320,7 +402,7 @@ public sealed class AndroidPlatform : IClientPlatform
     private void RestartSelfTestLocked()
     {
         StopSelfTest();
-        if (AllowedPackagesNow() is { Count: > 0 }) return; // with an app allowlist the kernel does not divert our own probe's reply into the tunnel — it could never answer (service lesson)
+        if (VpnMembershipNow().Allowed is { Count: > 0 }) return; // with an app allowlist the kernel does not divert our own probe's reply into the tunnel — it could never answer (service lesson); a "this device" deny list never holds idnet itself, so the probe keeps working there
         var cts = new CancellationTokenSource();
         _selfTestCts = cts;
         _ = Task.Run(async () =>

@@ -62,12 +62,18 @@ public sealed class MeshNode : IAsyncDisposable
     /// production behaviour stays byte-identical.</param>
     /// <param name="Stealth">Anti-DPI sealing of control TCP frames and UDP datagrams. Defaults to TRUE: always true for real
     /// clients since plan control-channel-stealth-always-on; false only for the embedded exit's loopback link and mixed-mode tests.</param>
+    /// <param name="FlowGatewayFor">Optional per-flow app gateway (plan traffic-rules-app-groups): the host's answer to "which exit
+    /// node is THIS flow's app pinned to" — a node id, or null for no opinion. Consulted FIRST in the pick — above
+    /// <see cref="RuleGatewaysFor"/> and the runtime preference — for non-DNS IPv4 TCP/UDP packets of a full tunnel only; an
+    /// offline / unknown id, or a destination inside a live advertised LAN subnet, leaves the unchanged order in charge. Runs on
+    /// the packet path: it must be cheap. Null (the server's embedded exit node, exit-node sessions, Mesh only, hosts without app
+    /// identity) = one null check per packet, nothing parsed.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = true,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
         string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null,
         Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
-        TimeSpan? PingInterval = null)
+        TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null)
     {
         /// <summary>Test seam: which path <see cref="SendFrameAsync"/> took for each non-Data frame (handshakes, pings…) — the
         /// structured replacement for the per-frame route diag lines, which are no longer logged. Null in production.</summary>
@@ -127,6 +133,13 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>Test hook — frames this node sent over its TCP data-link.</summary>
     internal long LinkFramesSent => _stats.LinkFramesSent;
+
+    /// <summary>The first fragments the flow hook routed, remembered for their datagram's later fragments (plan traffic-rules-app-groups);
+    /// null without a hook — such a node never allocates it.</summary>
+    private readonly FragmentAffinity? _fragmentAffinity;
+
+    /// <summary>Test hook — datagrams the fragment affinity remembers right now; null when the node has no flow hook (no table at all).</summary>
+    internal int? FragmentAffinityCount => _fragmentAffinity?.Count;
 
     private TcpClient? _control;  // control-plane TCP connection (owned here so Dispose closes it -> server sees us leave)
     private Stream? _controlStream;                        // current control stream, swapped by the supervisor on reconnect
@@ -404,6 +417,7 @@ public sealed class MeshNode : IAsyncDisposable
         RegisteredName = string.IsNullOrWhiteSpace(opt.Name) ? System.Net.Dns.GetHostName() : opt.Name!.Trim(); // the hostname we register under — also what our own local zone answers for us (plan resolver-self-name-nxdomain)
         _dnsServers = opt.DnsServers;
         _preferredGatewayNodeId = opt.PreferredGatewayNodeId;
+        _fragmentAffinity = opt.FlowGatewayFor is null ? null : new FragmentAffinity(); // plan traffic-rules-app-groups: only a hooked node can route a fragment by app
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         if (opt.PingInterval is { } pi) { _pingInterval = pi; } // test knob (same pattern as KeepaliveInterval) — tests force heartbeats quickly; production keeps the 15 s default
         NodeIdHex = Identity.Display(kp.Id);
@@ -689,7 +703,12 @@ public sealed class MeshNode : IAsyncDisposable
         }
         else if (_opt.FullTunnel || isDns)
         {
-            peer = PickExitPeer(ip); // the policy's rule for this destination (plan exit-node-domain-rules), when one exists
+            // Plan traffic-rules-app-groups: a full-tunnel (non-DNS) TCP/UDP packet hands its flow to the pick so the host can name
+            // the exit node its app is pinned to, and the fragments of a datagram whose first fragment it routed follow that one — only
+            // while a hook is wired; without one this is a single null check, nothing parsed.
+            peer = _opt.FlowGatewayFor is not null && !isDns
+                ? PickFlowExitPeer(span, ip)
+                : PickExitPeer(ip); // the policy's rule for this destination (plan exit-node-domain-rules), when one exists
             if (peer is null)
             {
                 if (IpV4.IsOverlaySpace(ip))
@@ -751,15 +770,24 @@ public sealed class MeshNode : IAsyncDisposable
         _exitTraffic[peer.NodeIdHex] = t with { RxBytes = t.RxBytes + bytes };
     }
 
-    /// <summary>Pick the exit peer for internet-bound traffic: first advertised gateway among the destination's matching
-    /// rules (<see cref="Options.RuleGatewaysFor"/>, plan rules-override-gateway-pick — explicit user intent outranks everything) →
+    /// <summary>Pick the exit peer for internet-bound traffic: the exit node the flow's app is pinned to (<see cref="Options.FlowGatewayFor"/>,
+    /// plan traffic-rules-app-groups — only with a <paramref name="flow"/>, only while that node advertises, and never for a
+    /// destination inside a live advertised LAN subnet) → first advertised gateway among the destination's matching
+    /// rules (<see cref="Options.RuleGatewaysFor"/>, plan rules-override-gateway-pick — explicit user intent outranks the selection) →
     /// the advertiser of a LAN subnet containing the destination (plan exit-node-lan-access, longest prefix wins — it is the only gateway that can reach that address) →
     /// preferred gateway (if set and still advertising) → first policy candidate that is currently an advertised exit node (<see cref="Options.GatewayCandidatesFor"/>, plan
     /// exit-node-domain-rules — null when no destination IP is known, e.g. the "which gateway is active" state read) →
     /// anchored gateway → first available → null. The preferred gateway is set via <see cref="SetPreferredGateway"/> or
-    /// <see cref="Options.PreferredGatewayNodeId"/>.</summary>
-    private Peer? PickExitPeer(IPAddress? destinationIp = null)
+    /// <see cref="Options.PreferredGatewayNodeId"/>. Without a flow (no hook, DNS, non-TCP/UDP, the state read) the first step
+    /// is skipped and the order below is exactly the pre-app-groups one.</summary>
+    private Peer? PickExitPeer(IPAddress? destinationIp = null, FlowKey? flow = null)
     {
+        // Plan traffic-rules-app-groups: the app's own exit node outranks the rules and the selection below.
+        if (flow is { } f && AppFlowPeer(f) is { } app)
+        {
+            return app;
+        }
+
         // A matched rule beats the selection; its dead (or "local" sentinel) gateway falls through to the next rule, then to the subnet check below.
         if (destinationIp is not null && _opt.RuleGatewaysFor is { } ruleGateways)
         {
@@ -813,6 +841,63 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         return null;
+    }
+
+    /// <summary>The first step of <see cref="PickExitPeer"/> on its own (plan traffic-rules-app-groups): the advertised exit node the
+    /// flow's app is pinned to (<see cref="Options.FlowGatewayFor"/>), or null for no opinion. A destination a live advertised LAN subnet
+    /// claims stays with the unchanged order (only its advertiser can reach it — the host is not even asked); an offline / unknown /
+    /// non-node ("local") answer is no opinion too.</summary>
+    private Peer? AppFlowPeer(FlowKey f) =>
+        _opt.FlowGatewayFor is { } flowGateway && !InAdvertisedSubnet(f.DstIp) && flowGateway(f) is { } id && TryGetAdvertisedGateway(id, out var app)
+            ? app
+            : null;
+
+    /// <summary>The pick for a full tunnel's non-DNS packet while a flow hook is wired (plan traffic-rules-app-groups). A whole
+    /// TCP/UDP datagram takes <see cref="PickExitPeer"/> with its flow, the app step first. A FIRST fragment carries the ports too, but
+    /// the fragments after it do not: when the hook routes the first one, its node is remembered under the datagram's reassembly key
+    /// (<see cref="FragmentAffinity"/>) and a later fragment follows it while that node still advertises — otherwise the datagram would
+    /// leave through two exits and be lost. Everything else (other protocols, a fragment the hook did not route) takes the unchanged
+    /// order.</summary>
+    private Peer? PickFlowExitPeer(ReadOnlySpan<byte> pkt, IPAddress ip)
+    {
+        if (IpV4.TryFlow(pkt, out var flow))
+        {
+            if (!IpV4.TryFragment(pkt, out var key, out _))
+            {
+                return PickExitPeer(ip, flow); // a whole datagram
+            }
+
+            if (AppFlowPeer(flow) is { } app)
+            {
+                _fragmentAffinity?.Remember(key, app.NodeIdHex, Environment.TickCount64);
+                return app;
+            }
+
+            return PickExitPeer(ip); // a first fragment without an app opinion: what PickExitPeer(ip, flow) answers, without asking the host twice
+        }
+
+        return IpV4.TryFragment(pkt, out var tail, out var first) && !first
+            && _fragmentAffinity?.Lookup(tail, Environment.TickCount64) is { } nodeId && TryGetAdvertisedGateway(nodeId, out var pinned)
+            ? pinned
+            : PickExitPeer(ip);
+    }
+
+    /// <summary>True when a CURRENTLY advertised gateway's LAN subnet contains the destination — exactly when the advertised-subnet
+    /// step of <see cref="PickExitPeer"/> answers, so an app gateway must not pre-empt it (plan traffic-rules-app-groups). Takes the
+    /// flow's raw big-endian address (<see cref="FlowKey"/>, the form <see cref="LanCidr.Contains"/> matches) and walks one snapshot
+    /// with an index loop: no allocation on the packet path.</summary>
+    private bool InAdvertisedSubnet(uint destination)
+    {
+        var routes = _subnetRoutes; // one volatile read — the walk sees a single snapshot
+        for (var i = 0; i < routes.Count; i++)
+        {
+            if (LanCidr.Contains(routes[i].Cidr, destination) && TryGetAdvertisedGateway(routes[i].NodeIdHex, out _))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>True when the node is a CURRENTLY advertised exit gateway — directory membership plus the live flag, so a

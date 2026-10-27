@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using IdNet.Client;
+using IdNet.Client.App;
 using IdNet.Client.Storage;
 using IdNet.Core.Crypto;
 using IdNet.Core.Dns;
@@ -128,8 +129,11 @@ public sealed class Engine
         /// port-forwarding) — unsubscribed by the same reference on teardown, like SubnetRoutesHandler/UpdateHandler.</summary>
         public Action? ForwardsChangedHandler;
 
-        /// <summary>What the platform needs to install or remove this session's routing.</summary>
-        public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets);
+        /// <summary>What the platform needs to install or remove this session's routing — with a live reader of the directory's
+        /// advertised LANs (plan traffic-rules-app-groups: Linux app mode follows them in either base).</summary>
+        public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets, AdvertisedSubnets: AdvertisedSubnets);
+
+        private IReadOnlyList<string> AdvertisedSubnets() => [.. Node.AdvertisedSubnetRoutes.Select(r => r.Cidr)];
     }
 
     /// <summary>What the session's loopback resolver is built as: zone-only (foreign names REFUSED) or DoH
@@ -345,6 +349,13 @@ public sealed class Engine
     /// <summary>Test seam (plan route-mode-selector): whether the live session handed the per-domain rule hooks
     /// (<c>GatewayCandidatesFor</c> / <c>RuleGatewaysFor</c>) to its MeshNode — every full-tunnel session does (plan full-tunnel-app-domain-rules).</summary>
     internal bool RuleHooksWired => _session?.RuleHooks ?? false;
+
+    /// <summary>The per-flow app-gateway hook a session hands to its MeshNode (plan traffic-rules-app-groups): the platform's
+    /// <see cref="IAppFlowGateways.GatewayFor"/>, only for a rule-applying session (<see cref="ConnectParams.RulesApply"/> — every
+    /// full-tunnel one) on a host that can tell a flow's app. Null otherwise — mesh-only and exit-node sessions and hosts without
+    /// app identity keep the unchanged pick order at the cost of one null check per packet.</summary>
+    internal static Func<FlowKey, string?>? FlowGatewayHookFor(ConnectParams p, IClientPlatform platform) =>
+        p.RulesApply && platform is IAppFlowGateways g ? g.GatewayFor : null;
 
     /// <summary>The data-plane transport actually in use by the live session ("udp" | "tcp", plan tcp-data-transport);
     /// null while idle. Differs from <see cref="RequestedTransport"/> exactly when TCP fell back to UDP.</summary>
@@ -676,6 +687,8 @@ public sealed class Engine
             Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = p.RulesApply && ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
             // Plan rules-override-gateway-pick: matched rules outrank the Connection-page selection — consulted before it, per destination.
             Func<IPAddress?, IReadOnlyList<string>>? ruleGatewaysFor = p.RulesApply && ExitRouting is { } rulePolicy ? ip => ip is null ? [] : rulePolicy.MatchingRuleGateways(domains.DomainsFor(ip)) : null;
+            // Plan traffic-rules-app-groups: an app group's own exit node outranks the matched rules — asked per flow, before them.
+            var flowGatewayFor = FlowGatewayHookFor(p, _platform);
             // No DnsServers: the session's local resolver handles mesh names + foreign lookups per the chosen mode
             // (plan dns-two-mode-unification).
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
@@ -691,7 +704,8 @@ public sealed class Engine
                 ProtectSocket: _platform.SocketProtector, // Android: VpnService.protect keeps idnet's own sockets out of its VPN route; null everywhere else (identical to the pre-platform-hook behavior)
                 GatewayCandidatesFor: candidatesFor, // per-domain exit routing; null = no opinion
                 RuleGatewaysFor: ruleGatewaysFor, // matched rules beat the selection; null = legacy pick order
-                Transport: p.Transport)); // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
+                Transport: p.Transport, // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
+                FlowGatewayFor: flowGatewayFor)); // the flow's app gateway beats the rules; null = no app identity on this host / not a rule-applying session
             // One handler instance, kept on the session: events must be unsubscribed with the
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
             Action subnetRoutesHandler = () => OnAdvertisedSubnetsChanged(node); // plan exit-node-lan-access: the directory's advertised LANs moved — re-apply local-exit rules off the control thread
@@ -829,7 +843,7 @@ public sealed class Engine
         LinkRestored?.Invoke(d);
     }
 
-    /// <summary>Advertised LAN subnets changed in the directory (plan exit-node-lan-access) — a gateway joined/left/was demoted or its list moved: re-apply the local-exit router on a worker thread so into-tunnel subnet rules track it. No-op when this session has no router (TUN-default-only platforms).</summary>
+    /// <summary>Advertised LAN subnets changed in the directory (plan exit-node-lan-access) — a gateway joined/left/was demoted or its list moved: re-apply the local-exit router on a worker thread so into-tunnel subnet rules track it, and (plan traffic-rules-app-groups) tell the platform of a rule-applying session, whose own subnet-following rules (Linux app mode) live in either base. No-op when this session has neither.</summary>
     private void OnAdvertisedSubnetsChanged(MeshNode node)
     {
         Session? s;
@@ -843,12 +857,25 @@ public sealed class Engine
             return; // the node no longer owns a session — same guard as the DNS policy handler
         }
 
-        if (s.LocalExit is not { } le)
+        var le = s.LocalExit;
+        var platformFollows = s.Params.RulesApply;
+        if (le is null && !platformFollows)
         {
             return;
         }
 
-        _ = Task.Run(() => { try { le.Apply(); FireStateChanged(); /* plan local-exit-node: LAN destinations may now follow a different gateway — push a fresh frame once applied */ } catch (Exception e) { AppLog.Warn($"local-exit: could not re-apply after an advertised-subnet change: {e.Message} — the next observation retry will pick it up"); } });
+        _ = Task.Run(() =>
+        {
+            if (platformFollows)
+            {
+                try { _platform.AdvertisedSubnetsChanged(); } catch (Exception e) { AppLog.Warn($"app groups: could not follow an advertised-subnet change: {e.Message} — the next change retries"); } // best effort by contract — belt and braces
+            }
+
+            if (le is not null)
+            {
+                try { le.Apply(); FireStateChanged(); /* plan local-exit-node: LAN destinations may now follow a different gateway — push a fresh frame once applied */ } catch (Exception e) { AppLog.Warn($"local-exit: could not re-apply after an advertised-subnet change: {e.Message} — the next observation retry will pick it up"); }
+            }
+        });
     }
 
     /// <summary>The registration's artifact announcement changed on this node (plan client-auto-update): forward it to the host app. No-op when the node no longer owns a session.</summary>

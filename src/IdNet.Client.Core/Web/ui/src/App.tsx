@@ -29,6 +29,7 @@ import { isNativeMode, openEventStream } from "./transport";
 import { StoreContext, TOKEN_KEY, createStore, initStore, logsSubFromHash, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
 import type {
   AccessRule,
+  AppGroupDraft,
   CapturedDomain,
   ExitRule,
   PageName,
@@ -38,8 +39,23 @@ import type {
   RoutingResponse,
   StateFrame,
   StatsFrame,
+  WireAppGroup,
+  WireExitRule,
 } from "./types";
-import { ALL_NODES, LOCAL_EXIT, canonicalizeExitRules, capturedFamilies, isExitDirty, nextUid, parseRouteMode, peerDefaultAction, wireExitNodes } from "./utils";
+import {
+  ALL_NODES,
+  LOCAL_EXIT,
+  canonicalizeExitRules,
+  capturedFamilies,
+  isAppGroupsDirty,
+  isTrafficDirty,
+  nextUid,
+  parseRouteMode,
+  peerDefaultAction,
+  trafficSavedMessage,
+  wireAppGroups,
+  wireExitNodes,
+} from "./utils";
 
 const NAV: { page: PageName; label: string }[] = [
   { page: "connection", label: "Connection" },
@@ -59,7 +75,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, logsSub: x.logsSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, exitDirty: isExitDirty(x) }), // exitDirty: a memoized boolean — flips, not every edit, re-render the shell
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, logsSub: x.logsSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, trafficDirty: isTrafficDirty(x) }), // trafficDirty: a memoized boolean — flips, not every edit, re-render the shell
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments (stays null in native mode → no header is ever sent)
@@ -98,6 +114,9 @@ export default function App() {
       const groups = ((data.exitNodes && data.exitNodes.groups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway })); // [] on pre-groups files — the store omits an empty key
       const rules = ((data.exitNodes && data.exitNodes.rules) || []).map((r) => ({ ...r, uid: nextUid() })); // a client-only row key — stripped again on save
       const canon = canonicalizeExitRules(rules, groups); // display order == match priority; dangling refs from a hand edit become ungrouped rows
+      // plan traffic-rules-app-groups: the app groups are the app part's truth (the old flat list's GET mirror is ignored); [] when none,
+      // a missing key (an older backend) reads as none; gateway "" = not chosen (a migrated group follows the Connection page target)
+      const appGroups: AppGroupDraft[] = ((data.exitNodes && data.exitNodes.appGroups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway || "", apps: [...(g.apps || [])] }));
       d({
         type: "routing-settings",
         settings: {
@@ -108,10 +127,10 @@ export default function App() {
           dohProvider: data.dohProvider || "cloudflare",
           routeMode: parseRouteMode(data), // plan route-mode-selector: the stored/inferred mode; a backend without it falls back to fullTunnel (false = mesh)
           transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: missing key / unknown value reads as udp, like routing.json itself
-          allowedApps: data.allowedApps || [], // plan android-web-ui-parity task 09: omitted key (desktop, unrestricted) reads as no restriction
           exitDefault: (data.exitNodes && data.exitNodes.default) || "",
           exitGroups: canon.groups,
           exitRules: canon.rules,
+          appGroups,
         },
       });
     } catch {
@@ -194,25 +213,36 @@ export default function App() {
     [api, toast],
   );
 
-  // The ONE save path for the rules table (PUT /api/routing, hot-applied without reconnect). "add selected to rules"
-  // (the capture section) appends rows into the same editor and calls this, so there is no second save endpoint.
-  // dispatch is synchronous, so rows the caller just appended are already in getState() — no hand-off needed.
-  const saveExitNodes = useCallback(
+  // The ONE save path of the Traffic rules sub-tab (plan traffic-rules-app-groups: its single Save bar — domain groups, rules and app
+  // groups in ONE PUT /api/routing, validated atomically server-side: a 400 caused by any part writes nothing). "add selected to rules"
+  // (the capture section) appends rows into the same editor and calls this, so there is no second save endpoint — and it saves pending
+  // app edits with them. exitNodes.appGroups rides along ONLY when the app part is dirty, so a rules-only save never re-validates app
+  // groups the user did not touch. dispatch is synchronous, so rows the caller just appended are already in getState() — no hand-off needed.
+  const saveTrafficRules = useCallback(
     async (): Promise<boolean> => {
       const st = getState();
       const { groups, rules } = wireExitNodes(st.exitRules, st.exitGroups); // an explicit wire shape in table order — the client-only uid is never sent
+      const appsDirty = isAppGroupsDirty(st);
+      // A host that picks a node per app refuses an app group without a gateway (the server's 400) — say so before sending anything.
+      const unchosen = appsDirty && st.st.platform?.appExitNodes === true ? st.appGroups.find((g) => !g.gateway) : undefined;
+      if (unchosen) {
+        toast(`app group “${unchosen.name.trim()}” needs an exit node or this device — pick one in its row, then save`, true);
+        return false;
+      }
+      const exitNodes: { groups: { name: string; gateway: string }[]; rules: WireExitRule[]; appGroups?: WireAppGroup[] } = { groups, rules };
+      if (appsDirty) exitNodes.appGroups = wireAppGroups(st.appGroups);
       try {
         // Plan route-mode-selector: no `default` (absent = kept) and no master switch — the unmatched-traffic target is written by
-        // the Connection page's picker in Domain routing only, so a Full/App-split pick can never leak into it through this save.
+        // the Connection page's picker only, so nothing on this tab can leak into it through this save.
         await api("/api/routing", {
           method: "PUT",
-          body: JSON.stringify({ exitNodes: { groups, rules } }),
+          body: JSON.stringify({ exitNodes }),
         });
-        toast("exit-node routing saved — applies to the live session without reconnect");
-        await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids
+        toast(trafficSavedMessage({ platform: st.st.platform, exitDefault: st.exitDefault, savedAppGroups: st.exitSaved.appGroups, sentAppGroups: exitNodes.appGroups ?? null }));
+        await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids (and the snapshot becomes the server truth)
         return true;
       } catch (e) {
-        toast((e as Error).message, true);
+        toast((e as Error).message, true); // the drafts stay as they are — nothing was written
         return false;
       }
     },
@@ -257,7 +287,7 @@ export default function App() {
       }
 
       d({ type: "add-rules", rules: toAdd }); // the rows are now in the EXISTING editor…
-      const ok = await saveExitNodes(); // …and saved through its ONE path (hot-applied without reconnect)
+      const ok = await saveTrafficRules(); // …and saved through its ONE path (hot-applied without reconnect) — pending app-group edits ride along
       if (!ok) return; // keep the selection for a retry — nothing was persisted
 
       // they are rules now: uncheck on the next render — the family AND every member it covers
@@ -271,7 +301,7 @@ export default function App() {
       d({ type: "capture-uncheck", domains: doms, familyKeys: famKeys });
       toast(`added ${added} rule(s)${skipped ? `, skipped ${skipped} already covered` : ""}`);
     },
-    [d, getState, saveExitNodes, toast],
+    [d, getState, saveTrafficRules, toast],
   );
 
   // The per-peer quick toggle keeps exactly one all-ports rule for the node: flip it in place, or normalize a
@@ -417,7 +447,11 @@ export default function App() {
     // A "?…" tail is the console's committed query on this exact view — leave such a hash alone (never strip a live
     // search); every other mismatch writes the canonical form.
     if (location.hash === h || location.hash.split("?")[0] === h) return;
-    if (pageFromHash(location.hash)) location.hash = h;
+    // Another spelling of THIS view (a retired "#/routing/apps" bookmark — plan traffic-rules-app-groups —, an explicit
+    // "#/routing/rules") is rewritten in place: a push would leave a dead Back step landing on the same view.
+    const parsed = pageFromHash(location.hash);
+    const sameView = parsed !== null && pageHash(parsed, routingSubFromHash(location.hash), logsSubFromHash(location.hash)) === h;
+    if (parsed && !sameView) location.hash = h;
     else history.replaceState(null, "", location.pathname + location.search + h);
   }, [s.page, s.routingSub, s.logsSub]);
 
@@ -504,7 +538,7 @@ export default function App() {
       doConnect,
       reconnect,
       selectGateway,
-      saveExitNodes,
+      saveTrafficRules,
       addSelectedToRules,
       togglePeerAccess,
       copyText,
@@ -523,7 +557,7 @@ export default function App() {
       doConnect,
       reconnect,
       selectGateway,
-      saveExitNodes,
+      saveTrafficRules,
       addSelectedToRules,
       togglePeerAccess,
       copyText,
@@ -544,7 +578,7 @@ export default function App() {
                   items={MENU_ITEMS}
                   current={s.page}
                   onSelect={(p) => d({ type: "page", page: p as PageName })}
-                  dirty={s.exitDirty && s.page !== "routing"} // on Routing itself the editor shows the state; the dot warns from elsewhere
+                  dirty={s.trafficDirty && s.page !== "routing"} // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere
                   footer={
                     <>
                       <span>{version}</span>

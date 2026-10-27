@@ -15,7 +15,7 @@ afterEach(() => {
 
 const PAGES = ["connection", "dns", "routing", "firewall", "statistics", "updates", "diagnostics", "logs"];
 // the tables in scope — each must render at least one body row from the seed below, or the sweep would prove nothing
-const TABLES = ["profiles", "peers", "access-rules", "port-forwards", "drops", "exit-rules", "capture-table"];
+const TABLES = ["profiles", "peers", "access-rules", "port-forwards", "drops", "exit-rules", "app-groups", "capture-table"];
 
 const SEED = {
   "/api/state": {
@@ -23,11 +23,18 @@ const SEED = {
     status: "connected",
     appVersion: "1.0",
     peers: [{ nodeId: "aa11", name: "peer-a", overlayIp: "10.0.0.2", dnsName: "peer-a.mesh", online: true, lanSubnets: ["192.168.1.0/24"] }],
+    platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true }, // plan traffic-rules-app-groups: the app groups table renders only with an app list
   },
+  "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
   "/api/routing": {
     localSubnets: [],
     exitRulesEnabled: true,
-    exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }] },
+    exitNodes: {
+      default: "",
+      groups: [{ name: "G", gateway: "gw1" }],
+      rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }],
+      appGroups: [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }], // plan traffic-rules-app-groups: one group with a member row
+    },
   },
   "/api/access-rules": { rules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }] },
   "/api/port-forwards": { forwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }] },
@@ -110,7 +117,10 @@ async function sweep(check: (root: HTMLElement, where: string) => void): Promise
   for (const page of PAGES) {
     click(root, `[data-page="${page}"]`);
     await settle();
-    if (page === "routing") click(root, "#exit-rules tr.er-group button[aria-expanded]"); // unfold the group so its member rows (and their actions) render
+    if (page === "routing") {
+      click(root, "#exit-rules tr.er-group button[aria-expanded]"); // unfold the group so its member rows (and their actions) render
+      click(root, "#app-groups tr.er-group button[aria-expanded]"); // …and the app group (plan traffic-rules-app-groups)
+    }
     const subs = page === "routing" ? ["rules", "dns", "capture"] : page === "logs" ? ["live", "search"] : [];
     for (const sub of subs) {
       click(root, `[data-${page}-sub="${sub}"]`);
@@ -142,6 +152,8 @@ describe("responsive conventions", () => {
     // the sweep is only meaningful if every in-scope table actually had rows to check (and member rows, not just headers)
     for (const id of TABLES) expect(root.querySelectorAll(`#${id} tbody tr`).length, `#${id} body rows`).toBeGreaterThan(0);
     expect(root.querySelector("#exit-rules tr.er-group")?.classList.contains("rt-section")).toBe(true);
+    expect(root.querySelector("#app-groups tr.er-group")?.classList.contains("rt-section")).toBe(true);
+    expect(root.querySelectorAll("#app-groups tbody tr:not(.er-group)").length, "app-group member rows").toBeGreaterThan(0);
     expect(root.querySelector("#capture-table tr.cap-family")?.classList.contains("rt-section")).toBe(true);
     expect(root.querySelectorAll("#exit-rules tbody tr:not(.er-group)").length, "exit-rule member rows").toBeGreaterThan(0);
     expect(root.querySelectorAll("#capture-table tbody tr.cap-member").length, "capture member rows").toBeGreaterThan(0);

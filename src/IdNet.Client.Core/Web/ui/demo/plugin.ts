@@ -2,15 +2,18 @@
 //
 //   npm run dev:demo                                 → open http://localhost:5173/?token=demo
 //   npm run dev:demo -- --port 5199 --strictPort     (any vite CLI args pass through)
+//   IDNET_UI_DEMO_PLATFORM=android9 npm run dev:demo  (the host to pretend to be — fixtures.ts DEMO_PLATFORMS; default linux)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
 // /api/* from demo/fixtures.ts and streams /api/events: one `state` frame, then `stats` at 1 Hz and a `log` line every 5 s.
 // Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
-// copy that resets on restart. Not emulated: the Android native bridge (/__idnet/*), self-update, the per-app VPN list.
+// copy that resets on restart. The app groups (plan traffic-rules-app-groups) follow RoutingApi: GET /api/apps answers only on a
+// platform with an app list, PUT exitNodes.appGroups replaces (absent keeps) after the same validation, any allowedApps key is a 400.
+// Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, logText, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
-import type { AccessRule, PortForward, Profile, RouteMode, WireExitRule } from "../src/types";
+import type { AccessRule, PortForward, Profile, RouteMode, WireAppGroup, WireExitRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -96,6 +99,29 @@ function routingCheck(s: DemoState, b: Body): Reply {
   return [200, { errors, match: { ruleIndex: hit < 0 ? null : hit, gateway: hit < 0 ? fallback : rules[hit].gateway, candidates: (s.st.gateways ?? []).map((g) => g.nodeId) } }];
 }
 
+// PUT exitNodes.appGroups — RoutingSettings.ValidateAppGroups mirrored with the server's words (names trimmed, non-empty, unique
+// case-insensitively; one group per app; a gateway on a host that picks a node per app; at most 8 distinct nodes). null = valid.
+function appGroupsError(groups: WireAppGroup[], requireGateway: boolean): string | null {
+  const names = new Set<string>();
+  const owners = new Map<string, string>();
+  const nodes = new Set<string>();
+  for (const [i, g] of groups.entries()) {
+    const name = String(g.name ?? "").trim();
+    if (!name) return `app group #${i + 1}: the name must not be empty`;
+    if (names.has(name.toLowerCase())) return `an app group named “${name}” already exists`;
+    names.add(name.toLowerCase());
+    const gateway = String(g.gateway ?? "").trim();
+    if (requireGateway && !gateway) return `app group “${name}” needs an exit node or this device`;
+    for (const app of g.apps ?? []) {
+      const first = owners.get(app);
+      if (first !== undefined) return `app “${app}” is in two groups: “${first}” and “${name}”`;
+      owners.set(app, name);
+    }
+    if (gateway && gateway !== "local") nodes.add(gateway);
+  }
+  return nodes.size > 8 ? `app groups can use at most 8 different exit nodes (found ${nodes.size})` : null;
+}
+
 let seq = 100;
 const mint = (prefix: string) => prefix + ++seq;
 
@@ -146,7 +172,12 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     case "GET /api/routing":
       return [200, s.routing];
     case "PUT /api/routing": {
-      // per-key like RoutingApi: the exit block merges (an absent default/groups/rules keeps the stored one), fullTunnel follows routeMode
+      // plan traffic-rules-app-groups: the flat app list is gone — a stale client's allowedApps key is refused before anything is written
+      if ("allowedApps" in b) return [400, { error: "allowedApps was replaced by exitNodes.appGroups" }];
+      const appGroups = (b.exitNodes as { appGroups?: WireAppGroup[] | null } | undefined)?.appGroups;
+      const appErr = appGroups ? appGroupsError(appGroups, s.st.platform?.appExitNodes === true) : null;
+      if (appErr) return [400, { error: appErr }];
+      // per-key like RoutingApi: the exit block merges (an absent default/groups/rules/appGroups keeps the stored one), fullTunnel follows routeMode
       const next = { ...s.routing, ...b, exitNodes: b.exitNodes ? { ...s.routing.exitNodes, ...(b.exitNodes as object) } : s.routing.exitNodes };
       if (typeof b.routeMode === "string") next.fullTunnel = b.routeMode !== "mesh";
       else if (typeof b.fullTunnel === "boolean") next.routeMode = b.fullTunnel ? (s.routing.routeMode === "mesh" ? "full" : s.routing.routeMode) : "mesh";
@@ -157,6 +188,8 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     }
     case "POST /api/routing/:id": // /api/routing/check
       return routingCheck(s, b);
+    case "GET /api/apps": // the app inventory — only where the platform has one (the real route is not registered elsewhere)
+      return s.st.platform?.apps === true ? [200, { apps: s.apps }] : [404, { error: "demo: this platform has no app list" }];
     case "GET /api/access-rules":
       return [200, { rules: s.accessRules }];
     case "POST /api/access-rules": {
@@ -199,12 +232,12 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       }
       return [409, { error: "demo mode — updates are not downloaded or installed" }]; // /api/update/run
     default:
-      return [404, { error: `demo: no fixture for ${method} ${path}` }]; // incl. /api/apps — 404 is the desktop answer
+      return [404, { error: `demo: no fixture for ${method} ${path}` }];
   }
 }
 
 export default function demoPlugin(): Plugin {
-  const s = createDemoState();
+  const s = createDemoState(process.env.IDNET_UI_DEMO_PLATFORM || "linux");
   const streams = new Set<Res>();
   const frame = (res: Res, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   const broadcastState = () => streams.forEach((r) => frame(r, "state", s.st));

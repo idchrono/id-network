@@ -236,9 +236,10 @@ public static class ClientHost
 
     /// <summary>Plan linux-per-app-split-tunnel: an OS layer that can route by app (<see cref="IAppSplitTunnel"/>, usable right now)
     /// publishes its inventory as <see cref="DesktopApp.Apps"/> (GET /api/apps answers, <c>/api/state.platform.apps</c> turns true)
-    /// and gets a fresh reader of the persisted allowlist, gated on the session's route mode (<see cref="DesktopApp.SessionAllowedApps()"/>,
-    /// plan route-mode-selector). Unsupported (cgroup v1) or a platform without the capability → Apps stays
-    /// null: 404 + Apps sub-tab explains itself. Android does not come through here (its AppHost wires its own inventory).</summary>
+    /// and gets a fresh reader of the app groups' routes, gated on the session's route mode (<see cref="DesktopApp.SessionAppRoutes()"/>,
+    /// plan traffic-rules-app-groups); every session start then logs the connect note (<see cref="AppGroupsConnectNote"/>).
+    /// Unsupported (cgroup v1) or a platform without the capability → Apps stays null: 404 + the Routing page explains itself.
+    /// Android does not come through here (its AppHost wires its own inventory and VPN membership).</summary>
     internal static void WireAppSplitTunnel(DesktopApp app, IClientPlatform platform)
     {
         if (platform is not IAppSplitTunnel split)
@@ -254,7 +255,42 @@ public static class ClientHost
         }
 
         app.Apps = split.Inventory;
-        split.AllowedAppsProvider = app.SessionAllowedApps; // plan full-tunnel-app-domain-rules: the list only while the live session runs full tunnel
+        split.AppRoutesProvider = () => app.SessionAppRoutes(); // plan traffic-rules-app-groups: the groups' routes only while the live session runs full tunnel
+        app.Engine.SessionStarted += _ => LogAppGroupsConnectNote(app); // right after the engine's "connect: profile …" line
+    }
+
+    /// <summary>The connect note (plan traffic-rules-app-groups): how the app groups route the session that just started — nothing
+    /// for a session without app routes (mesh-only, exit node, no groups). Runs inside the engine's connect, so it never throws.</summary>
+    internal static void LogAppGroupsConnectNote(DesktopApp app)
+    {
+        try
+        {
+            if (AppGroupsConnectNote(app.SessionAppRoutes()) is { } note)
+            {
+                AppLog.Info(note);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"app groups: connect note skipped ({ex.Message})");
+        }
+    }
+
+    /// <summary>The connect note's text: the tunnel apps counted per gateway — an exit node, or none chosen (the Connection page
+    /// target) — in group order, then the "this device" apps counted separately; null when <paramref name="routes"/> is empty.</summary>
+    internal static string? AppGroupsConnectNote(AppRoutes routes)
+    {
+        if (routes.IsEmpty)
+        {
+            return null;
+        }
+
+        static string Apps(int n) => n == 1 ? "1 app" : $"{n} apps";
+        var tunnel = string.Join(", ", routes.TunnelApps.Values
+            .GroupBy(gateway => gateway, StringComparer.Ordinal)
+            .Select(g => $"{Apps(g.Count())} via {(g.Key.Length == 0 ? "the Connection page target (no node chosen)" : $"node {g.Key}")}"));
+        var local = routes.LocalApps.Count > 0 ? $"{Apps(routes.LocalApps.Count)} on this device" : "";
+        return "app groups: " + string.Join(" · ", new[] { tunnel, local }.Where(part => part.Length > 0));
     }
 
     /// <summary>What the web-setup block must do with <see cref="ClientHostOptions.TokenFile"/> (pure + tested

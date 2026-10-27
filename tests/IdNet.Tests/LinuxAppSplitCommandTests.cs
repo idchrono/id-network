@@ -6,16 +6,19 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The Linux per-app split-tunnel command builders (plan linux-per-app-split-tunnel, step 5 with the spike's binding
-/// adjustments): the selected apps' systemd scopes are matched with <c>-m cgroup</c>, their NEW connections CONNMARKed 0x4945,
-/// routed by the app rule at prio 97 (plan full-tunnel-app-domain-rules) into the tunnel table and SNATed to the overlay IP; their
-/// IPv6 is rejected. Verified off-kernel by asserting
-/// the exact command lists — and that nothing the app-mode-off session emits changes.</summary>
+/// adjustments; app groups by plan traffic-rules-app-groups): an app group's running systemd scopes are matched with <c>-m cgroup</c>,
+/// their NEW connections CONNMARKed with their group's value — a tunnel slot (0x4945 | slot &lt;&lt; 16, one per exit node) or
+/// "this device" (0x4946) — tunnel apps routed by the masked app rule at prio 97 into the tunnel table and SNATed into their slot's
+/// source-port range, "this device" apps routed by the local rule at 98 to the main table (their advertised LANs kept in the tunnel
+/// at 97); only the tunnel apps' IPv6 is rejected. Verified off-kernel by asserting the exact command lists — and that nothing the
+/// app-mode-off session emits changes.</summary>
 public class LinuxAppSplitCommandTests
 {
     private static readonly IPAddress Overlay = IPAddress.Parse("100.64.0.7");
     private static readonly IPAddress Dest = IPAddress.Parse("198.51.100.7");
 
     private const string Scope = "user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.mozilla.firefox-4242.scope";
+    private const string LocalScope = "user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.gnome.Terminal-17.scope";
 
     [Fact]
     public void Constants_Take_Their_Own_Mark_And_The_Slot_Between_Lan_Bypass_And_Direct_Carve_Outs()
@@ -23,14 +26,52 @@ public class LinuxAppSplitCommandTests
         Assert.Equal(0x4945, Rt.AppMark);
         Assert.NotEqual(MeshNode.SocketMark, Rt.AppMark); // never overwrite idnet's own socket mark
         Assert.Equal(97, Rt.PrioAppTunnel);
-        Assert.True(Rt.PrioAppTunnel > Rt.PrioLanBypass); // the LAN stays physical for the selected apps too
-        Assert.True(Rt.PrioAppTunnel < Rt.PrioDirect);    // a selected app beats a domain rule that says "this device"
+        Assert.True(Rt.PrioAppTunnel > Rt.PrioLanBypass); // the LAN stays physical for app-group apps too
+        Assert.True(Rt.PrioAppTunnel < Rt.PrioDirect);    // a tunnel app beats a domain rule that says "this device"
         Assert.True(Rt.PrioAppTunnel < Rt.PrioTunnel);    // …and is independent of the prio-100 catch-all
         Assert.Equal(101, Rt.LegacyPrioAppTunnel);       // where older builds put it — deleted for crash recovery only
     }
 
     [Fact]
-    public void Setup_Builds_The_Chains_In_The_Spike_Proven_Order()
+    public void Slot_Marks_Share_The_Low_Half_And_Never_Touch_Idnets_Own_Or_The_Local_Mark()
+    {
+        Assert.Equal(0x4946, Rt.AppLocalMark);
+        Assert.Equal(0xffff, Rt.AppMarkMask);
+        Assert.Equal(16, Rt.AppSlotShift);
+        Assert.Equal(9, Rt.AppSlots);
+        Assert.Equal(
+            [0x4945, 0x14945, 0x24945, 0x34945, 0x44945, 0x54945, 0x64945, 0x74945, 0x84945],
+            Enumerable.Range(0, Rt.AppSlots).Select(Rt.AppTunnelMark)); // the plan's slot table
+        Assert.All(Enumerable.Range(0, Rt.AppSlots), k => Assert.True(Rt.IsAppTunnelMark(Rt.AppTunnelMark(k)))); // one masked rule (0x4945/0xffff) routes every slot…
+        Assert.False(Rt.IsAppTunnelMark(Rt.AppLocalMark));                                                         // …but never "this device"…
+        Assert.False(Rt.IsAppTunnelMark(MeshNode.SocketMark));                                                     // …nor idnet's own sockets
+        Assert.NotEqual(MeshNode.SocketMark, Rt.AppLocalMark);
+        Assert.Throws<ArgumentOutOfRangeException>(() => Rt.AppTunnelMark(9));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Rt.AppPortRange(-1));
+    }
+
+    [Fact]
+    public void Port_Ranges_Split_1024_To_65535_Into_Nine_Equal_Slots_And_Back()
+    {
+        Assert.Equal(1024, Rt.AppPortBase);
+        Assert.Equal(7168, Rt.AppPortSpan);
+        Assert.Equal(
+            [(1024, 8191), (8192, 15359), (15360, 22527), (22528, 29695), (29696, 36863), (36864, 44031), (44032, 51199), (51200, 58367), (58368, 65535)],
+            Enumerable.Range(0, Rt.AppSlots).Select(Rt.AppPortRange)); // the plan's slot table
+        foreach (var slot in Enumerable.Range(0, Rt.AppSlots))
+        {
+            var (first, last) = Rt.AppPortRange(slot);
+            Assert.Equal(slot, Rt.AppPortSlot(first));
+            Assert.Equal(slot, Rt.AppPortSlot(last));
+        }
+
+        Assert.Equal(-1, Rt.AppPortSlot(1023)); // below every range: no slot SNATs there
+        Assert.Equal(-1, Rt.AppPortSlot(0));
+        Assert.Equal(-1, Rt.AppPortSlot(65536));
+    }
+
+    [Fact]
+    public void Setup_Builds_The_Chains_In_The_Spike_Proven_Order_With_Per_Value_Restores_And_The_Static_Snat_Slots()
     {
         var expected = new NetCommand[]
         {
@@ -43,16 +84,63 @@ public class LinuxAppSplitCommandTests
             new("iptables", "-t mangle -A IDNETAPP -m mark ! --mark 0 -j RETURN"),
             new("iptables", "-t mangle -A IDNETAPP -p tcp ! --syn -m conntrack --ctstate NEW -j RETURN"),
             new("iptables", "-t mangle -A IDNETAPP -j IDNETAPPS"),
+            // one exact restore per value — the nine tunnel slots, then "this device"; never a bare --restore-mark
             new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x4945 -j MARK --set-mark 0x4945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x14945 -j MARK --set-mark 0x14945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x24945 -j MARK --set-mark 0x24945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x34945 -j MARK --set-mark 0x34945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x44945 -j MARK --set-mark 0x44945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x54945 -j MARK --set-mark 0x54945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x64945 -j MARK --set-mark 0x64945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x74945 -j MARK --set-mark 0x74945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x84945 -j MARK --set-mark 0x84945"),
+            new("iptables", "-t mangle -A IDNETAPP -m connmark --mark 0x4946 -j MARK --set-mark 0x4946"),
             new("iptables", "-t mangle -I OUTPUT -j IDNETAPP", Check: "-t mangle -C OUTPUT -j IDNETAPP"),
             new("iptables", "-t nat -N IDNETAPPNAT", Quiet: true),
             new("iptables", "-t nat -F IDNETAPPNAT"),
-            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -m mark --mark 0x4945 -j SNAT --to-source 100.64.0.7"),
+            // per slot: TCP and UDP into the slot's source-port range (the plan's slot table)
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x4945 -j SNAT --to-source 100.64.0.7:1024-8191"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x4945 -j SNAT --to-source 100.64.0.7:1024-8191"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x14945 -j SNAT --to-source 100.64.0.7:8192-15359"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x14945 -j SNAT --to-source 100.64.0.7:8192-15359"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x24945 -j SNAT --to-source 100.64.0.7:15360-22527"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x24945 -j SNAT --to-source 100.64.0.7:15360-22527"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x34945 -j SNAT --to-source 100.64.0.7:22528-29695"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x34945 -j SNAT --to-source 100.64.0.7:22528-29695"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x44945 -j SNAT --to-source 100.64.0.7:29696-36863"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x44945 -j SNAT --to-source 100.64.0.7:29696-36863"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x54945 -j SNAT --to-source 100.64.0.7:36864-44031"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x54945 -j SNAT --to-source 100.64.0.7:36864-44031"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x64945 -j SNAT --to-source 100.64.0.7:44032-51199"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x64945 -j SNAT --to-source 100.64.0.7:44032-51199"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x74945 -j SNAT --to-source 100.64.0.7:51200-58367"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x74945 -j SNAT --to-source 100.64.0.7:51200-58367"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0x84945 -j SNAT --to-source 100.64.0.7:58368-65535"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0x84945 -j SNAT --to-source 100.64.0.7:58368-65535"),
+            // a tunnel app's other protocols (ICMP…): no port range — iptables takes one only with tcp / udp
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -m mark --mark 0x4945/0xffff -j SNAT --to-source 100.64.0.7"),
+            // non-app TCP / UDP entering the TUN for the internet: range 0, so its ephemeral ports never pose as an app slot; mesh keeps its ports
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p tcp -m mark --mark 0 ! -d 100.64.0.0/10 -j SNAT --to-source 100.64.0.7:1024-8191"),
+            new("iptables", "-t nat -A IDNETAPPNAT -o idnet0 -p udp -m mark --mark 0 ! -d 100.64.0.0/10 -j SNAT --to-source 100.64.0.7:1024-8191"),
+            // "this device" apps leaving physically with the overlay source their unmarked first route lookup gave them
+            new("iptables", "-t nat -A IDNETAPPNAT ! -o idnet0 -s 100.64.0.7 ! -d 100.64.0.7 -m mark --mark 0x4946 -j MASQUERADE"),
             new("iptables", "-t nat -I POSTROUTING -j IDNETAPPNAT", Check: "-t nat -C POSTROUTING -j IDNETAPPNAT"),
             new("sysctl", "-w net.ipv4.conf.idnet0.rp_filter=2"),
             new("ip6tables", "-I OUTPUT -j IDNETAPP6", Check: "-C OUTPUT -j IDNETAPP6"),
         };
         Assert.Equal(expected, NetConfig.AppModeSetupCommands("idnet0", Overlay));
+    }
+
+    [Fact]
+    public void Setup_Never_Restores_A_Mark_Blindly_And_The_Catch_All_Spares_The_Mesh()
+    {
+        var setup = NetConfig.AppModeSetupCommands("idnet0", Overlay);
+        Assert.DoesNotContain(setup, c => c.Arguments.Contains("--restore-mark", StringComparison.Ordinal)); // would clobber 0x4944
+        Assert.Equal(10, setup.Count(c => c.Arguments.Contains("-j MARK --set-mark", StringComparison.Ordinal))); // 9 slots + "this device"
+        var catchAll = setup.Where(c => c.Arguments.Contains("-j SNAT", StringComparison.Ordinal) && c.Arguments.Contains("--mark 0 ", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["tcp", "udp"], catchAll.Select(c => c.Arguments.Split(" -p ")[1].Split(' ')[0]));
+        Assert.All(catchAll, c => Assert.Contains($"! -d {ExitNode.OverlaySpace} -j SNAT --to-source 100.64.0.7:1024-8191", c.Arguments)); // range 0, mesh excluded
+        Assert.DoesNotContain(setup, c => c.Arguments.Contains("--mark 0x4946 -j SNAT", StringComparison.Ordinal)); // "this device" never takes a port slot
     }
 
     [Fact]
@@ -74,19 +162,20 @@ public class LinuxAppSplitCommandTests
     }
 
     [Fact]
-    public void Scope_Restore_Rewrites_The_Whole_Mangle_Sub_Chain()
+    public void Scope_Restore_Rewrites_The_Whole_Mangle_Sub_Chain_With_Each_Scopes_Own_Mark()
     {
         Assert.Equal(
             "*mangle\n" +
             "-F IDNETAPPS\n" +
-            $"-A IDNETAPPS -m conntrack --ctstate NEW -m cgroup --path \"{Scope}\" -j CONNMARK --set-mark 0x4945\n" +
+            $"-A IDNETAPPS -m conntrack --ctstate NEW -m cgroup --path \"{Scope}\" -j CONNMARK --set-mark 0x24945\n" +
             "-A IDNETAPPS -m conntrack --ctstate NEW -m cgroup --path \"user.slice/b.scope\" -j CONNMARK --set-mark 0x4945\n" +
+            $"-A IDNETAPPS -m conntrack --ctstate NEW -m cgroup --path \"{LocalScope}\" -j CONNMARK --set-mark 0x4946\n" +
             "COMMIT\n",
-            NetConfig.AppScopeRestoreInput([Scope, "user.slice/b.scope"]));
+            NetConfig.AppScopeRestoreInput(Marks((Scope, Rt.AppTunnelMark(2)), ("user.slice/b.scope", Rt.AppMark), (LocalScope, Rt.AppLocalMark))));
     }
 
     [Fact]
-    public void Scope_Restore_Rejects_Ipv6_With_A_Tcp_Reset_Then_A_Plain_Reject()
+    public void Scope_Restore_Rejects_Only_The_Tunnel_Apps_Ipv6_With_A_Tcp_Reset_Then_A_Plain_Reject()
     {
         Assert.Equal(
             "*filter\n" +
@@ -94,40 +183,61 @@ public class LinuxAppSplitCommandTests
             $"-A IDNETAPP6 -p tcp -m cgroup --path \"{Scope}\" -j REJECT --reject-with tcp-reset\n" +
             $"-A IDNETAPP6 -m cgroup --path \"{Scope}\" -j REJECT\n" +
             "COMMIT\n",
-            NetConfig.AppScopeRestoreInput6([Scope]));
+            NetConfig.AppScopeRestoreInput6(Marks((Scope, Rt.AppTunnelMark(5)), (LocalScope, Rt.AppLocalMark)))); // a "this device" app's IPv6 follows the base
     }
 
     [Fact]
     public void Empty_Scope_Set_Is_Just_The_Flush()
     {
-        Assert.Equal("*mangle\n-F IDNETAPPS\nCOMMIT\n", NetConfig.AppScopeRestoreInput([]));
-        Assert.Equal("*filter\n-F IDNETAPP6\nCOMMIT\n", NetConfig.AppScopeRestoreInput6([]));
+        Assert.Equal("*mangle\n-F IDNETAPPS\nCOMMIT\n", NetConfig.AppScopeRestoreInput(Marks()));
+        Assert.Equal("*filter\n-F IDNETAPP6\nCOMMIT\n", NetConfig.AppScopeRestoreInput6(Marks()));
+        Assert.Equal("*filter\n-F IDNETAPP6\nCOMMIT\n", NetConfig.AppScopeRestoreInput6(Marks((LocalScope, Rt.AppLocalMark)))); // only "this device" scopes: nothing to reject
     }
 
     [Fact]
     public void Scope_Paths_Keep_Systemd_Escapes_Literally_And_Never_Inject_Lines()
     {
         var escaped = @"user.slice/app.slice/app-idnet-my\x2dapp-1.scope";
-        Assert.Contains("--path \"user.slice/app.slice/app-idnet-my\\\\x2dapp-1.scope\"", NetConfig.AppScopeRestoreInput([escaped])); // restore un-escapes \\ inside quotes → literal \x2d (iptables-save form)
-        Assert.Contains("--path \"a\\\"b.scope\"", NetConfig.AppScopeRestoreInput(["a\"b.scope"]));
-        Assert.Equal("*mangle\n-F IDNETAPPS\nCOMMIT\n", NetConfig.AppScopeRestoreInput(["evil.scope\n-A IDNETAPPS -j ACCEPT", ""])); // a user-creatable cgroup name must not smuggle lines into a root restore
+        Assert.Contains("--path \"user.slice/app.slice/app-idnet-my\\\\x2dapp-1.scope\"", NetConfig.AppScopeRestoreInput(Marks((escaped, Rt.AppMark)))); // restore un-escapes \\ inside quotes → literal \x2d (iptables-save form)
+        Assert.Contains("--path \"a\\\"b.scope\"", NetConfig.AppScopeRestoreInput(Marks(("a\"b.scope", Rt.AppMark))));
+        Assert.Equal("*mangle\n-F IDNETAPPS\nCOMMIT\n", NetConfig.AppScopeRestoreInput(Marks(("evil.scope\n-A IDNETAPPS -j ACCEPT", Rt.AppMark), ("", Rt.AppLocalMark)))); // a user-creatable cgroup name must not smuggle lines into a root restore
     }
 
     [Fact]
     public void Scope_Restore_Commands_Feed_Both_Payloads_On_Stdin_Without_Flushing_Other_Chains()
     {
-        var cmds = NetConfig.AppScopeRestoreCommands([Scope]);
+        var marks = Marks((Scope, Rt.AppTunnelMark(1)), (LocalScope, Rt.AppLocalMark));
+        var cmds = NetConfig.AppScopeRestoreCommands(marks);
         Assert.Equal(2, cmds.Count);
-        Assert.Equal(new NetCommand("iptables-restore", "--noflush", Stdin: NetConfig.AppScopeRestoreInput([Scope])), cmds[0]);
-        Assert.Equal(new NetCommand("ip6tables-restore", "--noflush", Stdin: NetConfig.AppScopeRestoreInput6([Scope])), cmds[1]);
+        Assert.Equal(new NetCommand("iptables-restore", "--noflush", Stdin: NetConfig.AppScopeRestoreInput(marks)), cmds[0]);
+        Assert.Equal(new NetCommand("ip6tables-restore", "--noflush", Stdin: NetConfig.AppScopeRestoreInput6(marks)), cmds[1]);
         Assert.All(cmds, c => Assert.False(c.Quiet)); // a failed restore (scope vanished meanwhile) must surface so the caller rescans and retries
     }
 
     [Fact]
-    public void App_Rule_At_97_Routes_The_App_Mark_To_The_Tunnel_Table_And_Deletes_By_Its_Selector()
+    public void App_Rule_At_97_Routes_Every_Tunnel_Slot_And_Its_Delete_Removes_The_Masked_And_The_Previous_Exact_Form()
     {
-        Assert.Equal("rule add fwmark 0x4945 priority 97 lookup 200", NetConfig.AppTunnelDefaultCommand());
-        Assert.Equal("rule del fwmark 0x4945 priority 97 lookup 200", NetConfig.AppTunnelDefaultDeleteCommand()); // never selector-less
+        Assert.Equal("rule add fwmark 0x4945/0xffff priority 97 lookup 200", NetConfig.AppTunnelDefaultCommand());
+        Assert.Equal(
+        [
+            new NetCommand("ip", "rule del fwmark 0x4945/0xffff priority 97 lookup 200", Quiet: true),
+            new NetCommand("ip", "rule del fwmark 0x4945 priority 97 lookup 200", Quiet: true), // the previous build's exact-mark rule: a delete compares the mask it names
+        ], NetConfig.AppTunnelDefaultDeleteCommands());
+        Assert.All(NetConfig.AppTunnelDefaultDeleteCommands(), c => Assert.Contains("fwmark", c.Arguments)); // never selector-less
+    }
+
+    [Fact]
+    public void This_Device_Apps_Have_Their_Rule_At_98_And_Keep_Advertised_Lans_In_The_Tunnel_At_97()
+    {
+        Assert.Equal("rule add fwmark 0x4946/0xffff priority 98 lookup main", NetConfig.AppLocalRuleCommand());
+        Assert.Equal("rule del fwmark 0x4946/0xffff priority 98 lookup main", NetConfig.AppLocalRuleDeleteCommand()); // the slot's direct /32s carry no fwmark: untouched
+        Assert.Equal("rule add to 10.20.0.0/16 fwmark 0x4946/0xffff priority 97 lookup 200", NetConfig.AppLocalSubnetCommand("10.20.0.0/16"));
+        Assert.Equal("rule del to 10.20.0.0/16 fwmark 0x4946/0xffff priority 97 lookup 200", NetConfig.AppLocalSubnetDeleteCommand("10.20.0.0/16"));
+        Assert.Equal(
+        [
+            new NetCommand("ip", "rule del fwmark 0x4946/0xffff priority 98 lookup main", Quiet: true, UntilFails: true),
+            new NetCommand("ip", "rule del fwmark 0x4946/0xffff priority 97 lookup 200", Quiet: true, UntilFails: true), // names no destination: matches every advertised-LAN rule
+        ], NetConfig.AppLocalDrainCommands());
     }
 
     [Fact]
@@ -159,24 +269,30 @@ public class LinuxAppSplitCommandTests
             new("iptables", "-t nat -X IDNETAPPNAT", Quiet: true),
             new("ip6tables", "-D OUTPUT -j IDNETAPP6", Quiet: true),
             new("ip6tables", "-X IDNETAPP6", Quiet: true),
-            new("ip", "rule del fwmark 0x4945 priority 97 lookup 200", Quiet: true),
+            new("ip", "rule del fwmark 0x4945/0xffff priority 97 lookup 200", Quiet: true),                     // the masked app rule
+            new("ip", "rule del fwmark 0x4945 priority 97 lookup 200", Quiet: true),                            // the previous build's exact-mark app rule
+            new("ip", "rule del fwmark 0x4946/0xffff priority 98 lookup main", Quiet: true, UntilFails: true),  // the local rule, every copy
+            new("ip", "rule del fwmark 0x4946/0xffff priority 97 lookup 200", Quiet: true, UntilFails: true),   // every local advertised-LAN rule
             new("ip", "rule del fwmark 0x4945 priority 101 lookup 200", Quiet: true), // an older build's slot; the fwmark selector spares the advertised-subnet rules there
         };
         Assert.Equal(expected, NetConfig.AppModeTeardownCommands());
     }
 
     [Fact]
-    public void Cleanup_Routing_Removes_The_New_And_The_Old_Slots() // crash recovery (`cleanup-routing` after kill -9) leaves no IDNETAPP* chain, no app rule, no LAN bypass, no direct carve-out
+    public void Cleanup_Routing_Removes_The_New_And_The_Old_Slots() // crash recovery (`cleanup-routing` after kill -9) leaves no IDNETAPP* chain, no app rule, no "this device" rule, no LAN bypass, no direct carve-out
     {
         var cleanup = NetConfig.CleanupRoutingCommands();
         Assert.Equal(
         [
-            .. NetConfig.AppModeTeardownCommands(),                                           // app rule at 97 and at the old 101
+            .. NetConfig.AppModeTeardownCommands(),                                           // app rule at 97 (both forms) and at the old 101, "this device" rules at 97 / 98
             new NetCommand("ip", "rule del priority 96", Quiet: true, UntilFails: true),     // LAN bypass — no CIDR is known after a crash
             new NetCommand("ip", "rule del priority 98", Quiet: true, UntilFails: true),     // direct /32s AND an older build's LAN bypass
         ], cleanup);
+        Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4945/0xffff priority 97 lookup 200");
         Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4945 priority 97 lookup 200");
         Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4945 priority 101 lookup 200");
+        Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4946/0xffff priority 98 lookup main" && c.UntilFails);
+        Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4946/0xffff priority 97 lookup 200" && c.UntilFails);
         Assert.All(cleanup, c => Assert.True(c.Quiet)); // cleanup never throws on a host that never ran app mode
     }
 
@@ -192,7 +308,7 @@ public class LinuxAppSplitCommandTests
         Assert.Contains("idnet-no-such-tool --x", Assert.Throws<Exception>(() => NetConfig.RunAll([new NetCommand("idnet-no-such-tool", "--x")])).Message);
 
     [Fact]
-    public void App_Mode_Off_Builders_Emit_Exactly_Todays_Commands() // nothing the empty-allowlist session runs mentions the app mark
+    public void App_Mode_Off_Builders_Emit_Exactly_Todays_Commands() // nothing a session without app groups runs mentions the app marks
     {
         Assert.Equal("rule add to 198.51.100.7/32 priority 98 lookup main", NetConfig.DirectRouteCommand(Dest));
         Assert.Equal("rule add to 198.51.100.7/32 priority 100 lookup 200", NetConfig.TunnelRouteCommand(Dest));
@@ -214,5 +330,17 @@ public class LinuxAppSplitCommandTests
         }, DnsRedirect.TeardownCommands());
         Assert.Equal(100, Rt.PrioTunnel);
         Assert.Equal(101, Rt.PrioTunnelSubnet); // the advertised-subnet slot is untouched (alone there since the app rule moved to 97)
+    }
+
+    /// <summary>A path → mark set in the given order (the restore payload follows it).</summary>
+    private static IReadOnlyDictionary<string, int> Marks(params (string Path, int Mark)[] scopes)
+    {
+        var marks = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var (path, mark) in scopes)
+        {
+            marks.Add(path, mark);
+        }
+
+        return marks;
     }
 }

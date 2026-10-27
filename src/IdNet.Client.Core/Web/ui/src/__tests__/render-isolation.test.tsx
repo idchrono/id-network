@@ -46,6 +46,7 @@ vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig
 vi.mock("../pages/UpdatesPage", async (orig) => wrap("updates", await orig()));
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
 vi.mock("../pages/routing/ExitRulesEditor", async (orig) => wrapSelf("exitRules", await orig()));
+vi.mock("../pages/routing/AppGroupsEditor", async (orig) => wrapSelf("appGroups", await orig())); // plan traffic-rules-app-groups: the Traffic rules sub-tab's other editor
 vi.mock("../pages/routing/CaptureTable", async (orig) => wrapSelf("capture", await orig()));
 vi.mock("../pages/routing/DnsObservationPanel", async (orig) => wrapSelf("dnsObs", await orig()));
 vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await orig()));
@@ -84,7 +85,7 @@ describe("render isolation", () => {
     expect(count("updates")).toBe(0);
   });
 
-  it("a stats frame re-renders neither the exit-rules editor nor the capture table", async () => {
+  it("a stats frame re-renders neither the exit-rules editor, the app groups editor nor the capture table", async () => {
     const { view, es } = await renderAuthed();
     act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click()); // the poll needs Routing's Capture sub-tab now…
     act(() => (view.container.querySelector('[data-routing-sub="capture"]') as HTMLButtonElement).click()); // …which starts it
@@ -97,6 +98,7 @@ describe("render isolation", () => {
     expect(count("statistics")).toBeGreaterThan(0); // allowed: it renders stats
     expect(count("dnsObs")).toBeGreaterThan(0); // allowed — and proves the card counters do see card renders
     expect(count("exitRules")).toBe(0);
+    expect(count("appGroups")).toBe(0); // plan traffic-rules-app-groups: the app groups editor ignores stats frames too
     expect(count("capture")).toBe(0);
     expect(view.container.querySelector("#capture-count")?.textContent).toBe("1"); // the badge did update, outside the table
   });

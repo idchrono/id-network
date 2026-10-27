@@ -1,18 +1,22 @@
 // Deterministic demo data for the client SPA (dev-only, see demo/plugin.ts). Shapes follow src/types.ts — the same wire
 // the tests' src/__tests__/fakeServer.ts fakes — but the content is deliberately awkward for layout work: 40+ char
-// names, 28 peers (online/offline/blocked), 3 exit-rule groups with 13 rules, captured-domain families, a pending update,
-// ~300 log lines with warn/error. Timestamps are offsets from the plugin's start, so relative times read the same each run.
+// names, 28 peers (online/offline/blocked), 3 exit-rule groups with 13 rules, 3 app groups (one migrated "not chosen"),
+// captured-domain families, a pending update, ~300 log lines with warn/error. Timestamps are offsets from the plugin's
+// start, so relative times read the same each run. The host the demo pretends to be is picked by DEMO_PLATFORMS.
 import type {
   AccessRule,
+  AppEntry,
   CapturedDomain,
   DropEntry,
   PeerInfo,
+  PlatformInfo,
   PortForward,
   Profile,
   RoutingResponse,
   StateFrame,
   StatsFrame,
   UpdateResponse,
+  WireAppGroup,
 } from "../src/types";
 
 export interface DemoLogEntry {
@@ -26,12 +30,51 @@ export interface DemoState {
   profiles: Profile[];
   activeId: string | null;
   routing: RoutingResponse;
+  apps: AppEntry[]; // GET /api/apps — answered only while st.platform.apps (404 elsewhere, like a host without an app inventory)
   accessRules: AccessRule[];
   portForwards: PortForward[];
   domains: CapturedDomain[];
   update: UpdateResponse;
   logs: DemoLogEntry[];
 }
+
+// The hosts the demo can pretend to be (`IDNET_UI_DEMO_PLATFORM=<key> npm run dev:demo`, default linux) — the Traffic rules sub-tab's
+// capability-gated states (plan traffic-rules-app-groups): linux (cgroup v2: app groups + a node per group), android (10+: app groups +
+// nodes, domain rules inert), android9 (app groups without nodes), linux-v1 and windows (no app list: the section is inactive).
+export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
+  linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true },
+  "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false },
+  android: { name: "Android", localExit: false, localExitReason: "VpnService routes are fixed at connect", apps: true, appExitNodes: true },
+  android9: {
+    name: "Android",
+    localExit: false,
+    localExitReason: "VpnService routes are fixed at connect",
+    apps: true,
+    appExitNodes: false,
+    appExitNodesReason: "choosing an exit node per app needs Android 10 or newer",
+  },
+  windows: { name: "Windows", localExit: true, appExitNodes: false },
+};
+
+// The app inventory per kind of host: Linux application-menu entries (.desktop ids) or Android launchable packages — long labels on purpose.
+const LINUX_APPS: AppEntry[] = [
+  ["Firefox Web Browser", "firefox.desktop"],
+  ["Chromium", "chromium.desktop"],
+  ["Telegram Desktop", "org.telegram.desktop.desktop"],
+  ["Steam", "steam.desktop"],
+  ["Visual Studio Code — Insiders Edition with a very long application name", "code-insiders.desktop"],
+  ["Thunderbird Mail", "thunderbird.desktop"],
+  ["VLC media player", "vlc.desktop"],
+  ["Spotify", "com.spotify.Client.desktop"],
+].map(([label, pkg]) => ({ label, package: pkg }));
+const ANDROID_APPS: AppEntry[] = [
+  ["Chrome", "com.android.chrome"],
+  ["Firefox", "org.mozilla.firefox"],
+  ["Telegram", "org.telegram.messenger"],
+  ["YouTube", "com.google.android.youtube"],
+  ["Banking app of a regional bank with a remarkably long launcher label", "pl.example.bank.mobile.retail"],
+  ["Spotify", "com.spotify.music"],
+].map(([label, pkg]) => ({ label, package: pkg }));
 
 const T0 = Date.now();
 const ago = (sec: number): string => new Date(T0 - sec * 1000).toISOString();
@@ -154,9 +197,20 @@ function makeLogs(peers: PeerInfo[]): DemoLogEntry[] {
 /** One legacy `/api/logs` text line — the level token makes the Live view's keyword heuristic colour it. */
 export const logText = (e: DemoLogEntry): string => `${e.tsUtc} [${e.level}] ${e.message}`;
 
-export function createDemoState(): DemoState {
+export function createDemoState(platformKey = "linux"): DemoState {
   const peers = makePeers();
   const id = (i: number) => peers[i].nodeId;
+  const platform = DEMO_PLATFORMS[platformKey] ?? DEMO_PLATFORMS.linux;
+  const android = platform.name === "Android";
+  const inventory = android ? ANDROID_APPS : LINUX_APPS;
+  const app = (i: number) => inventory[i].package;
+  // plan traffic-rules-app-groups: a node group, a "this device" group and a group migrated from the old flat app list ("" = not
+  // chosen — on a host that picks a node per app its row asks to "pick an exit node", and a save of the app part waits for one)
+  const appGroups: WireAppGroup[] = [
+    { name: "browsers-and-everything-that-should-look-like-the-frankfurt-office", gateway: id(0), apps: [app(0), app(1)] },
+    { name: "direct", gateway: "local", apps: [app(3)] },
+    { name: "Apps", gateway: "", apps: [app(2)] },
+  ];
   const groups = [
     { name: "streaming-services-and-video-on-demand-platforms", gateway: id(0) },
     { name: "work", gateway: id(8) },
@@ -180,7 +234,7 @@ export function createDemoState(): DemoState {
       routeMode: "full", // the live session's effective mode (plan full-tunnel-app-domain-rules: full or mesh)
       transport: "udp",
       requestedTransport: "udp",
-      platform: { name: "windows", localExit: true },
+      platform,
       gateways: peers.filter((p) => p.gateway && p.online).map((p) => ({ nodeId: p.nodeId, name: p.name, overlayIp: p.overlayIp })),
       activeGateway: id(0),
       overlayIp: "10.77.0.1",
@@ -202,8 +256,9 @@ export function createDemoState(): DemoState {
       fullTunnel: true, // derived: routeMode !== "mesh"
       routeMode: "full", // plan full-tunnel-app-domain-rules: the rule editor is live in Full tunnel
       transport: "udp",
-      exitNodes: { default: id(0), groups, rules },
+      exitNodes: { default: id(0), groups, rules, appGroups },
     },
+    apps: inventory,
     accessRules: [
       { id: "a1", nodeId: id(3), action: "block" },
       { id: "a2", nodeId: id(7), action: "block" },

@@ -1,4 +1,6 @@
+using IdNet.Client.App;
 using IdNet.Client.Linux;
+using IdNet.Client.Tunnel;
 using IdNet.Core.Net;
 using Xunit;
 
@@ -6,7 +8,9 @@ namespace IdNet.Tests;
 
 /// <summary>Plan linux-per-app-split-tunnel step 7: the scope watcher's pure diff, its scan over a temp-dir fake cgroup tree and its
 /// apply/retry/stop behaviour with a fake command runner (the per-scope chains are rewritten as a whole via
-/// <see cref="NetConfig.AppScopeRestoreCommands"/>, spike finding 2b). Runs on any OS — inotify is never touched (polling or
+/// <see cref="NetConfig.AppScopeRestoreCommands"/>, spike finding 2b). Plan traffic-rules-app-groups: every routed scope carries its
+/// app group's mark — its node's port slot, slot 0 without a node, the local mark for "this device" — a gateway change re-marks it,
+/// and only tunnel-app scopes reach the IPv6 reject chain. Runs on any OS — inotify is never touched (polling or
 /// <see cref="LinuxAppScopeWatcher.Refresh"/> drive the ticks), no iptables is ever executed.</summary>
 public sealed class LinuxAppScopeWatcherTests : IDisposable
 {
@@ -15,9 +19,13 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     private const string Terminal = Mgr + "/app.slice/app-org.gnome.Terminal.slice/app-gnome-org.gnome.Terminal-222.scope";
     private const string Code = "user.slice/user-0.slice/user@0.service/app.slice/app-flatpak-com.visualstudio.code-333.scope";
 
+    private static readonly int NoNode = Rt.AppTunnelMark(0); // a group that names no node: slot 0
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), "idnet-cgroup-test-" + Guid.NewGuid().ToString("N"));
     private readonly List<IReadOnlyList<NetCommand>> _runs = [];
-    private readonly List<string> _allowed = [];
+    private readonly Dictionary<string, string> _tunnel = new(StringComparer.Ordinal); // app → its group's node ("" = none chosen)
+    private readonly List<string> _local = [];                                         // "this device" apps
+    private readonly AppGatewaySlots _slots = new();
     private readonly object _lock = new();
     private Exception? _failNext;
 
@@ -32,24 +40,27 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     private static readonly AppScope TerminalScope = new(Terminal, "org.gnome.Terminal");
 
     [Fact]
-    public void Diff_Adds_Only_Allowed_Scopes()
+    public void Diff_Adds_Only_Routed_Scopes()
     {
-        var diff = LinuxAppScopeWatcher.Diff([], [FirefoxScope, TerminalScope], ["firefox.desktop"]);
+        Tunnel("firefox.desktop");
+
+        var diff = Diff(Marks(), [FirefoxScope, TerminalScope]);
 
         Assert.True(diff.Changed);
-        Assert.Equal([Firefox], diff.Desired);
+        Assert.Equal(Marks((Firefox, NoNode)), diff.Desired);
         Assert.Equal([FirefoxScope], diff.Added);
         Assert.Empty(diff.Removed);
+        Assert.Empty(diff.Remarked);
     }
 
     [Fact]
-    public void Diff_Live_Allowlist_Edit_Adds_And_Removes_Rules_For_Existing_Scopes()
+    public void Diff_Live_Edit_Adds_And_Removes_Rules_For_Existing_Scopes()
     {
-        var installed = new HashSet<string> { Firefox };
+        Tunnel("org.gnome.Terminal");
 
-        var diff = LinuxAppScopeWatcher.Diff(installed, [FirefoxScope, TerminalScope], ["org.gnome.Terminal"]);
+        var diff = Diff(Marks((Firefox, NoNode)), [FirefoxScope, TerminalScope]);
 
-        Assert.Equal([Terminal], diff.Desired);
+        Assert.Equal(Marks((Terminal, NoNode)), diff.Desired);
         Assert.Equal([TerminalScope], diff.Added);
         Assert.Equal([Firefox], diff.Removed);
     }
@@ -57,22 +68,24 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     [Fact]
     public void Diff_Removes_A_Vanished_Scope()
     {
-        var installed = new HashSet<string> { Firefox, Terminal };
+        Tunnel("firefox");
+        Tunnel("org.gnome.Terminal");
 
-        var diff = LinuxAppScopeWatcher.Diff(installed, [TerminalScope], ["firefox", "org.gnome.Terminal"]);
+        var diff = Diff(Marks((Firefox, NoNode), (Terminal, NoNode)), [TerminalScope]);
 
-        Assert.Equal([Terminal], diff.Desired);
+        Assert.Equal(Marks((Terminal, NoNode)), diff.Desired);
         Assert.Empty(diff.Added);
         Assert.Equal([Firefox], diff.Removed);
     }
 
     [Fact]
-    public void Diff_Is_Unchanged_When_Installed_Matches_And_Empty_Allowlist_Removes_Everything()
+    public void Diff_Is_Unchanged_When_Installed_Matches_And_Empty_Routes_Remove_Everything()
     {
-        var installed = new HashSet<string> { Firefox };
+        Tunnel("firefox");
+        Assert.False(Diff(Marks((Firefox, NoNode)), [FirefoxScope, TerminalScope]).Changed);
 
-        Assert.False(LinuxAppScopeWatcher.Diff(installed, [FirefoxScope, TerminalScope], ["firefox"]).Changed);
-        var cleared = LinuxAppScopeWatcher.Diff(installed, [FirefoxScope, TerminalScope], []);
+        Unroute("firefox");
+        var cleared = Diff(Marks((Firefox, NoNode)), [FirefoxScope, TerminalScope]);
         Assert.Empty(cleared.Desired);
         Assert.Equal([Firefox], cleared.Removed);
     }
@@ -81,10 +94,43 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     public void Diff_Desired_Is_Sorted_And_Covers_Several_Scopes_Of_One_App()
     {
         var second = new AppScope(Mgr + "/app.slice/app-gnome-firefox-000.scope", "firefox");
+        Tunnel("firefox");
 
-        var diff = LinuxAppScopeWatcher.Diff([], [FirefoxScope, second], ["firefox"]);
+        var diff = Diff(Marks(), [FirefoxScope, second]);
 
-        Assert.Equal([second.Path, Firefox], diff.Desired);
+        Assert.Equal([second.Path, Firefox], diff.Desired.Keys);
+    }
+
+    [Fact]
+    public void Diff_Gives_Each_App_Kind_Its_Mark()
+    {
+        Tunnel("firefox", "gw-eu");
+        Local("org.gnome.Terminal");
+
+        var diff = Diff(Marks(), [FirefoxScope, TerminalScope]);
+
+        Assert.Equal(Marks((Firefox, Rt.AppTunnelMark(1)), (Terminal, Rt.AppLocalMark)), diff.Desired); // its node's slot / "this device"
+    }
+
+    [Fact]
+    public void Diff_A_Gateway_Change_Of_An_Apps_Group_Changes_Its_Desired_Mark_And_Reports_Changed()
+    {
+        Tunnel("firefox", "gw-eu");
+        Assert.False(Diff(Marks((Firefox, Rt.AppTunnelMark(1))), [FirefoxScope]).Changed); // gw-eu took slot 1
+
+        Tunnel("firefox", "gw-us"); // the group's gateway moved
+
+        var diff = Diff(Marks((Firefox, Rt.AppTunnelMark(1))), [FirefoxScope]);
+        Assert.True(diff.Changed);
+        Assert.Equal(Marks((Firefox, Rt.AppTunnelMark(2))), diff.Desired); // gw-us: the next unused slot
+        Assert.Equal([FirefoxScope], diff.Remarked);
+        Assert.Empty(diff.Added);
+        Assert.Empty(diff.Removed);
+
+        Local("firefox"); // …and on to "this device"
+        var local = Diff(Marks((Firefox, Rt.AppTunnelMark(2))), [FirefoxScope]);
+        Assert.Equal(Marks((Firefox, Rt.AppLocalMark)), local.Desired);
+        Assert.Equal([FirefoxScope], local.Remarked);
     }
 
     // ---- scan over a fake cgroup tree -------------------------------------------------------------
@@ -130,16 +176,55 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     {
         Mk(Firefox);
         Mk(Terminal);
-        _allowed.Add("firefox");
+        Tunnel("firefox");
         using var w = Watcher();
 
         w.Refresh();
         w.Refresh(); // unchanged → no command
 
         var run = Assert.Single(Runs());
-        Assert.Equal(NetConfig.AppScopeRestoreCommands([Firefox]), run);
-        Assert.Contains($"--path \"{Firefox}\"", run[0].Stdin);
+        Assert.Equal(NetConfig.AppScopeRestoreCommands(Marks((Firefox, NoNode))), run);
+        Assert.Contains($"--path \"{Firefox}\" -j CONNMARK --set-mark 0x4945", run[0].Stdin);
         Assert.Equal([Firefox], w.Installed);
+    }
+
+    [Fact]
+    public void Tick_Marks_Each_Scope_By_Its_Group_And_Rejects_Ipv6_Only_For_Tunnel_App_Scopes()
+    {
+        Mk(Firefox);
+        Mk(Terminal);
+        Tunnel("firefox", "gw-eu");
+        Local("org.gnome.Terminal");
+        using var w = Watcher();
+
+        w.Refresh();
+
+        var run = Assert.Single(Runs());
+        Assert.Contains($"--path \"{Firefox}\" -j CONNMARK --set-mark 0x14945", run[0].Stdin);
+        Assert.Contains($"--path \"{Terminal}\" -j CONNMARK --set-mark 0x4946", run[0].Stdin);
+        Assert.Contains($"--path \"{Firefox}\"", run[1].Stdin);      // IDNETAPP6: the tunnel app's IPv6 is refused…
+        Assert.DoesNotContain(Terminal, run[1].Stdin);                // …a "this device" app's follows the base
+        Assert.Equal(Marks((Firefox, Rt.AppTunnelMark(1)), (Terminal, Rt.AppLocalMark)), w.InstalledMarks);
+        Assert.Equal("gw-eu", _slots.GatewayForPort(Rt.AppPortRange(1).First)); // the slot the engine reads back exists before any connection is marked with it
+    }
+
+    [Fact]
+    public void Live_Gateway_Change_Re_Marks_The_Scope_While_The_Old_Slot_Keeps_Answering_Its_Node()
+    {
+        Mk(Firefox);
+        Tunnel("firefox", "gw-eu");
+        using var w = Watcher();
+        w.Refresh();
+
+        Tunnel("firefox", "gw-us"); // the user moves the group to another node mid-session
+        w.Refresh();                // the ≤ 5 s safety rescan
+
+        Assert.Equal(2, Runs().Count);
+        Assert.Equal(NetConfig.AppScopeRestoreCommands(Marks((Firefox, Rt.AppTunnelMark(2)))), Runs()[^1]); // new connections → slot 2
+        Assert.Equal("gw-eu", _slots.GatewayForPort(Rt.AppPortRange(1).Last));  // open connections keep their connmark → slot 1 → gw-eu
+        Assert.Equal("gw-us", _slots.GatewayForPort(Rt.AppPortRange(2).First));
+        w.Refresh();
+        Assert.Equal(2, Runs().Count); // settled
     }
 
     [Fact]
@@ -147,18 +232,18 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     {
         Mk(Firefox);
         Mk(Terminal);
-        _allowed.Add("firefox");
+        Tunnel("firefox");
         using var w = Watcher();
         w.Refresh();
 
-        _allowed.Add("org.gnome.Terminal.desktop");
+        Tunnel("org.gnome.Terminal.desktop");
         w.Refresh();
-        Assert.Equal(NetConfig.AppScopeRestoreCommands([Firefox, Terminal]), Runs()[^1]);
+        Assert.Equal(NetConfig.AppScopeRestoreCommands(Marks((Firefox, NoNode), (Terminal, NoNode))), Runs()[^1]);
         Assert.Equal([Firefox, Terminal], w.Installed.Order(StringComparer.Ordinal));
 
-        _allowed.Remove("firefox");
+        Unroute("firefox");
         w.Refresh();
-        Assert.Equal(NetConfig.AppScopeRestoreCommands([Terminal]), Runs()[^1]);
+        Assert.Equal(NetConfig.AppScopeRestoreCommands(Marks((Terminal, NoNode))), Runs()[^1]);
         Assert.Equal([Terminal], w.Installed);
     }
 
@@ -167,14 +252,15 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     {
         Mk(Firefox);
         Mk(Terminal);
-        _allowed.AddRange(["firefox", "org.gnome.Terminal"]);
+        Tunnel("firefox");
+        Tunnel("org.gnome.Terminal");
         using var w = Watcher();
         w.Refresh();
 
         Directory.Delete(Abs(Firefox));
         w.Refresh();
 
-        Assert.Equal(NetConfig.AppScopeRestoreCommands([Terminal]), Runs()[^1]);
+        Assert.Equal(NetConfig.AppScopeRestoreCommands(Marks((Terminal, NoNode))), Runs()[^1]);
         Assert.Equal([Terminal], w.Installed);
     }
 
@@ -182,11 +268,11 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     public void A_Failed_Restore_Never_Throws_And_Is_Rewritten_On_The_Next_Tick_Even_If_The_Diff_Is_Gone()
     {
         Mk(Firefox);
-        _allowed.Add("firefox");
+        Tunnel("firefox");
         using var w = Watcher();
         w.Refresh();
         Mk(Terminal);
-        _allowed.Add("org.gnome.Terminal");
+        Tunnel("org.gnome.Terminal");
         lock (_lock) { _failNext = new Exception("iptables-restore: line 3 failed"); }
 
         w.Refresh(); // the restore naming Terminal fails (e.g. it vanished meanwhile)
@@ -196,17 +282,17 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         w.Refresh(); // desired == installed again, but the kernel may hold a half-applied state → rewrite anyway
 
         Assert.Equal(3, Runs().Count);
-        Assert.Equal(NetConfig.AppScopeRestoreCommands([Firefox]), Runs()[^1]);
+        Assert.Equal(NetConfig.AppScopeRestoreCommands(Marks((Firefox, NoNode))), Runs()[^1]);
         Assert.Equal([Firefox], w.Installed);
         w.Refresh();
         Assert.Equal(3, Runs().Count); // clean again → quiet
     }
 
     [Fact]
-    public void A_Throwing_Allowlist_Provider_Is_Contained()
+    public void A_Throwing_Routes_Provider_Is_Contained()
     {
         Mk(Firefox);
-        using var w = new LinuxAppScopeWatcher(() => throw new IOException("routing.json unreadable"), _root, Run, useInotify: false);
+        using var w = new LinuxAppScopeWatcher(() => throw new IOException("routing.json unreadable"), new AppGatewaySlots(), _root, Run, useInotify: false);
 
         w.Refresh();
 
@@ -219,13 +305,14 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     {
         Mk(Firefox);
         Mk(Terminal);
-        _allowed.AddRange(["firefox", "org.gnome.Terminal"]);
+        Tunnel("firefox");
+        Local("org.gnome.Terminal");
         var w = Watcher();
         w.Refresh();
 
         w.Stop();
 
-        Assert.Equal(NetConfig.AppScopeRestoreCommands([]), Runs()[^1]);
+        Assert.Equal(NetConfig.AppScopeRestoreCommands(Marks()), Runs()[^1]);
         Assert.Empty(w.Installed);
         w.Refresh();
         w.Stop();
@@ -237,7 +324,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     public void Stop_Without_Installed_Rules_Runs_Nothing()
     {
         Mk(Firefox);
-        using var w = Watcher(); // allowlist empty
+        using var w = Watcher(); // no app routed
 
         w.Refresh();
         w.Stop();
@@ -249,7 +336,8 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     public void Started_Watcher_Polls_New_And_Vanished_Scopes_And_Stop_Flushes()
     {
         Mk(Firefox);
-        _allowed.AddRange(["firefox", "org.gnome.Terminal"]);
+        Tunnel("firefox");
+        Tunnel("org.gnome.Terminal");
         using var w = Watcher(poll: TimeSpan.FromMilliseconds(20));
 
         w.Start();
@@ -264,14 +352,68 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
 
         w.Stop();
         Assert.Equal("stopped", w.Mode);
-        Assert.Equal(NetConfig.AppScopeRestoreCommands([]), Runs()[^1]);
+        Assert.Equal(NetConfig.AppScopeRestoreCommands(Marks()), Runs()[^1]);
         Assert.Empty(w.Installed);
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
 
+    private void Tunnel(string app, string node = "")
+    {
+        lock (_lock)
+        {
+            _local.Remove(app);
+            _tunnel[app] = node;
+        }
+    }
+
+    private void Local(string app)
+    {
+        lock (_lock)
+        {
+            _tunnel.Remove(app);
+            if (!_local.Contains(app))
+            {
+                _local.Add(app);
+            }
+        }
+    }
+
+    private void Unroute(string app)
+    {
+        lock (_lock)
+        {
+            _tunnel.Remove(app);
+            _local.Remove(app);
+        }
+    }
+
+    /// <summary>The routes the app groups make of the test's app lists: one group per node (in first-use order), then "this device".</summary>
+    private AppRoutes Routes()
+    {
+        lock (_lock)
+        {
+            return AppRoutes.From(
+            [
+                .. _tunnel.GroupBy(kv => kv.Value).Select(g => new AppGroup(g.Key.Length == 0 ? "Apps" : g.Key, g.Key, [.. g.Select(kv => kv.Key)])),
+                new AppGroup("Direct", Gateway.Local, [.. _local]),
+            ]);
+        }
+    }
+
+    /// <summary>The watcher's own tick order: the slots follow the routes, then the pure diff.</summary>
+    private AppScopeDiff Diff(IReadOnlyDictionary<string, int> installed, IEnumerable<AppScope> scopes)
+    {
+        var routes = Routes();
+        _slots.Update(routes);
+        return LinuxAppScopeWatcher.Diff(installed, scopes, routes, _slots);
+    }
+
+    private static Dictionary<string, int> Marks(params (string Path, int Mark)[] scopes) =>
+        new(scopes.OrderBy(s => s.Path, StringComparer.Ordinal).Select(s => KeyValuePair.Create(s.Path, s.Mark)), StringComparer.Ordinal);
+
     private LinuxAppScopeWatcher Watcher(TimeSpan? poll = null) =>
-        new(() => { lock (_lock) { return [.. _allowed]; } }, _root, Run, pollInterval: poll, useInotify: false);
+        new(Routes, _slots, _root, Run, pollInterval: poll, useInotify: false);
 
     private void Run(IReadOnlyList<NetCommand> commands)
     {

@@ -41,8 +41,10 @@ export interface PlatformInfo {
   name?: string | null;
   localExit?: boolean; // plan local-exit-node: can this OS do per-destination routing to "this device"
   localExitReason?: string | null;
-  apps?: boolean; // plan linux-per-app-split-tunnel: GET /api/apps answers on this host (Android; Linux on cgroup v2) — the per-app list's gate
+  apps?: boolean; // plan linux-per-app-split-tunnel: GET /api/apps answers on this host (Android; Linux on cgroup v2) — the app groups section's gate
   appsReason?: string | null; // why the app list is unavailable (Linux without cgroup v2) — absent elsewhere, the SPA then says "not supported on this platform"
+  appExitNodes?: boolean; // plan traffic-rules-app-groups: an app group can name its OWN exit node here (Linux cgroup v2, Android 10+) — gates the node options
+  appExitNodesReason?: string | null; // why not while the app list itself works (Android 8–9); null otherwise
 }
 
 /** How this machine routes while connected (routing.json RouteMode). Plan full-tunnel-app-domain-rules: only two modes — Full tunnel applies
@@ -198,6 +200,21 @@ export interface ExitGroup {
   gateway: string;
 }
 
+// One app group as the server stores it (GET/PUT /api/routing exitNodes.appGroups, plan traffic-rules-app-groups): a name, ONE gateway
+// for every member app — a node id, the "local" sentinel (this device: direct, outside the tunnel) or "" (not chosen: a group migrated
+// from the old flat app list follows the Connection page target) — and the member app ids (Android packages, Linux .desktop ids).
+export interface WireAppGroup {
+  name: string;
+  gateway: string;
+  apps: string[];
+}
+
+// Working-set row of the app-groups editor (Routing → Traffic rules). Nothing is persisted until save; uid is client-side only (like
+// ExitGroup's) — minted with nextUid(), never sent. An app lives in at most ONE group (the store refuses a second membership).
+export interface AppGroupDraft extends WireAppGroup {
+  uid: string;
+}
+
 // GET /api/routing (routing.json, machine-wide). Missing keys read as their documented defaults — exactly the
 // `data.x || …` / `!== false` / `=== true` chain of app.js's refreshRoutingSettings (pre-feature files).
 export interface RoutingResponse {
@@ -210,11 +227,13 @@ export interface RoutingResponse {
   fullTunnel?: boolean | null; // plan mesh-only-mode: since plan route-mode-selector DERIVED server-side (routeMode != mesh) — only the fallback for a backend without routeMode
   routeMode?: RouteMode | string | null; // plan route-mode-selector: the stored (or once-inferred) mode for the next connect
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key (pre-feature server) reads as udp
-  allowedApps?: string[] | null; // plan android-web-ui-parity task 09: per-app VPN allowlist — OMITTED when unset ([] = no restriction); android-only in practice
+  // Compatibility note (plan traffic-rules-app-groups): GET still carries the old flat `allowedApps` list as a READ-ONLY mirror of the
+  // tunnel apps for older clients — this UI never reads it (exitNodes.appGroups is the truth) and PUT answers 400 to the key.
   exitNodes?: {
     default?: string | null;
     groups?: { name: string; gateway: string }[] | null; // [] on pre-groups files
     rules?: WireExitRule[] | null;
+    appGroups?: WireAppGroup[] | null; // plan traffic-rules-app-groups: [] when none; missing on an older backend (read as none)
   } | null;
 }
 
@@ -247,9 +266,9 @@ export interface DiagRunReport {
   layers: DiagLayerReport[];
 }
 
-// GET /api/apps (plan android-web-ui-parity task 09, linux-per-app-split-tunnel): the apps a host offers for the per-app tunnel
-// allowlist — Android launchable packages, Linux application-menu entries (`package` carries the .desktop id there). The route
-// answers 404 wherever no inventory capability is registered, and the card that consumes it renders only when
+// GET /api/apps (plan android-web-ui-parity task 09, linux-per-app-split-tunnel): the apps a host offers for its app groups (plan
+// traffic-rules-app-groups) — Android launchable packages, Linux application-menu entries (`package` carries the .desktop id there).
+// The route answers 404 wherever no inventory capability is registered, and the app groups editor fetches it only when
 // /api/state.platform.apps === true, so such hosts never fetch it.
 export interface AppEntry {
   label: string;

@@ -15,7 +15,8 @@ namespace IdNet.Client.Storage;
 /// the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DohProvider"/>, plan dns-two-mode-unification —
 /// one for every profile, applied at connect time), the route mode (<see cref="RouteMode"/>, plan route-mode-selector —
 /// full/mesh since plan full-tunnel-app-domain-rules, applied at connect time; the mesh-only-mode <see cref="FullTunnel"/> is derived from it) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
-/// <see cref="DefaultExitNodeId"/>, plan exit-node-domain-rules). Hot-reloaded through a FileSystemWatcher when edited
+/// <see cref="DefaultExitNodeId"/>, plan exit-node-domain-rules; the app groups <see cref="AppGroups"/> ride in it since plan
+/// traffic-rules-app-groups). Hot-reloaded through a FileSystemWatcher when edited
 /// externally (the CLI's <c>exit-rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped
 /// in place so live sessions see edits on their next packet without reconnect. Memory is authoritative: a failed or
 /// partial disk read keeps the last good state.</summary>
@@ -36,7 +37,7 @@ public sealed class RoutingSettings : IDisposable
     private string? _transport; // null = never set (pre-feature file) or set back to udp — treated as udp; only an explicit "tcp" lands in the file (plan tcp-data-transport)
     private RouteMode? _routeMode; // plan route-mode-selector: the mode as stored in the file — null = no key (pre-feature file, or full, which is written as no key); reads via InferRouteMode. Plan full-tunnel-app-domain-rules: a present but unknown value (incl. the removed apps/domains) loads as Mesh
     private string? _warnedRouteMode; // plan full-tunnel-app-domain-rules: the unknown stored value already warned about — one warning per distinct value, not one per watcher event
-    private List<string>? _allowedApps; // per-app VPN allowlist (plan android-web-ui-parity task 09): null/empty = no restriction (every app routed). Only a non-empty list lands in the file, so desktop and unrestricted Android files keep their exact old shape.
+    private List<AppGroup> _appGroups; // plan traffic-rules-app-groups: the app groups in file order (ExitNodes.AppGroups) — the truth for selected apps since the flat per-app allowlist (plan android-web-ui-parity task 09) became one migrated group. Empty = no app selected; only a non-empty list lands in the file, so files without apps keep their exact old shape.
     private FileSystemWatcher? _watcher;
 
     /// <summary>The default LAN — the seed value profiles used to carry, so a fresh install behaves exactly as before.</summary>
@@ -47,6 +48,14 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>Group names are short labels ("Youtube Video") — capped so a typo cannot bloat the file (plan exit-node-rule-groups).</summary>
     public const int MaxGroupNameLength = 64;
+
+    /// <summary>The most distinct exit nodes all app groups together may name (plan traffic-rules-app-groups): Linux carries an app's
+    /// node in one of 8 SNAT port-range slots. "This device" (<c>local</c>) and not chosen (<c>""</c>) do not count.</summary>
+    public const int MaxAppExitNodes = 8;
+
+    /// <summary>The name of the one group a plain app list becomes (plan traffic-rules-app-groups): a pre-feature file's
+    /// <c>AllowedApps</c> at load, and <see cref="SetAllowedApps"/>.</summary>
+    private const string MigratedAppGroupName = "Apps";
 
     public static string DefaultPath => ConfigPaths.File("routing.json");
 
@@ -63,7 +72,7 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel, _transport, _allowedApps, _routeMode) = LoadAll(_path, WarnUnknownRouteMode); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel, _transport, _appGroups, _routeMode) = LoadAll(_path, WarnUnknownRouteMode); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -327,37 +336,81 @@ public sealed class RoutingSettings : IDisposable
         _ => null,
     };
 
-    /// <summary>The per-app VPN allowlist (plan android-web-ui-parity task 09): package ids whose traffic alone enters the tunnel;
-    /// EMPTY means no restriction at all (every app routed — the legacy AppPicker's implicit ALL row). Android bakes it into every
-    /// <c>VpnService.Builder.Establish()</c> via <c>AddAllowedApplication</c>; desktop has no such concept and never sets it. A missing
-    /// key reads as empty. Connect-time only: like <see cref="FullTunnel"/>, edits shape the NEXT connect, not the live session.</summary>
-    public IReadOnlyList<string> AllowedApps { get { lock (_gate) { return _allowedApps ?? []; } } }
+    /// <summary>The app groups in file order (plan traffic-rules-app-groups): a name, ONE gateway — a node id, <c>local</c> (this
+    /// device: the members stay outside the tunnel) or <c>""</c> (not chosen: the members use the tunnel and follow the Connection
+    /// page target) — and the member apps (Android package names / Linux desktop ids), each in at most one group. Stored as
+    /// <c>ExitNodes.AppGroups</c>; a pre-feature file's <c>AllowedApps</c> loads as one group (see <see cref="TryLoadAll"/>). A copy,
+    /// safe to iterate off this object.</summary>
+    public IReadOnlyList<AppGroup> AppGroups { get { lock (_gate) { return _appGroups.ToList(); } } }
 
-    /// <summary>Bulk-replaces the per-app allowlist and persists it (the web UI's save path): entries are trimmed, empties dropped
-    /// and duplicates removed while the pick order is kept. An empty/null list clears the slot entirely (key removed = unrestricted),
+    /// <summary>The apps that use the tunnel (plan traffic-rules-app-groups): the members of every group whose gateway is not
+    /// <c>local</c> — a node or not chosen — in group order. What <see cref="AllowedApps"/> answers and the file's top-level
+    /// <c>AllowedApps</c> mirrors.</summary>
+    public IReadOnlyList<string> TunnelApps { get { lock (_gate) { return TunnelAppsOf(_appGroups); } } }
+
+    /// <summary>The apps of "this device" groups (plan traffic-rules-app-groups, gateway <c>local</c>): they leave outside the tunnel.</summary>
+    public IReadOnlyList<string> LocalApps { get { lock (_gate) { return [.. _appGroups.Where(g => g.Gateway == Gateway.Local).SelectMany(g => g.Apps)]; } } }
+
+    /// <summary>The per-app VPN allowlist (plan android-web-ui-parity task 09) — the apps whose traffic uses the tunnel; EMPTY means
+    /// no app is selected. Since plan traffic-rules-app-groups it is DERIVED: <see cref="TunnelApps"/> of the <see cref="AppGroups"/>,
+    /// so every existing reader keeps its meaning. Android bakes it into every <c>VpnService.Builder.Establish()</c> via
+    /// <c>AddAllowedApplication</c>; Linux marks these apps' cgroup scopes. Connect-time only: like <see cref="FullTunnel"/>, edits shape
+    /// the NEXT connect, not the live session.</summary>
+    public IReadOnlyList<string> AllowedApps => TunnelApps;
+
+    /// <summary>Replaces the app groups with the ONE group a plain app list becomes (plan traffic-rules-app-groups — kept for the Android
+    /// legacy landing <c>AppHost.LandLegacyAllowedApps</c> and tests): named "Apps", its gateway the stored default when that is a node
+    /// id, else not chosen; entries trimmed, empties dropped, duplicates removed in order. An empty/null list clears every app group,
     /// so a machine that ends up with no picks keeps the exact pre-slot file shape. No policy re-apply: the value shapes the next
     /// connect only (like <see cref="SetFullTunnel"/>). Returns null when persisted.</summary>
     public string? SetAllowedApps(IEnumerable<string>? packages)
     {
-        var clean = new List<string>();
-        foreach (var raw in (packages ?? []).Select(s => s.Trim()).Where(s => s.Length > 0))
-        {
-            if (!clean.Contains(raw))
-            {
-                clean.Add(raw); // order-preserving dedupe — the picker sends its stable full-list order
-            }
-        }
-
         lock (_gate)
         {
-            _allowedApps = clean.Count > 0 ? clean : null; // null serializes as NO key (WhenWritingNull) — "all apps" is the pre-slot shape
+            _appGroups = MigratedAppGroup(packages, _defaultExitNode) is { } group ? [group] : []; // empty serializes as NO key — "no app" is the pre-slot shape
             PersistLocked();
         }
         return null;
     }
 
-    /// <summary>The file projection of the allowlist slot: an actual null whenever unset or empty, so WhenWritingNull drops the key.</summary>
-    private List<string>? AllowedAppsForFile() => _allowedApps is { Count: > 0 } a ? [.. a] : null;
+    /// <summary>The tunnel apps of <paramref name="groups"/>: every member of a group whose gateway is not <c>local</c>, in group order.</summary>
+    private static List<string> TunnelAppsOf(IReadOnlyList<AppGroup> groups) => [.. groups.Where(g => g.Gateway != Gateway.Local).SelectMany(g => g.Apps)];
+
+    /// <summary>The file projection of the top-level <c>AllowedApps</c> key (plan traffic-rules-app-groups): a mirror of the tunnel apps —
+    /// an older build that reads the file keeps routing them, and the next upgrade migrates them back into one group. An actual null
+    /// when there are none, so WhenWritingNull drops the key.</summary>
+    private static List<string>? AllowedAppsForFile(IReadOnlyList<AppGroup> groups) => TunnelAppsOf(groups) is { Count: > 0 } a ? a : null;
+
+    /// <summary>The one group a plain app list becomes (plan traffic-rules-app-groups): named "Apps", its gateway
+    /// <paramref name="defaultGateway"/> when that is a node id (not empty, not <c>local</c>) — the target those apps followed — else
+    /// not chosen (<c>""</c>); apps trimmed, empties dropped, duplicates removed in order. Null when no app remains.</summary>
+    private static AppGroup? MigratedAppGroup(IEnumerable<string?>? apps, string? defaultGateway)
+    {
+        var clean = CleanApps(apps);
+        if (clean.Count == 0)
+        {
+            return null;
+        }
+
+        var def = CleanId(defaultGateway);
+        return new AppGroup(MigratedAppGroupName, def is not null && def != Gateway.Local ? def : "", clean);
+    }
+
+    /// <summary>App ids in their stored form: trimmed, empties dropped, a repeat kept once (order-preserving — the picker's order).</summary>
+    private static List<string> CleanApps(IEnumerable<string?>? apps)
+    {
+        var clean = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var app in (apps ?? []).Select(s => (s ?? "").Trim()).Where(s => s.Length > 0))
+        {
+            if (seen.Add(app))
+            {
+                clean.Add(app);
+            }
+        }
+
+        return clean;
+    }
 
     /// <summary>Swaps the shared policy to match current state: stored default + APPLIED rules. A rule is applied only while its group resolves against the store's groups (case-insensitive) — legacy ungrouped rows from pre-mandatory-group files stay persisted and listed but are never compiled into the live policy (plan exit-rules-mandatory-groups-collapse). The
     /// observation wish is "≥1 APPLIED rule OR observe flag" — so a bare observe-on with zero applied rules still turns on the
@@ -401,11 +454,17 @@ public sealed class RoutingSettings : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RouteMode = null);
 
     /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule nor any
-    /// group is set — pre-feature files (and machines that never configure this) keep their exact old shape.</summary>
+    /// group nor any app group is set — pre-feature files (and machines that never configure this) keep their exact old shape.</summary>
     private sealed record ExitNodesBlock(
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Default,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<ExitNodeGroup>? Groups,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<ExitNodeRule>? Rules);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<ExitNodeRule>? Rules,
+        // App groups (plan traffic-rules-app-groups): omitted while there are none — a file without app groups keeps its exact old shape.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AppGroupDto?>? AppGroups = null);
+
+    /// <summary>One stored app group (plan traffic-rules-app-groups): <c>{ "Name", "Gateway", "Apps": [...] }</c>. Every member is
+    /// nullable so a hand-edited entry missing a key still loads (leniently, see <see cref="ReadAppGroups"/>).</summary>
+    private sealed record AppGroupDto(string? Name, string? Gateway, List<string?>? Apps);
 
     /// <summary>The CIDRs that must bypass the tunnel (LAN, printer, NAS…). A missing/corrupt file falls back to
     /// <see cref="DefaultLan"/>; an explicit list — even empty ("route everything through the mesh") — is respected.</summary>
@@ -481,8 +540,13 @@ public sealed class RoutingSettings : IDisposable
     /// stored. The web PUT uses this so an ABSENT key never wipes a sibling slot — a client that predates rule-groups must not lose
     /// groups on a plain rules save, and two overlapping partial saves cannot clobber each other (the merge happens inside the lock).
     /// Validation runs on the MERGED result, so a dangling membership ref introduced by any combination of slots is caught before
-    /// anything reaches disk or the live policy. Returns an error message or null when persisted.</summary>
-    public string? MergeExitBlock(bool setDefault, string? defaultGateway, List<ExitNodeRule>? rules, List<ExitNodeGroup>? groups)
+    /// anything reaches disk or the live policy. Plan traffic-rules-app-groups: <paramref name="appGroups"/> joins the same write — a
+    /// present list replaces the app groups after <see cref="ValidateAppGroups"/> passed (<paramref name="requireAppGateway"/>: this host
+    /// can pick a node per app, so every group must name a gateway); EVERY slot is validated before any is written, so one error
+    /// writes nothing. A null list keeps the stored app groups unvalidated — a hand edit over the node limit or a migrated group
+    /// without a gateway must not block a domain-rules save. Returns an error message or null when persisted.</summary>
+    public string? MergeExitBlock(bool setDefault, string? defaultGateway, List<ExitNodeRule>? rules, List<ExitNodeGroup>? groups,
+        List<AppGroup>? appGroups = null, bool requireAppGateway = false)
     {
         lock (_gate)
         {
@@ -493,9 +557,15 @@ public sealed class RoutingSettings : IDisposable
             var cleanRef = (string? g) => { g = (g ?? "").Trim(); return g.Length > 0 ? g : null; };
             var ruleList = rules is { } rl ? [.. rl.Select(r => r with
                 { Id = string.IsNullOrWhiteSpace(r.Id) ? Guid.NewGuid().ToString("N") : r.Id.Trim(), Pattern = r.Pattern.Trim(), Group = cleanRef(r.Group) })] : _exitRules.ToList();
+            var appGroupList = appGroups is { } ag ? CleanAppGroups(ag) : _appGroups; // names, gateways and ids trimmed, empty ids dropped
 
             // The stored default (when kept) is already clean — validate the raw incoming value only when it replaces.
             var err = setDefault ? Validate(defaultGateway, ruleList, groupList) : Validate(null, ruleList, groupList);
+            if (err is null && appGroups is not null)
+            {
+                err = ValidateAppGroups(appGroupList, requireAppGateway);
+            }
+
             if (err is not null)
             {
                 return err;
@@ -504,6 +574,7 @@ public sealed class RoutingSettings : IDisposable
             _defaultExitNode = def;
             _exitRules = ruleList;
             _exitGroups = groupList;
+            _appGroups = appGroupList;
             PersistLocked();
             ApplyPolicyLocked(); // swap BEFORE returning: a packet racing this call already sees the new policy
         }
@@ -649,7 +720,7 @@ public sealed class RoutingSettings : IDisposable
             _dohProvider = fresh.Value.Provider;
             _fullTunnel = fresh.Value.FullTunnel; // a hand edit that drops the key resets to full tunnel at the next connect
             _transport = fresh.Value.Transport;   // likewise: a dropped key resets to udp at the next connect
-            _allowedApps = fresh.Value.AllowedApps; // a hand edit / CLI write that drops the key clears the allowlist (= all apps routed again)
+            _appGroups = fresh.Value.AppGroups;     // a hand edit that drops ExitNodes.AppGroups AND AllowedApps clears the app groups (no app selected); AllowedApps alone re-migrates
             _routeMode = fresh.Value.RouteMode;     // a hand edit that drops the key reads via inference again; a garbled one reads as mesh (warned once)
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
@@ -660,12 +731,14 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. A pre-groups
     /// file simply yields an empty group list — every old shape still parses. DNS values are normalized here: an unknown
-    /// mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never reaches connect.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel, string? Transport, List<string>? AllowedApps, RouteMode? RouteMode)? TryLoadAll(string path, Action<string?>? onUnknownRouteMode = null)
+    /// mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never reaches connect.
+    /// App groups (plan traffic-rules-app-groups, <see cref="ReadAppGroups"/>): <c>ExitNodes.AppGroups</c> when present, else a
+    /// non-empty pre-feature <c>AllowedApps</c> migrated in memory into one group — persisted only by the next write.</summary>
+    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel, string? Transport, List<AppGroup> AppGroups, RouteMode? RouteMode)? TryLoadAll(string path, Action<string?>? onUnknownRouteMode = null)
     {
         if (!File.Exists(path))
         {
-            return ([DefaultLan], [], null, null, null, null, null, [], [], null, null, null, null);
+            return ([DefaultLan], [], null, null, null, null, null, [], [], null, null, [], null);
         }
 
         try
@@ -685,8 +758,9 @@ public sealed class RoutingSettings : IDisposable
                 shape?.FullTunnel,
                 // Normalized like the DNS keys: only an explicit tcp survives; udp or an unknown value reads as null (= udp).
                 ParseTransport(shape?.Transport) == DataTransport.Tcp ? "tcp" : null,
-                // Per-app allowlist (task 09): trimmed + empties dropped; an empty list normalizes to null (= no restriction, no key).
-                shape?.AllowedApps is { } aa && aa.Count > 0 ? [.. aa.Select(s => s.Trim()).Where(s => s.Length > 0)] : null,
+                // App groups (plan traffic-rules-app-groups): ExitNodes.AppGroups is the truth when present; otherwise the
+                // pre-feature per-app allowlist (task 09) migrates into one group whose gateway is the default when that is a node id.
+                ReadAppGroups(shape?.ExitNodes?.AppGroups, shape?.AllowedApps, shape?.ExitNodes?.Default),
                 // Route mode: parsed tolerantly (trimmed, case-insensitive); absent = inference; an unknown value (plan
                 // full-tunnel-app-domain-rules: incl. the removed apps/domains) reads as mesh, rewritten canonically on the next save.
                 ReadRouteMode(shape?.RouteMode, onUnknownRouteMode));
@@ -695,7 +769,50 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
-    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?, string?, List<string>?, RouteMode?) LoadAll(string path, Action<string?>? onUnknownRouteMode = null) => TryLoadAll(path, onUnknownRouteMode) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null, null, null, null);
+    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?, string?, List<AppGroup>, RouteMode?) LoadAll(string path, Action<string?>? onUnknownRouteMode = null) => TryLoadAll(path, onUnknownRouteMode) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null, null, [], null);
+
+    /// <summary>The app groups as loaded (plan traffic-rules-app-groups). <paramref name="stored"/> (<c>ExitNodes.AppGroups</c>) present →
+    /// the truth, read leniently: names, gateways and app ids trimmed, empty ids dropped; an app already in an earlier group and a
+    /// group whose name repeats an earlier one (case-insensitive) are dropped with a warning — the first wins. A hand edit naming
+    /// more than <see cref="MaxAppExitNodes"/> nodes loads as is (only writes are validated). Absent → a non-empty pre-feature
+    /// <paramref name="allowedApps"/> becomes ONE group (<see cref="MigratedAppGroup"/>, persisted by the next write); neither → none.</summary>
+    private static List<AppGroup> ReadAppGroups(List<AppGroupDto?>? stored, List<string>? allowedApps, string? defaultGateway)
+    {
+        if (stored is null)
+        {
+            return MigratedAppGroup(allowedApps, defaultGateway) is { } migrated ? [migrated] : [];
+        }
+
+        var groups = new List<AppGroup>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var owners = new Dictionary<string, string>(StringComparer.Ordinal); // app id → the group that keeps it
+        foreach (var dto in stored.Where(d => d is not null))
+        {
+            var name = (dto!.Name ?? "").Trim();
+            if (!names.Add(name))
+            {
+                AppLog.Warn($"routing.json: a second app group named “{name}” — keeping the first, dropping this one");
+                continue;
+            }
+
+            var apps = new List<string>();
+            foreach (var app in CleanApps(dto.Apps))
+            {
+                if (owners.TryGetValue(app, out var first))
+                {
+                    AppLog.Warn($"routing.json: app “{app}” is in two groups: “{first}” and “{name}” — keeping it in “{first}”");
+                    continue;
+                }
+
+                owners[app] = name;
+                apps.Add(app);
+            }
+
+            groups.Add(new AppGroup(name, (dto.Gateway ?? "").Trim(), apps));
+        }
+
+        return groups;
+    }
 
     /// <summary>Persists the subnets (and optionally the DNS egress keys — the first-start migration's seed path) while
     /// preserving whatever advertised list, DNS choice, full-tunnel choice and exit-node block are already on disk
@@ -708,9 +825,9 @@ public sealed class RoutingSettings : IDisposable
             existing?.Enabled, existing?.Observe,
             dnsMode ?? existing?.Dns, dohProvider ?? existing?.Provider, // an explicit seed wins; otherwise the stored choice survives
             existing?.RouteMode == RouteMode.Mesh ? false : existing?.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel (a mesh key — incl. an unknown value read as mesh — keeps its mirror)
-            BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : []),
+            BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : [], existing?.AppGroups ?? []),
             existing?.Transport, // a migration must never flip a stored tcp choice back to udp
-            existing?.AllowedApps, // …nor drop a configured per-app allowlist
+            AllowedAppsForFile(existing?.AppGroups ?? []), // …nor drop the app groups (plan traffic-rules-app-groups: kept in the block above, their tunnel-app mirror here)
             existing?.RouteMode?.ToWire())); // …nor a stored route mode (the subnets/DNS it writes are no inference inputs)
     }
 
@@ -729,7 +846,7 @@ public sealed class RoutingSettings : IDisposable
             lock (_gate) // re-entrant for the callers already holding it; SetLocalSubnets/SetAdvertisedSubnets persist after releasing it
             {
                 var routeMode = RouteModeForFileLocked(); // first: it also rewrites the FullTunnel mirror the shape carries
-                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _fullTunnel, BuildBlock(_defaultExitNode, _exitGroups, _exitRules), _transport, AllowedAppsForFile(), routeMode);
+                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _fullTunnel, BuildBlock(_defaultExitNode, _exitGroups, _exitRules, _appGroups), _transport, AllowedAppsForFile(_appGroups), routeMode);
             }
 
             WriteFile(_path, shape);
@@ -737,9 +854,11 @@ public sealed class RoutingSettings : IDisposable
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
     }
 
-    // An empty group list serializes as NO key (WhenWritingNull on the property takes an actual null) — pre-groups files keep their exact old shape.
-    private static ExitNodesBlock? BuildBlock(string? defaultGateway, IReadOnlyList<ExitNodeGroup> groups, IReadOnlyList<ExitNodeRule> rules) =>
-        string.IsNullOrEmpty(defaultGateway) && groups.Count == 0 && rules.Count == 0 ? null : new ExitNodesBlock(CleanId(defaultGateway), groups.Count > 0 ? [.. groups] : null, [.. rules]);
+    // An empty group or app-group list serializes as NO key (WhenWritingNull on the property takes an actual null) — pre-groups files keep their exact old shape.
+    private static ExitNodesBlock? BuildBlock(string? defaultGateway, IReadOnlyList<ExitNodeGroup> groups, IReadOnlyList<ExitNodeRule> rules, IReadOnlyList<AppGroup> appGroups) =>
+        string.IsNullOrEmpty(defaultGateway) && groups.Count == 0 && rules.Count == 0 && appGroups.Count == 0 ? null
+            : new ExitNodesBlock(CleanId(defaultGateway), groups.Count > 0 ? [.. groups] : null, [.. rules],
+                appGroups.Count > 0 ? [.. appGroups.Select(g => new AppGroupDto(g.Name, g.Gateway, [.. g.Apps]))] : null);
 
     /// <summary>The one writer: tmp+move (rename is atomic on POSIX) + the conventional 0600 mode.</summary>
     private static void WriteFile(string path, FileShape shape)
@@ -843,6 +962,58 @@ public sealed class RoutingSettings : IDisposable
         try { new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
         catch (ArgumentException ex) { return $"bad regex '{pattern}': {ex.Message}"; }
         return null;
+    }
+
+    /// <summary>An incoming app-group list in its stored form (plan traffic-rules-app-groups): names and gateways trimmed, app ids
+    /// cleaned like <see cref="CleanApps"/>. An app listed by two groups is left for <see cref="ValidateAppGroups"/> to reject.</summary>
+    private static List<AppGroup> CleanAppGroups(IEnumerable<AppGroup> groups) =>
+        [.. groups.Select(g => new AppGroup((g.Name ?? "").Trim(), (g.Gateway ?? "").Trim(), CleanApps(g.Apps)))];
+
+    /// <summary>Save-time validation of a whole (cleaned) app-group list (plan traffic-rules-app-groups): names non-empty and unique
+    /// among the app groups (case-insensitive); every app in at most one group; with <paramref name="requireGateway"/> (the host can
+    /// pick a node per app) every gateway set — a node id or <c>local</c>; at most <see cref="MaxAppExitNodes"/> distinct node
+    /// gateways across all groups (<c>local</c> and not chosen do not count). Empty groups are fine, like empty domain groups.
+    /// Returns the first error, or null.</summary>
+    private static string? ValidateAppGroups(IReadOnlyList<AppGroup> groups, bool requireGateway)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var owners = new Dictionary<string, string>(StringComparer.Ordinal); // app id → the earlier group listing it
+        var nodes = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < groups.Count; i++)
+        {
+            var g = groups[i];
+            if (g.Name.Length == 0)
+            {
+                return $"app group #{i + 1}: the name must not be empty";
+            }
+
+            if (!names.Add(g.Name))
+            {
+                return $"an app group named “{g.Name}” already exists";
+            }
+
+            if (requireGateway && g.Gateway.Length == 0)
+            {
+                return $"app group “{g.Name}” needs an exit node or this device";
+            }
+
+            foreach (var app in g.Apps)
+            {
+                if (owners.TryGetValue(app, out var first))
+                {
+                    return $"app “{app}” is in two groups: “{first}” and “{g.Name}”";
+                }
+
+                owners[app] = g.Name;
+            }
+
+            if (g.Gateway.Length > 0 && g.Gateway != Gateway.Local)
+            {
+                nodes.Add(g.Gateway);
+            }
+        }
+
+        return nodes.Count > MaxAppExitNodes ? $"app groups can use at most {MaxAppExitNodes} different exit nodes (found {nodes.Count})" : null;
     }
 
     private static string? CleanId(string? nodeIdHex) =>
@@ -989,9 +1160,9 @@ public sealed class RoutingSettings : IDisposable
                 existing.Value.Enabled, existing.Value.Observe,
                 dnsMode, dohProvider,
                 existing.Value.RouteMode == RouteMode.Mesh ? false : existing.Value.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel (a mesh key keeps its mirror)
-                BuildBlock(existing.Value.Default, existing.Value.Groups, existing.Value.Rules),
+                BuildBlock(existing.Value.Default, existing.Value.Groups, existing.Value.Rules, existing.Value.AppGroups),
                 existing.Value.Transport, // a migration must never flip a stored tcp choice back to udp
-                existing.Value.AllowedApps, // …nor drop a configured per-app allowlist
+                AllowedAppsForFile(existing.Value.AppGroups), // …nor drop the app groups (plan traffic-rules-app-groups: kept in the block above, their tunnel-app mirror here)
                 existing.Value.RouteMode?.ToWire())); // …nor a stored route mode
         }
         catch (Exception) { /* missing/corrupt profiles.json — best effort */ }

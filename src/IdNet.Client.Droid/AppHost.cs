@@ -67,16 +67,21 @@ public static class AppHost
         platform.DeviceDirectoryFactory = () => new MeshDeviceDirectory(
             () => app.Engine.Peers,
             () => string.IsNullOrEmpty(app.Engine.ProfileLabel) ? null : (app.Engine.ProfileLabel!, app.Engine.OverlayIp));
-        // The per-app allowlist baked into every Establish(): read FRESH from the shared routing.json slot so a web-UI edit lands
-        // on the next connect even across pure auto-reconnects (plan android-web-ui-parity task 09). Empty = unrestricted.
-        // The provider feeds VpnService.Builder.AddAllowedApplication, which takes PACKAGES (the OS resolves them to uids at
-        // Establish). Our routing.json slot stores the package names the SPA picked — pass them straight through. It also keeps
-        // working when the tunnel runs in another process (the service attaches its own AppHost): read live settings each time.
-        // Plan full-tunnel-app-domain-rules: only a per-app VPN session (full tunnel, unmatched target "this device", apps selected —
-        // DesktopApp.AppsOnlyVpn, computed at connect) bakes the list; Establish runs inside the session's ConfigureInterface, so
-        // it sees the session being connected. A node/auto target keeps every app in the VPN (null), and DesktopApp already turns
-        // "this device" with an empty list into a mesh-only connect.
-        platform.AllowedPackagesProvider = () => app.AppsOnlyVpn && app.SessionAllowedApps() is { Count: > 0 } packages ? packages : null;
+        // The VPN membership baked into every Establish(): read FRESH from the shared routing.json app groups so a web-UI edit lands
+        // on the next connect even across pure auto-reconnects (plan android-web-ui-parity task 09). Both null = unrestricted.
+        // The provider feeds VpnService.Builder.AddAllowedApplication / AddDisallowedApplication, which take PACKAGES (the OS
+        // resolves them to uids at Establish). The app groups store the package names the SPA picked — pass them straight through.
+        // It also keeps working when the tunnel runs in another process (the service attaches its own AppHost): read live settings
+        // each time. Plan traffic-rules-app-groups (on top of plan full-tunnel-app-domain-rules): a per-app VPN session (full tunnel,
+        // unmatched target "this device", tunnel apps — DesktopApp.AppsOnlyVpn, computed at connect) admits only the tunnel apps;
+        // any other full-tunnel session keeps every app but the "this device" ones; mesh-only sessions get no routes at all, and
+        // DesktopApp already turns "this device" without tunnel apps into a mesh-only connect. Establish runs inside the session's
+        // ConfigureInterface, so it sees the session being connected.
+        platform.VpnMembershipProvider = () => AppVpnMembership.For(app.AppsOnlyVpn, app.SessionAppRoutes());
+        // Plan traffic-rules-app-groups step 6.4: on Android 10+ the platform names the exit node of a new flow's app group (owner uid →
+        // package → group, AndroidPlatform.GatewayFor); it reads the live session's routes on every new flow, so a group's node change
+        // reaches new flows at once while open ones keep theirs.
+        platform.AppRoutesProvider = () => app.SessionAppRoutes();
         // APK pre-download escapes the full tunnel like the control link (no server escape route on Android — protect()).
         UpdateFlow.ProtectSocket = platform.SocketProtector;
         // Registration announcements feed the persistent install prompt (plan client-auto-update task 13), as they did

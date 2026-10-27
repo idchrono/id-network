@@ -100,7 +100,9 @@ public static partial class AppScopeName
         return set;
     }
 
-    private static string StripDesktop(string id) =>
+    /// <summary>The id without one trailing <c>.desktop</c> (kept as is when nothing else would be left) — the tolerance every
+    /// app-id match here applies on both sides.</summary>
+    internal static string StripDesktop(string id) =>
         id.Length > DesktopSuffix.Length && id.EndsWith(DesktopSuffix, StringComparison.Ordinal) ? id[..^DesktopSuffix.Length] : id;
 
     private static string StripLauncher(string body)

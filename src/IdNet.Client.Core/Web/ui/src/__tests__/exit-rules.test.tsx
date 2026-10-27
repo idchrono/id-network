@@ -3,6 +3,8 @@
 // never render at all. Rows are keyed by the client-only uid, so deleting a middle row leaves the remaining rows' DOM (node
 // identity, focus, values) in place; "+ add rule" is now a modal that requires an existing group + pattern; the capture
 // target picker offers groups only and toasts instead of appending when there are none yet. The uid never reaches the server.
+// Plan traffic-rules-app-groups: the editor is the Traffic rules sub-tab's "Domain rules" section — save / discard live on that
+// sub-tab's ONE bar (#save-traffic-rules, enabled only while something is dirty and the mode is not Mesh only).
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -55,11 +57,34 @@ describe("exit-rules editor", () => {
     fetchMock = stubServer({ "/api/routing": { ...ROUTING, routeMode: mode } });
     const { view, patterns, toggles } = await openRouting();
     const c = view.container;
-    for (const id of ["#new-group", "#add-rule", "#save-exit-nodes"]) expect(c.querySelector<HTMLButtonElement>(id)!.disabled).toBe(off);
+    for (const id of ["#new-group", "#add-rule"]) expect(c.querySelector<HTMLButtonElement>(id)!.disabled).toBe(off);
+    expect(c.querySelector<HTMLButtonElement>("#save-traffic-rules")!.disabled).toBe(true); // clean: nothing to save in either mode
     act(() => toggles()[0].click()); // folding stays available either way
     expect(patterns().every((i) => i.disabled === off)).toBe(true);
     expect(c.querySelector<HTMLInputElement>("#exit-rules .er-gname")!.disabled).toBe(off);
     expect(c.querySelector("#exit-rules-inert")?.textContent ?? null).toBe(off ? "mesh only — internet, DNS and exit routing are untouched" : null);
+  });
+
+  it("save / discard live on the Traffic rules bar: enabled by an edit, never in Mesh only; discard stays available there", async () => {
+    const { view, patterns, toggles } = await openRouting();
+    const c = view.container;
+    const save = () => c.querySelector<HTMLButtonElement>("#save-traffic-rules")!;
+    expect(save().closest("#traffic-rules-bar")).not.toBeNull(); // the sub-tab's bar, not the Domain rules head
+    expect(c.querySelector("#exit-rules")!.closest("#routing-panel-rules")!.querySelector("#traffic-rules-bar")).not.toBeNull();
+    expect(c.querySelector("#discard-traffic-rules")).toBeNull(); // nothing to discard yet
+    act(() => toggles()[0].click());
+    fireEvent.change(patterns()[0], { target: { value: "z\\.com" } });
+    expect(save().disabled).toBe(false);
+    expect(save().classList.contains("dirty")).toBe(true);
+    expect(c.querySelector("#discard-traffic-rules")).not.toBeNull();
+
+    // the unsaved edit survives a switch to Mesh only on the Connection page — it can no longer be saved there, only discarded
+    act(() => (c.querySelector('[data-page="connection"]') as HTMLButtonElement).click());
+    fireEvent.change(c.querySelector("#route-mode")!, { target: { value: "mesh" } });
+    await settle();
+    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
+    expect(save().disabled).toBe(true);
+    expect(c.querySelector<HTMLButtonElement>("#discard-traffic-rules")!.disabled).toBe(false);
   });
 
   it("member rows are hidden by default; the header chevron unfolds them and folds them again", async () => {
@@ -103,7 +128,7 @@ describe("exit-rules editor", () => {
     act(() => deletes()[1].click()); // drop "b" from the middle of G's block…
     fetchMock.mockClear();
 
-    await act(async () => (view.container.querySelector("#save-exit-nodes") as HTMLButtonElement).click());
+    await act(async () => (view.container.querySelector("#save-traffic-rules") as HTMLButtonElement).click());
     await settle();
 
     const put = fetchMock.mock.calls.find(([path, init]) => path === "/api/routing" && init?.method === "PUT");
@@ -142,10 +167,10 @@ describe("exit-rules editor: reorder + dry-run check", () => {
 
     act(() => down[0].click()); // a ↓ — the table (and its match priority) reorders…
     expect(patterns().map((i) => i.value)).toEqual(["b\\.com", "a\\.com", "c\\.com"]);
-    expect(view.container.querySelector("#save-exit-nodes")!.classList.contains("dirty")).toBe(true);
+    expect(view.container.querySelector("#save-traffic-rules")!.classList.contains("dirty")).toBe(true);
 
     fetchMock.mockClear();
-    await act(async () => (view.container.querySelector("#save-exit-nodes") as HTMLButtonElement).click());
+    await act(async () => (view.container.querySelector("#save-traffic-rules") as HTMLButtonElement).click());
     await settle();
     const put = fetchMock.mock.calls.find(([path, init]) => path === "/api/routing" && init?.method === "PUT");
     // …and the save writes exactly that order — grouped members only (the legacy row is dropped), each with G's gateway
@@ -187,7 +212,7 @@ describe("exit-rules editor: reorder + dry-run check", () => {
     expect(bad.title).toBe("bad regex: ( unclosed");
     expect(bad.closest("td")!.querySelector(".er-error")!.textContent).toBe("bad regex: ( unclosed");
     expect(patterns()[0].classList.contains("input-error")).toBe(false);
-    expect((view.container.querySelector("#save-exit-nodes") as HTMLButtonElement).disabled).toBe(false);
+    expect((view.container.querySelector("#save-traffic-rules") as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("the test-domain field shows the matching rule and the candidates", async () => {
@@ -255,7 +280,7 @@ describe("+ add rule modal", () => {
     expect(rows.length).toBe(1); // only the fresh row is visible anywhere in the table…
     expect(rows[0].value).toBe("h\\.com"); // …with exactly what was typed (trimmed by the store)…
     expect(rows[0]!.closest("tr")!.querySelector(".er-gw-mirror")!.textContent).toBe("via gw2…"); // …inheriting H's gateway — no separate picker on purpose
-    expect(view.container.querySelector("#save-exit-nodes")!.classList.contains("dirty")).toBe(true); // nothing persisted yet, though: save is highlighted until it lands
+    expect(view.container.querySelector("#save-traffic-rules")!.classList.contains("dirty")).toBe(true); // nothing persisted yet, though: save is highlighted until it lands
   });
 });
 
