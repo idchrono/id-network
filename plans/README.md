@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Traffic rules: app groups with their own exit node](features/traffic-rules-app-groups.md) | Rules + Apps sub-tabs merged into one "Traffic rules" sub-tab with one Save; apps get groups like domains, each with one gateway ("this device" or an exit node) that outranks domain rules — Linux via SNAT port-range slots, Android 10+ via owner-uid lookup. | Implemented 2026-10-27, uncommitted. Manual checks remain: Droid build with the android workload (Android edits uncompiled here), full `dotnet test` on a Linux host, live Linux cgroup v2 host (per-app exit IPs, "this device" + MASQUERADE, rp_filter, cleanup), Android 10+ / 8–9 devices, browser pass of Traffic rules |
+_None open._
 
 ## Tasks
 
@@ -31,6 +31,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Traffic rules: app groups with their own exit node (Rules + Apps sub-tabs merged)](archive/features/traffic-rules-app-groups.md) | feature | 2026-10-27 (63867ac; remaining manual checks remain as deployment-time verification: Droid build with the android workload — the Android edits were never compiled on the authoring host — and the full `dotnet test` on a Linux host, live Linux cgroup v2 host — per-app exit IPs per group, "this device" apps via the new MASQUERADE with the default `rp_filter`, mesh and advertised LANs for them, open connections staying on their node, `cleanup-routing` after `kill -9` — Android 10+ device (per-group nodes, owner-lookup latency, no JNI crash) and Android 8–9 device (node select disabled), browser pass of the Traffic rules sub-tab via `npm run dev:demo` at 400/768/1280 px dark+light) |
 | [Connection page: move the Exit Node picker into the Connection card, under Transport](archive/tasks/exit-node-picker-in-connection-card.md) | task | 2026-10-27 (4b9b909; remaining manual checks remain as deployment-time verification: browser pass via `npm run dev:demo` at 400/768/1280/1920 px dark+light incl. the single-column Connection layout at 1920 px, Mesh only → Full round trip keeping the stored target, Android on-device pass of the Exit node line at phone width) |
 | [Full tunnel with app and domain rules (App split and Domain routing removed)](archive/features/full-tunnel-app-domain-rules.md) | feature | 2026-10-27 (b652ffd; remaining manual checks remain as deployment-time verification: real Linux per-app/per-target exit IPs incl. a selected app hitting a `local` rule, LAN for selected apps, `ip rule` slots 96–101, live target flip, `kill -9` + `cleanup-routing`; Android build + device (this device + list / empty list → mesh / node target); Windows/macOS Full with this device and a node; upgrade from `apps`/`domains`/garbage/keyless `routing.json`; browser pass of the Connection select, target picker and Routing → Apps) |
 | [Routing mode: a combobox instead of radio buttons](archive/tasks/route-mode-combobox.md) | task | 2026-10-27 (c4d5246; remaining manual checks remain as deployment-time verification: browser pass of the Routing mode select via `npm run dev:demo` incl. disabled options, `#route-mode-desc` and phone width, Android system picker with Domain routing greyed out) |

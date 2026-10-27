@@ -1,13 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-27
 updated: 2026-10-27
 ---
 
 # Traffic rules: app groups with their own exit node (Rules + Apps sub-tabs merged)
 
-> Implemented 2026-10-27, uncommitted — see [Implementation Result](#implementation-result).
+## Status: Completed (2026-10-27 — 63867ac)
 
 ## Summary
 
@@ -530,7 +530,7 @@ Suggested implementation slices (each leaves the tree green): (1) storage + API 
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-27 · **Commit:** uncommitted
+**Status:** completed · **Date:** 2026-10-27 · **Commit:** 63867ac
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|
