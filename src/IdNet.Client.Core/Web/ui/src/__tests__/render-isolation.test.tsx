@@ -2,7 +2,9 @@
 // are pushed through the real App wiring. Every page is wrapped in a <Profiler> that counts its commits (the page AND
 // everything under it); the heavy routing cards count their OWN render calls (a card's children, e.g. the capture
 // table's live counter badge, are not the card). A `stats` frame must not re-render pages or cards that don't render
-// stats (the rule editor and the capture table included); a `log` line must re-render only the Logs page.
+// stats (the rule editor and the capture table included); a `log` line must re-render only the Logs page. Plan
+// exit-node-picker-in-connection-card mounted the exit-node picker (ExitNodeSetting) INSIDE the Connection card: the card's DNS line
+// must not drag the picker into its renders, and a state frame the picker follows must not re-render the card.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
@@ -48,6 +50,8 @@ vi.mock("../pages/routing/CaptureTable", async (orig) => wrapSelf("capture", awa
 vi.mock("../pages/routing/DnsObservationPanel", async (orig) => wrapSelf("dnsObs", await orig()));
 vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await orig()));
 vi.mock("../pages/connection/ProfilesTable", async (orig) => wrapSelf("profiles", await orig()));
+vi.mock("../pages/connection/ConnectionCard", async (orig) => wrapSelf("connCard", await orig()));
+vi.mock("../pages/connection/ExitNodeSetting", async (orig) => wrapSelf("exitNode", await orig()));
 vi.mock("../components/Sparkline", async (orig) => wrapSelf("sparkline", await orig()));
 
 const reset = () => Object.keys(renders).forEach((k) => delete renders[k]);
@@ -139,6 +143,28 @@ describe("render isolation", () => {
     expect(view.container.querySelector("#hero-ping")?.textContent).toBe("42 ms · avg 45 ±3"); // aggregates landed
     act(() => es.emit("stats", { rxBps: 0, txBps: 0 })); // idle again — the session is gone
     expect(view.container.querySelector("#hero-ping")).toBeNull();
+  });
+
+  it("a stats frame that changes the Connection card's DNS line does not re-render the exit-node picker inside it", async () => {
+    const { view, es } = await renderAuthed();
+    expect(view.container.querySelector(".conn-settings #gateway-select")).not.toBeNull(); // sanity: the picker is mounted in the card
+    act(() => es.emit("stats", { rxBps: 1, dns: { dnsMode: "system" } }));
+    reset();
+    act(() => es.emit("stats", { rxBps: 2, dns: { dnsMode: "direct-doh", dohProvider: "quad9", port: 5353 } }));
+    expect(view.container.querySelector("#dns-mode-line")?.textContent).toContain("quad9"); // the line did change…
+    expect(count("connCard")).toBeGreaterThan(0); // …so the card re-rendered (the counters are live)
+    expect(count("exitNode")).toBe(0);
+  });
+
+  it("a state frame re-renders the exit-node picker, not the Connection card or the profile table", async () => {
+    const { view, es } = await renderAuthed();
+    reset();
+    act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] }));
+    await settle(); // the frame's /api/stats re-baseline lands too
+    expect([...view.container.querySelectorAll("#gateway-select option")].map((o) => o.textContent)).toContain("frankfurt (10.0.0.11)"); // the picker followed
+    expect(count("exitNode")).toBeGreaterThan(0);
+    expect(count("connCard")).toBe(0);
+    expect(count("profiles")).toBe(0);
   });
 
   it("a log line re-renders Logs but not Routing, Connection or Firewall", async () => {

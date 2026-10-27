@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Connection page: Exit Node picker inside the Connection card](tasks/exit-node-picker-in-connection-card.md) | Move the Full-tunnel target picker (`#gateway-select`) from its own `#gateway-panel` card into the Connection card as a third setting line under Transport; behaviour unchanged. | Implemented (uncommitted); manual checks remain: browser pass at 400/768/1280/1920 px dark+light, Mesh only → Full round trip keeps the target, Android on-device pass |
 
 ## Bugs
 

@@ -121,7 +121,6 @@ header {
 .single { display: flex; flex-direction: column; gap: 16px; padding: 18px; max-width: 1480px; margin: 0 auto; }
 .card-block { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--s3) var(--s4); min-width: 0; }
 
-.conn-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; } /* still used by the Exit Node panel */
 .conn-primary { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); } /* THE primary action row: profile picker + big Connect toggle (sticky target) */
 .conn-settings { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s3); } /* machine-wide settings as stacked lines, below the primary row */
 .apps-list { max-height: 340px; overflow-y: auto; list-style: none; margin: 0 0 var(--s3); padding: 0; } /* the Routing → Apps selected list and the add-app picker (plan full-tunnel-app-domain-rules): a launcher list can be long — scroll inside instead of stretching the page */
@@ -328,18 +327,14 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 .page-menu-panel .dirty-dot { color: var(--warn); } /* the Routing item badge in the compact ☰ menu (task 05); the item's gap spaces it */
 button.primary.dirty { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--accent-dim); }
 
-/* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Routing/DNS/Updates/Logs/Statistics are not in any selector, so they never see the grid ---- */
+/* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Only Firewall uses the grid; Connection/Routing/DNS/Updates/Logs/Statistics are not in its selector, so they never see it ---- */
 @media (min-width: 1200px) {
-  /* two card columns on Connection & Firewall; minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. the base .single max-width is now 1480px; these rules only add the two-column grid layout, still centred via margin:auto */
-  #page-connection.single.page, #page-firewall.single.page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); max-width: 1480px; align-items: start; }
+  /* two card columns on Firewall; minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. the base .single max-width is now 1480px; these rules only add the two-column grid layout, still centred via margin:auto. Connection left the grid with plan exit-node-picker-in-connection-card: the Exit Node card that filled column 2 became a line of the Connection card, so the hero, the connect bar and that card stack in the plain .single column */
+  #page-firewall.single.page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); max-width: 1480px; align-items: start; }
   /* Devices takes the whole first row; Access rules + Port forwards share the second row at their natural half widths */
   #page-firewall.single.page > .card-block:first-child { grid-column: 1 / -1; }
-  /* the hero spans both columns (it is a .card-block too) */
-  #page-connection > #status-hero { grid-column: 1 / -1; }
-  /* Exit Node / DNS / Updates flow into column 2 stacked; the profiles+connect card auto-fills column 1. Hidden panels (.hidden display:none !important, unmounted ones alike) create no cells ---- */
-  #page-connection > #gateway-panel { grid-column: 2; } /* plan web-ui-dns-updates-pages: only the exit panel remains after DNS/Updates moved out */
-  /* sticky Connect (hoisted variant): the sub-bar under the hero pins to the viewport top while scrolling — panel background + navbar-style hairline so content scrolls cleanly underneath. z-index stays below modals (40), toasts (50) and the restart overlay (60). The header/nav are not fixed, so any positive offset would leave a peek-through band of moving content above the pinned bar; top: 0 pins flush ---- */
-  #connect-bar { grid-column: 1 / -1; position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
+  /* sticky Connect (hoisted variant): the sub-bar under the hero pins to the viewport top while scrolling — panel background + navbar-style hairline so content scrolls cleanly underneath. z-index stays below modals (40), toasts (50) and the restart overlay (60). The header/nav are not fixed, so any positive offset would leave a peek-through band of moving content above the pinned bar; top: 0 pins flush. Sticky works the same in the flex column ---- */
+  #connect-bar { position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
 }
 
 /* ---- Diagnostics page (plan diagnostics-doctor-page task 08): layer-grouped checklist + live progress flips ---- */

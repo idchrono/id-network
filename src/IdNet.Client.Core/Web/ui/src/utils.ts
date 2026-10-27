@@ -46,7 +46,7 @@ export function firstEnabledGw(
   return localExitSupported(platform) ? LOCAL_EXIT : (gateways?.[0]?.nodeId ?? "");
 }
 
-// The Exit Node panel's status line (moved here verbatim so the Connection page's status hero shows the same words): the
+// The exit-node picker's #gateway-status line (ExitNodeSetting — a Connection-card setting line since plan exit-node-picker-in-connection-card; moved here verbatim so the Connection page's status hero shows the same words): the
 // active pick — "this device", a mesh gateway, or an id that is not in the live list — else the auto-pick count, else "".
 export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gateways" | "platform">): string {
   const gateways = st.gateways || [];

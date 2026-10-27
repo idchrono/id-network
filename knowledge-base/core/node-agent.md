@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T10:52:50Z }
 sources:
   - id: meshnode
     resource: src/IdNet.Core/Mesh/MeshNode.cs
@@ -190,7 +190,7 @@ Full-tunnel clients choose which one to use: `PickExitPeer()` resolves *preferre
 the first seen) → any available → none. A runtime switch needs no reconnect — the preference is re-evaluated for every
 outbound packet, so the server stores the per-client preference. DNS does not follow the selection — foreign-name
 egress is each client's own DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). When the preferred gateway leaves (`PeerLeft`) its
-preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit Node" dropdown
+preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit node" dropdown on the Connection card
 (`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
 
 ## Heartbeat & reconnect (control channel)

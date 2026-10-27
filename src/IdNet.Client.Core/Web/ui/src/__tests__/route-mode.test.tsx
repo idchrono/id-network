@@ -2,8 +2,9 @@
 // full-tunnel-app-domain-rules: the Connection page's "Routing mode" line is one native <select id="route-mode"> (Full tunnel / Mesh only)
 // plus a visible #route-mode-desc line — a pick is an optimistic PUT /api/routing { routeMode } reverted on failure, and a live session in
 // another mode gets a status line (Android's "this device" + no selected apps runs mesh only, which never reads as pending). Full tunnel's
-// Exit Node panel is the unmatched-traffic TARGET picker (auto, the nodes, "this device (direct)" where the host can send traffic out its
-// own internet) that persists ExitNodes.Default and live-selects; hidden in Mesh only. The app list no longer renders on the Connection
+// "Exit node" line is the unmatched-traffic TARGET picker (auto, the nodes, "this device (direct)" where the host can send traffic out its
+// own internet) that persists ExitNodes.Default and live-selects; hidden in Mesh only. Plan exit-node-picker-in-connection-card moved it
+// from its own Exit Node card into the Connection card's .conn-settings, under Transport. The app list no longer renders on the Connection
 // page. The Routing page's rule/group/observation/capture controls act in Full tunnel and are disabled in Mesh only.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -192,7 +193,15 @@ describe("exit-node target picker", () => {
 
   it("full: auto, the mesh nodes and 'this device (direct)' — auto selected while the default is unset, the live auto-pick in the status", async () => {
     const { c } = await boot(connected({ activeGateway: "gw2" }), routing());
-    expect(c.querySelector('label[for="gateway-select"]')?.textContent).toBe("Unmatched traffic goes to");
+    // plan exit-node-picker-in-connection-card: a .conn-settings line labelled "Exit node", no card of its own
+    const label = c.querySelector<HTMLLabelElement>('label[for="gateway-select"]')!;
+    expect(label.firstChild?.textContent?.trim()).toBe("Exit node");
+    expect(label.classList.contains("conn-setting")).toBe(true);
+    expect(label.contains(gwSel(c))).toBe(true);
+    expect(label.title).toContain("unmatched traffic goes");
+    expect([...c.querySelectorAll("#page-connection h2")].some((h) => /exit node/i.test(h.textContent || ""))).toBe(false); // the old card's heading is gone
+    expect(gwSel(c).closest(".conn-settings")).not.toBeNull();
+    expect(gwSel(c).closest(".card-block")?.querySelector("#new-profile")).not.toBeNull(); // the only card around it is the Connection card
     expect(options(c)).toEqual([
       ["", "auto (first available)"],
       ["gw1", "frankfurt (10.0.0.11)"],
@@ -256,6 +265,20 @@ describe("exit-node target picker", () => {
     expect(c.querySelector("#gateway-local-hint")?.textContent).toBe("this device (direct): only the selected apps use the tunnel");
   });
 
+  it("the picker's status, hint lines and 'how it works' render inside the Connection card, after the Exit node line", async () => {
+    const { c } = await boot(connected({ platform: ANDROID, gateways: [] }), routing());
+    const card = gwSel(c).closest(".card-block")!;
+    const settings = card.querySelector(".conn-settings")!;
+    for (const id of ["#gateway-status", "#gateway-local-hint", "#gateways-empty"]) {
+      const el = c.querySelector(id)!;
+      expect(el, id).not.toBeNull();
+      expect(el.parentElement, id).toBe(settings); // dim hint lines directly under the setting line, like #route-mode-desc
+      expect(gwSel(c).compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING, id).toBeTruthy();
+    }
+    const hint = [...settings.querySelectorAll("details.hint > summary")].find((s) => s.textContent === "how it works");
+    expect(hint?.parentElement?.textContent).toContain("everything else goes to the target picked here");
+  });
+
   it("a host with neither per-destination routing nor an app list has no 'this device' target", async () => {
     const { c } = await boot(connected({ platform: WINDOWS_NO_WFP }), routing());
     expect(options(c).map(([v]) => v)).toEqual(["", "gw1", "gw2"]);
@@ -296,10 +319,11 @@ describe("exit-node target picker", () => {
     expect(selects(r.fetchMock)).toEqual([]);
   });
 
-  it("mesh: no picker, the mesh-only hint instead", async () => {
+  it("mesh: no picker, the mesh-only hint instead — inside the Connection card's setting lines", async () => {
     const { c } = await boot(connected(), routing({ routeMode: "mesh" }));
-    expect(c.querySelector("#gateway-panel")).toBeNull();
-    expect(c.querySelector("#page-connection")!.textContent).toContain(MESH_ONLY_HINT);
+    expect(c.querySelector("#gateway-select")).toBeNull();
+    expect([...c.querySelectorAll("#page-connection h2")].some((h) => /exit node/i.test(h.textContent || ""))).toBe(false); // no separate Exit Node card either
+    expect(c.querySelector(".conn-settings")!.textContent).toContain(MESH_ONLY_HINT);
   });
 });
 

@@ -4,7 +4,7 @@ title: Route modes (Full tunnel / Mesh only)
 description: One explicit route mode in routing.json (full | mesh) decides at connect time whether a session routes internet traffic or stays mesh-only. Full tunnel applies the selected apps, then the per-domain exit rules, then one unmatched-traffic target (auto | node | this device) — with keyless inference from FullTunnel, unknown stored values read as mesh, the FullTunnel:false mirror and the Android empty-list mesh fallback.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T09:32:50Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T10:52:50Z }
 sources:
   - id: plan
     resource: plans/features/full-tunnel-app-domain-rules.md
@@ -61,8 +61,8 @@ sources:
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
     title: '"Routing mode" native select (#route-mode) with two options, #route-mode-desc, #route-mode-pending'
   - id: ui-picker
-    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ExitNodePanel.tsx
-    title: Full-tunnel target picker (auto / nodes / this device) persisting ExitNodes.Default and live-selecting
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ExitNodeSetting.tsx
+    title: Full-tunnel target picker (auto / nodes / this device) — the Connection card's "Exit node" line under Transport — persisting ExitNodes.Default and live-selecting
   - id: ui-apps
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AppsPanel.tsx
     title: Routing → Apps sub-tab — selected apps only, immediate save, capability gate
@@ -297,8 +297,10 @@ More on the app mechanics (scopes, marking, `run` helper): [per-app tunnel](../.
   - `#route-mode-pending` appears while the live session runs another mode than the next connect would. The comparison uses
     the effective next-connect mode (`nextConnectRouteMode`: mesh for a host without local exit + target `local` + empty
     list), so the Android fallback never reads as pending. The reconnect banner reason is "routing mode".
-  - The **target picker** (`ExitNodePanel`, `#gateway-select`) is shown in Full tunnel, connected or not, and hidden in
-    Mesh only. Options: "auto (first available)", the exit-nodes (plus an offline stored one), and "this device (direct)"
+  - The **target picker** (`ExitNodeSetting`, `#gateway-select`) is the Connection card's third setting line, "Exit node",
+    under Transport (no apply badge; its status/hint lines sit under it — there is no separate Exit Node card, and the
+    Connection page is a single column at every width, ≥1200px included). It is shown in Full tunnel, connected or not,
+    and replaced by the dim mesh-only hint in Mesh only. Options: "auto (first available)", the exit-nodes (plus an offline stored one), and "this device (direct)"
     where `localTargetOffered` (`platform.localExit === true || platform.apps === true`). A stored `local` the host cannot
     offer stays visible but disabled with the reason. On Android `#gateway-local-hint` reads "this device (direct): only
     the selected apps use the tunnel". A pick does `PUT /api/routing { exitNodes: { default } }` (auto = null), then —

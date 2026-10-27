@@ -1,20 +1,30 @@
-// The Connection card below the hoisted ConnectBar (plan dashboard-redesign item 13): a head row with import/new-profile, then two stacked
+// The Connection card below the hoisted ConnectBar (plan dashboard-redesign item 13): a head row with import/new-profile, then three stacked
 // labelled setting lines (.conn-settings) — the Routing mode select (plan route-mode-selector, a native select with a #route-mode-desc line since
 // plan route-mode-combobox; two options since plan full-tunnel-app-domain-rules: Full tunnel, which applies the selected apps and the domain
-// rules and sends the rest to the Exit Node panel's target, and Mesh only) and Transport, each with its ApplyBadge; then the DNS line (the summary/status lines live in the StatusHero
-// above). A mid-session mode change is announced by the shell's reconnect banner (reconnectReasons) AND by the selector's own status line. ConnectionPage renders it inside the card as a sibling of ProfilesTable, so the
-// 1 Hz DNS-mode line never re-renders the profile table.
+// rules and sends the rest to the Exit node line's target, and Mesh only) and Transport, each with its ApplyBadge, then Exit node — Full
+// tunnel's unmatched-traffic target picker (ExitNodeSetting, its status/hint lines under it; MESH_ONLY_HINT in its place in Mesh only),
+// moved here from its own Exit Node card by plan exit-node-picker-in-connection-card; then the DNS line (the summary/status lines live
+// in the StatusHero above). A mid-session mode change is announced by the shell's reconnect banner (reconnectReasons) AND by the selector's
+// own status line. ConnectionPage renders it inside the card as a sibling of ProfilesTable, so the 1 Hz DNS-mode line never re-renders the
+// profile table; ExitNodeSetting keeps its own store subscription and is mounted memo()'d, so that line never re-renders the picker either
+// and a state frame the picker follows never re-renders this card.
+import { memo } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
 import { useClient } from "../../client";
 import { shallowEqual, useStore, type Transport } from "../../store";
 import type { RouteMode } from "../../types";
 import { ROUTE_MODES, dnsModeLineView, nextConnectRouteMode, routeModeLabel, routeModePending } from "../../utils";
+import ExitNodeSetting from "./ExitNodeSetting";
 
 // What each mode does — its option tooltip, the #route-mode-desc line (plan route-mode-combobox), and (with "applies at the next connect") the success toast.
 const MODE_WORDS: Record<RouteMode, string> = {
   full: "full tunnel — selected apps and domain rules first, the rest to the target below",
   mesh: "mesh only — peers reachable by overlay IP, nothing else on this machine is touched",
 };
+
+// plan exit-node-picker-in-connection-card: a prop-less memo — this card's own re-renders (the DNS line, a routing patch) never reach the
+// picker; its own store subscription still re-renders it on a state frame
+const ExitNodeLine = memo(ExitNodeSetting);
 
 export default function ConnectionCard({ onImport, onNewProfile }: { onImport: () => void; onNewProfile: () => void }) {
   const { d, api, toast, getState } = useClient();
@@ -85,7 +95,7 @@ export default function ConnectionCard({ onImport, onNewProfile }: { onImport: (
         </button>
       </div>
 
-      {/* the two machine-wide settings as stacked labelled lines (the primary action lives in ConnectBar above the card) */}
+      {/* the three machine-wide settings as stacked labelled lines (the primary action lives in ConnectBar above the card) */}
       <div className="conn-settings">
         {/* plan route-mode-combobox (was plan route-mode-selector's radio group): one native select shaped like the Transport line;
             both modes run on every host (plan full-tunnel-app-domain-rules: what a host cannot do inside Full tunnel is explained where
@@ -122,6 +132,8 @@ export default function ConnectionCard({ onImport, onNewProfile }: { onImport: (
           </select>{" "}
           <ApplyBadge kind="next-connect" />
         </label>
+        {/* plan exit-node-picker-in-connection-card: Full tunnel's target picker, the last line, under Transport (was its own Exit Node card) */}
+        <ExitNodeLine />
       </div>
 
       <p id="dns-mode-line" className={"dim mono" + (dnsLine ? "" : " hidden") + (dnsLine?.warn ? " warn-text" : "")}>

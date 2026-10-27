@@ -1,7 +1,7 @@
 // Page polish: the sparkline's rateHistory ring, the firewall peer search/chips/sort helpers (and their persistence), the
-// gateway-status helper moved out of the Exit Node panel, the self-update restart overlay's transitions (reducer, the
+// gateway-status helper moved out of the exit-node picker (since plan exit-node-picker-in-connection-card a Connection-card setting line), the self-update restart overlay's transitions (reducer, the
 // 60 s fallback, the real App flow), the updates card's collapsed state summary, the DNS page card's mesh-only warning (plan web-ui-dns-updates-pages), profile-row selection by keyboard and mouse,
-// and the ConnectionCard row split (primary action vs stacked setting lines).
+// and the ConnectionCard row split (primary action vs stacked setting lines: Routing mode, Transport, Exit node).
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -111,7 +111,7 @@ describe("firewall peer helpers", () => {
 describe("gatewayStatusLine", () => {
   const gateways = [{ nodeId: "gw1aaaaaaaa", name: "berlin", overlayIp: "10.0.0.9" }, { nodeId: "gw2bbbbbbbb", overlayIp: null }];
 
-  it("keeps the Exit Node panel's exact strings", () => {
+  it("keeps the exit-node picker's exact strings", () => {
     expect(gatewayStatusLine({ activeGateway: "local", platform: { localExit: true } })).toBe(
       "routing via this device's own internet — only selected apps and domains sent to a mesh node enter the tunnel",
     );
@@ -126,7 +126,7 @@ describe("gatewayStatusLine", () => {
     expect(gatewayStatusLine({ activeGateway: null, gateways: [] })).toBe("");
   });
 
-  it("the Connection page shows it in the Exit Node panel and the status hero", async () => {
+  it("the Connection page shows it under the Exit node line and in the status hero", async () => {
     stubServer({ "/api/state": { state: "connected", status: "connected", peers: [], gateways, activeGateway: "gw1aaaaaaaa", overlayIp: "10.0.0.5", appVersion: "1.0" } });
     const { view } = await renderAuthed();
     const root = view.container;
@@ -308,18 +308,22 @@ describe("profile rows", () => {
 });
 
 describe("connection card rows", () => {
-  it("profile select + the big toggle share .conn-primary; Routing mode and Transport are stacked setting lines outside it", async () => {
+  it("profile select + the big toggle share .conn-primary; Routing mode, Transport and Exit node are stacked setting lines outside it", async () => {
     stubServer(); // a stored token signs in on load — renderAuthed needs the fetch/EventSource stubs first
     const { view } = await renderAuthed();
     const c = view.container;
     const primary = c.querySelector(".conn-primary")!;
     expect(primary.contains(c.querySelector("#profile-select"))).toBe(true);
     expect(primary.contains(c.querySelector("#toggle"))).toBe(true);
-    for (const id of ["#route-mode", "#transport-select"]) {
+    for (const id of ["#route-mode", "#transport-select", "#gateway-select"]) {
       const el = c.querySelector(id)!;
+      expect(el, id).not.toBeNull();
       expect(primary.contains(el)).toBe(false); // no four-controls-in-one-wrap anymore
       expect(el.closest(".conn-setting")?.parentElement).toBe(c.querySelector(".conn-settings"));
     }
-    expect(c.querySelectorAll("#profile-select, #toggle, #route-mode, #transport-select")).toHaveLength(4); // all ids present and unique
+    // plan exit-node-picker-in-connection-card: the exit-node picker is the third line, directly under Transport
+    const lines = [...c.querySelectorAll(".conn-settings > label.conn-setting")].map((l) => l.querySelector("select")?.id);
+    expect(lines).toEqual(["route-mode", "transport-select", "gateway-select"]);
+    expect(c.querySelectorAll("#profile-select, #toggle, #route-mode, #transport-select, #gateway-select")).toHaveLength(5); // all ids present and unique
   });
 });

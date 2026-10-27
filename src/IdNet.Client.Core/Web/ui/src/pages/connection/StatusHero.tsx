@@ -101,7 +101,7 @@ export default function StatusHero() {
   const kind = connStateKind(st);
   const statusText = st.status || (up ? "connected" : "idle");
   const statusCls = "status hero-state " + (up ? "ok" : kind === "error" ? "err" : "");
-  // the live session's exit: a mesh-only session has none; otherwise the Exit Node panel's own line
+  // the live session's exit: a mesh-only session has none; otherwise the Exit node line's own #gateway-status words (ExitNodeSetting)
   const exitLine = up ? (st.meshOnly ? "none — mesh only" : gatewayStatusLine(st)) : "";
 
   return (

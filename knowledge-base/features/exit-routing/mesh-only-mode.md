@@ -4,7 +4,7 @@ title: Mesh-only mode (the "Mesh only" route mode)
 description: The Mesh only route mode — the session joins the mesh with zero host footprint, peers reachable by overlay IP only; stored exit rules, app list, DNS mode and observation wishes are ignored, and the choice applies at connect time only. Also what an unknown stored route mode reads as, and what Android runs for target "this device" with no app selected.
 tags: [client, tunnel, routing, dns, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T09:32:50Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T10:52:50Z }
 sources:
   - id: full-tunnel-plan
     resource: plans/features/full-tunnel-app-domain-rules.md
@@ -35,7 +35,10 @@ sources:
     title: StatsSessionLive.MeshOnly (appended optional slot)
   - id: ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/ConnectionPage.tsx
-    title: Connection page composition — the hidden Exit Node panel + dim hint in mesh (DNS settings moved to their own page)
+    title: Connection page composition — hero, connect bar and the Connection card in one column (DNS settings moved to their own page)
+  - id: ui-exit-node-setting
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ExitNodeSetting.tsx
+    title: the Connection card's "Exit node" line — replaced by the dim MESH_ONLY_HINT in mesh
   - id: ui-dns-card
     resource: src/IdNet.Client.Core/Web/ui/src/pages/dns/DnsCard.tsx
     title: DNS card on its own tab — under mesh-only it stays VISIBLE with an in-card warning instead of hiding (plan web-ui-dns-updates-pages)
@@ -120,9 +123,9 @@ platform check, endpoint resolution and any TUN creation — with exactly `mesh 
 
 # UI (shared SPA, every platform)
 
-- Connection page: "Mesh only" is the second option (`value="mesh"`) of the "Routing mode" select (`<select id="route-mode">`), the first of the two stacked `.conn-settings` lines in the card below the hoisted connect bar. A pick is saved optimistically
+- Connection page: "Mesh only" is the second option (`value="mesh"`) of the "Routing mode" select (`<select id="route-mode">`), the first of the three stacked `.conn-settings` lines in the card below the hoisted connect bar. A pick is saved optimistically
   via `PUT /api/routing {routeMode: "mesh"}` and reverted on failure, with a toast saying it applies at the next connect ([route modes](route-modes.md#interface)).
-- While the stored mode is mesh: the Full-tunnel target picker (Exit Node panel) is not rendered (the stored `ExitNodes.Default` untouched, no auto-clear) and the dim hint `MESH_ONLY_HINT` ("mesh only — internet, DNS and exit routing are untouched") takes its place. On the Routing page the Rules, DNS observation and Capture controls disable with the same hint, and the Apps sub-tab shows `#apps-inert` with add/remove disabled. Picking another mode restores exactly what was configured.
+- While the stored mode is mesh: the Full-tunnel target picker (the card's third line, "Exit node", under Transport) is not rendered (the stored `ExitNodes.Default` untouched, no auto-clear) and the dim hint `MESH_ONLY_HINT` ("mesh only — internet, DNS and exit routing are untouched") takes its place under Transport (there is no separate Exit Node card; the Connection page is one centred column at every width, ≥1200px included). On the Routing page the Rules, DNS observation and Capture controls disable with the same hint, and the Apps sub-tab shows `#apps-inert` with add/remove disabled. Picking another mode restores exactly what was configured.
 - The DNS settings no longer sit under this panel: since plan web-ui-dns-updates-pages they live on their own **DNS** tab (`pages/dns/DnsCard.tsx`) and do NOT hide there while mesh-only is set — the card stays visible and editable with an in-card warning "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections." (the stored mode likewise untouched, applying at the next full-tunnel connect).
 - While connected AND the live session's mode differs from the one the next connect would run, a line
   (`#route-mode-pending`, "this session runs … — … applies at the next connect") explains that the session keeps the

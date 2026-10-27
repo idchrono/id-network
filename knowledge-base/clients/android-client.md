@@ -4,7 +4,7 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client = a WebView shell over the shared IdNet.Client.Core stack (Engine + DesktopApp + the OS-neutral API registry served by request interception, no HTTP listener), with AndroidPlatform : IClientPlatform on VpnService, migrated JSON stores, in-tunnel DNS answering (direct-doh/system with a loopback-rejecting-device ladder) and the one-time join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T09:40:28Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T10:52:50Z }
 sources:
   - id: full-tunnel-plan
     resource: plans/features/full-tunnel-app-domain-rules.md
@@ -152,7 +152,7 @@ Copy-paste / file import moved into the SPA's Import modal (link URL or raw conf
 
 ## Exit-node selection
 
-The phone **consumes** exit-nodes advertised by other members (the server's embedded exit, Linux clients running `--exit-node`) and cannot advertise one itself ([node-agent.md](../core/node-agent.md)). Selection is identical to desktop in Full tunnel: gateways arrive in the state frame (`gateways[]`, `activeGateway`); the SPA's Exit Node panel is the Full-tunnel target picker — "auto (first available)", the gateways, and "this device (direct)" (offered because `platform.apps` is true; its hint `#gateway-local-hint` reads "only the selected apps use the tunnel"). A pick persists `ExitNodes.Default` and, while connected, POSTs `/api/gateway/select` — a live re-preference between nodes with no reconnect, cleared automatically when that gateway leaves. A pick that crosses the connect-time "this device" ↔ node boundary would need a new `Establish`, so the engine returns `appliesAtNextConnect` and the SPA toasts "applies at the next connect". The panel is hidden in Mesh only. The legacy persisted preference migrated once into routing.json's default-exit-node slot.
+The phone **consumes** exit-nodes advertised by other members (the server's embedded exit, Linux clients running `--exit-node`) and cannot advertise one itself ([node-agent.md](../core/node-agent.md)). Selection is identical to desktop in Full tunnel: gateways arrive in the state frame (`gateways[]`, `activeGateway`); the SPA's "Exit node" line (the Connection card's third setting, under Transport; no separate Exit Node card, and the Connection page is one column at every width, ≥1200px tablets included) is the Full-tunnel target picker — "auto (first available)", the gateways, and "this device (direct)" (offered because `platform.apps` is true; its hint `#gateway-local-hint` reads "only the selected apps use the tunnel"). A pick persists `ExitNodes.Default` and, while connected, POSTs `/api/gateway/select` — a live re-preference between nodes with no reconnect, cleared automatically when that gateway leaves. A pick that crosses the connect-time "this device" ↔ node boundary would need a new `Establish`, so the engine returns `appliesAtNextConnect` and the SPA toasts "applies at the next connect". In Mesh only the line is replaced by the dim mesh-only hint. The legacy persisted preference migrated once into routing.json's default-exit-node slot.
 
 ## Android surfaces in the shared SPA
 

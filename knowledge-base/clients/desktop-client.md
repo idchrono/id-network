@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, connections in one machine-wide route mode (Full tunnel with selected apps, domain rules and an unmatched-traffic target / Mesh only) over a UDP or TCP data plane with runtime exit-node selection, per-app tunnel selection (systemd scopes, cgroup v2), and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T09:38:03Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T10:52:50Z }
 sources:
   - id: diag-api
     resource: src/IdNet.Client.Core/Web/Api/DiagApi.cs
@@ -56,7 +56,7 @@ sources:
     title: Routing page composition — collapsed subnet <details> sections above Rules | Apps | DNS observation | Capture sub-tabs (all panels stay mounted)
   - id: web-ui-style
     resource: src/IdNet.Client.Core/Web/ui/src/style.css
-    title: design tokens (--s*/--fs*), unified .net-head card heads, wide-screen two-column grid + sticky connect bar (@media min-width:1200px; Routing/Logs/Statistics stay single column), the client's id-specific compact block (bottom-fixed connect bar, toast lift, exit-rule/capture band fixes)
+    title: design tokens (--s*/--fs*), unified .net-head card heads, wide-screen two-column grid on Firewall only + sticky connect bar (@media min-width:1200px; Connection/Routing/DNS/Updates/Logs/Statistics stay single column), the client's id-specific compact block (bottom-fixed connect bar, toast lift, exit-rule/capture band fixes)
   - id: responsive-css
     resource: src/IdNet.WebShared/responsive/responsive.css
     title: shared responsive layer imported first by both SPAs — compact/medium zones, coarse-pointer touch sizing, modal max-height + compact full-screen sheets, card tables (table.rt), .btn-label, page-menu and compact toast rules
@@ -84,6 +84,9 @@ sources:
   - id: transport-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
     title: Connection-page transport selector
+  - id: exit-node-setting
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ExitNodeSetting.tsx
+    title: the Connection card's "Exit node" setting line (#gateway-select under Transport) — Full tunnel's target picker, formerly a separate Exit Node card
   - id: engine-rtt
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: Engine state machine + the live status properties the stats frame carries (Traffic, DnsStatus, ControlRtt)
@@ -288,7 +291,7 @@ by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web
 `app.js` + `style.css` in 2026-10 (a 1-for-1 behavior port that keeps every element id). It is served from **embedded resources**
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
 query parameter, which the UI consumes on load. The page splits into seven views behind a nav bar — **Connection**, **DNS**, **Routing**, **Firewall**, **Statistics**, **Updates**, **Logs** (`store.ts` `PAGES`; plan web-ui-dns-updates-pages split the DNS and Updates cards out of Connection onto their own tabs) —
-**Connection** (the status hero; below it the hoisted connect bar with `#profile-select` + the big Connect toggle (`#toggle`), then the card carrying profiles plus two stacked machine-wide setting lines — the "Routing mode" native select (`#route-mode`: Full tunnel / Mesh only, and a `#route-mode-desc` line describing the stored mode — [route modes](../features/exit-routing/route-modes.md#interface)), applied at the next connect, and the `#transport-select` UDP | TCP selector, also next-connect; below that the Exit Node panel — in Full tunnel (connected or not) the target picker for unmatched traffic: "auto (first available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app; a pick persists `ExitNodes.Default` and, while connected, live-selects; in Mesh only it hides with a dim hint. The app list moved to the Routing page's Apps sub-tab. The Routing page's rule/group/observation/capture/app controls are enabled in Full tunnel and disabled in Mesh only, stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable), **Routing** (collapsed local-subnets / advertised-LANs sections above Rules | DNS observation | Capture sub-tabs — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
+**Connection** (the status hero; below it the hoisted connect bar with `#profile-select` + the big Connect toggle (`#toggle`), then the card carrying profiles plus three stacked machine-wide setting lines — the "Routing mode" native select (`#route-mode`: Full tunnel / Mesh only, and a `#route-mode-desc` line describing the stored mode — [route modes](../features/exit-routing/route-modes.md#interface)), applied at the next connect, the `#transport-select` UDP | TCP selector, also next-connect, and under Transport the "Exit node" line (`#gateway-select`, no apply badge) — in Full tunnel (connected or not) the target picker for unmatched traffic: "auto (first available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app, with `#gateway-status` / `#gateway-local-hint` / `#gateways-empty` as dim hint lines under it and a collapsed "how it works" Hint; a pick persists `ExitNodes.Default` and, while connected, live-selects; in Mesh only the dim `MESH_ONLY_HINT` takes the line's place. There is no separate Exit Node card any more (plan exit-node-picker-in-connection-card). The app list moved to the Routing page's Apps sub-tab. The Routing page's rule/group/observation/capture/app controls are enabled in Full tunnel and disabled in Mesh only, stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable), **Routing** (collapsed local-subnets / advertised-LANs sections above Rules | DNS observation | Capture sub-tabs — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
 checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md);
 plus the **Port forwards** card (`FirewallPage.tsx`): a rules list of one listen port → one `targetIp:port` LAN
 forward each, managed through a `PortForwardModal` with client-side validation mirroring the API's 400 messages —
@@ -298,9 +301,9 @@ history, plus a "clear" button that resets the persistent journal), **Updates** 
 `#page-updates`: the self-update card on its own tab — version state + Update button; its 10 s `/api/update` poll and SSE refetch keep running while hidden)
 and **Logs** (`pages/LogsPage.tsx`, split into **Live | Search** sub-tabs mirrored in the store/hash as `#/logs/search`; both panels stay mounted, Search lazy-mounts): Live keeps the old buffer view exactly (SSE tail with follow/pause on scroll, substring filter, warn/err line colouring, copy-all + local `.log` download — warn/error rows are clickable: activating one opens an ±50-line incident window with per-row UTC stamps + level markers, prev/next incident navigation and a copy button emitting the `from=`/`to=` block for the server admin UI); Search embeds the shared LogConsole component (`src/IdNet.WebShared/logconsole/`, alias `@shared`) against `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, load-older cursor paging and a pinned row-detail pane with ±20 context lines ([file logging](../features/logging/file-logging.md)). All views share one SSE stream, so log lines, stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
-navigation. At ≥1200px Connection and Firewall lay out as a two-column grid — on Connection the hero and connect bar span both columns and
-only `#gateway-panel` (the Exit Node panel) is pinned to column 2; on Firewall the first card (Devices) spans the whole first row
-(`grid-column: 1 / -1`) and Access rules and Port forwards share the second row at half-container widths — while DNS, Routing, Logs, Statistics and Updates keep one centred column (below that
+navigation. At ≥1200px only Firewall lays out as a two-column grid — the first card (Devices) spans the whole first row
+(`grid-column: 1 / -1`) and Access rules and Port forwards share the second row at half-container widths — while Connection (hero, sticky
+connect bar, Connection card), DNS, Routing, Logs, Statistics and Updates keep one centred column (below that
 width everything is single-column; `style.css` media block). Tablets and phones get their own zones — see
 [Responsive layout](#responsive-layout-phones-tablets-touch).
 
@@ -321,11 +324,11 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   (`ServerChip` `#chip-server` · `TransportChip` `#hero-transport`, which shows the LIVE plane and keeps warn colouring on a
   TCP→UDP fallback · `ModeChip` `#chip-mode` with exit-role + tunnel wording), then its own overlay IP line (+ copy) and exit
   line, rates + sparkline and the `#hero-ping` control-link RTT badge; `ConnectBar` — THE primary action hoisted out of the card:
-  `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px; `ConnectionCard` — head (import / new profile) plus two
-  stacked `.conn-settings` lines (the "Routing mode" select with its `#route-mode-desc` description line, which replaced plan mesh-only-mode's "Full tunnel" checkbox, and the transport selector), each with its ApplyBadge; `ProfilesTable` — rows
+  `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px; `ConnectionCard` — head (import / new profile) plus three
+  stacked `.conn-settings` lines (the "Routing mode" select with its `#route-mode-desc` description line, which replaced plan mesh-only-mode's "Full tunnel" checkbox, and the transport selector, each with its ApplyBadge, then `ExitNodeSetting` — the "Exit node" line with its own store subscription, mounted `memo()`'d so the card's 1 Hz DNS-mode line never re-renders it); `ProfilesTable` — rows
   clickable/keyboard-selectable through `hooks/useSelectProfile.ts`, edit/delete row actions are icon glyphs whose `title` +
   `aria-label` keep the words;
-   `ExitNodePanel`, `ProfileModal`, `ImportModal`); the DNS page (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx` — machine-wide egress, mesh-only warns in-card instead of hiding)
+   `ProfileModal`, `ImportModal`); the DNS page (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx` — machine-wide egress, mesh-only warns in-card instead of hiding)
    and the Updates page (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`) are their own thin compositions (plan web-ui-dns-updates-pages); `pages/routing/` has `LocalSubnetsCard` and
   `AdvertisedLansCard` — collapsed-by-default `<details>` sections whose summary shows the current count, stacked above the sub-tabs;
   `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`, `AppsPanel` + `AddAppModal` (the Apps sub-tab), `DnsObservationPanel`, `CaptureTable`). Card heads are unified under one
@@ -377,7 +380,7 @@ lifted with a leading `:root`, never `!important`) — plus an id-specific compa
 | --- | --- | --- |
 | compact | `max-width: 599.98px` (phones, designed for ≥400 px) | ☰ page menu instead of the navbar; card tables; modals become full-screen sheets; control rows wrap; tighter page gutters (`--s3`); Connect bar fixed at the bottom; full-width toasts |
 | medium | `600px … 1199.98px` (tablets, narrow windows) | tables stay tables with tighter cell padding (wide ones scroll inside `TableWrap`); everything else as on desktop, single column |
-| wide | `≥1200px` | untouched by the shared layer — the two-column dashboard grid and sticky top Connect bar above |
+| wide | `≥1200px` | untouched by the shared layer — the Firewall two-column grid and sticky top Connect bar above |
 
 - **Touch sizing** is orthogonal to the zones: only under `@media (pointer: coarse)` buttons, chips, sub-tabs, nav buttons,
   inputs and selects get ≥40 px tap targets (primary/big actions such as Connect and Save ≥44 px, icon-only row actions
@@ -462,13 +465,13 @@ server stays a pure relay; the selection is per-client state:
 
 - **Discovery** — gateways arrive with `PeerJoined`/peer refreshes (`Register.Gateway` flag); Core keeps them in
   `_gateways`, exposed as `MeshNode.GetAvailableGateways()` (node id, hostname, overlay IP, client version) and
-  surfaced by the Engine to `/api/state` + `/api/gateways`. The web UI's "Exit Node" panel is shaped by the
+  surfaced by the Engine to `/api/state` + `/api/gateways`. The web UI's "Exit node" line (the Connection card's third setting, under Transport) is shaped by the
   [route mode](../features/exit-routing/route-modes.md):
   - In Full tunnel (connected or not) it is the target for unmatched traffic: "auto (first available)", one entry per
     gateway, and "this device (direct)" where the host can route per destination (`platform.localExit`) or per app
     (`platform.apps`), plus a status line. A pick persists `ExitNodes.Default` (`PUT /api/routing`, auto = null) and,
     while a Full session is live, POSTs `/api/gateway/select`.
-  - In Mesh only the panel is hidden.
+  - In Mesh only the line is replaced by the dim mesh-only hint.
 - **Routing** — `MeshNode.PickExitPeer()` resolves internet-bound traffic as *preferred* (if set and still alive)
   → anchored gateway → first available → none. `SetPreferredGateway(nodeIdHex?)` changes the preference live, fires
   `GatewaySelectionChanged`, and sends a `SelectGateway` control message to the server — no tunnel teardown.
