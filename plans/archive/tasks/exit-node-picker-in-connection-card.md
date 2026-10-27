@@ -1,13 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-27
 updated: 2026-10-27
 ---
 
 # Connection page: move the Exit Node picker into the Connection card, under Transport
 
-> Implemented 2026-10-27 (uncommitted) — see Implementation Result below.
+## Status: Completed (2026-10-27 — 4b9b909)
 
 ## Summary
 
@@ -148,7 +148,7 @@ flowchart TB
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-27 · **Commit:** uncommitted
+**Status:** completed · **Date:** 2026-10-27 · **Commit:** 4b9b909
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|

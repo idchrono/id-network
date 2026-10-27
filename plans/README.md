@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Connection page: Exit Node picker inside the Connection card](tasks/exit-node-picker-in-connection-card.md) | Move the Full-tunnel target picker (`#gateway-select`) from its own `#gateway-panel` card into the Connection card as a third setting line under Transport; behaviour unchanged. | Implemented (uncommitted); manual checks remain: browser pass at 400/768/1280/1920 px dark+light, Mesh only → Full round trip keeps the target, Android on-device pass |
+_None open._
 
 ## Bugs
 
@@ -31,6 +31,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Connection page: move the Exit Node picker into the Connection card, under Transport](archive/tasks/exit-node-picker-in-connection-card.md) | task | 2026-10-27 (4b9b909; remaining manual checks remain as deployment-time verification: browser pass via `npm run dev:demo` at 400/768/1280/1920 px dark+light incl. the single-column Connection layout at 1920 px, Mesh only → Full round trip keeping the stored target, Android on-device pass of the Exit node line at phone width) |
 | [Full tunnel with app and domain rules (App split and Domain routing removed)](archive/features/full-tunnel-app-domain-rules.md) | feature | 2026-10-27 (b652ffd; remaining manual checks remain as deployment-time verification: real Linux per-app/per-target exit IPs incl. a selected app hitting a `local` rule, LAN for selected apps, `ip rule` slots 96–101, live target flip, `kill -9` + `cleanup-routing`; Android build + device (this device + list / empty list → mesh / node target); Windows/macOS Full with this device and a node; upgrade from `apps`/`domains`/garbage/keyless `routing.json`; browser pass of the Connection select, target picker and Routing → Apps) |
 | [Routing mode: a combobox instead of radio buttons](archive/tasks/route-mode-combobox.md) | task | 2026-10-27 (c4d5246; remaining manual checks remain as deployment-time verification: browser pass of the Routing mode select via `npm run dev:demo` incl. disabled options, `#route-mode-desc` and phone width, Android system picker with Domain routing greyed out) |
 | [Diagnostics ("doctor"): layered check runner in Client.Core, Web UI page + CLI passthrough](archive/features/diagnostics-doctor-page.md) | feature | 2026-10-27 (1e1569f; remaining manual checks remain as deployment-time verification: live-browser Diagnostics page pass dark+light with SSE progress and fail hints, macOS/Windows TUN/routing probes on real hosts, egress echo through a real exit node vs mesh-only skip path) |
