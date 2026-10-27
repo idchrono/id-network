@@ -1,0 +1,129 @@
+// The Diagnostics page (plan diagnostics-doctor-page task 08): one "Run diagnostics" button over the layer-ordered doctor
+// checklist. On mount it mirrors GET /api/diag/last ({never:true} → an empty-state prompt); clicking Run POSTs /api/diag/run
+// and waits for the full report (the server bounds it at ~20 s). Live progress rides the shared SSE channel as tiny
+// "diag-progress" frames into the store (App wires the listener; diagRunning + diagLive live there) — so the button also flips
+// to its disabled spinner state when a run starts ELSEWHERE (the CLI), and rows recolor frame by frame. For a foreign run the
+// page polls GET /api/diag/last until the cached report's runId changes, which is exactly the runner's completion moment
+// (LastReport is published before the in-flight slot frees); a hard give-up keeps a lost client from spinning forever.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useClient } from "../client";
+import Hint from "../components/Hint";
+import { useStore } from "../store";
+import type { DiagRunReport } from "../types";
+import { fmtTime } from "../utils";
+import CheckList, { fmtDiagDuration } from "./diagnostics/CheckList";
+
+// GET /api/diag/last answers either the cached report or {"never": true} — layers' presence is what distinguishes them here.
+type LastResponse = Partial<DiagRunReport> & { never?: boolean };
+
+const POLL_MS = 1000; // how often a foreign run re-checks GET /api/diag/last for the finished report
+const GIVE_UP_MS = 60_000;// well past the runner's ~20 s global cap: if no new report shows up, stop polling (lost run)
+
+export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
+  const { d, api, toast } = useClient();
+  const storeRunning = useStore((x) => x.diagRunning); // any SSE progress frame sets it — this tab started the run or not
+  const live = useStore((x) => x.diagLive);
+  const [report, setReport] = useState<DiagRunReport | null>(null);
+  const [loaded, setLoaded] = useState(false); // the first GET /api/diag/last answered (or failed) — before that show nothing but the button
+  const [localRun, setLocalRun] = useState(false); // OUR POST /api/diag/run is in flight
+  const runIdRef = useRef<string | null>(null); // last rendered report's runId — a poll only accepts a DIFFERENT one
+
+  const applyReport = useCallback((r: DiagRunReport) => {
+    runIdRef.current = r.runId;
+    setReport(r);
+    setLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    // mirror the cached report once on mount (every page stays mounted, so this runs at sign-in like the other cards' pulls)
+    let dead = false;
+    api<LastResponse>("/api/diag/last")
+      .then((data) => !dead && (data.layers ? applyReport(data as DiagRunReport) : setLoaded(true)))
+      .catch(() => !dead && setLoaded(true)); // unreachable host: same empty prompt, the button reports fetch errors itself
+    return () => {
+      dead = true;
+    };
+  }, [api, applyReport]);
+
+  const running = localRun || storeRunning;
+
+  useEffect(() => {
+    // A run started elsewhere (CLI): SSE frames proved it began, but its report goes to whoever holds the POST — so watch the
+    // cache instead. The runner publishes LastReport exactly once per run, so a changed runId IS the completion event.
+    if (localRun || !storeRunning) return;
+    const deadline = Date.now() + GIVE_UP_MS;
+    const t = setInterval(() => {
+      if (Date.now() > deadline) {
+        d({ type: "diag-idle" }); // the client died mid-run or we missed the end — stop watching, re-arming on the next frame
+        return;
+      }
+      api<LastResponse>("/api/diag/last")
+        .then((data) => {
+          if (!data.layers || data.runId === runIdRef.current) return; // still the previous run's cached report
+          applyReport(data as DiagRunReport);
+          d({ type: "diag-idle" });
+        })
+        .catch(() => {}); // transient fetch failure: the next tick retries
+    }, POLL_MS);
+    return () => clearInterval(t);
+  }, [localRun, storeRunning, api, d, applyReport]);
+
+  const run = async () => {
+    setLocalRun(true);
+    d({ type: "diag-idle" }); // drop last run's live overlay so its colors don't leak into this one (a foreign run re-arms on its next frame)
+    try {
+      const data = await api<DiagRunReport>("/api/diag/run", { method: "POST" });
+      applyReport(data);
+      d({ type: "diag-idle" });
+    } catch (e) {
+      toast((e as Error).message, true); // includes the 409 "already in progress" — SSE frames keep the button disabled meanwhile
+    } finally {
+      setLocalRun(false);
+    }
+  };
+
+  return (
+    <div id="page-diagnostics" className={"single page" + (hidden ? " hidden" : "")}>
+      <section className="card-block">
+        <div className="net-head">
+          <h2>Diagnostics</h2>
+          <span className="spacer"></span>
+          <button id="diag-run" className="primary" disabled={running} onClick={() => void run()}>
+            {running && <span className="spinner" aria-hidden="true"></span>}
+            {running ? "running…" : "Run diagnostics"}
+          </button>
+        </div>
+        {!report && running && Object.keys(live).length > 0 && (
+          // first-ever run (nothing cached to overlay): list the checks exactly as their progress frames land
+          <ul id="diag-live">
+            {Object.entries(live).map(([id, status]) => (
+              <li key={id}>
+                <span className={`badge diag-${status}`}>{status}</span> <span className="mono dim">{id}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {report && (
+          <>
+            <CheckList layers={report.layers ?? []} live={live} running={running} />
+            <p id="diag-footer" className="dim mono">
+              last run {fmtTime(report.startedUtc)} · total {fmtDiagDuration(report.durationMs)}
+            </p>
+          </>
+        )}
+        {loaded && !report && !running && (
+          <p id="diag-empty" className="dim">
+            no diagnostics have been run yet — press <b>Run diagnostics</b> to walk the connection layer by layer.
+          </p>
+        )}
+        <Hint>
+          Each run probes the connection from the bottom up — server reachability, control session, DNS, TUN/routing, peer paths,
+          gateway egress, then health heuristics — and a failed gate check skips everything above it, because an upper-layer probe
+          says nothing while its foundation is down. Every probe has its own timeout and the whole run a hard budget, so a
+          half-dead connection still yields a full checklist. Nothing here changes any setting; the same suite runs headlessly via
+          <span className="mono"> idnet doctor</span>.
+        </Hint>
+      </section>
+    </div>
+  );
+}

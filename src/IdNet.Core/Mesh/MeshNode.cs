@@ -1889,6 +1889,17 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Reachable UDP endpoints learned for a peer (empty until the server broadcasts them). Test hook.</summary>
     public IReadOnlyList<IPEndPoint> GetEndpointsFor(string nodeIdHex) => _peers.TryGetValue(nodeIdHex, out var p) ? p.Endpoints : [];
 
+    /// <summary>One peer's UDP data-plane path state as a read-only snapshot: candidate endpoints from the directory, the
+    /// confirmed-direct endpoint (null = none), and whether the last frame arrived via relay — exactly the fields behind the
+    /// debug line <c>udp: endpoints for &lt;peer&gt;: [...] direct=… viaRelayLastRx=…</c> (plan diagnostics-doctor-page #6).</summary>
+    public sealed record PeerPath(string NodeIdHex, IReadOnlyList<IPEndPoint> Endpoints, IPEndPoint? DirectEp, bool LastRxViaRelay);
+
+    /// <summary>Read-only per-peer path snapshot for every known peer (doctor's peer-path check): volatile copy-on-write reads
+    /// only, never mutates link state — safe to call while the TUN/UDP loops run. Best-effort: concurrent updates may or may not
+    /// be included.</summary>
+    public IReadOnlyList<PeerPath> GetPeerPaths() =>
+        _peers.Select(kv => new PeerPath(kv.Key, kv.Value.Endpoints, kv.Value.DirectEp, kv.Value.LastRxViaRelay)).ToList();
+
     /// <summary>Test hook — appends an arbitrary candidate endpoint to a known peer's list as if the directory had learned it
     /// (no-op for unknown peers): lets tests stage stale/blackhole candidates and exercise the dual-copy fallback.</summary>
     internal void AddTestEndpoint(string nodeIdHex, IPEndPoint ep)

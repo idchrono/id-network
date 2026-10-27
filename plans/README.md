@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Diagnostics ("doctor"): layered check runner + Web UI page + CLI](features/diagnostics-doctor-page.md) | Engine in Client.Core running layer-ordered connectivity checks (server, control plane, mesh-DNS/DoH, TUN/routing, peer path, egress, FM-heuristics) via `/api/diag/run`; new SPA checklist page + `doctor [--json]` CLI passthrough. | Implemented (uncommitted); deployment-time manual checks: live-browser Diagnostics page pass dark+light, macOS/Windows routing probes on real hosts, egress echo through a real exit node |
 
 ## Tasks
 

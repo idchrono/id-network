@@ -192,6 +192,7 @@ describe("PageMenu in the client App", () => {
       "firewall",
       "statistics",
       "updates",
+      "diagnostics", // plan diagnostics-doctor-page task 08
       "logs",
     ]);
     const footer = root.querySelector("#page-menu .page-menu-footer") as HTMLElement;

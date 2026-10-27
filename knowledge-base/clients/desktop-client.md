@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, connections in one machine-wide route mode (Full tunnel / App split / Domain routing / Mesh only) over a UDP or TCP data plane with runtime exit-node selection, per-app tunnel selection (systemd scopes, cgroup v2), and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-26T23:45:25Z }
+generated: { by: agent/llama-cpp-gmk-128/qwen3.8-flash-next, at: 2026-10-27T09:45:00Z }
 sources:
+  - id: diag-api
+    resource: src/IdNet.Client.Core/Web/Api/DiagApi.cs
+    title: POST /api/diag/run + GET /api/diag/last (+ SSE diag-progress frames) — plan diagnostics-doctor-page; see [diagnostics ("doctor")](../features/diagnostics/diagnostics-doctor.md)
   - id: route-mode-plan
     resource: plans/features/route-mode-selector.md
     title: Route mode selector — the four-segment Routing mode replaces the Full tunnel checkbox and the exit-rules master switch
@@ -254,6 +257,8 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
 | `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it). Profiles carry no mode — a body `fullTunnel` is ignored |
  | `GET /api/gateways` | `{gateways:[{nodeIdHex,name,overlayIp,version}], activeGateway}` — the exit-nodes currently advertised in the mesh (live snapshot; empty when disconnected or none present) and which one is routing traffic now |
  | `POST /api/gateway/select` | `{nodeIdHex?}` → 200 `{ok}` — switch the preferred exit-node **at runtime, no reconnect**: null/absent clears it back to auto-pick; the node id must be in the current gateway list (**400** otherwise). Triggers immediate re-routing of traffic (see [Exit-node selection](#exit-node-selection)) |
+| `POST /api/diag/run` | runs the layered diagnostics suite synchronously (≤ ~20 s) against the live app → `{runId,startedUtc,durationMs,layers:[{layer,checks:[{id,title,status(pass\|warn\|fail\|skip),detail,hint?,durationMs}]}]}`; concurrent second run → **409**; completed checks stream as SSE `diag-progress {checkId,status}` frames — [diagnostics ("doctor")](../features/diagnostics/diagnostics-doctor.md) |
+| `GET /api/diag/last` | the cached last report, or `{never:true}` before the first run |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
  | `GET /api/logs` | no filter params and no `sort=newest` → `{lines}` — legacy ring buffer (500 lines) snapshot, mirrored to stderr (the journal). With any of `from`/`to` (inclusive UTC ISO), `level` (floor, `debug\|info\|warn\|error`), `levels` (comma set of the same tokens, wins over the floor; `levels=debug` = diagnostics only), `q`/`qnot` (substring match/exclusion, `ci=1` case-insensitive, `re=1` makes q a message-only regex) → `{entries:[{tsUtc,level,message}]}` — daily files under `<config dir>/logs/idnet-YYYYMMDD.log` merged with the live ring, deduped, chronological, capped by `limit`; `sort=newest` answers newest-first pages `{entries,truncated[,nextCursor]}` (`cursor=<token>&sort=newest` resumes "load older"; works without other filters too); entries' `level` is `debug\|info\|warn\|error`; bad param → 400 with `bad '<param>' — …` (e.g. `expected debug\|info\|warn\|error`) — [file logging](../features/logging/file-logging.md) |

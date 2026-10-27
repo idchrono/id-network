@@ -1,4 +1,9 @@
 # Knowledge Base Update Log
+## 2026-10-27
+* **Addition** (diagnostics): [diagnostics-doctor](features/diagnostics/diagnostics-doctor.md) — new feature page for plan diagnostics-doctor-page: the layered `DiagRunner`/`DiagSuite` engine in Client.Core (gate-skip propagation, per-check timeouts + ~20 s cap, single-flight, progress callback, cached last report), the eight v1 checks (`server-tcp`, `control-session`, `mesh-dns`, `doh-reachability`, `tun-routing`, `peer-path`, `gateway-egress`, `data-plane-health`) with their FM-catalog hints, the token-gated `POST /api/diag/run` / `GET /api/diag/last` routes + SSE `diag-progress` frames, the SPA "Diagnostics" tab and the `<binary> doctor [--json]` CLI passthrough (exit codes 0/1/2). Uncommitted work of plan diagnostics-doctor-page tasks 01–08.
+* **Update** (diagnostics): [desktop-client](clients/desktop-client.md) — local web API table gained the two `/api/diag/*` rows; sources + generated stamp updated. KB README source tree: `Cli/DiagCommand.cs`, new `Diagnostics/` folder (+`Checks/`), `Platform/IClientDiagnostics.cs`; index gained the "Feature: diagnostics" section.
+* **Update** (route-mode adaptation of doctor): [diagnostics-doctor](features/diagnostics/diagnostics-doctor.md) — check #5 retuned for plan route-mode-selector: `RoutingProbe` takes the effective route mode, Linux judges Full/Apps/Domains/Mesh kernel shapes separately (app catch-all at prio 101, stale prio-100 coexistence = debris fail, mesh leftovers fail), macOS/Windows treat mesh as untouched-by-design; `DiagControlStatus.RouteMode` carries it from `Engine.RouteMode`.
+
 ## 2026-10-26
 * **Addition** (route mode selector): [route-modes](features/exit-routing/route-modes.md) — new concept page for plan route-mode-selector. It covers:
   - the four mutually exclusive modes (`full | apps | domains | mesh`) and their semantics table: internet, rules/observation, app list, exit picker, `LocalExitRouter`, per-platform availability;

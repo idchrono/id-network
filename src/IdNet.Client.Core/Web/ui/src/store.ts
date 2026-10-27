@@ -6,6 +6,7 @@ import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import type {
   AccessRule,
   CapturedDomain,
+  DiagStatus,
   ExitGroup,
   ExitRule,
   PageName,
@@ -78,11 +79,17 @@ export interface Store {
 
   updateRev: number; // bumped on every SSE "update" frame (plan update-push-on-publish) — the Updates card refetches /api/update
   // on it instead of waiting for its 10 s poll (the routingRev counter precedent, kept apart because updates are machine-wide, not per-profile)
+
+  // Diagnostics (plan diagnostics-doctor-page task 08): a "diag-progress" SSE frame marks a doctor run active wherever it was
+  // started (this tab's button or the CLI), and diagLive accumulates each check's latest terminal status so the page flips rows
+  // live while POST /api/diag/run is still in flight. The page clears both via "diag-idle" once a completed report lands.
+  diagRunning: boolean;
+  diagLive: Record<string, DiagStatus>; // checkId → latest progress status since the run start ("diag-idle" resets it)
 }
 
 export const LOG_CAP = 400; // app.js kept the last 400 lines
 
-export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "firewall", "statistics", "updates", "logs"]; // nav order — plan web-ui-dns-updates-pages split DNS and Updates out of Connection
+export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "firewall", "statistics", "updates", "diagnostics", "logs"]; // nav order — plan web-ui-dns-updates-pages split DNS and Updates out of Connection; diagnostics added after Updates (plan diagnostics-doctor-page)
 
 // The Routing page's sub-tabs (plan dashboard redesign): view-only, mirrored into the hash as "#/routing/<sub>".
 // A bare "#/routing" means rules; an unknown sub is invalid like an unknown page.
@@ -176,6 +183,8 @@ export function initStore(): Store {
     restarting: null,
     restartSawDown: false,
     updateRev: 0,
+    diagRunning: false,
+    diagLive: {},
   };
 }
 
@@ -229,7 +238,11 @@ export type Action =
   | { type: "restart-begin"; version: string }
   | { type: "restart-dismiss" }
   // SSE "update" frame (plan update-push-on-publish): the service's observable state moved — bump updateRev so UpdatesCard refetches now
-  | { type: "update-changed" };
+  | { type: "update-changed" }
+  // SSE "diag-progress" frame (plan diagnostics-doctor-page task 08): one doctor check reached a terminal status — mark a run active
+  // (even when this tab didn't start it) and remember the flip for live row coloring; "diag-idle" resets both once the report lands.
+  | { type: "diag-progress"; checkId: string; status: DiagStatus }
+  | { type: "diag-idle" };
 
 export function reducer(s: Store, a: Action): Store {
   switch (a.type) {
@@ -399,6 +412,11 @@ export function reducer(s: Store, a: Action): Store {
 
     case "update-changed": // SSE "update" frame — the card's fetch effect refetches /api/update on the rev bump (routingRev precedent)
       return { ...s, updateRev: s.updateRev + 1 };
+
+    case "diag-progress": // tiny {checkId,status} frame — merge the flip; any frame means SOME run is in flight until its report lands
+      return { ...s, diagRunning: true, diagLive: { ...s.diagLive, [a.checkId]: a.status } };
+    case "diag-idle": // the page saw the completed report (its own POST or a poll of GET /api/diag/last) — clear the live overlay
+      return s.diagRunning || Object.keys(s.diagLive).length ? { ...s, diagRunning: false, diagLive: {} } : s;
   }
 }
 

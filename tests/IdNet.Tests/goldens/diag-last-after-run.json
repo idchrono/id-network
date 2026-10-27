@@ -1,0 +1,113 @@
+{
+  "method": "GET",
+  "path": "/api/diag/last",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "runId": "@id@",
+    "startedUtc": "@iso@",
+    "durationMs": -1,
+    "layers": [
+      {
+        "layer": "server",
+        "checks": [
+          {
+            "id": "server-tcp",
+            "layer": "server",
+            "title": "Server control port reachable",
+            "status": "skip",
+            "detail": "no profile server endpoint configured",
+            "durationMs": -1
+          }
+        ]
+      },
+      {
+        "layer": "controlPlane",
+        "checks": [
+          {
+            "id": "control-session",
+            "layer": "controlPlane",
+            "title": "Control session registered and alive",
+            "status": "fail",
+            "detail": "not connected (state: idle)",
+            "hint": "start a connection first — every higher layer rides on this session",
+            "durationMs": -1
+          }
+        ]
+      },
+      {
+        "layer": "dns",
+        "checks": [
+          {
+            "id": "mesh-dns",
+            "layer": "dns",
+            "title": "Mesh names resolve via the local resolver",
+            "status": "skip",
+            "detail": "skipped — blocked by failed gate 'control-session'",
+            "durationMs": -1
+          },
+          {
+            "id": "doh-reachability",
+            "layer": "dns",
+            "title": "DoH provider reachable",
+            "status": "skip",
+            "detail": "skipped — blocked by failed gate 'control-session'",
+            "durationMs": -1
+          }
+        ]
+      },
+      {
+        "layer": "tunRouting",
+        "checks": [
+          {
+            "id": "tun-routing",
+            "layer": "tunRouting",
+            "title": "TUN device and policy routing intact",
+            "status": "skip",
+            "detail": "skipped — blocked by failed gate 'control-session'",
+            "durationMs": -1
+          }
+        ]
+      },
+      {
+        "layer": "dataPlane",
+        "checks": [
+          {
+            "id": "peer-path",
+            "layer": "dataPlane",
+            "title": "Peer paths and drop counters",
+            "status": "skip",
+            "detail": "skipped — blocked by failed gate 'control-session'",
+            "durationMs": -1
+          }
+        ]
+      },
+      {
+        "layer": "gatewayEgress",
+        "checks": [
+          {
+            "id": "gateway-egress",
+            "layer": "gatewayEgress",
+            "title": "Internet egress through active gateway",
+            "status": "skip",
+            "detail": "skipped — blocked by failed gate 'control-session'",
+            "durationMs": -1
+          }
+        ]
+      },
+      {
+        "layer": "health",
+        "checks": [
+          {
+            "id": "data-plane-health",
+            "layer": "health",
+            "title": "Receive path alive (FM1 heuristic)",
+            "status": "skip",
+            "detail": "skipped — blocked by failed gate 'control-session'",
+            "durationMs": -1
+          }
+        ]
+      }
+    ]
+  }
+}

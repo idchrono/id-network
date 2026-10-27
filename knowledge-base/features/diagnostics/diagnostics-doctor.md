@@ -1,0 +1,81 @@
+---
+type: Component
+title: Diagnostics ("doctor")
+description: Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client.
+tags: [diagnostics, cli, web-api, ui]
+status: stable
+generated: { by: agent/llama-cpp-gmk-128/qwen3.8-flash-next, at: 2026-10-27T09:10:00Z }
+sources:
+  - id: diag-engine
+    resource: src/IdNet.Client.Core/Diagnostics/DiagRunner.cs
+    title: DiagRunner — layer-ordered execution, gate-skip propagation, per-check timeout + global cap, single-flight, progress callback, last-report cache
+  - id: diag-suite
+    resource: src/IdNet.Client.Core/Diagnostics/DiagSuite.cs
+    title: DiagSuite — the check registry (v1's eight checks in display order)
+  - id: diag-api
+    resource: src/IdNet.Client.Core/Web/Api/DiagApi.cs
+    title: POST /api/diag/run + GET /api/diag/last routes (area appended to ClientApiRegistry.All)
+  - id: diag-cli
+    resource: src/IdNet.Client.Core/Cli/DiagCommand.cs
+    title: one-shot `doctor [--json]` command (PeersCommand-mirrored args, exit codes 0/1/2)
+  - id: diag-probe-seam
+    resource: src/IdNet.Client.Core/Platform/IClientDiagnostics.cs
+    title: read-only platform probe seam (TunProbe/RoutingProbe), implemented by Linux/Mac/Win only
+---
+
+# Purpose
+
+The plan `diagnostics-doctor-page` automates the manual workflow of `.claude/skills/troubleshooting/SKILL.md`: instead of an operator walking state → gateways → pings → logs by hand, the **running client process** runs a layer-ordered suite of connectivity checks and reports exactly which layer breaks. Everything is additive: no protocol change, old clients/servers unaffected. Out of scope by design: diagnosing a dead/stopped client (the tool needs the running instance), auto-fixing anything, continuous monitoring/history (a planned later consumer of the same engine), Android surface, server-side health endpoints.
+
+# Interface
+
+## Engine (`src/IdNet.Client.Core/Diagnostics/`)
+
+* `DiagLayer` — `Server · ControlPlane · Dns · TunRouting · DataPlane · GatewayEgress · Health`; `DiagStatus` — `pass | warn | fail | skip`.
+* `IDiagCheck` (`Id`, `Layer`, `Title`, `Gate`, `RunAsync(DiagContext, ct)`) + `DiagSuite.Create(ctx)` registry; adding a check = one class + one registration line.
+* `DiagRunner`: layers run in order, checks within a layer concurrently; per-check timeout (default 5 s → `fail "timed out"`) inside a ~20 s global cap (stragglers `skip`). The first failed **gate** check marks every remaining check in HIGHER layers `skip` with detail naming the blocker id. Single-flight: a second concurrent run is rejected (the API maps it to 409). Progress callback `(checkId, status)` fires once per executed check; the last completed report is cached.
+* `DiagContext` carries everything hermetically through injectable providers (state/stats/settings snapshots, platform object, TCP probe delegate, resolver endpoint, DNS-egress projection, peer paths, gateway selection, `HttpMessageHandler` hook, sample spacing) — unit tests never touch the network.
+
+## Check suite v1
+
+| # | id | Layer · gate | Probe / verdicts |
+|---|----|--------------|------------------|
+| 1 | `server-tcp` | Server · **gate** | TCP connect (+TLS handshake when https) to the profile's server control address; latency in detail |
+| 2 | `control-session` | ControlPlane · **gate** | control link up + registration acknowledged; FM2 self-DoS pattern → warn hint |
+| 3 | `mesh-dns` | Dns · **gate** | A queries via UDP to the local zone resolver (`127.0.0.1:15353`, see [client DNS modes](../system-dns/client-dns-modes.md)) for own name + one online peer, compared against directory IPs |
+| 4 | `doh-reachability` | Dns | mode-gated (`skip` in system mode); HTTPS probe of the pinned provider (`DohProviders.Resolve ?? DefaultUrl`); warns on degraded-to-system |
+| 5 | `tun-routing` | TunRouting · **gate** | `IClientDiagnostics` probes judged against the session's EFFECTIVE route mode (plan route-mode-selector): Linux Full → fwmark prio-99/100 pair, Apps → fwmark escape + table-200 rule at prio 101 with NO stale prio-100 catch-all, Domains → local-exit base only (per-domain rules land on demand), Mesh → nothing of ours may exist; macOS escape route (mesh = untouched-by-design); Windows adapter/DNS-override incl. the `127.0.0.54-58` markers |
+| 6 | `peer-path` | DataPlane | per-peer online/path state (`direct=<ep>` vs relay, from `MeshNode.GetPeerPaths()`) + growing drop counters between two stats samples (~2 s apart); hints FM5/FM8 |
+| 7 | `gateway-egress` | GatewayEgress | active gateway present? ip-echo HTTPS GET through the tunnel → echo IP + gateway name; none/mesh-only = skip; timeout = "data plane blackholed" |
+| 8 | `data-plane-health` | Health | FM1 heuristic: connected >60 s with a frozen rx counter while tx grows → warn (idle-but-flat stays pass) |
+
+## Web API (token-gated like every client route)
+
+| Route | Behaviour |
+|---|---|
+| `POST /api/diag/run` | runs the suite synchronously against the live app (bounded ≤ ~20 s), returns `{runId, startedUtc, durationMs, layers:[{layer, checks:[{id,title,status,detail,hint?,durationMs}]}]}`; concurrent run → **409** `{error}` |
+| `GET /api/diag/last` | cached report, or `{never:true}` before the first run |
+
+During a run each completed check pushes an SSE frame on `/api/events`: `event: diag-progress`, data `{checkId,status}` — best-effort, a vanished listener never disturbs the run. Shapes pinned by golden contract tests (`diag-run-idle`, `diag-last-*`).
+
+## CLI passthrough
+
+`<binary> doctor [--web-port N] [--web-token T] [--json]` (all desktop binaries; env `IDNET_WEB_TOKEN`; args/error wording mirror `peers`, see [desktop client](../clients/desktop-client.md)). Prints a LAYER/CHECK/STATUS/DETAIL table with `hint:` lines under failed rows; `--json` prints the raw API body. Exit codes: 0 no fails, 1 any fail (or unreachable/unauthorized instance), 2 usage error. HttpClient timeout 25 s (> the server-side run cap).
+
+## SPA page
+
+"Diagnostics" tab (`#/diagnostics`) after DNS/Updates in the client web UI ([desktop client](../clients/desktop-client.md)): loads `GET /api/diag/last` on mount, Run button disabled+spinner while running (also armed remotely when foreign `diag-progress` frames arrive), live per-check flips over SSE, checklist grouped by layer with pass/warn/fail/skip chips, hints only under failures, duration footer.
+
+# Dependencies
+
+* Reads live state through additive read-only surfaces: `Engine.RegisteredName/.NetworkId/.PeerPaths`, `DesktopApp.ActiveProfile/.Diagnostics/DnsEgress projection`, `StatsStore.Snapshot()`, gateway selection — no existing member behavior changed.
+* `IClientDiagnostics` is an OPTIONAL second seam beside [`IClientPlatform`](../../../src/IdNet.Client.Core/Platform/IClientPlatform.cs) (implemented by Linux/Mac/Win platforms via pure parsers `LinuxProbe`/`MacProbe`/`WinProbe` in `IdNet.Core/Net/`); absent → the tun-routing check skips with a reason. Android untouched; `NoClientPlatform` refuses like its siblings.
+* The ip-echo probe reuses the URL chain of the server's own `PublicAddress` helper (`ifconfig.me`, `ipify`).
+
+# Examples
+
+```bash
+idnet-client-linux doctor                 # human checklist against the running instance
+idnet-client-linux doctor --json | jq '.layers[].checks[] | select(.status=="fail")'
+curl -X POST "http://127.0.0.1:8788/api/diag/run?token=$TOK"   # same report as JSON
+```

@@ -1,11 +1,12 @@
 using System.Text.Json;
 using IdNet.Client.App;
+using IdNet.Client.Diagnostics;
 using IdNet.Client.Storage;
 using IdNet.Core.Protocol;
 
 namespace IdNet.Client.Web.Api;
 
-/// <summary>The OS-neutral SSE frame SOURCES behind <c>GET /api/events</c> (plan android-web-ui-parity task 03): the state/presence/log/stats/update
+/// <summary>The OS-neutral SSE frame SOURCES behind <c>GET /api/events</c> (plan android-web-ui-parity task 03): the state/presence/log/stats/update/diag-progress
 /// subscriptions over DesktopApp + Engine + AppLog + UpdateService and their JSON payload builders, factored out of the desktop
 /// <c>EventsEndpoint</c> so both hosts push identical frames — Kestrel writes them into a text/event-stream response today, the Android
 /// interceptor pipes the very same frames through its own transport once task 04 picks it. The endpoint itself (headers, ping cadence,
@@ -37,6 +38,11 @@ public static class EventStreams
         // "update" frame so the Updates card refetches immediately instead of waiting for its 10 s poll (plan update-push-on-publish).
         var onUpdate = new Action(() => onFrame("update", UpdateJson(app)));
         app.Updates.StateChanged += onUpdate;
+        // Doctor run progress (plan diagnostics-doctor-page task 06): one tiny {"checkId","status"} frame per check reaching a terminal
+        // status, so the Diagnostics page flips rows live while POST /api/diag/run is still in flight. Listeners that vanished mid-run
+        // are irrelevant — the runner swallows callback exceptions, and here an unwritable socket simply drops the frame.
+        var onDiagProgress = new Action<string, DiagStatus>((checkId, status) => onFrame("diag-progress", DiagProgressJson(checkId, status)));
+        app.DiagProgressChanged += onDiagProgress;
         // Host-side update-state source (plan android-web-ui-parity task 09): Android's APK offer lives in its own flow and never
         // moves UpdateService — without this hook its "update" frames would never fire. Null host (desktop) subscribes nothing extra.
         var hostUpdateSub = app.UpdateHost?.SubscribeChanged(onUpdate);
@@ -47,6 +53,7 @@ public static class EventStreams
             AppLog.Changed -= onLog;
             app.Stats.Updated -= onStats;
             app.Updates.StateChanged -= onUpdate;
+            app.DiagProgressChanged -= onDiagProgress;
             hostUpdateSub?.Dispose();
         });
     }
@@ -66,6 +73,10 @@ public static class EventStreams
     public static string StatsJson(StatsSnapshot snapshot) => Serialize(snapshot);
 
     public static string UpdateJson(DesktopApp app) => Serialize(UpdatesApi.Snapshot(app));
+
+    /// <summary>The "diag-progress" frame payload (plan diagnostics-doctor-page task 06): deliberately tiny — the SPA refetches the
+    /// full report from GET /api/diag/last when the run ends, these frames only drive live row flips.</summary>
+    public static string DiagProgressJson(string checkId, DiagStatus status) => Serialize(new { checkId, status });
 
     // The "log" frame is additive (plan file-logging-incident-analysis): `line` keeps today's legacy rendering so the
     // existing store code and tests keep working; `level` + `tsUtc` carry the newest entry's severity and canonical UTC

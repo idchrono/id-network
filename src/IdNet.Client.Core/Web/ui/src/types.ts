@@ -1,7 +1,7 @@
 // Wire shapes of the local REST/SSE surface (/api/*) as consumed by this UI. Ported 1:1 from what app.js read;
 // the server (C# anonymous objects) is the source of truth and none of these fields may be renamed here without a reason.
 
-export type PageName = "connection" | "dns" | "routing" | "firewall" | "statistics" | "updates" | "logs";
+export type PageName = "connection" | "dns" | "routing" | "firewall" | "statistics" | "updates" | "diagnostics" | "logs";
 
 export interface Profile {
   id: string;
@@ -215,6 +215,35 @@ export interface RoutingResponse {
     groups?: { name: string; gateway: string }[] | null; // [] on pre-groups files
     rules?: WireExitRule[] | null;
   } | null;
+}
+
+// Diagnostics ("doctor", plan diagnostics-doctor-page). POST /api/diag/run and GET /api/diag/last answer with a full
+// DiagRunReport ({ runId, startedUtc, durationMs, layers }) — or {"never": true} before the first completed run. Enums are
+// camelCase strings on the wire (ApiJson's JsonStringEnumConverter): layer "server"|"controlPlane"|"dns"|"tunRouting"|
+// "dataPlane"|"gatewayEgress"|"health", status "pass"|"warn"|"fail"|"skip". `layer` stays a plain string so a future enum
+// member degrades to its own label in the UI instead of breaking rendering.
+export type DiagStatus = "pass" | "warn" | "fail" | "skip";
+
+export interface DiagCheckResult {
+  id: string;
+  layer: string;
+  title: string;
+  status: DiagStatus;
+  detail: string;
+  hint?: string | null; // operator-facing "what to do next" line, shown under failures only
+  durationMs: number;
+}
+
+export interface DiagLayerReport {
+  layer: string;
+  checks: DiagCheckResult[];
+}
+
+export interface DiagRunReport {
+  runId: string;
+  startedUtc: string;
+  durationMs: number;
+  layers: DiagLayerReport[];
 }
 
 // GET /api/apps (plan android-web-ui-parity task 09, linux-per-app-split-tunnel): the apps a host offers for the per-app tunnel

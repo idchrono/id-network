@@ -63,6 +63,10 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 
 * [Proxy on the mesh IP (SOCKS5 + HTTP)](features/socks-proxy/socks-proxy.md) — server-side SOCKS5 (CONNECT, RFC 1928/1929) and HTTP forward proxies (Basic auth, CONNECT + absolute-form), independent toggles bound to the embedded exit node's overlay IP (mesh-only), public-internet-only egress filter, per-device allow-list, shared PBKDF2-hashed credentials, connection limits and lockout, hot-reloaded config via `GET/PUT /api/proxy` and the admin UI Proxy tab; depends on inbound source-IP anti-spoofing for device-gate integrity
 
+## Feature: diagnostics (`features/diagnostics/`)
+
+* [Diagnostics ("doctor")](features/diagnostics/diagnostics-doctor.md) — Layered connectivity check runner inside the running client: engine (`DiagRunner`/`DiagSuite`, gate-skip propagation, timeouts), eight checks v1 (server → control plane → mesh-DNS/DoH → TUN/routing → peer path → egress → FM-heuristics), `POST /api/diag/run` + SSE progress, SPA "Diagnostics" page and `<binary> doctor [--json]` CLI passthrough
+
 ## Guides — deployment & usage (`guides/`)
 
 * [Deploy and run](guides/deploy-run.md) — End-to-end deployment guide: binary server deploy (`deploy-server.sh` / `install-service-linux.sh server`, one-SSH; the server IS the mesh's internet exit out of the box — embedded exit node, `ip_forward` persisted, VPS sizing), the target's root-or-passwordless-sudo pre-flight (the Fedora `NOPASSWD` fix), client join, verification, revocation, UDP vs TCP data-plane transport, setting the log level (`IDNET_LOG_LEVEL` / `--log-level`; trial-operation default debug and the switch to info), backups/restore, update/rollback, client systemd service (incl. migrating the legacy container deploys in place)

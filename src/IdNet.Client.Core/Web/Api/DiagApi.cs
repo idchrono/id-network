@@ -1,0 +1,139 @@
+using System.Net;
+using IdNet.Client.App;
+using IdNet.Client.Diagnostics;
+using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
+using IdNet.Core.Dns;
+
+namespace IdNet.Client.Web.Api;
+
+/// <summary>The diagnostics ("doctor") area (plan diagnostics-doctor-page step 3): runs the assembled layer suite inside the RUNNING
+/// instance and hands back the full report. POST /api/diag/run builds a <see cref="DiagContext"/> projected from the live app, starts it
+/// on the app's single-flight <see cref="DesktopApp.Diagnostics"/> runner and awaits completion — synchronously bounded by the runner's
+/// global cap (~20 s), so no separate deadline is needed here; a second concurrent run gets 409 with the canonical tiny { error } body
+/// while the first keeps going untouched. GET /api/diag/last answers the most recent completed report or { "never": true }. Progress
+/// travels over the existing SSE channel: every terminal check status fires <c>app.ReportDiagProgress</c>, which EventStreams bridges as
+/// a "diag-progress" frame ({ checkId, status }) — best-effort, a vanished listener never disturbs the run. Auth is inherited from the
+/// host adapter like every other registry route; Android dispatches the same entries through its in-process table.</summary>
+internal static class DiagApi
+{
+    /// <summary>This area's routes in their original registration order (run first, then last).</summary>
+    public static IReadOnlyList<ApiClientRoute> Routes { get; } =
+    [
+        // POST /api/diag/run — one full layer-ordered walk of the live connection; 200 carries the complete DiagRunReport JSON
+        // ({ runId, startedUtc, durationMs, layers: [...] }), 409 means another run owns the single flight right now.
+        new("POST", "/api/diag/run", (_, app) => RunAsync(app.Diagnostics, () => BuildContext(app), app.ReportDiagProgress)),
+
+        // GET /api/diag/last — the cached report of the most recent completed run, or {"never": true} before the first one finishes.
+        new("GET", "/api/diag/last", (_, app) => Task.FromResult(
+            app.Diagnostics.LastReport is { } report ? ApiResponse.Ok(report) : ApiResponse.Ok(new { never = true }))),
+    ];
+
+    /// <summary>The run pipeline split out for tests: single-flight start → await to completion → report body; a rejected concurrent
+    /// start maps to HTTP 409 exactly as the plan pins. Exceptions from the runner itself (engine bugs only — checks never fault it,
+    /// their failures become Fail results) propagate so the host answers 500 rather than masking a broken suite.</summary>
+    internal static async Task<ApiResponse> RunAsync(DiagRunner runner, Func<DiagContext> buildContext, Action<string, DiagStatus>? onProgress)
+    {
+        var task = runner.TryStart(buildContext(), onProgress);
+        if (task is null)
+        {
+            return ApiResponse.Err("a diagnostics run is already in progress", ApiStatus.Conflict);
+        }
+
+        return ApiResponse.Ok(await task);
+    }
+
+    /// <summary>Projects the live app into the check-facing context (plan step 1's provider seams): every slot reads the engine/stores
+    /// lazily at probe time, and slots without a live session answer null or an empty projection so the owning check Skips instead of
+    /// guessing. No ProbeHandler override: locally originated HTTPS probes ride whatever routing exists — that IS the path under
+    /// diagnosis. TcpProbe stays null too → the real dual-mode socket connect inside ServerTcpCheck.</summary>
+    internal static DiagContext BuildContext(DesktopApp app)
+    {
+        var engine = app.Engine;
+        return new DiagContext
+        {
+            StateSnapshotProvider = () => app.GetState(),
+            StatsSnapshotProvider = () => app.Stats.Snapshot(),
+            Settings = app.Routing,
+            ServerEndpoint = ResolveServerEndpoint(app),
+            ControlStatusProvider = () =>
+            {
+                // The engine only holds Connected while the sealed control link lives AND the directory accepted the registration
+                // (Engine sets Connected after register + routing apply); any link death flips it to Connecting/Idle. The last heartbeat
+                // pong is the freshest proof of inbound control frames we keep.
+                var connected = engine.State == TunnelState.Connected;
+                var rtt = engine.ControlRtt;
+                return new DiagControlStatus(
+                    Connected: connected,
+                    StatusText: engine.Status,
+                    ControlLinkUp: connected,
+                    LastControlRxUtc: rtt?.AtUtc,
+                    RegistrationAcknowledged: connected,
+                    FullTunnelActive: connected && !engine.MeshOnly,
+                    ControlRttMs: rtt?.LastMs,
+                    RouteMode: engine.RouteMode?.ToWire()); // EFFECTIVE mode after capability degrade / empty-app-list fallback (plan route-mode-selector)
+            },
+            MeshDirectoryProvider = () =>
+            {
+                if (engine.RegisteredName is not { Length: > 0 } name || engine.NetworkId is not { Length: > 0 } net)
+                {
+                    return null; // idle — no registered identity, nothing to resolve
+                }
+
+                var label = DnsServer.NormalizeName(name);
+                if (label.Length == 0)
+                {
+                    return null;
+                }
+
+                return new DiagMeshDirectory(
+                    $"{label}.{net.ToLowerInvariant()}.idnet",
+                    engine.OverlayIp?.ToString(),
+                    [.. engine.Peers.Select(p => new DiagMeshPeer(p.DnsName ?? "", p.OverlayIp, p.Online))]);
+            },
+            MeshResolverEndpointProvider = () => engine.LocalResolverPort is { } port ? new IPEndPoint(IPAddress.Loopback, port) : null,
+            DnsEgressProvider = () =>
+            {
+                // Configured reads routing.json; effective reads the LIVE session's resolver state — they differ exactly when a
+                // direct-doh install degraded to system at connect (the signature doh-reachability warns about). No live resolver →
+                // nothing could have degraded, configured stands as effective.
+                var configured = app.Routing.DnsMode.ToWire();
+                return new DiagDnsEgress(configured, engine.DnsStatus?.DnsMode ?? configured, app.Routing.DohProvider);
+            },
+            PeerPathsProvider = () =>
+            {
+                var paths = engine.PeerPaths.ToDictionary(p => p.NodeIdHex, StringComparer.OrdinalIgnoreCase);
+                return [.. engine.Peers.Select(p =>
+                {
+                    paths.TryGetValue(p.NodeIdHex, out var pp);
+                    IReadOnlyList<string> candidates = pp is null ? [] : [.. pp.Endpoints.Select(e => e.ToString())];
+                    return new DiagPeerPath(
+                        p.NodeIdHex, p.Name, p.Online, p.LastSeenUtc,
+                        candidates,
+                        pp?.DirectEp?.ToString(),
+                        pp?.LastRxViaRelay ?? false);
+                })];
+            },
+            GatewayProvider = () =>
+            {
+                var active = engine.ActiveGatewayNodeId; // null while idle; the "local" sentinel when this machine is its own exit
+                var name = active is { Length: > 0 }
+                    ? engine.AvailableGateways.FirstOrDefault(g => g.NodeIdHex == active)?.Name
+                    : null;
+                return new DiagGatewaySelection(active, name, engine.MeshOnly);
+            },
+        };
+    }
+
+    /// <summary>The profile's server control endpoint for the Server-layer gate. Scheme http on purpose: the control channel is raw
+    /// TCP with its own sealed framing (no TLS layer to handshake), so the probe must plain-connect rather than expect a TLS listener.</summary>
+    private static Uri? ResolveServerEndpoint(DesktopApp app)
+    {
+        if (app.ActiveProfile is not { } profile || string.IsNullOrWhiteSpace(profile.Host))
+        {
+            return null;
+        }
+
+        return new UriBuilder(Uri.UriSchemeHttp, profile.Host.Trim(), profile.TcpPort).Uri;
+    }
+}
