@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-27
 updated: 2026-10-27
 ---
 
 # Full tunnel with app and domain rules (App split and Domain routing removed)
+
+## Status: Completed (2026-10-27 — b652ffd)
 
 ## Summary
 
@@ -380,7 +382,7 @@ Full with this device and with a node; upgrade from `routing.json` files with `a
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-27 · **Commit:** uncommitted
+**Status:** completed · **Date:** 2026-10-27 · **Commit:** b652ffd
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|

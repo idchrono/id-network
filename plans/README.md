@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Full tunnel with app and domain rules (App split and Domain routing removed)](features/full-tunnel-app-domain-rules.md) | Two route modes (Full tunnel / Mesh only); Full tunnel applies selected apps, then domain rules, then an explicit unmatched-traffic target (auto / node / this device); app selection moves to a Routing → Apps sub-tab listing only selected apps with an "add app" picker. | Implemented, uncommitted (2026-10-27). Manual checks remain: real Linux, Android, Windows and macOS routing per target; upgrade from apps/domains/garbage/keyless `routing.json`; browser pass of Connection + Routing → Apps |
+_None open._
 
 ## Tasks
 
@@ -31,6 +31,7 @@ _None open._
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Full tunnel with app and domain rules (App split and Domain routing removed)](archive/features/full-tunnel-app-domain-rules.md) | feature | 2026-10-27 (b652ffd; remaining manual checks remain as deployment-time verification: real Linux per-app/per-target exit IPs incl. a selected app hitting a `local` rule, LAN for selected apps, `ip rule` slots 96–101, live target flip, `kill -9` + `cleanup-routing`; Android build + device (this device + list / empty list → mesh / node target); Windows/macOS Full with this device and a node; upgrade from `apps`/`domains`/garbage/keyless `routing.json`; browser pass of the Connection select, target picker and Routing → Apps) |
 | [Routing mode: a combobox instead of radio buttons](archive/tasks/route-mode-combobox.md) | task | 2026-10-27 (c4d5246; remaining manual checks remain as deployment-time verification: browser pass of the Routing mode select via `npm run dev:demo` incl. disabled options, `#route-mode-desc` and phone width, Android system picker with Domain routing greyed out) |
 | [Diagnostics ("doctor"): layered check runner in Client.Core, Web UI page + CLI passthrough](archive/features/diagnostics-doctor-page.md) | feature | 2026-10-27 (1e1569f; remaining manual checks remain as deployment-time verification: live-browser Diagnostics page pass dark+light with SSE progress and fail hints, macOS/Windows TUN/routing probes on real hosts, egress echo through a real exit node vs mesh-only skip path) |
 | [Route mode selector: Full tunnel / App split / Domain routing / Mesh only](archive/features/route-mode-selector.md) | feature | 2026-10-27 (bda23b8; remaining manual checks remain as deployment-time verification: Droid build with the android workload + on-device App split/Full/Mesh with Domain routing shown disabled, per-mode routing on real Linux/macOS/Windows hosts — Full ignores rules, App split tunnels only the selected apps, Domain routing sends unmatched traffic direct by default, Mesh only — upgrade inference from an old routing.json without `routeMode`, browser pass of the Connection selector and Routing page incl. the empty App split warning) |
